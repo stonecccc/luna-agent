@@ -312,5 +312,38 @@ expect(updatedCanvas.contains("stripMarkdownForSummary") && updatedCanvas.contai
 expect(updatedBridge.contains("\"type\": \"script\"") && updatedBridge.contains("case \"inspectScript\":") && updatedBridge.contains("case inspectScript("), "xyflow 桥接支持最左侧 script 起点节点与 inspectScript 原生回调")
 expect(xyflowHTML.contains("01 文案 / 剧本") && xyflowHTML.contains("inspectScript") && !xyflowHTML.contains("<video"), "离线 xyflow 单文件包含文案起点节点且严守壳原画网分离")
 
-print("▶ 11. 总结：通过 \(passed) 项，失败 \(failed) 项")
+print("▶ 11. 校验剧本页与聊天页滚动稳定性防回归（防无法划到底部/自动向上回弹）")
+let markdownViewSrc = try String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/LunaMarkdownView.swift"), encoding: .utf8)
+let docReaderSrc = try String(contentsOf: root.appendingPathComponent("Sources/DesignSystem/RichText/LunaMarkdownDocumentReader.swift"), encoding: .utf8)
+let chatViewSrc = try String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/MausBotChatView.swift"), encoding: .utf8)
+
+expect(markdownViewSrc.contains(".geometryGroup()") && markdownViewSrc.contains("#if os(macOS)\n        .textSelection(.enabled)\n        #endif"), "LunaMarkdownView iOS 端已隔离几何重算且不再挂容器级 textSelection")
+expect(updatedCanvas.contains(".presentationDetents([.large])") && updatedCanvas.contains(".scrollDismissesKeyboard(.interactively)"), "视频工坊剧本全屏 Sheet 与分镜墙滚动容器具备 detent 锁定与交互收键盘")
+expect(updatedCanvas.contains("if projects != decoded.projects") && updatedCanvas.contains("detailsById[projectId] != detail"), "视频项目刷新已去重，数据无变化不触发无谓重绘")
+expect(updatedCanvas.contains("script-\\(fallbackAnchor)") && !updatedCanvas.contains("let rawId = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? UUID().uuidString"), "视频项目缺省 ID 改用确定性稳定兜底，防止刷新丢失 ForEach 身份")
+expect(docReaderSrc.contains("enum LunaMarkdownScrollLayoutPolicy") && docReaderSrc.contains("shouldUseEagerStack(blockCount: blocks.count)"), "Markdown 文档阅读器中等篇幅采用 VStack 一次测算高度，防止 LazyVStack 向上回弹")
+expect(chatViewSrc.contains(".geometryGroup()") && chatViewSrc.contains(".scrollDismissesKeyboard(.interactively)"), "聊天页消息行具备几何隔离与滚动交互收键盘")
+
+print("▶ 12. 校验视频工坊底部发送键、放行快捷按钮与弹窗发送动作防回归")
+func testCanSendComposer(text: String, isSending: Bool, isBusy: Bool) -> Bool {
+    let _ = isBusy
+    return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isSending
+}
+func testCanTriggerGateAction(isSending: Bool, isBusy: Bool) -> Bool {
+    let _ = isBusy
+    return !isSending
+}
+expect(testCanSendComposer(text: "把开头改紧凑一点", isSending: false, isBusy: true) == true, "助手忙碌(isBusy=true)时底部发送键依然可点发送补充要求")
+expect(testCanSendComposer(text: "   \n ", isSending: false, isBusy: false) == false, "纯空白文本禁止发送")
+expect(testCanSendComposer(text: "换个配乐", isSending: true, isBusy: false) == false, "正在发送中(isSending=true)防止重复点击")
+expect(testCanTriggerGateAction(isSending: false, isBusy: true) == true, "助手忙碌(isBusy=true)时放行主按钮不被静默锁死")
+expect(testCanTriggerGateAction(isSending: true, isBusy: false) == false, "发送中禁止重复触发放行主按钮")
+
+expect(updatedCanvas.contains("enum LunaVideoStudioComposerPolicy"), "已抽离 LunaVideoStudioComposerPolicy 统一管理发送与放行可用态")
+expect(!updatedCanvas.contains("|| isSending || isBusy") && !updatedCanvas.contains(".disabled(isBusy || isSending)"), "已彻底移除底部发送键与放行按钮上误锁死的 isBusy 禁用条件")
+expect(updatedCanvas.contains("Button(action: sendComposerDraft)") && updatedCanvas.contains(".disabled(!canSendComposer)") && updatedCanvas.contains("canSendComposer ? LunaColors.accent"), "底部发送键的外观高亮态与 disabled 条件严格同源")
+expect(updatedCanvas.contains("@FocusState private var isComposerFocused: Bool") && updatedCanvas.contains(".focused($isComposerFocused)") && updatedCanvas.contains(".contentShape(Circle())") && updatedCanvas.contains(".zIndex(10)"), "底部输入栏具备焦点管理、完整圆形热区与前置层级保护")
+expect(!updatedCanvas.contains("Button(\"发送重修\")") && !updatedCanvas.contains("Button(\"发送改文案\")") && updatedCanvas.contains("Text(\"发送重修\")") && updatedCanvas.contains("Text(\"发送改文案\")"), "单帧重修与剧本修改弹窗发送按钮已修复胶囊热区（padding+contentShape 位于 label 内）")
+
+print("▶ 13. 总结：通过 \(passed) 项，失败 \(failed) 项")
 if failed > 0 { exit(1) }

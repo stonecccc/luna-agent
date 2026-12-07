@@ -407,6 +407,7 @@ public struct LunaMausBotChatView: View {
                                             latestAssistantId: latestAssistantId,
                                             activeFallbackConfirmMessageId: activeFallbackConfirmMessageId
                                         )
+                                        .geometryGroup()
                                         .id(row.message.id)
                                     }
                                 }
@@ -457,6 +458,7 @@ public struct LunaMausBotChatView: View {
                             .lunaReadableWidth(860)
                             .padding(.vertical, 14)
                         }
+                        .scrollDismissesKeyboard(.interactively)
                         .refreshable {
                             await maus.refreshBots()
                             await maus.loadMessages(threadId: currentThreadId, bypassCoalesce: true)
