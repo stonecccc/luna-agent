@@ -65,6 +65,8 @@ final class LunaAppServices {
         let isConnected: Bool
         let isConfigured: Bool
         let primaryURL: String
+        let deploymentMode: LunaDeploymentMode
+        let effectiveRelayURL: String
         let hasCustomDirectRelay: Bool
         let statusLabel: String
         let summaryText: String
@@ -74,22 +76,26 @@ final class LunaAppServices {
         let maus = LunaMausBotStore.shared
         let api = config.config.api
         let primaryURL = maus.baseURL.isEmpty ? api.mausBotURL.trimmingCharacters(in: .whitespacesAndNewlines) : maus.baseURL
+        let mode = api.deploymentMode
+        let effectiveRelay = api.effectiveRelayBaseURL
         let hasRelay = !api.relayBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let isConfigured = maus.isConfigured || !primaryURL.isEmpty
         let isConnected = maus.isConnected
         let statusLabel = isConnected ? "已连接" : (isConfigured ? "重连中" : "未连接")
         let summaryText: String
         if isConnected {
-            summaryText = "已连好（对话与助手共用）"
+            summaryText = "\(mode.badgeText) · 已连好"
         } else if isConfigured {
-            summaryText = "已保存连接，正在重连"
+            summaryText = "\(mode.badgeText) · 正在重连"
         } else {
-            summaryText = "尚未连接"
+            summaryText = "\(mode.badgeText) · 尚未连接电脑"
         }
         return UnifiedConnectionSnapshot(
             isConnected: isConnected,
             isConfigured: isConfigured,
             primaryURL: primaryURL,
+            deploymentMode: mode,
+            effectiveRelayURL: effectiveRelay,
             hasCustomDirectRelay: hasRelay,
             statusLabel: statusLabel,
             summaryText: summaryText

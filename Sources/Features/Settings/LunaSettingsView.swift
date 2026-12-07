@@ -61,6 +61,9 @@ struct LunaSettingsView: View {
                     }
                     #endif
 
+                    LunaSettingsNavRow(title: "连接与中转服务", subtitle: connectionSummaryText, icon: "network") { LunaAPISettingsPage() }
+                        .accessibilityIdentifier("settings.apiAndRelay")
+
                     if let msg = syncResultMessage, !msg.isEmpty {
                         HStack(spacing: 8) {
                             Image(systemName: syncResultIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill").foregroundStyle(syncResultIsError ? LunaColors.danger : LunaColors.success)
@@ -118,8 +121,6 @@ struct LunaSettingsView: View {
 
                         LunaSettingsNavRow(title: "聊天工作台", subtitle: LunaChatWorkspaceModeStore.shared.settingsSummaryText, icon: "rectangle.3.group") { LunaChatWorkspacesSettingsView() }
                             .accessibilityIdentifier("settings.chatWorkspaces")
-                        LunaSettingsNavRow(title: "连接详情与体检", subtitle: connectionSummaryText, icon: "network") { LunaAPISettingsPage() }
-                            .accessibilityIdentifier("settings.apiAndRelay")
                         LunaSettingsNavRow(title: "AI 账号与模型来源", subtitle: modelSourcesSummaryText, icon: "person.2.badge.key") { LunaModelSourcesView() }
                             .accessibilityIdentifier("settings.modelSources")
                         #if !os(macOS)

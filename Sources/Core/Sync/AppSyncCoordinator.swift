@@ -37,9 +37,11 @@ public final class AppSyncCoordinator {
         switch tab {
         case .board:
             Task(priority: .userInitiated) {
+                let maus = LunaMausBotStore.shared
+                async let mb: Void = maus.isConfigured ? maus.refreshBoard() : ()
                 async let b: Void = caps.supportsGroupBoard ? LunaGroupBoardStore.shared.refreshIfNeeded(force: false) : ()
                 async let a: Void = caps.supportsAutomationMonitor ? LunaAutomationMonitorStore.shared.refreshIfNeeded(force: false) : ()
-                _ = await (b, a)
+                _ = await (mb, b, a)
             }
         case .results:
             Task(priority: .userInitiated) { [weak self] in
@@ -139,7 +141,10 @@ public final class AppSyncCoordinator {
     private func runWave2AuxiliarySync(store: LunaStore?, forceAux: Bool) async {
         let caps = ServerCapabilitiesStore.shared
         let maus = LunaMausBotStore.shared
+        let shouldPullWhiteboard = maus.isConfigured && LunaWhiteboardStore.shared.hasLoadedLocal
         async let instsTask: Void = maus.isConfigured ? maus.refreshInstances() : ()
+        async let mausBoardTask: Void = maus.isConfigured ? maus.refreshBoard() : ()
+        async let whiteboardTask: Void = shouldPullWhiteboard ? LunaWhiteboardStore.shared.pullFromServerIfPossible() : ()
         async let boardTask: Void = caps.supportsGroupBoard ? LunaGroupBoardStore.shared.refreshIfNeeded(force: forceAux) : ()
         async let autoTask: Void = caps.supportsAutomationMonitor ? LunaAutomationMonitorStore.shared.refreshIfNeeded(force: forceAux) : ()
         async let assistantTask: Void = self.syncPersonalAssistantQuietly(force: forceAux, syncArchive: caps.supportsAssistantArchive)
@@ -148,7 +153,7 @@ public final class AppSyncCoordinator {
         async let usageTask: Void = caps.supportsTokenUsage ? LunaTokenUsageStore.shared.refreshIfNeeded(force: forceAux) : ()
         async let tiersTask: Void = caps.supportsModelTiers ? LunaSystemModelTiersStore.shared.refreshIfNeeded(force: forceAux) : ()
         async let triggersTask: Void = caps.supportsTriggers ? LunaTriggerStore.shared.refreshIfNeeded(force: forceAux) : ()
-        _ = await (instsTask, boardTask, autoTask, assistantTask, configTask, workbenchTask, usageTask, tiersTask, triggersTask)
+        _ = await (instsTask, mausBoardTask, whiteboardTask, boardTask, autoTask, assistantTask, configTask, workbenchTask, usageTask, tiersTask, triggersTask)
         loadedTabs.formUnion([.inbox, .board, .results])
     }
 

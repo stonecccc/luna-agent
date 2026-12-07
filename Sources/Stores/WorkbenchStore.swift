@@ -114,9 +114,41 @@ final class LunaStore {
 
     func saveUnifiedAPIConfig(_ api: LunaAPIConfig) {
         var norm = api; norm.normalize(); let env = AppConfigStore.shared.config.api
-        if norm.relayBaseURL.isEmpty { norm.relayBaseURL = !unifiedAPIConfig.relayBaseURL.isEmpty ? unifiedAPIConfig.relayBaseURL : env.relayBaseURL }
+        let prevMode = env.deploymentMode
+        let prevEffectiveRelay = env.effectiveRelayBaseURL
+        if norm.relayBaseURL.isEmpty {
+            let previousRelay = !unifiedAPIConfig.relayBaseURL.isEmpty ? unifiedAPIConfig.relayBaseURL : env.relayBaseURL
+            switch norm.deploymentMode {
+            case .officialRelay:
+                if LunaDeploymentMode.isOfficialRelayURL(previousRelay) {
+                    norm.relayBaseURL = previousRelay
+                }
+            case .privateDeployment:
+                if !previousRelay.isEmpty && !LunaDeploymentMode.isOfficialRelayURL(previousRelay) {
+                    norm.relayBaseURL = previousRelay
+                }
+            }
+        }
+        if norm.deploymentMode == .privateDeployment && LunaDeploymentMode.isOfficialRelayURL(norm.relayBaseURL) {
+            norm.relayBaseURL = ""
+        }
         if norm.mausBotURL.isEmpty { norm.mausBotURL = !LunaMausBotStore.shared.baseURL.isEmpty ? LunaMausBotStore.shared.baseURL : (!unifiedAPIConfig.mausBotURL.isEmpty ? unifiedAPIConfig.mausBotURL : env.mausBotURL) }
         if norm.remoteConfigURL.isEmpty { norm.remoteConfigURL = !unifiedAPIConfig.remoteConfigURL.isEmpty ? unifiedAPIConfig.remoteConfigURL : env.remoteConfigURL }
+
+        let shouldClearRelayKey = LunaDeploymentMode.shouldClearRelayCredential(
+            previousMode: prevMode,
+            previousEffectiveRelayURL: prevEffectiveRelay,
+            nextMode: norm.deploymentMode,
+            nextEffectiveRelayURL: norm.effectiveRelayBaseURL
+        )
+        if shouldClearRelayKey {
+            // 模式或中转域名变更时先清 Keychain 旧口令，禁止私有口令沿用到官方或其它域名
+            LunaKeychain.deleteRelayAPIKey()
+            if !env.relayAPIKey.isEmpty && norm.relayAPIKey == env.relayAPIKey {
+                norm.relayAPIKey = ""
+            }
+        }
+
         unifiedAPIConfig = norm
 
         var sanitized = norm; sanitized.mausBotToken = ""; sanitized.relayAPIKey = ""; sanitized.remoteConfigToken = ""
@@ -126,7 +158,7 @@ final class LunaStore {
         if !norm.mausBotURL.isEmpty || !norm.mausBotToken.isEmpty { LunaMausBotStore.shared.applyConfig(baseURL: norm.mausBotURL, token: norm.mausBotToken.isEmpty ? nil : norm.mausBotToken) }
         var syncedEnv = norm
         if syncedEnv.remoteConfigToken.isEmpty { syncedEnv.remoteConfigToken = env.remoteConfigToken }
-        if syncedEnv.relayAPIKey.isEmpty { syncedEnv.relayAPIKey = env.relayAPIKey }
+        if syncedEnv.relayAPIKey.isEmpty && !shouldClearRelayKey { syncedEnv.relayAPIKey = env.relayAPIKey }
         if syncedEnv.mausBotToken.isEmpty { syncedEnv.mausBotToken = env.mausBotToken }
         if AppConfigStore.shared.config.api != syncedEnv { AppConfigStore.shared.config.api = syncedEnv; _ = AppConfigStore.shared.save(message: "已同步接口配置") }
     }
@@ -238,7 +270,20 @@ final class LunaStore {
             }
         }
 
-        if let v = parsed.relayBaseURL, !v.isEmpty { nextAPI.relayBaseURL = v }
+        if let v = parsed.relayBaseURL, !v.isEmpty {
+            let prevMode = nextAPI.deploymentMode
+            let prevEffective = nextAPI.effectiveRelayBaseURL
+            nextAPI.relayBaseURL = v
+            nextAPI.deploymentMode = LunaDeploymentMode.inferred(fromRelayBaseURL: v)
+            if LunaDeploymentMode.shouldClearRelayCredential(
+                previousMode: prevMode,
+                previousEffectiveRelayURL: prevEffective,
+                nextMode: nextAPI.deploymentMode,
+                nextEffectiveRelayURL: nextAPI.effectiveRelayBaseURL
+            ) {
+                nextAPI.relayAPIKey = ""
+            }
+        }
         if let v = parsed.relayAPIKey, !v.isEmpty { nextAPI.relayAPIKey = v }
         if let v = parsed.relayAPIFormat, !v.isEmpty { nextAPI.relayAPIFormat = v }
         if let v = parsed.remoteConfigURL, !v.isEmpty { nextAPI.remoteConfigURL = v }
@@ -341,7 +386,7 @@ final class LunaStore {
         redactionRegexes.reduce(raw) { $1.stringByReplacingMatches(in: $0, range: NSRange($0.startIndex..<$0.endIndex, in: $0), withTemplate: "[REDACTED_SECRET_REF_ONLY]") }
     }
 
-    func syncWorkbenchChangeToWorkspace(category: String, itemTitle: String, sourcePath: String, updatedContent: String) async {
+    func syncWorkbenchChangeToLifeOS(category: String, itemTitle: String, sourcePath: String, updatedContent: String) async {
         let safe = Self.sanitizeNoPlaintextSecrets(updatedContent)
         let goal = (sourcePath.contains("models-in-use.yaml") || sourcePath.contains("models-config.json"))
             ? "用户已在 Luna Agent 工作台「模型与供应」中修改并确认了这项配置，请按下方内容更新模型配置并刷新工作台快照，随后校验提交（严守无明文密钥边界）。"
