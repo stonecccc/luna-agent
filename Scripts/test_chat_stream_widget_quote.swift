@@ -73,6 +73,8 @@ public struct LunaMausMessage: Identifiable, Hashable, Sendable {
     public var sentInTurn: String?
     public var turnTerminal: Bool?
     public var hasWidgetPayload: Bool
+    public var widgetId: String?
+    public var widgetRev: Int
 
     public init(
         id: String,
@@ -84,7 +86,9 @@ public struct LunaMausMessage: Identifiable, Hashable, Sendable {
         turnId: String? = nil,
         sentInTurn: String? = nil,
         turnTerminal: Bool? = nil,
-        hasWidgetPayload: Bool = false
+        hasWidgetPayload: Bool = false,
+        widgetId: String? = nil,
+        widgetRev: Int = 0
     ) {
         self.id = id
         self.at = at
@@ -96,6 +100,8 @@ public struct LunaMausMessage: Identifiable, Hashable, Sendable {
         self.sentInTurn = sentInTurn
         self.turnTerminal = turnTerminal
         self.hasWidgetPayload = hasWidgetPayload
+        self.widgetId = widgetId
+        self.widgetRev = widgetRev
     }
 
     public var effectiveTurnId: String? {
@@ -103,6 +109,15 @@ public struct LunaMausMessage: Identifiable, Hashable, Sendable {
         if let s = sentInTurn?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { return s }
         return nil
     }
+
+    public var effectiveWidgetDeduplicationKey: String {
+        if let wid = widgetId?.trimmingCharacters(in: .whitespacesAndNewlines), !wid.isEmpty {
+            return "wid:\\(wid)"
+        }
+        return "msg:\\(id)"
+    }
+
+    public var effectiveWidgetRevision: Int { widgetRev }
 
     public var isUser: Bool { role == "user" }
     public var isCompaction: Bool { (kind ?? "").lowercased() == "compaction" }
@@ -390,6 +405,101 @@ do {
     )
     let soloRows = LunaInlineWidgetLayout.arrange([soloImg])
     assertEqual("29-无正文独立attach_file图片保留原位独立展示", soloRows.map(\\.message.id), ["solo-img"])
+}
+
+// MARK: - 4. 防回归：fallback_text 卡片严格归并到文字结果下方 & 同 widget_id 严格去重
+
+do {
+    // 4.1 真实 OpenMausBot 场景：先调 show_widget（服务端自动填入 fallback_text），再输出文字结果 -> 必须归并到文字结果下方（结果在上 -> 按钮在下）
+    let wWithFallback = LunaMausMessage(
+        id: "w-fb-1",
+        at: 1000,
+        role: "bot",
+        kind: "widget",
+        text: "请选择下一步：确认继续 / 暂缓",
+        turnId: "turn-fb",
+        hasWidgetPayload: true,
+        widgetId: "confirm-deploy"
+    )
+    let resultBody = LunaMausMessage(
+        id: "body-fb-1",
+        at: 1200,
+        role: "bot",
+        kind: "text",
+        text: "分析结果已整理完毕，请确认是否继续。",
+        turnId: "turn-fb"
+    )
+    let rows = LunaInlineWidgetLayout.arrange([wWithFallback, resultBody])
+    assertEqual("30-带fallback_text的widget归并到文字结果下方仅1行", rows.count, 1)
+    assertEqual("31-宿主必须是文字结果消息（结果在上）", rows.first?.message.id, "body-fb-1")
+    assertEqual("32-确认按钮卡片紧跟文字结果下方（按钮在下）", rows.first?.attachedWidgets.map(\\.id), ["w-fb-1"])
+}
+
+do {
+    // 4.2 同一 widget_id 在多条消息（如 update_widget / 缓存叠加）中出现两次 -> 严格去重只留最新 rev 的 1 张
+    let wOld = LunaMausMessage(
+        id: "w-dup-1",
+        at: 2000,
+        role: "bot",
+        kind: "widget",
+        text: "旧版卡片兜底文案",
+        turnId: "turn-dup",
+        hasWidgetPayload: true,
+        widgetId: "same-card-id",
+        widgetRev: 1
+    )
+    let body = LunaMausMessage(
+        id: "body-dup-1",
+        at: 2100,
+        role: "bot",
+        kind: "text",
+        text: "结果已输出，请点下方按钮确认。",
+        turnId: "turn-dup"
+    )
+    let wNew = LunaMausMessage(
+        id: "w-dup-2",
+        at: 2200,
+        role: "bot",
+        kind: "widget",
+        text: "新版卡片兜底文案",
+        turnId: "turn-dup",
+        hasWidgetPayload: true,
+        widgetId: "same-card-id",
+        widgetRev: 2
+    )
+    let rows = LunaInlineWidgetLayout.arrange([wOld, body, wNew])
+    assertEqual("33-同widget_id重复消息合并后仅1行", rows.count, 1)
+    assertEqual("34-同widget_id严格去重只保留最新rev的1张卡片", rows.first?.attachedWidgets.map(\\.id), ["w-dup-2"])
+}
+
+do {
+    // 4.3 复合消息与独立 widget 共用同一 widget_id 时全局仅保留最新 1 份，绝不出现两次
+    let comp = LunaMausMessage(
+        id: "comp-dup",
+        at: 3000,
+        role: "bot",
+        kind: "text",
+        text: "首段文字结果",
+        turnId: "turn-mix",
+        hasWidgetPayload: true,
+        widgetId: "mix-wid",
+        widgetRev: 1
+    )
+    let wLatest = LunaMausMessage(
+        id: "w-mix-latest",
+        at: 3100,
+        role: "bot",
+        kind: "widget",
+        text: "兜底文案",
+        turnId: "turn-mix",
+        hasWidgetPayload: true,
+        widgetId: "mix-wid",
+        widgetRev: 2
+    )
+    let rows = LunaInlineWidgetLayout.arrange([comp, wLatest])
+    let totalWidgets = rows.reduce(0) { $0 + $1.attachedWidgets.count }
+    assertEqual("35-复合消息与独立widget同widget_id全局仅渲染1次", totalWidgets, 1)
+    assertEqual("36-保留最新版本卡片", rows.first?.attachedWidgets.map(\\.id), ["w-mix-latest"])
 }
 
 print("\\n总计: \\(passed) 通过, \\(failed) 失败")

@@ -380,10 +380,12 @@ public struct LunaMausMessage: Identifiable, Codable, Hashable {
     public var id: String, at: Double?, role: String, kind: String?, text: String?, displayTextOverride: String?
     public var attachments: [LunaMausAttachment]?, turnId: String?, sentInTurn: String?, turnTerminal: Bool?, turnSucceeded: Bool?
     public var digest: LunaMausDigest?, compaction: LunaMausCompaction?, engineCompaction: Bool?, widget: LunaWidgetPayload?
+    public var widgetId: String?
     public var thinking: String?, reasoning: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, at, role, kind, text, attachments, turnId, sentInTurn, turnTerminal, turnSucceeded, digest, compaction, engineCompaction, widget, thinking, reasoning
+        case id, at, role, kind, text, attachments, turnId, sentInTurn, turnTerminal, turnSucceeded, digest, compaction, engineCompaction, widget, widgetId, thinking, reasoning
+        case widgetIdSnake = "widget_id"
         case displayTextOverride = "displayText"
     }
 
@@ -392,13 +394,59 @@ public struct LunaMausMessage: Identifiable, Codable, Hashable {
         displayTextOverride: String? = nil, attachments: [LunaMausAttachment]? = nil, turnId: String? = nil,
         sentInTurn: String? = nil, turnTerminal: Bool? = nil, turnSucceeded: Bool? = nil, digest: LunaMausDigest? = nil,
         compaction: LunaMausCompaction? = nil, engineCompaction: Bool? = nil, widget: LunaWidgetPayload? = nil,
-        thinking: String? = nil, reasoning: String? = nil
+        widgetId: String? = nil, thinking: String? = nil, reasoning: String? = nil
     ) {
         self.id = id; self.at = at; self.role = role; self.kind = kind; self.text = text
         self.displayTextOverride = displayTextOverride; self.attachments = attachments; self.turnId = turnId
         self.sentInTurn = sentInTurn; self.turnTerminal = turnTerminal; self.turnSucceeded = turnSucceeded; self.digest = digest
         self.compaction = compaction; self.engineCompaction = engineCompaction; self.widget = widget
-        self.thinking = thinking; self.reasoning = reasoning
+        self.widgetId = widgetId; self.thinking = thinking; self.reasoning = reasoning
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        at = try c.decodeIfPresent(Double.self, forKey: .at)
+        role = try c.decodeIfPresent(String.self, forKey: .role) ?? "assistant"
+        kind = try c.decodeIfPresent(String.self, forKey: .kind)
+        text = try c.decodeIfPresent(String.self, forKey: .text)
+        displayTextOverride = try c.decodeIfPresent(String.self, forKey: .displayTextOverride)
+        attachments = try c.decodeIfPresent([LunaMausAttachment].self, forKey: .attachments)
+        turnId = try c.decodeIfPresent(String.self, forKey: .turnId)
+        sentInTurn = try c.decodeIfPresent(String.self, forKey: .sentInTurn)
+        turnTerminal = try c.decodeIfPresent(Bool.self, forKey: .turnTerminal)
+        turnSucceeded = try c.decodeIfPresent(Bool.self, forKey: .turnSucceeded)
+        digest = try c.decodeIfPresent(LunaMausDigest.self, forKey: .digest)
+        compaction = try c.decodeIfPresent(LunaMausCompaction.self, forKey: .compaction)
+        engineCompaction = try c.decodeIfPresent(Bool.self, forKey: .engineCompaction)
+        widget = try c.decodeIfPresent(LunaWidgetPayload.self, forKey: .widget)
+        let camelWidgetId = try c.decodeIfPresent(String.self, forKey: .widgetId)
+        let snakeWidgetId = try c.decodeIfPresent(String.self, forKey: .widgetIdSnake)
+        widgetId = camelWidgetId ?? snakeWidgetId
+        thinking = try c.decodeIfPresent(String.self, forKey: .thinking)
+        reasoning = try c.decodeIfPresent(String.self, forKey: .reasoning)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encodeIfPresent(at, forKey: .at)
+        try c.encode(role, forKey: .role)
+        try c.encodeIfPresent(kind, forKey: .kind)
+        try c.encodeIfPresent(text, forKey: .text)
+        try c.encodeIfPresent(displayTextOverride, forKey: .displayTextOverride)
+        try c.encodeIfPresent(attachments, forKey: .attachments)
+        try c.encodeIfPresent(turnId, forKey: .turnId)
+        try c.encodeIfPresent(sentInTurn, forKey: .sentInTurn)
+        try c.encodeIfPresent(turnTerminal, forKey: .turnTerminal)
+        try c.encodeIfPresent(turnSucceeded, forKey: .turnSucceeded)
+        try c.encodeIfPresent(digest, forKey: .digest)
+        try c.encodeIfPresent(compaction, forKey: .compaction)
+        try c.encodeIfPresent(engineCompaction, forKey: .engineCompaction)
+        try c.encodeIfPresent(widget, forKey: .widget)
+        try c.encodeIfPresent(widgetId, forKey: .widgetId)
+        try c.encodeIfPresent(thinking, forKey: .thinking)
+        try c.encodeIfPresent(reasoning, forKey: .reasoning)
     }
 
     /// 统一回合标识：attach_file 独立消息在 OpenMausBot 中写入 sentInTurn 而非 turnId
@@ -406,6 +454,21 @@ public struct LunaMausMessage: Identifiable, Codable, Hashable {
         if let t = turnId?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty { return t }
         if let s = sentInTurn?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { return s }
         return nil
+    }
+
+    /// 交互卡片去重唯一键：优先取显式 widgetId（消息级/payload级/根节点ID），否则回退为消息 ID
+    public var effectiveWidgetDeduplicationKey: String {
+        for candidate in [widgetId, widget?.widgetId, widget?.root?.nodeId] {
+            if let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+                return "wid:\(trimmed)"
+            }
+        }
+        return "msg:\(id)"
+    }
+
+    /// 交互卡片修订号（同 widget_id 去重时优先保留较新修订）
+    public var effectiveWidgetRevision: Int {
+        widget?.rev ?? 0
     }
 
     public var isUser: Bool { role == "user" }

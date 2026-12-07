@@ -337,6 +337,30 @@ do {
     assertEqual("37c-保持等待回复", eval.isAwaitingUserReply, true)
 }
 
+// 38. 同轮已存在独立服务端 widget，紧跟着又输出一条问句正文 -> 兜底确认胶囊必须让位，杜绝同一个事出两次按钮
+do {
+    let rows: [LunaQuickConfirmRowSnapshot] = [
+        .init(id: "u1", isUser: true, renderedText: "帮我出方案"),
+        .init(id: "w1", isUser: false, isWidget: true, hasVisibleContent: true),
+        .init(id: "a1", isUser: false, renderedText: "方案已经整理好，请确认是否继续？")
+    ]
+    let res = LunaQuickConfirmFallbackResolver.resolve(rows: rows, latch: .init())
+    assertEqual("38-同轮已有独立widget时不重复弹兜底按钮", res.activeMessageId, nil)
+    assertEqual("38b-同轮已有独立widget时清空latch", res.nextLatch.latchedMessageId, nil)
+}
+
+// 39. 同轮前一条消息已附着服务端 widget，后面又补了一条带问号的补充说明 -> 兜底确认胶囊立即让位，不双重弹出
+do {
+    let rows: [LunaQuickConfirmRowSnapshot] = [
+        .init(id: "u1", isUser: true, renderedText: "开始检查"),
+        .init(id: "a1", isUser: false, renderedText: "结果已生成", hasAttachedWidget: true),
+        .init(id: "a2", isUser: false, renderedText: "如需补充备注可以直接告诉我，要不要现在推进？")
+    ]
+    let res = LunaQuickConfirmFallbackResolver.resolve(rows: rows, latch: .init(latchedMessageId: "a2"))
+    assertEqual("39-同轮前一条已附着widget时不重复弹兜底按钮", res.activeMessageId, nil)
+    assertEqual("39b-自动解除旧latch", res.nextLatch.latchedMessageId, nil)
+}
+
 print("\\nSummary: \\(passed) passed, \\(failed) failed")
 if failed > 0 { exit(1) }
 """

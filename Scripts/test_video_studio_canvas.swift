@@ -345,5 +345,81 @@ expect(updatedCanvas.contains("Button(action: sendComposerDraft)") && updatedCan
 expect(updatedCanvas.contains("@FocusState private var isComposerFocused: Bool") && updatedCanvas.contains(".focused($isComposerFocused)") && updatedCanvas.contains(".contentShape(Circle())") && updatedCanvas.contains(".zIndex(10)"), "底部输入栏具备焦点管理、完整圆形热区与前置层级保护")
 expect(!updatedCanvas.contains("Button(\"发送重修\")") && !updatedCanvas.contains("Button(\"发送改文案\")") && updatedCanvas.contains("Text(\"发送重修\")") && updatedCanvas.contains("Text(\"发送改文案\")"), "单帧重修与剧本修改弹窗发送按钮已修复胶囊热区（padding+contentShape 位于 label 内）")
 
-print("▶ 13. 总结：通过 \(passed) 项，失败 \(failed) 项")
+print("▶ 13. Stage 2 单镜双轨改文案 + 红绿 Diff + 一键回退 + 下游标黄与兼容降级门禁")
+struct TestStage2CapToggle: Decodable {
+    let enabled: Bool
+    let scriptEdit: Bool?
+    private enum CodingKeys: String, CodingKey { case enabled, scriptEdit }
+    init(from decoder: Decoder) throws {
+        if let single = try? decoder.singleValueContainer(), let b = try? single.decode(Bool.self) {
+            enabled = b; scriptEdit = nil; return
+        }
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? false
+        scriptEdit = try? c.decodeIfPresent(Bool.self, forKey: .scriptEdit)
+    }
+}
+struct TestStage2Caps: Decodable { let videoStudio: TestStage2CapToggle? }
+let newCapJSON = #"{"videoStudio":{"enabled":true,"endpoint":"/api/video-studio/projects","scriptEdit":true}}"#.data(using: .utf8)!
+let oldCapJSON = #"{"videoStudio":{"enabled":true,"endpoint":"/api/video-studio/projects"}}"#.data(using: .utf8)!
+let boolCapJSON = #"{"videoStudio":true}"#.data(using: .utf8)!
+let decNewCap = try? JSONDecoder().decode(TestStage2Caps.self, from: newCapJSON)
+let decOldCap = try? JSONDecoder().decode(TestStage2Caps.self, from: oldCapJSON)
+let decBoolCap = try? JSONDecoder().decode(TestStage2Caps.self, from: boolCapJSON)
+expect(decNewCap?.videoStudio?.enabled == true && decNewCap?.videoStudio?.scriptEdit == true, "新版 capabilities.videoStudio.scriptEdit=true 解码通过")
+expect(decOldCap?.videoStudio?.enabled == true && decOldCap?.videoStudio?.scriptEdit == nil, "旧版 capabilities 缺省 scriptEdit 优雅降级为 nil")
+expect(decBoolCap?.videoStudio?.enabled == true && decBoolCap?.videoStudio?.scriptEdit == nil, "旧版布尔 capabilities 兼容解码不崩溃")
+
+struct TestStage2Shot: Decodable {
+    let id: String
+    let staleReasons: [String]
+    let syncState: String
+    let staleBadge: String?
+    let hasScriptBackup: Bool
+    let previousDialogue: String?
+    let scriptRevision: Int
+    private enum CodingKeys: String, CodingKey {
+        case id, staleReasons, syncState, staleBadge, hasScriptBackup, previousDialogue, scriptRevision
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? "s"
+        staleReasons = (try? c.decodeIfPresent([String].self, forKey: .staleReasons)) ?? []
+        syncState = (try? c.decodeIfPresent(String.self, forKey: .syncState)) ?? "synced"
+        staleBadge = try? c.decodeIfPresent(String.self, forKey: .staleBadge)
+        hasScriptBackup = (try? c.decodeIfPresent(Bool.self, forKey: .hasScriptBackup)) ?? false
+        previousDialogue = try? c.decodeIfPresent(String.self, forKey: .previousDialogue)
+        scriptRevision = (try? c.decodeIfPresent(Int.self, forKey: .scriptRevision)) ?? 1
+    }
+}
+let stage2ShotJSON = """
+{
+  "id": "S2-3",
+  "staleReasons": ["needs_revoice"],
+  "syncState": "voice_stale",
+  "staleBadge": "待重配音",
+  "hasScriptBackup": true,
+  "previousDialogue": "旧版示例台词",
+  "scriptRevision": 2
+}
+""".data(using: .utf8)!
+let legacyShotJSON = #"{"id":"S1-1"}"#.data(using: .utf8)!
+let decStage2Shot = try? JSONDecoder().decode(TestStage2Shot.self, from: stage2ShotJSON)
+let decLegacyShot = try? JSONDecoder().decode(TestStage2Shot.self, from: legacyShotJSON)
+expect(decStage2Shot?.staleReasons == ["needs_revoice"] && decStage2Shot?.syncState == "voice_stale" && decStage2Shot?.staleBadge == "待重配音", "Stage 2 单镜 staleReasons/syncState/staleBadge 解析通过")
+expect(decStage2Shot?.hasScriptBackup == true && decStage2Shot?.previousDialogue == "旧版示例台词" && decStage2Shot?.scriptRevision == 2, "Stage 2 单镜备份与修订号解析通过")
+expect(decLegacyShot?.staleReasons.isEmpty == true && decLegacyShot?.syncState == "synced" && decLegacyShot?.hasScriptBackup == false && decLegacyShot?.scriptRevision == 1, "旧版单镜缺省 Stage 2 字段 100% 兼容")
+
+let capsSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Core/Sync/ServerCapabilitiesStore.swift"), encoding: .utf8)) ?? ""
+expect(capsSwift.contains("public let scriptEdit: Bool?") && capsSwift.contains("public let videoStudio: LunaCapabilityToggle?") && capsSwift.contains("supportsVideoStudioScriptEdit"), "ServerCapabilitiesStore 支持 capabilities.videoStudio.scriptEdit 探测与降级")
+expect(updatedCanvas.contains("func patchShotScript(") && updatedCanvas.contains("/shots/\\(encShot)/script") && updatedCanvas.contains("method: \"PATCH\""), "LunaVideoProjectStore 已实现单镜文案 PATCH 秒存接口")
+expect(updatedCanvas.contains("func revertShotScript(") && updatedCanvas.contains("/shots/\\(encShot)/script/revert") && updatedCanvas.contains("method: \"POST\""), "LunaVideoProjectStore 已实现单镜文案 POST 一键回退接口")
+expect(updatedCanvas.contains("enum LunaScriptInlineDiffEngine") && updatedCanvas.contains("struct LunaScriptVerticalDiffCard"), "纵向红绿 Inline Diff 引擎与视图已就绪")
+expect(updatedCanvas.contains("struct LunaVideoShotScriptEditSheet") && updatedCanvas.contains("enum LunaVideoShotQuickPreset"), "单镜双轨改文案 Sheet 与 4 个 AI 快捷胶囊已就绪")
+expect(updatedCanvas.contains("case conversational = \"更口语\"") && updatedCanvas.contains("case concise = \"更精炼\"") && updatedCanvas.contains("case emotional = \"加情绪\"") && updatedCanvas.contains("case visual = \"改镜头画面\""), "4 个快捷胶囊覆盖更口语/更精炼/加情绪/改镜头画面")
+expect(updatedCanvas.contains("private func staleShotsSummaryBanner(project:") && updatedCanvas.contains("只重跑这 \\(count) 镜") && updatedCanvas.contains("case syncAffectedShots = \"sync_affected_shots\""), "下游受影响镜头标黄汇总浮条与只重跑受影响镜头 3.5 秒确认就绪")
+expect(updatedCanvas.contains("startHighCostCountdown(label: \"只重跑这 \\(count) 镜\""), "只重跑受影响镜头复用 3.5 秒可取消防误触倒计时")
+expect(updatedCanvas.contains("canDirectSave: canDirectEditShotScript") && updatedCanvas.contains("if canDirectSave {"), "按 capabilities.videoStudio.scriptEdit 优雅降级控制手改秒存与回退入口")
+
+print("▶ 14. 总结：通过 \(passed) 项，失败 \(failed) 项")
 if failed > 0 { exit(1) }

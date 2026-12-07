@@ -461,9 +461,37 @@ public struct LunaWidgetSettled: Codable, Hashable, Sendable {
 }
 
 public struct LunaWidgetPayload: Codable, Hashable, Sendable {
-    public var v: Int?, rev: Int?, root: LunaWidgetNode?, settled: LunaWidgetSettled?
-    public init(v: Int? = 1, rev: Int? = nil, root: LunaWidgetNode? = nil, settled: LunaWidgetSettled? = nil) {
-        self.v = v; self.rev = rev; self.root = root; self.settled = settled
+    public var v: Int?, rev: Int?, widgetId: String?, root: LunaWidgetNode?, settled: LunaWidgetSettled?
+
+    enum CodingKeys: String, CodingKey {
+        case v, rev, widgetId, root, settled
+        case widgetIdSnake = "widget_id"
+        case id
+    }
+
+    public init(v: Int? = 1, rev: Int? = nil, widgetId: String? = nil, root: LunaWidgetNode? = nil, settled: LunaWidgetSettled? = nil) {
+        self.v = v; self.rev = rev; self.widgetId = widgetId; self.root = root; self.settled = settled
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        v = try c.decodeIfPresent(Int.self, forKey: .v)
+        rev = try c.decodeIfPresent(Int.self, forKey: .rev)
+        let camelWidgetId = try c.decodeIfPresent(String.self, forKey: .widgetId)
+        let snakeWidgetId = try c.decodeIfPresent(String.self, forKey: .widgetIdSnake)
+        let fallbackId = try c.decodeIfPresent(String.self, forKey: .id)
+        widgetId = camelWidgetId ?? snakeWidgetId ?? fallbackId
+        root = try c.decodeIfPresent(LunaWidgetNode.self, forKey: .root)
+        settled = try c.decodeIfPresent(LunaWidgetSettled.self, forKey: .settled)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(v, forKey: .v)
+        try c.encodeIfPresent(rev, forKey: .rev)
+        try c.encodeIfPresent(widgetId, forKey: .widgetId)
+        try c.encodeIfPresent(root, forKey: .root)
+        try c.encodeIfPresent(settled, forKey: .settled)
     }
 }
 
@@ -582,9 +610,13 @@ public enum LunaInlineWidgetLayout {
                 || (msg.text ?? "").contains("<attached-file")
         }
 
-        func isPureWidgetMessage(_ msg: LunaMausMessage) -> Bool {
-            guard msg.isWidget else { return false }
-            return msg.displayText.isEmpty && !hasAnyAttachment(msg)
+        /// 判断是否为可归并到正文结果正下方的纯交互卡片消息：
+        /// OpenMausBot 服务端 show_widget 写入 kind=="widget" 时会自动把 fallback_text 填入 text，
+        /// 因此 kind=="widget" 且无独立附件的消息属于纯卡片（其 text 仅作兜底文本，不应阻止归并或独立前置）。
+        func isAttachableWidgetMessage(_ msg: LunaMausMessage) -> Bool {
+            guard msg.isWidget, !hasAnyAttachment(msg) else { return false }
+            if (msg.kind ?? "").lowercased() == "widget" { return true }
+            return msg.displayText.isEmpty
         }
 
         func isPureAttachmentMessage(_ msg: LunaMausMessage) -> Bool {
@@ -592,9 +624,36 @@ public enum LunaInlineWidgetLayout {
             return msg.displayText.isEmpty && hasAnyAttachment(msg)
         }
 
+        // 先按 widget 去重键扫描整段消息：同一 widget_id 多次出现时，仅保留最新/最高 rev 的那一条，彻底杜绝会话内重复渲染
+        var winningWidgetIndexByKey: [String: Int] = [:]
+        for i in msgs.indices where msgs[i].isWidget {
+            let key = msgs[i].effectiveWidgetDeduplicationKey
+            if let prevIdx = winningWidgetIndexByKey[key] {
+                let prevRev = msgs[prevIdx].effectiveWidgetRevision
+                let curRev = msgs[i].effectiveWidgetRevision
+                if curRev >= prevRev {
+                    winningWidgetIndexByKey[key] = i
+                }
+            } else {
+                winningWidgetIndexByKey[key] = i
+            }
+        }
+
+        var duplicateWidgetIndices = Set<Int>()
+        for i in msgs.indices where msgs[i].isWidget {
+            let key = msgs[i].effectiveWidgetDeduplicationKey
+            if let winner = winningWidgetIndexByKey[key], winner != i {
+                duplicateWidgetIndices.insert(i)
+            }
+        }
+
         var attachedWidgetsByHostIndex: [Int: [LunaMausMessage]] = [:]
         var attachedMediaByHostIndex: [Int: [LunaMausMessage]] = [:]
         var consumedIndices = Set<Int>()
+        // 纯重复的 widget 消息直接消费掉；复合消息若仅 widget 重复则保留其正文气泡但不再挂出重复 widget
+        for dupIdx in duplicateWidgetIndices where isAttachableWidgetMessage(msgs[dupIdx]) {
+            consumedIndices.insert(dupIdx)
+        }
 
         var idx = 0
         while idx < msgs.count {
@@ -611,9 +670,11 @@ public enum LunaInlineWidgetLayout {
             let blockEnd = idx
 
             // 优先将有正文的助手消息作为宿主气泡（同轮纯 attach_file 图片归并到正文气泡顶部，确保与“图已附在上方”严丝合缝）
-            let textHostIndices = (blockStart..<blockEnd).filter { !isPureWidgetMessage(msgs[$0]) && !isPureAttachmentMessage(msgs[$0]) }
+            let textHostIndices = (blockStart..<blockEnd).filter {
+                !consumedIndices.contains($0) && !isAttachableWidgetMessage(msgs[$0]) && !isPureAttachmentMessage(msgs[$0])
+            }
 
-            for mIdx in blockStart..<blockEnd where isPureAttachmentMessage(msgs[mIdx]) {
+            for mIdx in blockStart..<blockEnd where !consumedIndices.contains(mIdx) && isPureAttachmentMessage(msgs[mIdx]) {
                 let mediaMsg = msgs[mIdx]
                 let mediaTurn = mediaMsg.effectiveTurnId ?? ""
                 let targetHost: Int? = {
@@ -634,10 +695,10 @@ public enum LunaInlineWidgetLayout {
             }
 
             // 剩余非纯卡片、未被归并的助手消息均可作为交互卡片宿主气泡
-            let widgetHostIndices = (blockStart..<blockEnd).filter { !isPureWidgetMessage(msgs[$0]) && !consumedIndices.contains($0) }
+            let widgetHostIndices = (blockStart..<blockEnd).filter { !isAttachableWidgetMessage(msgs[$0]) && !consumedIndices.contains($0) }
             guard !widgetHostIndices.isEmpty else { continue }
 
-            for wIdx in blockStart..<blockEnd where isPureWidgetMessage(msgs[wIdx]) {
+            for wIdx in blockStart..<blockEnd where !consumedIndices.contains(wIdx) && isAttachableWidgetMessage(msgs[wIdx]) {
                 let widgetMsg = msgs[wIdx]
                 let widgetTurn = widgetMsg.effectiveTurnId ?? ""
                 func turnCompatible(_ hostIdx: Int) -> Bool {
@@ -646,7 +707,7 @@ public enum LunaInlineWidgetLayout {
                 }
 
                 let targetHostIndex: Int? = {
-                    // 1. 优先匹配同 turnId 的最后一条机器人原文消息
+                    // 1. 优先匹配同 turnId 的最后一条机器人原文消息（确保结果在上 -> 按钮紧跟在下）
                     if !widgetTurn.isEmpty,
                        let sameTurnHost = widgetHostIndices.last(where: { (msgs[$0].effectiveTurnId ?? "") == widgetTurn }) {
                         return sameTurnHost
@@ -663,7 +724,11 @@ public enum LunaInlineWidgetLayout {
                 }()
 
                 if let hostIdx = targetHostIndex {
-                    attachedWidgetsByHostIndex[hostIdx, default: []].append(widgetMsg)
+                    let dedupKey = widgetMsg.effectiveWidgetDeduplicationKey
+                    var list = attachedWidgetsByHostIndex[hostIdx, default: []]
+                    list.removeAll { $0.effectiveWidgetDeduplicationKey == dedupKey }
+                    list.append(widgetMsg)
+                    attachedWidgetsByHostIndex[hostIdx] = list
                     consumedIndices.insert(wIdx)
                 }
             }
@@ -671,13 +736,27 @@ public enum LunaInlineWidgetLayout {
 
         var rows: [LunaInlineWidgetRow] = []
         rows.reserveCapacity(msgs.count - consumedIndices.count)
+        var emittedWidgetKeys = Set<String>()
         for i in msgs.indices {
             if consumedIndices.contains(i) { continue }
-            var attached = attachedWidgetsByHostIndex[i] ?? []
+            var attached: [LunaMausMessage] = []
+            for w in (attachedWidgetsByHostIndex[i] ?? []) {
+                let key = w.effectiveWidgetDeduplicationKey
+                if emittedWidgetKeys.insert(key).inserted {
+                    attached.append(w)
+                }
+            }
             let media = attachedMediaByHostIndex[i] ?? []
-            // 复合消息（正文/附件 + 自身携带 widget）：保留正文气泡，同时将其自身 widget 稳妥挂载在正下方
-            if msgs[i].isWidget && !isPureWidgetMessage(msgs[i]) && !attached.contains(where: { $0.id == msgs[i].id }) {
-                attached.insert(msgs[i], at: 0)
+            // 复合消息（正文/附件 + 自身携带 widget）：保留正文气泡，同时将其自身 widget 稳妥挂载在正下方（同样受全局去重保护）
+            if msgs[i].isWidget && !isAttachableWidgetMessage(msgs[i]) && !duplicateWidgetIndices.contains(i) {
+                let selfKey = msgs[i].effectiveWidgetDeduplicationKey
+                if emittedWidgetKeys.insert(selfKey).inserted {
+                    attached.insert(msgs[i], at: 0)
+                }
+            } else if msgs[i].isWidget && isAttachableWidgetMessage(msgs[i]) {
+                // 独立纯卡片行（无宿主文字）也纳入全局去重集合，防止后续行再次输出
+                let selfKey = msgs[i].effectiveWidgetDeduplicationKey
+                guard emittedWidgetKeys.insert(selfKey).inserted else { continue }
             }
             rows.append(LunaInlineWidgetRow(message: msgs[i], attachedWidgets: attached, attachedMediaMessages: media))
         }
