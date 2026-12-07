@@ -1,0 +1,262 @@
+#!/usr/bin/env node
+/**
+ * Luna Agent P0 电脑端一键安装、luna-pair-v3 配对与 Schema v4 自动化单测
+ * 运行方式：node --test Scripts/test_luna_setup.mjs
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { encodeQRMatrix, renderQRSvg, renderQRTerminal } from './luna-qr-terminal.mjs';
+import {
+  isLoopbackOrInvalidHost,
+  normalizeEndpointURL,
+  collectReachableEndpoints,
+  buildLunaPairV3Payload,
+  encodeLunaPairV3URI,
+  decodeLunaPairV3URI,
+  redactSecrets,
+  probeLocalEngine,
+  mintPairingCode,
+  runDoctorChecks,
+  buildMicroPageHTML,
+  parseCLIArgs,
+} from './luna-setup.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, '..');
+
+test('QR 编码器：支持短文本与长 luna-pair-v3 链接，且 Finder/Timing/DarkModule 符合 ISO/IEC 18004', () => {
+  const shortQR = encodeQRMatrix('luna-agent://pair?v=3&d=test', 'M');
+  assert.ok(shortQR.version >= 1 && shortQR.version <= 20);
+  assert.equal(shortQR.size, shortQR.version * 4 + 17);
+
+  // 校验左上角 7x7 Finder Pattern 边框为暗模块、内框为亮模块、3x3 中心为暗模块
+  for (let i = 0; i < 7; i += 1) {
+    assert.equal(shortQR.modules[0][i], true);
+    assert.equal(shortQR.modules[6][i], true);
+    assert.equal(shortQR.modules[i][0], true);
+    assert.equal(shortQR.modules[i][6], true);
+  }
+  assert.equal(shortQR.modules[3][3], true);
+  assert.equal(shortQR.modules[1][1], false);
+  // Dark module 固定位于 (8, size - 8)
+  assert.equal(shortQR.modules[shortQR.size - 8][8], true);
+
+  // 模拟真实 450+ 字节 luna-pair-v3 链接
+  const longText = `luna-agent://pair?v=3&d=${'A'.repeat(480)}`;
+  const longQR = encodeQRMatrix(longText, 'M');
+  assert.ok(longQR.version >= 10);
+
+  const svg = renderQRSvg(longText, { sizePx: 248 });
+  assert.ok(svg.startsWith('<svg ') && svg.endsWith('</svg>'));
+  assert.ok(svg.includes('fill="#FFFFFF"'));
+
+  const term = renderQRTerminal(shortQR ? 'luna-agent://pair?v=3&d=abc' : '', { ansi: false });
+  assert.ok(term.split('\n').length > 10);
+  assert.ok(/[█▀▄ ]/.test(term));
+});
+
+test('回环与非法地址硬过滤：严禁 127.0.0.1 / localhost / 公网明文 HTTP 入码', () => {
+  assert.equal(isLoopbackOrInvalidHost('127.0.0.1'), true);
+  assert.equal(isLoopbackOrInvalidHost('localhost'), true);
+  assert.equal(isLoopbackOrInvalidHost('::1'), true);
+  assert.equal(isLoopbackOrInvalidHost('0.0.0.0'), true);
+  assert.equal(isLoopbackOrInvalidHost('169.254.12.34'), true);
+  assert.equal(isLoopbackOrInvalidHost('10.0.0.42'), false);
+  assert.equal(isLoopbackOrInvalidHost('my-mac.local'), false);
+
+  // 回环地址全部拒绝
+  assert.equal(normalizeEndpointURL('http://127.0.0.1:8799', 'lan'), null);
+  assert.equal(normalizeEndpointURL('http://localhost:8799', 'lan'), null);
+  // 局域网允许 RFC1918 HTTP 与 .local HTTP
+  assert.equal(normalizeEndpointURL('http://10.0.0.42:8799', 'lan'), 'http://10.0.0.42:8799');
+  assert.equal(normalizeEndpointURL('http://my-mac.local:8799', 'bonjour'), 'http://my-mac.local:8799');
+  // 公网 / Tailscale / Tunnel 强制 HTTPS
+  assert.equal(normalizeEndpointURL('http://my-mac.tailnet.ts.net', 'tailnet'), null);
+  assert.equal(normalizeEndpointURL('https://my-mac.tailnet.ts.net', 'tailnet'), 'https://my-mac.tailnet.ts.net');
+  assert.equal(normalizeEndpointURL('http://c-demo.example.com', 'tunnel'), null);
+  assert.equal(normalizeEndpointURL('https://c-demo.example.com', 'tunnel'), 'https://c-demo.example.com');
+});
+
+test('端点自动采集排序：en0 局域网优先 → Bonjour → Tailscale → Tunnel，零回环地址', () => {
+  const endpoints = collectReachableEndpoints({
+    port: 8799,
+    hostname: 'Studio-Mac.local',
+    tailscaleDnsName: 'studio-mac.tailnet.ts.net.',
+    publicUrl: 'https://c-demo.openmausbot.app',
+    networkInterfaces: {
+      lo0: [{ address: '127.0.0.1', family: 'IPv4', internal: true }],
+      en1: [{ address: '172.16.8.21', family: 'IPv4', internal: false }],
+      en0: [{ address: '10.0.0.42', family: 'IPv4', internal: false }],
+    },
+  });
+
+  assert.equal(endpoints.length, 5);
+  assert.deepEqual(
+    endpoints.map((e) => [e.kind, e.url]),
+    [
+      ['lan', 'http://10.0.0.42:8799'],
+      ['lan', 'http://172.16.8.21:8799'],
+      ['bonjour', 'http://studio-mac.local:8799'],
+      ['tailnet', 'https://studio-mac.tailnet.ts.net'],
+      ['tunnel', 'https://c-demo.openmausbot.app'],
+    ]
+  );
+  assert.equal(endpoints.some((e) => e.url.includes('127.0.0.1') || e.url.includes('localhost')), false);
+});
+
+test('luna-pair-v3 载荷编解码与安全拦截', () => {
+  const payload = buildLunaPairV3Payload({
+    pairCode: 'omb_pair_demo_1234567890abcdef',
+    expiresAt: '2026-12-07T05:00:00Z',
+    envId: 'env-demo-001',
+    host: 'My Mac',
+    endpoints: [
+      { kind: 'lan', url: 'http://127.0.0.1:8799', p: 1 }, // 必须被自动剔除
+      { kind: 'lan', url: 'http://10.0.0.42:8799', p: 10 },
+      { kind: 'tunnel', url: 'https://c-demo.openmausbot.app', p: 40 },
+    ],
+  });
+
+  assert.equal(payload.v, 3);
+  assert.equal(payload.type, 'luna-direct-pair');
+  assert.equal(payload.endpoints.length, 2);
+  assert.equal(payload.endpoints[0].url, 'http://10.0.0.42:8799');
+
+  const uri = encodeLunaPairV3URI(payload);
+  assert.ok(uri.startsWith('luna-agent://pair?v=3&d='));
+
+  const decoded = decodeLunaPairV3URI(uri);
+  assert.deepEqual(decoded, payload);
+
+  // 若仅有回环地址则必须拒绝签发
+  assert.throws(() => {
+    buildLunaPairV3Payload({
+      pairCode: 'omb_pair_demo_only_loopback',
+      expiresAt: Date.now() + 300_000,
+      endpoints: [{ kind: 'lan', url: 'http://127.0.0.1:8799', p: 10 }],
+    });
+  }, /未找到手机可达的网络地址/);
+});
+
+test('日志脱敏与微页零技术黑话检查', () => {
+  const redacted = redactSecrets('Authorization: Bearer secret-tok-123 credential omb_pair_abcdef123456');
+  assert.equal(redacted.includes('secret-tok-123'), false);
+  assert.equal(redacted.includes('omb_pair_abcdef123456'), false);
+
+  const html = buildMicroPageHTML({
+    hostName: 'My Mac',
+    safetyCode: 'A4F2-88C1',
+    initialSvg: '<svg></svg>',
+    expiresAtMs: Date.now() + 300_000,
+    channelSummary: '同 Wi-Fi 局域网直连',
+  });
+  assert.ok(html.includes('手机扫一扫，3 秒直连'));
+  assert.ok(html.includes('A4F2-88C1'));
+  assert.ok(html.includes('/api/status'));
+  assert.ok(html.includes('/api/refresh'));
+  assert.equal(html.includes('MausBot'), false);
+  assert.equal(html.includes('HTTP 401'), false);
+});
+
+test('端到端模拟 OpenMausBot 回环接口：探测、签码、7 项体检与已停用服务保护', async () => {
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url || '/', 'http://127.0.0.1');
+    const json = (code, data) => {
+      res.writeHead(code, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(data));
+    };
+    if (req.method === 'GET' && url.pathname === '/api/health') return json(200, { ok: true });
+    if (req.method === 'GET' && url.pathname === '/.well-known/openmausbot/environment') {
+      return json(200, { environmentId: 'env-mock-42', label: 'Demo Mac' });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/auth/pairing') {
+      return json(200, {
+        id: 'pair-1',
+        code: '123-456',
+        credential: 'omb_pair_mock_credential_for_unit_test_only',
+        expiresAt: new Date(Date.now() + 300_000).toISOString(),
+        serverName: 'Demo Mac',
+      });
+    }
+    if (req.method === 'GET' && url.pathname === '/api/auth/pairing') {
+      return json(200, { pairings: [], publicUrl: 'https://c-demo.openmausbot.app' });
+    }
+    if (req.method === 'GET' && url.pathname === '/api/auth/sessions') {
+      return json(200, { sessions: [{ id: 'sess-1', label: 'My iPhone' }] });
+    }
+    if (req.method === 'GET' && url.pathname === '/api/instances') {
+      return json(200, { instances: [{ id: 'default-llm' }] });
+    }
+    return json(404, { error: 'not found' });
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+
+  try {
+    const probe = await probeLocalEngine(port);
+    assert.equal(probe.running, true);
+    assert.equal(probe.environmentId, 'env-mock-42');
+    assert.equal(probe.serverName, 'Demo Mac');
+
+    const minted = await mintPairingCode(port);
+    assert.equal(minted.code, '123-456');
+    assert.ok(minted.credential.startsWith('omb_pair_'));
+
+    const checks = await runDoctorChecks({
+      port,
+      fix: false,
+      nodeVersion: '24.1.0',
+      launchAgentsFn: () => [{ name: 'com.openmausbot.daemon.plist', disabled: false }],
+      endpointsFn: () => [{ kind: 'lan', url: `http://10.0.0.42:${port}`, p: 10 }],
+      tailscaleFn: () => null,
+    });
+    assert.equal(checks.length, 7);
+    assert.equal(checks.every((c) => c.status === 'ok'), true);
+
+    // 验证：若服务未运行且被用户主动停用，doctor --fix 绝不自动拉起
+    const stoppedChecks = await runDoctorChecks({
+      port: 1,
+      fix: true,
+      nodeVersion: '24.1.0',
+      probeFn: async () => ({ running: false }),
+      launchAgentsFn: () => [{ name: 'com.openmausbot.daemon.plist', disabled: true }],
+      endpointsFn: () => [{ kind: 'lan', url: 'http://10.0.0.42:8799', p: 10 }],
+      tailscaleFn: () => null,
+      binaryFn: () => {
+        throw new Error('不应尝试拉起已被用户主动停用的服务');
+      },
+    });
+    const engineCheck = stoppedChecks.find((c) => c.id === 'engine');
+    assert.equal(engineCheck?.status, 'warn');
+    assert.ok(engineCheck?.title.includes('主动停用'));
+  } finally {
+    server.close();
+  }
+});
+
+test('CLI 参数解析与 quickstart.sh Schema v4 回归校验', () => {
+  const opts = parseCLIArgs(['doctor', '--fix', '--port', '9000', '--no-open']);
+  assert.equal(opts.command, 'doctor');
+  assert.equal(opts.fix, true);
+  assert.equal(opts.port, 9000);
+  assert.equal(opts.noOpen, true);
+
+  const quickstart = fs.readFileSync(path.join(REPO_ROOT, 'deploy/selfhost/quickstart.sh'), 'utf8');
+  assert.ok(quickstart.includes('"schemaVersion": 4'));
+  assert.ok(quickstart.includes('"e2eeRelayURL": relay_ws'));
+  assert.ok(quickstart.includes('"relayBaseURL": ""'));
+  assert.equal(quickstart.includes('"schemaVersion": 2'), false);
+  assert.equal(quickstart.includes('"multicaServerURL"'), false);
+
+  const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
+  assert.ok(readme.includes('install-mac.sh'));
+  assert.ok(readme.includes('luna doctor --fix'));
+  assert.ok(readme.includes('<details>'));
+});

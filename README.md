@@ -4,8 +4,8 @@
 
 # Luna Agent
 
-**Native Apple Multi-Platform AI Agent Client & Self-Hostable Relay Suite**  
-**原生 Apple 全平台 AI 智能体协作客户端与自托管中继套件**
+**2 步 60 秒上手：电脑 1 行命令装好，手机扫一下 3 秒直连你的 AI 助手团队**  
+**Native Apple AI Agent Client — 1-Line Mac Setup & 3-Second QR Direct Connect**
 
 <p>
   <a href="https://testflight.apple.com/join/XZb7qEkk"><img src="https://img.shields.io/badge/TestFlight-Join%20Public%20Beta-0D96F6?logo=apple&logoColor=white" alt="Join TestFlight Public Beta" /></a>
@@ -13,160 +13,61 @@
   <a href="https://github.com/stonecccc/luna-agent/actions/workflows/ci-lint.yml"><img src="https://img.shields.io/github/actions/workflow/status/stonecccc/luna-agent/ci-lint.yml?branch=main&label=CI%20Lint&logo=github" alt="CI Lint" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/Platforms-iOS%20%7C%20iPadOS%20%7C%20macOS%20%7C%20watchOS-000000?logo=apple" alt="Apple Platforms" />
-  <img src="https://img.shields.io/badge/Swift-5.10%2B-F05138?logo=swift&logoColor=white" alt="Swift 5.10+" />
 </p>
 
 <p>
-  <a href="https://testflight.apple.com/join/XZb7qEkk"><strong>Join TestFlight Beta / 加入公测</strong></a> · <a href="#english">English</a> · <a href="#core-features">Core Features</a> · <a href="#简体中文">简体中文</a> · <a href="#核心特色">核心特色</a> · <a href="docs/self-hosting.md">Self-Hosting</a> · <a href="docs/pairing-and-relay.md">Pairing &amp; Relay</a>
+  <a href="#小白-2-步-60-秒上手"><strong>2 步 60 秒上手</strong></a> · <a href="https://testflight.apple.com/join/XZb7qEkk"><strong>安装手机版（TestFlight）</strong></a> · <a href="#核心特色">核心特色</a> · <a href="#english-quick-start">English</a> · <a href="#开发者与高级部署">高级部署（Docker / Xcode）</a>
 </p>
 
 </div>
 
 ---
 
-<p align="center">
-  <img src="docs/images/feature-04-ecosystem.png" alt="Luna Agent Multi-Platform Ecosystem — Mac, iPad, iPhone & Apple Watch" width="100%" />
-</p>
+<a id="小白-2-步-60-秒上手"></a>
 
-## Architecture / 系统架构
+## 小白 2 步 60 秒上手（零 Docker · 免手填地址与口令）
 
-```mermaid
-flowchart LR
-  subgraph Apple["Apple Native Clients"]
-    IOS["iPhone / iPad<br/>SwiftUI"]
-    MAC["macOS Workbench<br/>Desktop Bridge"]
-    WATCH["Apple Watch<br/>Voice & Alerts"]
-  end
+> 不需要懂服务器，不需要装 Docker，也不需要手动填网址或密钥。**看电脑一眼、举起手机一扫，3 秒直接开聊。**
 
-  subgraph Transport["E2EE + TLS Transport"]
-    RELAY["Zero-Knowledge Blind Relay<br/>CryptoKit X25519 + AES-256-GCM (PFS)"]
-    SSE["HTTPS / SSE<br/>TLS Transport + Keychain Auth"]
-  end
+### 第 1 步 · 电脑端 1 行命令装好并弹出二维码（Mac）
 
-  subgraph Host["Self-Hosted Backend"]
-    GW["Agent Gateway<br/>OpenMausBot / Multi-Agent"]
-    DB["PostgreSQL 17<br/>Tasks & Uploads"]
-  end
+打开 Mac 上的「终端」，粘贴下面这 1 行命令并回车（约 30 秒自动配齐，**不会覆盖或影响你电脑上已有的助手配置**）：
 
-  IOS <--> RELAY
-  MAC <--> RELAY
-  WATCH <--> IOS
-  IOS <--> SSE
-  MAC <--> SSE
-  SSE <--> GW
-  GW <--> DB
-```
-
----
-
-<a id="english"></a>
-
-## English
-
-**Luna Agent** is a native SwiftUI client suite for **iOS, iPadOS, macOS, and watchOS**, paired with a self-hostable zero-knowledge relay and backend stack protected by **true end-to-end encryption (E2EE: Apple CryptoKit X25519 + HKDF-SHA256 + AES-256-GCM with QR-pinned identity & perfect forward secrecy, blind relay forwarding) + TLS/HTTPS/WSS transport encryption** and local Keychain authentication. Built for orchestrating multiple AI agents, task boards, automation rules, and rich interactive workflows directly from Apple devices.
-
-<a id="core-features"></a>
-
-### Core Features
-
-| Pillar | What It Solves | Key Capabilities |
-|---|---|---|
-| **Personal Assistant** | One front door for daily life & work | One-sentence delegation, Apple Health daily score & trends, one-tap confirmation cards, context-aware views |
-| **Multi-Agent Team** | Parallel specialist execution without chaos | Lead orchestrator + specialist agents, isolated clean contexts, fast-path answers & parallel complex delivery |
-| **Kanban & Collaboration Hub** | Full visibility and effortless sign-off | Global live task board, highlighted pending approvals, in-task interactive cards, automatic wrap-up & archive |
-
-#### 1. Personal Assistant
-
-<p align="center">
-  <img src="docs/images/feature-01-assistant.png" alt="Personal Assistant & One-Tap Confirmation Cards" width="100%" />
-</p>
-
-- **Single Default Front Door**: Delegate daily Q&A, to-do tracking, and personal health check-ins in one sentence — no jumping across scattered tools.
-- **Apple Health Daily Score & Insights**: Connects directly to Apple Health metrics to generate a daily health score and clear, plain-language trend summaries.
-- **Interactive Confirmation Cards**: Approve plans, pick options, or confirm actions with a single tap — zero repetitive typing on mobile.
-- **Context-Aware Workspaces**: Automatically surfaces dedicated views tailored to the active scenario, keeping the interface focused and clutter-free.
-
-#### 2. Multi-Agent Team
-
-<p align="center">
-  <img src="docs/images/feature-02-team.png" alt="Multi-Agent Collaboration Team" width="100%" />
-</p>
-
-- **Lead Orchestrator + Specialist Agents**: A coordinator triages requests and dispatches specialized agents (engineering, design, research, video production, operations, and more) in parallel on demand.
-- **Isolated, Clean Contexts**: Each agent operates in its own clean context window and workspace so parallel workstreams never cross-talk or pollute one another.
-- **Fast-Path Simplicity, Parallel Depth**: Simple questions return directly within seconds, while complex multi-step projects fan out across specialists and converge cleanly back to your single front-door thread.
-
-#### 3. Kanban & Collaboration Hub
-
-<p align="center">
-  <img src="docs/images/feature-03-kanban.png" alt="Kanban Task Board & Live Collaboration Sandbox" width="100%" />
-</p>
-
-- **Global Task Board & Live Sandbox**: Monitor every agent's real-time progress, step-by-step execution plan, and deliverables from one unified collaboration board.
-- **Spotlight on Pending Approvals**: Items waiting for your decision are aggregated prominently so critical sign-offs never get buried in chat history.
-- **In-Task One-Tap Sign-Off & Auto-Archive**: Each task detail page embeds interactive confirmation cards for instant approval, and completed jobs automatically close out and archive.
-
-### Multi-Platform Sync & Technical Highlights
-
-<p align="center">
-  <img src="docs/images/feature-04-ecosystem.png" alt="Native Apple Ecosystem — Mac, iPad, iPhone & Apple Watch Sync" width="100%" />
-</p>
-
-- **Native Apple Ecosystem**: Multi-agent inbox, collaborative task boards, interactive widget cards, rich Markdown/chart rendering, macOS desktop workbench, and standalone Apple Watch voice capture.
-- **Open Agent Gateway**: Connects to self-hosted agent gateways (such as OpenMausBot) with real-time SSE streaming, SWR local caching, and multi-provider model management.
-- **True End-to-End Encryption (E2EE) + TLS**: Application-layer E2EE built on native Apple **CryptoKit** (`X25519` + `HKDF-SHA256` + `AES-256-GCM`) with QR-pinned identity keys and per-session ephemeral perfect forward secrecy (PFS), layered over TLS/HTTPS/WSS (or Tailscale) transport encryption. The stateless self-hosted relay (`Relay/`) performs zero-knowledge blind forwarding with zero message logs, while credentials stay in the local Apple Keychain.
-- **One-Command Self-Hosting**: Docker Compose stack (`deploy/selfhost/`) with PostgreSQL 17, Caddy auto-HTTPS, Nginx, or Cloudflare Tunnel templates.
-
-### Join Public Beta (TestFlight)
-
-Want to try Luna Agent right away without building from source? Join the official Apple TestFlight public beta:
-
-- **TestFlight Public Link**: <https://testflight.apple.com/join/XZb7qEkk>
-- **How to join**: Install [Apple TestFlight](https://apps.apple.com/app/testflight/id899247664) on your iPhone, iPad, or Mac, then open the link above to install and receive automatic beta updates.
-
-### Quick Start
-
-**1. Build Apple Apps (Xcode 16+)**
-1. Open `PiLink.xcodeproj` in Xcode 16 or newer.
-2. Select your Apple Developer Team under **Signing & Capabilities** and adjust the Bundle Identifier (`app.lunaagent.client.*` by default).
-3. Run on your iPhone, iPad, Mac, or Apple Watch, then enter your server URL or scan the pairing QR code in **Settings**.
-
-**2. Self-Host Backend (Optional)**
 ```bash
-cd deploy/selfhost
-cp .env.example .env   # Edit domain & secrets
-docker compose up -d
+curl -fsSL https://raw.githubusercontent.com/stonecccc/luna-agent/main/Scripts/install-mac.sh | bash
 ```
 
-### Documentation
+完成后，屏幕会**自动置顶弹出高清配对二维码**（终端也会同步显示兜底二维码），并自动设好电脑重启后保持在线。
 
-| Document | Description |
-|---|---|
-| [`docs/self-hosting.md`](docs/self-hosting.md) | Docker Compose deployment, reverse proxy, master keys & backups |
-| [`docs/pairing-and-relay.md`](docs/pairing-and-relay.md) | E2EE (X25519 + HKDF-SHA256 + AES-256-GCM), pairing & blind Relay protocol v1 |
-| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Local dev workflow, Conventional Commits & PR checklist |
-| [`SECURITY.md`](SECURITY.md) | Vulnerability reporting & zero-privacy guardrails |
-| [`CHANGELOG.md`](CHANGELOG.md) | Release history and notable changes |
+- 以后随时想再看二维码：在终端输入 `luna-pair`
+- 遇到连不上时一键体检并自动修复：在终端输入 `luna doctor --fix`
+- 查看或单独移除已连手机：在终端输入 `luna devices`
+
+### 第 2 步 · 手机装 Luna，对准屏幕扫一下，3 秒直连
+
+1. 在 iPhone / iPad 安装苹果官方 [TestFlight](https://apps.apple.com/app/testflight/id899247664)，然后点此加入公测：**[安装 Luna Agent 公测版](https://testflight.apple.com/join/XZb7qEkk)**（Mac 预编译安装包也将在 GitHub Releases 同步提供）。
+2. 打开手机上的 Luna，首屏直接对准电脑屏幕上的二维码一扫。
+3. **3 秒内自动校验连通并直接进入聊天**——在家同 Wi-Fi 毫秒级直连，外出时自动无缝切到加密通道，无需手动切换。
+
+> **安全说明：** 每次生成的二维码都使用 **5 分钟一次即焚安全配对码**（不把长期主口令印进二维码），扫码后每台手机都会获得专属独立凭证并保存在苹果本机 Keychain，丢手机可随时在电脑端单独吊销。配对阶段同步完成设备公钥指纹钉扎，日常通信走同 Wi-Fi 局域网直连或 HTTPS / Tailscale 加密通道（独立盲转发业务隧道将随后续版本切换）。
 
 ---
 
-<a id="简体中文"></a>
-
-## 简体中文
-
-**Luna Agent** 是一套原生 Apple 全平台（**iOS / iPadOS / macOS / watchOS**）AI 智能体协作客户端与配套中继/自托管套件，支持多 Agent 对话、协作看板、交互式卡片、自动化触发规则、模型供应商管理，内置**真实端到端加密（E2EE：Apple 原生 CryptoKit X25519 + HKDF-SHA256 + AES-256-GCM，配对钉死 + 前向保密，Relay 零知盲转发）+ TLS/HTTPS/WSS 传输加密**与本地 Keychain 鉴权。
+<p align="center">
+  <img src="docs/images/feature-04-ecosystem.png" alt="Mac / iPad / iPhone / Apple Watch 四端原生协同" width="100%" />
+</p>
 
 <a id="核心特色"></a>
 
-### 核心特色
+## 核心特色
 
 | 核心板块 | 解决什么问题 | 关键能力 |
 |---|---|---|
 | **个人助理** | 告别多端切换，一个入口管日常 | 一句话交代、Apple Health 每日健康打分与趋势解读、交互式一键确认卡片、按场景浮现专属界面 |
-| **多机器人协作团队** | 复杂任务并行提效、不互相干扰 | 总管分诊 + 多专职 Agent 协同、独立干净上下文、简单任务 10 秒直出 / 复杂任务自动拆解并行 |
+| **多机器人协作团队** | 复杂任务并行提效、不互相干扰 | 总管分诊 + 多专职 Agent 协同、独立干净上下文、简单任务直出 / 复杂任务自动拆解并行 |
 | **看板管理** | 多线推进一目了然、拍板零遗漏 | 全局任务看板与协作态势沙盘、待确认项醒目聚合、详情页内置交互卡片一键拍板、完成后自动收口归档 |
 
-#### 1. 个人助理（Personal Assistant）
+### 1. 个人助理（Personal Assistant）
 
 <p align="center">
   <img src="docs/images/feature-01-assistant.png" alt="个人助理与一键确认交互卡片" width="100%" />
@@ -177,7 +78,7 @@ docker compose up -d
 - **交互式确认卡片**：重要选择与确认项支持一键点选，免去手机端反复打字，单手即可快速回应。
 - **场景自适应专属工作界面**：根据当前对话场景自动浮现对应的专属视图，专注当下任务、用完即隐。
 
-#### 2. 多机器人协作团队（Multi-Agent Team）
+### 2. 多机器人协作团队（Multi-Agent Team）
 
 <p align="center">
   <img src="docs/images/feature-02-team.png" alt="多机器人协作团队与独立上下文并行推进" width="100%" />
@@ -185,9 +86,9 @@ docker compose up -d
 
 - **总管分诊 + 多专职 Agent 并行协同**：由总管按需调度开发、设计、调研、视频、运维等专职智能体分工协作，各展所长。
 - **独立干净上下文，互不串台**：每个 Agent 都在各自独立的上下文与工作空间中推进，多线并行绝不互相污染。
-- **快慢分层，前台始终清爽**：简单任务 10 秒直出结果；复杂任务自动拆解并由团队并行交付，前台始终保持简洁单入口体验。
+- **快慢分层，前台始终清爽**：简单任务快速直出结果；复杂任务自动拆解并由团队并行交付，前台始终保持简洁单入口体验。
 
-#### 3. 看板管理（Kanban & Collaboration Hub）
+### 3. 看板管理（Kanban & Collaboration Hub）
 
 <p align="center">
   <img src="docs/images/feature-03-kanban.png" alt="全局任务看板与协作态势沙盘" width="100%" />
@@ -197,42 +98,93 @@ docker compose up -d
 - **待确认项醒目聚合**：所有等待你拍板的事项自动汇总高亮，关键卡点绝不会被长对话淹没。
 - **详情页一键拍板与自动归档**：任务详情页内置交互确认卡片，点一下即可确认推进；交付完成后自动收口归档，保持看板清爽有序。
 
-### 多端协同与技术亮点
+---
 
-<p align="center">
-  <img src="docs/images/feature-04-ecosystem.png" alt="Mac / iPad / iPhone / Apple Watch 四端原生协同" width="100%" />
-</p>
+<a id="english-quick-start"></a>
 
-- **原生多端体验**：iPhone / iPad 支持多 Agent 收件箱、协作看板、交互式卡片与富文本图表渲染；macOS 提供桌面工作台与本地桥接；Apple Watch 支持独立语音记录与快捷通知。
-- **开放智能体底座**：支持对接 OpenMausBot 等自托管 Agent 网关，内置 SSE 实时流式推送、本地 SWR 缓存与多模型供应商管理。
-- **真实端到端加密（E2EE）+ TLS 双重保护**：基于 Apple 原生 **CryptoKit** 实现应用层 E2EE（`X25519` + `HKDF-SHA256` + `AES-256-GCM`，扫码配对钉死公钥指纹 + 每次会话临时密钥前向保密 PFS），并叠加 TLS/HTTPS/WSS（或 Tailscale）传输加密；`Relay/` 仅做无状态零知盲转发（不可解密、不落盘聊天记录），凭据保存在本地 Apple Keychain。
-- **5 分钟自托管**：`deploy/selfhost/` 提供 Docker Compose、Caddy 自动 HTTPS、Nginx 与 Cloudflare Tunnel 部署模板。
+## English — 2-Step 60-Second Quick Start
 
-### 加入公测（TestFlight）
+**Luna Agent** is a native SwiftUI client suite for **iOS, iPadOS, macOS, and watchOS** built for orchestrating multiple AI agents, live task boards, interactive confirmation cards, and daily Apple Health insights.
 
-不想本地编译、想直接在苹果设备上抢先体验？欢迎加入官方 Apple TestFlight 公开测试：
+1. **Set up your Mac in 1 command (zero Docker, non-destructive to existing setups):**
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/stonecccc/luna-agent/main/Scripts/install-mac.sh | bash
+   ```
+   A high-contrast QR code pops up automatically (with terminal QR fallback). Use `luna-pair` anytime to show a fresh 5-minute single-use QR code, or `luna doctor --fix` for automated health checks.
+2. **Install on iPhone / iPad via [Apple TestFlight](https://testflight.apple.com/join/XZb7qEkk)**, open the app, and scan the QR code — connects in ~3 seconds over local Wi-Fi with automatic fallback to encrypted remote channels (Tailscale / HTTPS tunnel).
 
-- **TestFlight 公测链接**：<https://testflight.apple.com/join/XZb7qEkk>
-- **加入方式**：在 iPhone、iPad 或 Mac 上安装苹果官方 [TestFlight](https://apps.apple.com/app/testflight/id899247664) App，点击上方链接即可一键安装并自动接收公测更新。
+---
 
-### 快速开始
+<a id="开发者与高级部署"></a>
 
-**1. Xcode 编译运行（iOS / macOS / watchOS）**
-1. 用 Xcode 16+ 打开 `PiLink.xcodeproj`。
-2. 在各 Target 的 **Signing & Capabilities** 选择你自己的 Apple Developer Team，按需修改 Bundle Identifier（默认占位 `app.lunaagent.client.*`）。
-3. 选择目标设备编译运行，首次打开后在「设置」填写自托管服务端地址或扫码配对即可。
+## 开发者与高级部署（普通用户可跳过）
 
-**2. 自托管服务端（可选）**
+<details>
+<summary><strong>展开查看：公网服务器自托管（Docker Compose）与 Xcode 16 源码编译</strong></summary>
+
+### 1. 系统架构（自托管视角）
+
+```mermaid
+flowchart LR
+  subgraph Apple["Apple Native Clients"]
+    IOS["iPhone / iPad<br/>SwiftUI"]
+    MAC["macOS Workbench<br/>Desktop Bridge"]
+    WATCH["Apple Watch<br/>Voice & Alerts"]
+  end
+
+  subgraph Transport["Pairing & Encrypted Transport"]
+    LAN["LAN Direct / Tailscale / Tunnel<br/>One-Time Pair v3 + Keychain Token"]
+    RELAY["Optional Blind Relay<br/>QR-Pinned X25519 Identity"]
+  end
+
+  subgraph Host["Host / Self-Hosted Backend"]
+    GW["OpenMausBot Core<br/>Multi-Agent Engine"]
+    DB["Optional Board Stack<br/>PostgreSQL 17"]
+  end
+
+  IOS <--> LAN
+  MAC <--> LAN
+  WATCH <--> IOS
+  LAN <--> GW
+  IOS -. Optional .-> RELAY
+  MAC -. Optional .-> RELAY
+  GW -. Optional .-> DB
+```
+
+### 2. 公网服务器自托管（Docker Compose）
+
+适合需要独立公网域名、团队看板或自托管中继的进阶用户：
+
+```bash
+cd deploy/selfhost
+./quickstart.sh --domain la.example.com --email you@example.com --with-caddy
+```
+
+或手动通过 Docker Compose 启动：
+
 ```bash
 cd deploy/selfhost
 cp .env.example .env   # 按说明填写域名与密钥
 docker compose up -d
 ```
 
-详细部署、配对协议与安全说明请查阅：
-- 私有化部署完整指南：[`docs/self-hosting.md`](docs/self-hosting.md)
-- 设备配对与自托管中继协议：[`docs/pairing-and-relay.md`](docs/pairing-and-relay.md)
-- 贡献指南与安全政策：[`CONTRIBUTING.md`](CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md)
+### 3. Xcode 16+ 源码编译（iOS / macOS / watchOS）
+
+1. 用 Xcode 16+ 打开 `PiLink.xcodeproj`。
+2. 在各 Target 的 **Signing & Capabilities** 选择你自己的 Apple Developer Team，按需修改 Bundle Identifier（默认占位 `app.lunaagent.client.*`）。
+3. 选择目标设备编译运行，首次打开后直接扫码或展开底部「高级连接」填写配置即可。
+
+### 4. 相关文档
+
+| 文档 | 说明 |
+|---|---|
+| [`docs/self-hosting.md`](docs/self-hosting.md) | Docker Compose 部署、反向代理（Caddy / Nginx / Cloudflare Tunnel）与备份 |
+| [`docs/pairing-and-relay.md`](docs/pairing-and-relay.md) | 配对协议、公钥钉扎与中继架构说明 |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | 本地开发流、Conventional Commits 与 PR 检查清单 |
+| [`SECURITY.md`](SECURITY.md) | 漏洞上报与零隐私守卫红线 |
+| [`CHANGELOG.md`](CHANGELOG.md) | 版本变更记录 |
+
+</details>
 
 ---
 
