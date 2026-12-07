@@ -843,6 +843,21 @@ final class LunaWatchDiaryManager: NSObject {
         #endif
     }
 
+    /// 只读暴露近期同步给手表的告警记录（供手机通知中心聚合展示）
+    var recentWatchAlerts: [LunaWatchAlertRecord] {
+        UserDefaults.standard.data(forKey: Self.recentWatchAlertsKey)
+            .flatMap { try? LunaJSON.decoder.decode([LunaWatchAlertRecord].self, from: $0) } ?? []
+    }
+
+    #if os(iOS)
+    /// 手机端标已读/归档后，将对应告警 ID 同步给手表端消除红点
+    func syncReadNotificationIdsToWatch(_ ids: [String]) {
+        let unique = Array(Set(ids.filter { !$0.isEmpty }))
+        guard !unique.isEmpty else { return }
+        sendToWatch(["watchReadAck": unique])
+    }
+    #endif
+
     func syncNotificationToWatch(_ record: LunaWatchAlertRecord) {
         var recent: [LunaWatchAlertRecord] = UserDefaults.standard.data(forKey: Self.recentWatchAlertsKey).flatMap { try? LunaJSON.decoder.decode([LunaWatchAlertRecord].self, from: $0) } ?? []
         recent.removeAll { $0.id == record.id }; recent.insert(record, at: 0)
@@ -854,6 +869,7 @@ final class LunaWatchDiaryManager: NSObject {
             try? WCSession.default.updateApplicationContext(["recentWatchNotifications": j, "syncedAt": Date().timeIntervalSince1970])
         }
         #endif
+        LunaNotificationCenterStore.shared.scheduleRebuildFromLiveStores()
     }
 
     fileprivate func handleIncomingWatchPayload(_ payload: [String: Any]) {
@@ -864,6 +880,7 @@ final class LunaWatchDiaryManager: NSObject {
                 #if os(iOS)
                 self.sendToWatch(["watchActionAck": ["notificationId": nid, "action": action, "statusText": msg, "updatedAt": Date().timeIntervalSince1970]])
                 #endif
+                LunaNotificationCenterStore.shared.scheduleRebuildFromLiveStores()
             }
         }
         if let d = payload["watchHealthSnapshot"] as? Data { onReceiveWatchHealthPayload?(d) }

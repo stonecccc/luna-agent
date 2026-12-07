@@ -423,6 +423,28 @@ public struct LunaChatLayoutSnapshot {
     public let latestAssistantId: String?
 }
 
+struct LunaPrecomputedThreadFilterResult: Sendable {
+    let visibleWork: [LunaMausMessage]
+    let chatDisplay: [LunaMausMessage]
+    let hiddenProcess: [LunaMausMessage]
+    let latestHiddenSummary: String?
+
+    static func build(from messages: [LunaMausMessage]) -> LunaPrecomputedThreadFilterResult {
+        let filtered = LunaWorkNoiseFilter.filterWorkMessages(messages)
+        let visibleWork: [LunaMausMessage] = (filtered.isEmpty && !messages.isEmpty)
+            ? { let fb = messages.filter(\.hasVisibleContent); return fb.isEmpty ? messages : fb }()
+            : filtered
+        let split = LunaWorkNoiseFilter.filterChatDisplayMessages(messages)
+        let latestHiddenSummary = LunaWorkNoiseFilter.latestProcessSummary(from: split.hiddenProcess)
+        return LunaPrecomputedThreadFilterResult(
+            visibleWork: visibleWork,
+            chatDisplay: split.visible,
+            hiddenProcess: split.hiddenProcess,
+            latestHiddenSummary: latestHiddenSummary
+        )
+    }
+}
+
 // MARK: - 单线程隔离状态（每个 threadId 独立 @Observable）
 
 @MainActor
@@ -539,31 +561,32 @@ public final class LunaMausThreadState {
         pendingMarkdownDocName = nil
     }
 
-    func setMessages(_ next: [LunaMausMessage]) {
+    func setMessages(_ next: [LunaMausMessage], precomputed: LunaPrecomputedThreadFilterResult? = nil) {
         guard messages != next else { return }
         messages = next
-        let filtered = LunaWorkNoiseFilter.filterWorkMessages(next)
-        visibleWorkMessages = (filtered.isEmpty && !next.isEmpty) ? { let fb = next.filter(\.hasVisibleContent); return fb.isEmpty ? next : fb }() : filtered
-        let split = LunaWorkNoiseFilter.filterChatDisplayMessages(next)
-        chatDisplayMessages = split.visible; hiddenProcessMessages = split.hiddenProcess
-        latestHiddenProcessSummary = LunaWorkNoiseFilter.latestProcessSummary(from: split.hiddenProcess)
+        let resolved = precomputed ?? LunaPrecomputedThreadFilterResult.build(from: next)
+        visibleWorkMessages = resolved.visibleWork
+        chatDisplayMessages = resolved.chatDisplay
+        hiddenProcessMessages = resolved.hiddenProcess
+        latestHiddenProcessSummary = resolved.latestHiddenSummary
+        let splitVisible = resolved.chatDisplay
         if let imgAt = pendingImagePlaceholderAt {
             let threshold = imgAt.addingTimeInterval(-6.0)
-            let arrived = split.visible.contains { msg in
+            let arrived = splitVisible.contains { msg in
                 !msg.isUser && !(msg.attachments ?? []).isEmpty && msg.createdDate >= threshold
             }
             if arrived || Date().timeIntervalSince(imgAt) >= 18.0 { pendingImagePlaceholderAt = nil }
         }
         if let wAt = pendingWidgetPlaceholderAt {
             let threshold = wAt.addingTimeInterval(-6.0)
-            let arrived = split.visible.contains { msg in
+            let arrived = splitVisible.contains { msg in
                 msg.isWidget && msg.createdDate >= threshold
             }
             if arrived || Date().timeIntervalSince(wAt) >= 18.0 { pendingWidgetPlaceholderAt = nil }
         }
         if let mdAt = pendingMarkdownDocAt {
             let threshold = mdAt.addingTimeInterval(-6.0)
-            let arrived = split.visible.contains { msg in
+            let arrived = splitVisible.contains { msg in
                 guard !msg.isUser, !msg.id.hasPrefix("stream-"), msg.createdDate >= threshold else { return false }
                 let hasMdAtt = (msg.attachments ?? []).contains { $0.resolvedName.lowercased().hasSuffix(".md") }
                 let hasMdText = (msg.text ?? "").lowercased().contains(".md")
@@ -574,7 +597,7 @@ public final class LunaMausThreadState {
                 pendingMarkdownDocName = nil
             }
         }
-        reconcileLiveActivityWithDisplayMessages(split.visible)
+        reconcileLiveActivityWithDisplayMessages(splitVisible)
         revision &+= 1
     }
 
@@ -589,6 +612,7 @@ public final class LunaMausThreadState {
         guard job != next else { return }
         job = next
         if let next { reconcileLiveActivityWithJob(next) }
+        revision &+= 1
     }
 
     func beginLiveSend(statusText: String = "收到，正在处理…", retryText: String, retryImages: [LunaPendingChatImage], retryFiles: [LunaPendingChatFile]) {
@@ -733,6 +757,12 @@ public final class LunaMausBotStore {
     public var hiddenBoardThreadIds: Set<String> = [] { didSet { if hiddenBoardThreadIds != oldValue { invalidateBoardCache() } } }
     public var locallyClosedThreadIds: Set<String> = []
     public var isLoadingBoard = false
+    public var queuedTasks: [LunaTaskQueueItem] = []
+    public var taskQueueSummary: LunaTaskQueueSummary? = nil
+    public var taskQueueLocks: LunaTaskQueueLocks = .empty
+    public var isLoadingTaskQueue = false
+    public var mutatingQueueTaskIds: Set<String> = []
+    @ObservationIgnored var taskQueueUnsupportedBaseURL: String? = nil
     public var resumingCollabGroupIds: Set<String> = []
     public var isResumingInterruptedTasks = false
     public var lastCollabResumeNotice: String? = nil
@@ -748,6 +778,7 @@ public final class LunaMausBotStore {
 
     @ObservationIgnored var threadStates: [String: LunaMausThreadState] = [:]
     @ObservationIgnored var _messagesByThread: [String: [LunaMausMessage]] = [:]
+    @ObservationIgnored var _precomputedFilterByThread: [String: LunaPrecomputedThreadFilterResult] = [:]
     @ObservationIgnored var pendingWidgetsByThread: [String: [LunaMausMessage]] = [:]
     @ObservationIgnored var _boardSummaryByThread: [String: LunaMausBoardSummary] = [:]
     @ObservationIgnored var _jobByThread: [String: LunaMausJobSnapshot] = [:]
@@ -788,7 +819,10 @@ public final class LunaMausBotStore {
         let key = threadId.isEmpty ? "_empty_" : threadId
         if let existing = threadStates[key] { return existing }
         let s = LunaMausThreadState(threadId: key)
-        if let m = _messagesByThread[key] { s.setMessages(m) }
+        if let m = _messagesByThread[key] {
+            let precomputed = _precomputedFilterByThread.removeValue(forKey: key)
+            s.setMessages(m, precomputed: precomputed)
+        }
         if let b = _boardSummaryByThread[key] { s.setBoardSummary(b) }
         if let j = _jobByThread[key] { s.setJob(j) }
         s.isLoading = _loadingThreadIds.contains(key); s.isSending = _sendingThreadIds.contains(key)
@@ -801,14 +835,16 @@ public final class LunaMausBotStore {
     }
 
     func resetAllThreadStates() {
+        LunaSystemLiveActivityCoordinator.shared.endAllImmediately()
+        LunaBoardDetailSnapshotCache.shared.purgeAll()
         for task in streamIdleSealTasks.values { task.cancel() }
         streamIdleSealTasks.removeAll()
-        _messagesByThread.removeAll(); pendingWidgetsByThread.removeAll(); pendingWidgetsVersion &+= 1
+        _messagesByThread.removeAll(); _precomputedFilterByThread.removeAll(); pendingWidgetsByThread.removeAll(); pendingWidgetsVersion &+= 1
         _boardSummaryByThread.removeAll(); _jobByThread.removeAll(); _loadingThreadIds.removeAll(); _sendingThreadIds.removeAll()
         for s in threadStates.values { s.activeStreamBubble.reset(); s.setMessages([]); s.setBoardSummary(nil); s.setJob(nil); s.clearLiveActivity(); s.isLoading = false; s.isSending = false }
     }
 
-    func setThreadMessages(_ msgs: [LunaMausMessage], for threadId: String, allowEmpty: Bool = false) {
+    func setThreadMessages(_ msgs: [LunaMausMessage], for threadId: String, allowEmpty: Bool = false, precomputed: LunaPrecomputedThreadFilterResult? = nil) {
         if !allowEmpty, msgs.isEmpty, let existing = _messagesByThread[threadId], !existing.isEmpty { return }
         let oldPending = pendingWidgetsByThread[threadId] ?? []
         let newPending = LunaLatestRoundInteractionResolver.activePendingWidgets(in: msgs)
@@ -818,16 +854,47 @@ public final class LunaMausBotStore {
             if newPending.isEmpty { pendingWidgetsByThread.removeValue(forKey: threadId) } else { pendingWidgetsByThread[threadId] = newPending }
             pendingWidgetsVersion &+= 1
         }
-        _messagesByThread[threadId] = msgs; threadStates[threadId]?.setMessages(msgs)
+        _messagesByThread[threadId] = msgs
+        let prevLive = threadStates[threadId]?.liveActivity
+        if let state = threadStates[threadId] {
+            _precomputedFilterByThread.removeValue(forKey: threadId)
+            state.setMessages(msgs, precomputed: precomputed)
+            if prevLive != nil, state.liveActivity == nil {
+                syncSystemLiveActivity(terminalThreadId: threadId, terminalPhase: .completed, terminalSummary: nil, terminalStartedAt: prevLive?.startedAt, terminalStepCount: prevLive?.steps.count ?? 0)
+            }
+        } else if let precomputed {
+            _precomputedFilterByThread[threadId] = precomputed
+        } else {
+            _precomputedFilterByThread.removeValue(forKey: threadId)
+        }
         if oldHasPending != newHasPending { invalidateBoardCache() }
+        if oldPending != newPending || prevLive != nil {
+            LunaNotificationCenterStore.shared.scheduleRebuildFromLiveStores()
+        }
     }
-    func setThreadBoardSummary(_ summary: LunaMausBoardSummary, for threadId: String) { _boardSummaryByThread[threadId] = summary; threadStates[threadId]?.setBoardSummary(summary) }
+    func setThreadBoardSummary(_ summary: LunaMausBoardSummary, for threadId: String) {
+        _boardSummaryByThread[threadId] = summary
+        threadStates[threadId]?.setBoardSummary(summary)
+        if threadStates[threadId]?.liveActivity != nil { syncSystemLiveActivity() }
+    }
     func setThreadJob(_ job: LunaMausJobSnapshot, for threadId: String) {
         let prev = _jobByThread[threadId]
+        let prevLive = threadStates[threadId]?.liveActivity
         let changed = (prev?.isActive == true) != job.isActive || (prev?.isAwaitingUserConfirmation == true) != job.isAwaitingUserConfirmation
         _jobByThread[threadId] = job; threadStates[threadId]?.setJob(job)
         if changed { invalidateBoardCache() }
         reconcileTrackedTasksAndNotify()
+        if prevLive != nil, threadStates[threadId]?.liveActivity == nil {
+            let st = (job.state ?? "").lowercased()
+            let phase: LunaLiveActivityPhase = job.isAwaitingUserConfirmation ? .needsInput : ((st == "failed" || st == "error" || (job.counts?.failed ?? 0) > 0) ? .failed : ((st == "cancelled" || st == "canceled" || st == "stopped") ? .cancelled : .completed))
+            if phase.isTerminal {
+                syncSystemLiveActivity(terminalThreadId: threadId, terminalPhase: phase, terminalSummary: nil, terminalStartedAt: prevLive?.startedAt, terminalStepCount: prevLive?.steps.count ?? 0)
+            } else {
+                syncSystemLiveActivity()
+            }
+        } else if job.isActive || job.isAwaitingUserConfirmation {
+            syncSystemLiveActivity()
+        }
     }
     func setThreadLoading(_ loading: Bool, for threadId: String) {
         if loading { _loadingThreadIds.insert(threadId) } else { _loadingThreadIds.remove(threadId) }
@@ -879,6 +946,7 @@ public final class LunaMausBotStore {
         if !hasPrimedTaskTracker {
             hasPrimedTaskTracker = true; trackedActiveTasks = running
             if !running.isEmpty { LunaNotificationManager.shared.requestAuthorizationIfNeeded() }
+            syncSystemLiveActivity()
             return
         }
         if running.keys.contains(where: { trackedActiveTasks[$0] == nil }) { LunaNotificationManager.shared.requestAuthorizationIfNeeded() }
@@ -890,17 +958,179 @@ public final class LunaMausBotStore {
                 LunaNotificationManager.shared.notifyTaskTransition(dedupKey: "\(tid):needsInput:\(Int(active.startedAt.timeIntervalSince1970))", botId: active.botId, botName: active.botName, threadId: tid, taskTitle: active.taskTitle, outcome: .needsInput, isPrimary: active.isPrimary, summary: job.reason)
             }
         }
+        var lastTerminal: (prev: TrackedActiveTask, phase: LunaLiveActivityPhase, summary: String?, steps: Int)? = nil
         for (tid, prev) in trackedActiveTasks where running[tid] == nil {
             let job = _jobByThread[tid], st = (job?.state ?? "").lowercased()
             let needs = job?.isAwaitingUserConfirmation == true
             let failed = st == "failed" || st == "error" || (job?.counts?.failed ?? 0) > 0
+            let cancelled = st == "cancelled" || st == "canceled" || st == "stopped" || st == "aborted"
             let outcome: LunaTaskCompletionOutcome = needs ? .needsInput : (failed ? .failed : .completed)
             let summary = (job?.reason?.isEmpty == false ? job?.reason : nil) ?? (_messagesByThread[tid] ?? []).last(where: { !$0.isUser && !$0.displayText.isEmpty }).flatMap {
                 LunaWorkNoiseFilter.stripEmbeddedThinkingBlocks($0.displayText).components(separatedBy: .newlines).first { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
             }
             LunaNotificationManager.shared.notifyTaskTransition(dedupKey: "\(tid):\(outcome.rawValue):\(Int(prev.startedAt.timeIntervalSince1970))", botId: prev.botId, botName: prev.botName, threadId: tid, taskTitle: prev.taskTitle, outcome: outcome, isPrimary: prev.isPrimary, summary: summary)
+            let livePhase: LunaLiveActivityPhase = needs ? .needsInput : (failed ? .failed : (cancelled ? .cancelled : .completed))
+            lastTerminal = (prev, livePhase, livePhase.isTerminal ? nil : job?.reason, threadStates[tid]?.liveActivity?.steps.count ?? 0)
         }
         trackedActiveTasks = running
+        LunaNotificationCenterStore.shared.scheduleRebuildFromLiveStores()
+        if let term = lastTerminal, running.isEmpty {
+            if term.phase.isTerminal {
+                let snap = LunaLiveActivityDecisionEngine.buildTerminalSnapshot(
+                    botId: term.prev.botId,
+                    botName: term.prev.botName,
+                    threadId: term.prev.threadId,
+                    taskTitle: term.prev.taskTitle,
+                    isPrimary: term.prev.isPrimary,
+                    phase: term.phase,
+                    summary: term.summary,
+                    stepCount: term.steps,
+                    startedAt: term.prev.startedAt
+                )
+                LunaSystemLiveActivityCoordinator.shared.finish(with: snap)
+            } else {
+                let candidate = LunaLiveActivityCandidate(
+                    botId: term.prev.botId,
+                    botName: term.prev.botName,
+                    threadId: term.prev.threadId,
+                    taskTitle: term.prev.taskTitle,
+                    isPrimary: term.prev.isPrimary,
+                    isCurrentFocusedThread: term.prev.threadId == activeThreadIdForSSE,
+                    phase: .needsInput,
+                    statusText: LunaFriendlyActionTranslator.sanitizeProcessText(term.summary, fallback: "等你拍板确认，轻点直达") ?? "等你拍板确认，轻点直达",
+                    stepCount: term.steps,
+                    startedAt: term.prev.startedAt
+                )
+                LunaSystemLiveActivityCoordinator.shared.syncActive(candidates: [candidate])
+            }
+        } else {
+            syncSystemLiveActivity()
+        }
+    }
+
+    /// 统一收口刷新系统级 iOS 灵动岛与锁屏实时活动（一件事只走一条线）
+    func syncSystemLiveActivity(
+        terminalThreadId: String? = nil,
+        terminalPhase: LunaLiveActivityPhase? = nil,
+        terminalSummary: String? = nil,
+        terminalStartedAt: Date? = nil,
+        terminalStepCount: Int = 0
+    ) {
+        var candidates: [LunaLiveActivityCandidate] = []
+        var seenThreadIds: Set<String> = []
+
+        func resolveBotInfo(for threadId: String) -> (botId: String, botName: String, taskTitle: String, isPrimary: Bool) {
+            if let tracked = trackedActiveTasks[threadId] {
+                return (tracked.botId, tracked.botName, tracked.taskTitle, tracked.isPrimary)
+            }
+            if let bot = bots.first(where: { $0.activeThreadId == threadId || ($0.tasks?.contains(where: { $0.threadId == threadId }) ?? false) }) {
+                let isP = isPrimaryBot(bot)
+                let cleanName = bot.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                let name = cleanName.isEmpty ? "Luna 助手" : cleanName
+                let rawTitle = bot.tasks?.first(where: { $0.threadId == threadId })?.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let title = (!rawTitle.isEmpty && rawTitle.lowercased() != "new thread" && rawTitle != "新对话") ? rawTitle : (isP ? "\(name) · 主会话" : "\(name) 任务")
+                return (bot.id, name, title, isP)
+            }
+            if let primary = primaryBot {
+                let name = primary.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                return (primary.id, name.isEmpty ? "Luna 助手" : name, "主会话", true)
+            }
+            return ("", "Luna 助手", "当前任务", true)
+        }
+
+        // 1. 收集服务端追踪到的全部进行中任务（含主助手与子助手）
+        for (tid, tracked) in trackedActiveTasks {
+            let st = threadStates[tid]
+            let job = _jobByThread[tid]
+            let awaiting = (job?.isAwaitingUserConfirmation == true) || !(pendingWidgetsByThread[tid] ?? []).isEmpty
+            let stepCount = st?.liveActivity?.steps.count ?? 0
+            let hasStream = st?.activeStreamBubble.hasVisibleStreamingText == true
+            let rawStatus: String = {
+                if awaiting {
+                    return LunaFriendlyActionTranslator.sanitizeProcessText(job?.reason, fallback: "等你拍板确认，轻点直达") ?? "等你拍板确认，轻点直达"
+                }
+                if let liveText = st?.liveActivity?.currentStatusText, !liveText.isEmpty {
+                    return liveText
+                }
+                if hasStream {
+                    return "正在组织回复…"
+                }
+                if let act = job?.conversation?.activity, !act.isEmpty {
+                    return LunaFriendlyActionTranslator.translateActivity(act)
+                }
+                return "正在处理中…"
+            }()
+            let phase = LunaLiveActivityDecisionEngine.inferActivePhase(
+                isAwaitingUserConfirmation: awaiting,
+                rawStatusText: rawStatus,
+                stepCount: stepCount,
+                hasVisibleStreamingText: hasStream
+            )
+            candidates.append(LunaLiveActivityCandidate(
+                botId: tracked.botId,
+                botName: tracked.botName,
+                threadId: tid,
+                taskTitle: tracked.taskTitle,
+                isPrimary: tracked.isPrimary,
+                isCurrentFocusedThread: tid == activeThreadIdForSSE,
+                phase: phase,
+                statusText: rawStatus,
+                stepCount: stepCount,
+                startedAt: st?.liveActivity?.startedAt ?? tracked.startedAt
+            ))
+            seenThreadIds.insert(tid)
+        }
+
+        // 2. 补充本地刚发起、服务端尚未回传的活跃线程（保证发出瞬间 0 延迟上岛）
+        for (tid, st) in threadStates where !seenThreadIds.contains(tid) {
+            guard let live = st.liveActivity, !live.isFailed else { continue }
+            let info = resolveBotInfo(for: tid)
+            let awaiting = (_jobByThread[tid]?.isAwaitingUserConfirmation == true) || !(pendingWidgetsByThread[tid] ?? []).isEmpty
+            let hasStream = st.activeStreamBubble.hasVisibleStreamingText
+            let rawStatus = awaiting
+                ? (LunaFriendlyActionTranslator.sanitizeProcessText(_jobByThread[tid]?.reason, fallback: "等你拍板确认，轻点直达") ?? "等你拍板确认，轻点直达")
+                : (hasStream && live.steps.isEmpty ? "正在组织回复…" : live.currentStatusText)
+            let phase = LunaLiveActivityDecisionEngine.inferActivePhase(
+                isAwaitingUserConfirmation: awaiting,
+                rawStatusText: rawStatus,
+                stepCount: live.steps.count,
+                hasVisibleStreamingText: hasStream
+            )
+            candidates.append(LunaLiveActivityCandidate(
+                botId: info.botId,
+                botName: info.botName,
+                threadId: tid,
+                taskTitle: info.taskTitle,
+                isPrimary: info.isPrimary,
+                isCurrentFocusedThread: tid == activeThreadIdForSSE,
+                phase: phase,
+                statusText: rawStatus,
+                stepCount: live.steps.count,
+                startedAt: live.startedAt
+            ))
+            seenThreadIds.insert(tid)
+        }
+
+        if !candidates.isEmpty {
+            LunaSystemLiveActivityCoordinator.shared.syncActive(candidates: candidates)
+            return
+        }
+
+        if let tid = terminalThreadId, let phase = terminalPhase, phase.isTerminal {
+            let info = resolveBotInfo(for: tid)
+            let snap = LunaLiveActivityDecisionEngine.buildTerminalSnapshot(
+                botId: info.botId,
+                botName: info.botName,
+                threadId: tid,
+                taskTitle: info.taskTitle,
+                isPrimary: info.isPrimary,
+                phase: phase,
+                summary: terminalSummary,
+                stepCount: terminalStepCount,
+                startedAt: terminalStartedAt ?? Date().addingTimeInterval(-1)
+            )
+            LunaSystemLiveActivityCoordinator.shared.finish(with: snap)
+        }
     }
 
     @discardableResult func bumpMessageGeneration(for threadId: String) -> Int {
@@ -934,7 +1164,13 @@ public final class LunaMausBotStore {
         guard !threadId.isEmpty else { return }
         defer { inflightDiskHydrationIds.remove(threadId) }
         guard (_messagesByThread[threadId] ?? []).isEmpty, !hydratedDiskThreadIds.contains(threadId), let snap = await localCache.loadThreadAsync(threadId: threadId) else { return }
-        if (_messagesByThread[threadId] ?? []).isEmpty && !snap.messages.isEmpty { hydratedDiskThreadIds.insert(threadId); setThreadMessages(snap.messages, for: threadId) }
+        let precomputed: LunaPrecomputedThreadFilterResult? = snap.messages.isEmpty ? nil : await Task.detached(priority: .userInitiated) {
+            LunaPrecomputedThreadFilterResult.build(from: snap.messages)
+        }.value
+        if (_messagesByThread[threadId] ?? []).isEmpty && !snap.messages.isEmpty {
+            hydratedDiskThreadIds.insert(threadId)
+            setThreadMessages(snap.messages, for: threadId, precomputed: precomputed)
+        }
         if !snap.digests.isEmpty {
             var merged = digestsByTurnId; var changed = false
             for (k, v) in snap.digests where merged[k] == nil { merged[k] = v; changed = true }
@@ -943,8 +1179,10 @@ public final class LunaMausBotStore {
         if _boardSummaryByThread[threadId] == nil, let s = snap.boardSummary { setThreadBoardSummary(s, for: threadId) }
     }
 
-    public func hideBoardThread(_ threadId: String) { guard !threadId.isEmpty else { return }; hiddenBoardThreadIds.insert(threadId); defaults.set(Array(hiddenBoardThreadIds), forKey: hiddenBoardThreadsKey) }
-    public func unhideBoardThread(_ threadId: String) { hiddenBoardThreadIds.remove(threadId); defaults.set(Array(hiddenBoardThreadIds), forKey: hiddenBoardThreadsKey) }
+    public func hideBoardThread(_ threadId: String) { guard !threadId.isEmpty else { return }; hiddenBoardThreadIds.insert(threadId); defaults.set(Array(hiddenBoardThreadIds), forKey: hiddenBoardThreadsKey); LunaICloudSyncService.shared.markLocalSectionChanged("hiddenBoardThreads") }
+    public func unhideBoardThread(_ threadId: String) { hiddenBoardThreadIds.remove(threadId); defaults.set(Array(hiddenBoardThreadIds), forKey: hiddenBoardThreadsKey); LunaICloudSyncService.shared.markLocalSectionChanged("hiddenBoardThreads") }
+    public func applySyncedHiddenBoardThreadIds(_ ids: Set<String>) { guard hiddenBoardThreadIds != ids else { return }; hiddenBoardThreadIds = ids; defaults.set(Array(hiddenBoardThreadIds), forKey: hiddenBoardThreadsKey) }
+    public func applySyncedContextAutoCompactMode(_ mode: LunaContextAutoCompactMode) { guard contextAutoCompactMode != mode else { return }; contextAutoCompactMode = mode; defaults.set(mode.rawValue, forKey: contextAutoCompactModeKey) }
     public func isThreadClosed(_ task: LunaMausTask) -> Bool { task.isArchivedOrClosed || locallyClosedThreadIds.contains(task.threadId) }
     func markThreadLocallyClosed(_ threadId: String) { guard !threadId.isEmpty, locallyClosedThreadIds.insert(threadId).inserted else { return }; defaults.set(Array(locallyClosedThreadIds), forKey: locallyClosedThreadsKey) }
     func unmarkThreadLocallyClosed(_ threadId: String) { guard !threadId.isEmpty, locallyClosedThreadIds.remove(threadId) != nil else { return }; defaults.set(Array(locallyClosedThreadIds), forKey: locallyClosedThreadsKey) }
@@ -983,6 +1221,7 @@ public final class LunaMausBotStore {
         AppConfigStore.shared.config.api.mausBotURL = ""; AppConfigStore.shared.config.api.mausBotToken = ""
         _ = AppConfigStore.shared.save(message: "已清空 Luna Agent 连接配置")
         bots = []; resetAllThreadStates(); digestsByTurnId = [:]; isConnected = false; lastError = nil
+        queuedTasks = []; taskQueueSummary = nil; taskQueueLocks = .empty; taskQueueUnsupportedBaseURL = nil; mutatingQueueTaskIds.removeAll()
         Task { await APIClient.shared.clearAllETagCache() }
     }
 
@@ -1016,6 +1255,7 @@ public final class LunaMausBotStore {
             LunaKeychain.saveMausBotToken(tok)
         }
         lastError = nil
+        queuedTasks = []; taskQueueSummary = nil; taskQueueLocks = .empty; taskQueueUnsupportedBaseURL = nil; mutatingQueueTaskIds.removeAll()
         if isConfigured { Task { await refreshBots(); await refreshInstances(); await refreshServerConfig(); startEventStreamIfNeeded() } }
     }
 

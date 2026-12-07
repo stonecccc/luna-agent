@@ -141,10 +141,11 @@ final class LunaAutomationMonitorStore {
             }.value
             items = parsed.0; hostName = parsed.1; lastUpdatedAt = Date()
             OfficesCacheIO.save(AutomationCachePayload(items: items, hostName: hostName, updatedAt: lastUpdatedAt ?? Date()), filename: Self.cacheFile)
-        } catch APIClient.ClientError.httpStatus(let code, _) {
-            lastError = "巡检接口返回异常（HTTP \(code)）"
+            LunaNotificationCenterStore.shared.scheduleRebuildFromLiveStores()
         } catch {
-            if !OfficesCacheIO.isCancellation(error) { lastError = "拉取自动化状态失败：\(error.localizedDescription)" }
+            if !OfficesCacheIO.isCancellation(error) {
+                lastError = APIClient.friendlyErrorMessage(error, fallback: "暂时连不上后台巡检，点右上角重试")
+            }
         }
     }
 

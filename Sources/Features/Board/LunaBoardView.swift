@@ -14,12 +14,25 @@ struct LunaBoardView: View {
     @State private var selectedBotId = ""; @State private var selectedColumnFilter: LunaMausBoardColumn? = nil
     @State private var includePrimaryBot = false; @State private var showCreateCard = false
     @State private var createDefaultColumn: LunaMausBoardColumn = .todo; @State private var showSettings = false
+    @State private var createInitialTitle: String = ""
+    @State private var createInitialDescription: String = ""
+    @State private var createDefaultDispatchNow: Bool = true
     @State private var activeTaskDetail: LunaMausUnifiedBoardItem?
     @State private var activeCollabGroup: LunaBoardCollabGroup?
     @State private var expandedCollabGroupIds: Set<String> = []
     @State private var dismissedInterruptedSignature: String? = nil
     @State private var resumeFeedbackBanner: (text: String, isError: Bool)? = nil
     @State private var resumeFeedbackTask: Task<Void, Never>? = nil
+    @State private var pendingCancelQueueTask: LunaTaskQueueItem? = nil
+    @State private var queueFeedbackBanner: QueueFeedbackBanner? = nil
+    @State private var queueFeedbackTask: Task<Void, Never>? = nil
+    @State private var revealedSwipeQueueId: String? = nil
+
+    private struct QueueFeedbackBanner {
+        let text: String
+        let isError: Bool
+        let retryAction: (() -> Void)?
+    }
 
     private var baseItems: [LunaMausUnifiedBoardItem] { maus.boardItems(includePrimaryBot: includePrimaryBot) }
     private var filterableBots: [LunaMausBot] { includePrimaryBot ? maus.bots : maus.subBots }
@@ -161,10 +174,39 @@ struct LunaBoardView: View {
             }
             .frame(minWidth: 540, minHeight: 580)
         }
-        .sheet(isPresented: $showCreateCard) {
-            LunaMausCreateBoardCardSheet(defaultColumn: createDefaultColumn, defaultBotId: selectedBotId.isEmpty ? (maus.subBots.first?.id ?? "") : selectedBotId)
+        .sheet(isPresented: $showCreateCard, onDismiss: {
+            createInitialTitle = ""
+            createInitialDescription = ""
+            createDefaultDispatchNow = true
+        }) {
+            LunaMausCreateBoardCardSheet(
+                defaultColumn: createDefaultColumn,
+                defaultBotId: selectedBotId.isEmpty ? (maus.subBots.first?.id ?? "") : selectedBotId,
+                initialTitle: createInitialTitle,
+                initialDescription: createInitialDescription,
+                defaultDispatchNow: createDefaultDispatchNow
+            )
         }
         .sheet(isPresented: $showSettings) { LunaSettingsView() }
+        .confirmationDialog(
+            "取消这项排队任务？",
+            isPresented: Binding(
+                get: { pendingCancelQueueTask != nil },
+                set: { if !$0 { pendingCancelQueueTask = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: pendingCancelQueueTask
+        ) { task in
+            Button("确认取消排队", role: .destructive) {
+                pendingCancelQueueTask = nil
+                performCancelQueueTask(task)
+            }
+            Button("先留着", role: .cancel) {
+                pendingCancelQueueTask = nil
+            }
+        } message: { task in
+            Text("取消后「\(task.title)」将不再自动安排给助手，之后随时可以重新发任务。")
+        }
         .task { maus.reloadConfigFromPersistence(); if maus.isConfigured { await refreshAll(includeWhiteboard: displayMode == .whiteboard, force: true) } }
         .onChange(of: appStore.selectedTab) { _, next in
             guard next == .board, maus.isConfigured else { return }
@@ -184,6 +226,20 @@ struct LunaBoardView: View {
 
     private func consumePendingRoute() {
         if let pending = router.pendingBoardItem { activeTaskDetail = pending; router.pendingBoardItem = nil }
+        if router.pendingBoardFilterNeedsAttention {
+            router.pendingBoardFilterNeedsAttention = false
+            selectedColumnFilter = .inReview
+        }
+        if router.pendingOpenBoardCreateSheet {
+            router.pendingOpenBoardCreateSheet = false
+            createDefaultColumn = router.pendingBoardCreateDefaultColumn
+            createInitialTitle = router.pendingBoardCreateTitle
+            createInitialDescription = router.pendingBoardCreateDescription
+            createDefaultDispatchNow = false
+            router.pendingBoardCreateTitle = ""
+            router.pendingBoardCreateDescription = ""
+            showCreateCard = true
+        }
     }
 
     private func refreshAll(includeWhiteboard: Bool = false, force: Bool = false) async {
@@ -194,28 +250,34 @@ struct LunaBoardView: View {
         lastAutoRefreshAt = now
         async let b: Void = maus.refreshBots()
         async let bd: Void = maus.refreshBoard()
+        async let tq: Void = maus.refreshTaskQueue(force: force)
         if includeWhiteboard {
             async let wb: Void = LunaWhiteboardStore.shared.pullFromServerIfPossible()
-            _ = await (b, bd, wb)
+            _ = await (b, bd, tq, wb)
         } else {
-            _ = await (b, bd)
+            _ = await (b, bd, tq)
         }
         await refreshActiveBoardJobs()
     }
 
     private func boardListScroll(botScopedItems: [LunaMausUnifiedBoardItem], entriesByColumn: [LunaMausBoardColumn: [BoardColumnEntry]], isSplitMaster: Bool) -> some View {
         let totalVisibleCount = LunaMausBoardColumn.allCases.reduce(0) { $0 + (entriesByColumn[$1]?.count ?? 0) }
+        let visibleQueued = maus.visibleQueuedTasks(selectedBotId: selectedBotId)
         let interruptedItems = botScopedItems.filter { maus.boardItemInterruptionReason($0) != nil }
         let interruptedSignature = interruptedItems.map(\.id).sorted().joined(separator: "|")
 
         return ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 14) {
-                headerBar(totalCount: totalVisibleCount)
+                headerBar(totalCount: totalVisibleCount, queuedCount: visibleQueued.count)
                 if !maus.isConfigured {
                     unconfiguredBanner.lunaReadableWidth(560)
                 } else {
                     if let feedback = resumeFeedbackBanner {
                         LunaNoticeBanner(title: feedback.isError ? "续跑提示" : "已开始续跑", message: feedback.text, tone: feedback.isError ? .warning : .success)
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                    }
+                    if let qFeedback = queueFeedbackBanner {
+                        queueFeedbackBannerView(qFeedback)
                             .transition(.move(edge: .top).combined(with: .opacity))
                     }
                     if !interruptedItems.isEmpty, dismissedInterruptedSignature != interruptedSignature {
@@ -224,6 +286,10 @@ struct LunaBoardView: View {
                     }
                     columnSummaryStrip(entriesByColumn: entriesByColumn, isSplitMaster: isSplitMaster)
                     botFilterStrip
+                    if !visibleQueued.isEmpty {
+                        queuedTasksSection(items: visibleQueued)
+                            .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
                     ForEach(selectedColumnFilter.map { [$0] } ?? LunaMausBoardColumn.allCases) { col in
                         let entries = entriesByColumn[col] ?? []
                         columnSection(
@@ -236,6 +302,139 @@ struct LunaBoardView: View {
             }.padding(16)
         }
         .background(LunaColors.background).refreshable { await refreshAll(includeWhiteboard: false, force: true) }
+    }
+
+    private func showQueueFeedback(text: String, isError: Bool, retryAction: (() -> Void)? = nil) {
+        queueFeedbackTask?.cancel()
+        withAnimation(LunaMotion.snappy) {
+            queueFeedbackBanner = QueueFeedbackBanner(text: text, isError: isError, retryAction: retryAction)
+        }
+        queueFeedbackTask = Task {
+            try? await Task.sleep(for: .seconds(isError ? 7.0 : 4.0))
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                withAnimation(.easeOut(duration: 0.25)) {
+                    queueFeedbackBanner = nil
+                }
+            }
+        }
+    }
+
+    private func performUpdateQueuePriority(_ task: LunaTaskQueueItem, to priority: LunaMausBoardPriority) {
+        LunaHaptics.selection()
+        revealedSwipeQueueId = nil
+        Task {
+            let res = await maus.updateQueueTaskPriority(id: task.id, to: priority)
+            showQueueFeedback(
+                text: res.message,
+                isError: !res.ok,
+                retryAction: (!res.ok && res.retryable) ? { performUpdateQueuePriority(task, to: priority) } : nil
+            )
+        }
+    }
+
+    private func performCancelQueueTask(_ task: LunaTaskQueueItem) {
+        LunaHaptics.selection()
+        revealedSwipeQueueId = nil
+        Task {
+            let res = await maus.cancelQueueTask(id: task.id)
+            showQueueFeedback(
+                text: res.message,
+                isError: !res.ok,
+                retryAction: (!res.ok && res.retryable) ? { performCancelQueueTask(task) } : nil
+            )
+        }
+    }
+
+    private func queueFeedbackBannerView(_ feedback: QueueFeedbackBanner) -> some View {
+        let tint = feedback.isError ? LunaColors.warning : LunaColors.success
+        return HStack(spacing: 10) {
+            Image(systemName: feedback.isError ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(tint)
+            Text(feedback.text)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(LunaColors.primaryText)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            if feedback.isError, let retry = feedback.retryAction {
+                Button("重试") {
+                    queueFeedbackBanner = nil
+                    retry()
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(tint, in: Capsule())
+                .buttonStyle(.plain)
+            }
+            Button {
+                withAnimation(.easeOut(duration: 0.2)) { queueFeedbackBanner = nil }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(LunaColors.secondaryText)
+                    .padding(5)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭提示")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(tint.opacity(0.30), lineWidth: 0.8))
+    }
+
+    private func queuedTasksSection(items: [LunaTaskQueueItem]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "clock.badge.checkmark")
+                    .foregroundStyle(LunaColors.warning)
+                Text("排队中")
+                    .font(.headline)
+                    .foregroundStyle(LunaColors.primaryText)
+                Text("\(items.count)")
+                    .font(.caption.weight(.bold).monospacedDigit())
+                    .foregroundStyle(LunaColors.warning)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(LunaColors.warning.opacity(0.14), in: Capsule())
+                Spacer()
+                Text("按优先级自动接力")
+                    .font(.caption2)
+                    .foregroundStyle(LunaColors.secondaryText)
+            }
+
+            LazyVStack(spacing: 8) {
+                ForEach(items) { task in
+                    let bot = maus.bots.first(where: { $0.id == task.targetBotId })
+                    let isMutating = maus.mutatingQueueTaskIds.contains(task.id)
+                    let reason = task.waitingReasonText(botIsWorking: bot?.isWorking == true, locks: maus.taskQueueLocks)
+                    LunaQueueSwipeToCancelCard(
+                        isRevealed: Binding(
+                            get: { revealedSwipeQueueId == task.id },
+                            set: { next in revealedSwipeQueueId = next ? task.id : (revealedSwipeQueueId == task.id ? nil : revealedSwipeQueueId) }
+                        ),
+                        isDisabled: isMutating,
+                        onRequestCancel: {
+                            revealedSwipeQueueId = nil
+                            pendingCancelQueueTask = task
+                        }
+                    ) {
+                        LunaBoardQueuedTaskCard(
+                            task: task,
+                            bot: bot,
+                            waitingReason: reason,
+                            isMutating: isMutating,
+                            onPinToTop: { performUpdateQueuePriority(task, to: .urgent) },
+                            onChangePriority: { performUpdateQueuePriority(task, to: $0) },
+                            onRequestCancel: { pendingCancelQueueTask = task }
+                        )
+                    }
+                }
+            }
+        }
     }
 
     private func triggerResume(items: [LunaMausUnifiedBoardItem], groupId: String? = nil, groupTitle: String? = nil) {
@@ -329,13 +528,14 @@ struct LunaBoardView: View {
         await withTaskGroup(of: Void.self) { group in for tid in uniqueIds { group.addTask { await maus.loadJob(threadId: tid) } } }
     }
 
-    private func headerBar(totalCount: Int) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private func headerBar(totalCount: Int, queuedCount: Int = 0) -> some View {
+        let queueSuffix = queuedCount > 0 ? " · \(queuedCount) 项排队中" : ""
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 LunaBrandMark(size: 30)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("子 Bot 看板").font(.title2.bold()).foregroundStyle(LunaColors.primaryText)
-                    Text("\(maus.primaryBot?.name ?? "主 Bot") 派出的子 Bot 工作进度 · 共 \(totalCount) 项").font(.caption2).foregroundStyle(LunaColors.secondaryText)
+                    Text("\(maus.primaryBot?.name ?? "主 Bot") 派出的子 Bot 工作进度 · 共 \(totalCount) 项\(queueSuffix)").font(.caption2).foregroundStyle(LunaColors.secondaryText)
                 }
                 Spacer()
                 Button { createDefaultColumn = selectedColumnFilter ?? .todo; showCreateCard = true } label: {
@@ -829,5 +1029,252 @@ private struct LunaBoardCollabGroupCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+// MARK: - 排队中任务卡片与左滑取消容器
+
+private struct LunaQueueSwipeToCancelCard<Content: View>: View {
+    private enum SwipeAxis {
+        case undecided
+        case horizontal
+        case vertical
+    }
+
+    @Binding var isRevealed: Bool
+    let isDisabled: Bool
+    let onRequestCancel: () -> Void
+    @ViewBuilder let content: () -> Content
+
+    @State private var dragOffsetX: CGFloat = 0
+    @State private var swipeAxis: SwipeAxis = .undecided
+    private let actionWidth: CGFloat = 88
+
+    private var effectiveOffsetX: CGFloat {
+        let base: CGFloat = isRevealed ? -actionWidth : 0
+        let raw = base + dragOffsetX
+        return min(0, max(-actionWidth - 18, raw))
+    }
+
+    var body: some View {
+        ZStack(alignment: .trailing) {
+            if effectiveOffsetX < -4 {
+                Button(role: .destructive) {
+                    withAnimation(LunaMotion.snappy) { isRevealed = false }
+                    onRequestCancel()
+                } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.subheadline.weight(.semibold))
+                        Text("取消排队")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .frame(width: actionWidth - 6)
+                    .frame(maxHeight: .infinity)
+                    .background(LunaColors.danger, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(isDisabled)
+                .padding(.vertical, 2)
+                .accessibilityLabel("取消这项排队任务")
+            }
+
+            content()
+                .offset(x: effectiveOffsetX)
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 16)
+                        .onChanged { value in
+                            guard !isDisabled else { return }
+                            let tx = value.translation.width
+                            let ty = value.translation.height
+                            if swipeAxis == .undecided {
+                                if abs(tx) > abs(ty) * 1.15 && abs(tx) >= 8 {
+                                    swipeAxis = .horizontal
+                                } else if abs(ty) >= 8 {
+                                    swipeAxis = .vertical
+                                } else {
+                                    return
+                                }
+                            }
+                            guard swipeAxis == .horizontal else { return }
+                            dragOffsetX = tx
+                        }
+                        .onEnded { value in
+                            let wasHorizontal = (swipeAxis == .horizontal)
+                            swipeAxis = .undecided
+                            guard !isDisabled, wasHorizontal else {
+                                dragOffsetX = 0
+                                return
+                            }
+                            let tx = value.translation.width
+                            let ty = value.translation.height
+                            withAnimation(LunaMotion.snappy) {
+                                if abs(tx) > abs(ty) * 1.15 {
+                                    if tx < -36 {
+                                        isRevealed = true
+                                    } else if tx > 24 {
+                                        isRevealed = false
+                                    }
+                                }
+                                dragOffsetX = 0
+                            }
+                        }
+                )
+        }
+        .clipped()
+    }
+}
+
+private struct LunaBoardQueuedTaskCard: View {
+    let task: LunaTaskQueueItem
+    let bot: LunaMausBot?
+    let waitingReason: String
+    let isMutating: Bool
+    let onPinToTop: () -> Void
+    let onChangePriority: (LunaMausBoardPriority) -> Void
+    let onRequestCancel: () -> Void
+
+    var body: some View {
+        let priority = task.resolvedPriority
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 7) {
+                if let bot {
+                    LunaMausBotAvatar(bot: bot, size: 22)
+                    Text(bot.name)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(LunaColors.primaryText)
+                        .lineLimit(1)
+                } else {
+                    Image(systemName: "person.crop.circle.badge.clock")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(LunaColors.warning)
+                        .frame(width: 22, height: 22)
+                        .background(LunaColors.warning.opacity(0.12), in: Circle())
+                    Text("待分配助手")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(LunaColors.secondaryText)
+                        .lineLimit(1)
+                }
+
+                Text(priority.label)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(priority.tint)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(priority.tint.opacity(0.12), in: Capsule())
+
+                Spacer(minLength: 4)
+
+                TimelineView(.periodic(from: .now, by: 30)) { ctx in
+                    HStack(spacing: 3) {
+                        Image(systemName: "clock")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(task.waitingDurationText(now: ctx.date))
+                            .font(.caption2.weight(.medium).monospacedDigit())
+                    }
+                    .foregroundStyle(LunaColors.secondaryText)
+                }
+            }
+
+            Text(task.title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(LunaColors.primaryText)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+
+            HStack(spacing: 6) {
+                Image(systemName: "hourglass")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(LunaColors.warning)
+                Text(waitingReason)
+                    .font(.caption)
+                    .foregroundStyle(LunaColors.secondaryText)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 0)
+            }
+
+            HStack(spacing: 8) {
+                if priority != .urgent {
+                    Button(action: onPinToTop) {
+                        HStack(spacing: 4) {
+                            if isMutating {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "arrow.up.to.line")
+                                    .font(.caption2.weight(.bold))
+                            }
+                            Text("置顶")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .foregroundStyle(LunaColors.accent)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(LunaColors.accent.opacity(0.12), in: Capsule())
+                    }
+                    .buttonStyle(LunaTactileButtonStyle(scale: 0.96))
+                    .disabled(isMutating)
+                }
+
+                Menu {
+                    ForEach(LunaMausBoardPriority.allCases) { option in
+                        Button {
+                            onChangePriority(option)
+                        } label: {
+                            if option == priority {
+                                Label("\(option.label)（当前）", systemImage: "checkmark")
+                            } else {
+                                Text("设为「\(option.label)」")
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.up.arrow.down")
+                            .font(.caption2.weight(.semibold))
+                        Text("调优先级")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(LunaColors.primaryText)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(LunaColors.tertiaryBackground.opacity(0.92), in: Capsule())
+                    .overlay(Capsule().strokeBorder(LunaColors.separator.opacity(0.45), lineWidth: 0.5))
+                }
+                .disabled(isMutating)
+
+                Spacer(minLength: 4)
+
+                Button(role: .destructive, action: onRequestCancel) {
+                    HStack(spacing: 3) {
+                        Image(systemName: "xmark")
+                            .font(.caption2.weight(.semibold))
+                        Text("取消排队")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(LunaColors.danger)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(LunaColors.danger.opacity(0.10), in: Capsule())
+                }
+                .buttonStyle(LunaTactileButtonStyle(scale: 0.96))
+                .disabled(isMutating)
+            }
+        }
+        .padding(13)
+        .lunaCardSurface(cornerRadius: 15, accentTint: priority == .urgent ? LunaColors.danger : LunaColors.warning)
+        .contextMenu {
+            if priority != .urgent {
+                Button { onPinToTop() } label: { Label("置顶为紧急", systemImage: "arrow.up.to.line") }
+            }
+            Menu("调整优先级") {
+                ForEach(LunaMausBoardPriority.allCases) { option in
+                    Button { onChangePriority(option) } label: { Text(option.label) }
+                }
+            }
+            Divider()
+            Button(role: .destructive) { onRequestCancel() } label: { Label("取消排队", systemImage: "trash") }
+        }
     }
 }

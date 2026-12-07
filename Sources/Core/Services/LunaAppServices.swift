@@ -84,7 +84,7 @@ final class LunaAppServices {
         let statusLabel = isConnected ? "已连接" : (isConfigured ? "重连中" : "未连接")
         let summaryText: String
         if isConnected {
-            summaryText = "\(mode.badgeText) · 已连好"
+            summaryText = "\(router.activeChannelBadgeText) · \(mode.badgeText)"
         } else if isConfigured {
             summaryText = "\(mode.badgeText) · 正在重连"
         } else {

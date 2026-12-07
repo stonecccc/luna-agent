@@ -127,7 +127,7 @@ public enum LunaE2EERelayState: Equatable, Sendable {
     case failed(String)
 }
 
-/// 基于现有纯盲转发 Relay（`/pi-link/v1`）的端到端加密会话管理器。
+/// 基于现有纯盲转发 Relay 通道的端到端加密会话管理器。
 /// 每次收到 `{"type":"peer"}` 自动执行 Ephemeral ECDH 握手实现前向保密；支持静态密钥向后兼容。
 public actor LunaE2EERelaySession {
     public let role: LunaE2EERole

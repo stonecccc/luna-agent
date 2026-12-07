@@ -442,3 +442,362 @@ extension LunaMausBoardTaskDetailView {
             ?? cleanMessages.last(where: { !$0.isUser && LunaWorkNoiseFilter.cleanDisplayText($0.displayText) != nil })?.displayText
     }
 }
+
+// MARK: - 计划卡片与任务指令轻量行内 Markdown 渲染器（零符号裸露）
+
+enum LunaBoardInlineTextRenderer {
+    private static let linkRegex = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\([^\)]+\)"#)
+    private static let headingPrefixRegex = try? NSRegularExpression(pattern: #"^#{1,6}\s+"#)
+
+    /// 将计划项或任务指令中的行内 Markdown（**加粗**、`代码`、[链接](url) 等）转为安全 AttributedString；
+    /// 任何解析失败或存在残余符号时优雅降级剥离原始标记，绝不向用户裸露 `**`、`__`、`~~` 或 `` ` ``。
+    static func attributedString(for raw: String) -> AttributedString {
+        let normalized = normalizeInput(raw)
+        guard !normalized.isEmpty else { return AttributedString("") }
+
+        if let parsed = InlineMarkdownCache.shared.attributedString(
+            for: normalized,
+            highlightStatusKeywords: false,
+            cacheResult: true,
+            isStreamingTail: false
+        ) {
+            let plain = String(parsed.characters)
+            if !hasResidualSyntax(plain) {
+                return parsed
+            }
+        }
+        return AttributedString(plainText(for: normalized))
+    }
+
+    /// 组合计划序号（等宽半粗体）与行内富文本标题
+    static func formattedPlanStepText(index: Int, title: String) -> AttributedString {
+        var prefix = AttributedString(String(format: "%02d. ", index))
+        prefix.font = .system(size: 13.5, weight: .semibold, design: .monospaced)
+        let body = attributedString(for: title)
+        var combined = prefix
+        combined.append(body)
+        return combined
+    }
+
+    /// 净化后的纯文本兜底（无任何 Markdown 原始符号）
+    static func plainText(for raw: String) -> String {
+        var s = normalizeInput(raw)
+        if let linkRegex {
+            s = linkRegex.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..<s.endIndex, in: s), withTemplate: "$1")
+        }
+        s = InlineMarkdownCache.stripResidualMarkers(s)
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func normalizeInput(_ raw: String) -> String {
+        var s = raw.contains("file://") ? LunaRichMessageView.simplifyLocalFileLinks(raw) : raw
+        s = s.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("#"), let headingPrefixRegex {
+            s = headingPrefixRegex.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..<s.endIndex, in: s), withTemplate: "")
+        }
+        return s
+    }
+
+    private static func hasResidualSyntax(_ plain: String) -> Bool {
+        plain.contains("**") || plain.contains("__") || plain.contains("~~") || plain.contains("```") || plain.contains("`") || plain.contains("](")
+    }
+}
+
+// MARK: - 看板详情页后台预计算快照（消除首帧与状态更新时的主线程卡顿）
+
+struct LunaBoardDetailDerivedSnapshot {
+    let taskInstructions: (userInstruction: String?, delegatedInstruction: String?)
+    let planSteps: [LunaBoardPlanStep]
+    let thinkingOverview: LunaBoardThinkingOverview
+    let deliverableText: String?
+    let structuredDeliverable: LunaStructuredDeliverable?
+    let deliverableMedia: (images: [LunaChatAttachmentItem], files: [LunaChatAttachmentItem])
+    let followUpMessages: [LunaMausMessage]
+    let followUpRows: [LunaInlineWidgetRow]
+    let allowEnglishByMessageId: [String: Bool]
+    let latestRoundWidgetIds: [String]
+    let activePendingWidgetIdSet: Set<String>
+    let fallbackConfirmResolution: LunaQuickConfirmFallbackResolver.Resolution
+    let progressSnapshot: LunaChatProgressSnapshot
+    let isReady: Bool
+
+    static let placeholder = placeholder(isWorking: false, column: nil, title: "")
+
+    static func placeholder(
+        isWorking: Bool,
+        column: LunaMausBoardColumn?,
+        title: String
+    ) -> LunaBoardDetailDerivedSnapshot {
+        LunaBoardDetailDerivedSnapshot(
+            taskInstructions: (nil, nil),
+            planSteps: [],
+            thinkingOverview: LunaBoardThinkingOverview(entries: [], totalStepCount: 0, totalDurationMs: nil),
+            deliverableText: nil,
+            structuredDeliverable: nil,
+            deliverableMedia: ([], []),
+            followUpMessages: [],
+            followUpRows: [],
+            allowEnglishByMessageId: [:],
+            latestRoundWidgetIds: [],
+            activePendingWidgetIdSet: [],
+            fallbackConfirmResolution: .init(activeMessageId: nil, nextLatch: .init()),
+            progressSnapshot: LunaChatProgressSnapshot.lightweightPlaceholder(
+                isWorking: isWorking,
+                column: column,
+                title: title
+            ),
+            isReady: false
+        )
+    }
+
+    static func compute(
+        messages: [LunaMausMessage],
+        visibleMessages: [LunaMausMessage],
+        boardSummary: LunaMausBoardSummary?,
+        card: LunaMausBoardCard?,
+        task: LunaMausTask?,
+        job: LunaMausJobSnapshot?,
+        digests: [String: LunaMausDigest],
+        botName: String,
+        fallbackTitle: String,
+        column: LunaMausBoardColumn,
+        isWorking: Bool,
+        startedAt: Date?,
+        widgetLocalStates: [String: LunaWidgetLocalStateSnapshot],
+        fallbackConfirmLatch: LunaQuickConfirmFallbackLatch
+    ) -> LunaBoardDetailDerivedSnapshot {
+        let isDoneColumn = column == .done
+        let taskInstructions = LunaWorkNoiseFilter.extractInstructions(summary: boardSummary, task: task, messages: messages)
+        let planSteps = LunaMausBoardTaskDetailView.extractPlanSteps(
+            summary: boardSummary,
+            card: card,
+            task: task,
+            messages: messages,
+            fallbackTitle: fallbackTitle,
+            isDoneColumn: isDoneColumn
+        )
+        let doneStepsCount = planSteps.filter(\.isDone).count
+        let serverClaimsAwaiting = job?.isAwaitingUserConfirmation == true || task?.isAwaitingUserConfirmation == true
+        let interactionEval = LunaLatestRoundInteractionResolver.evaluate(
+            messages: messages,
+            widgetLocalStates: widgetLocalStates,
+            serverClaimsAwaitingUser: serverClaimsAwaiting,
+            isArchivedOrClosed: task?.isArchivedOrClosed == true,
+            isBusy: isWorking,
+            doneSteps: doneStepsCount,
+            totalSteps: planSteps.count,
+            isDoneColumn: isDoneColumn
+        )
+        let progressSnapshot = LunaChatProgressSnapshot.buildDetached(
+            botName: botName,
+            isBusy: isWorking,
+            job: job,
+            summary: boardSummary,
+            task: task,
+            column: column,
+            messages: messages,
+            startedAt: startedAt,
+            precomputedInteractionEval: interactionEval,
+            widgetLocalStates: widgetLocalStates
+        )
+        let latestRoundWidgetIds = interactionEval.latestRoundWidgetIds
+        let activePendingWidgetIds = interactionEval.activePendingWidgetIds
+
+        let thinkingOverview = LunaMausBoardTaskDetailView.extractThinkingOverview(
+            summary: boardSummary,
+            card: card,
+            task: task,
+            messages: messages,
+            digests: digests
+        )
+        let deliverableText = LunaMausBoardTaskDetailView.extractDeliverableText(
+            summary: boardSummary,
+            card: card,
+            task: task,
+            messages: messages
+        )
+        let structuredDeliverable = deliverableText.flatMap { $0.isEmpty ? nil : LunaStructuredDeliverable.parse(from: $0) }
+
+        // 追问消息与行内组件排布
+        let followUpMessages: [LunaMausMessage] = {
+            guard let first = visibleMessages.firstIndex(where: { $0.isUser }) else { return [] }
+            let after = visibleMessages.index(after: first)
+            guard after < visibleMessages.endIndex,
+                  let second = visibleMessages[after...].firstIndex(where: { $0.isUser }) else { return [] }
+            return Array(visibleMessages[second...])
+        }()
+        let followUpRows = LunaInlineWidgetLayout.arrange(followUpMessages)
+
+        // O(N) 一次性预计算每条追问助手消息是否允许纯英文显示，消除列表逐行 O(N^2) 回溯
+        var allowEnglishByMessageId: [String: Bool] = [:]
+        allowEnglishByMessageId.reserveCapacity(followUpMessages.count)
+        var curPureEnglish = false
+        for msg in followUpMessages {
+            if msg.isUser {
+                let c = LunaWorkNoiseFilter.scriptCounts(msg.displayText)
+                curPureEnglish = c.asciiLetters > 0 && c.cjk == 0
+            } else {
+                allowEnglishByMessageId[msg.id] = curPureEnglish
+            }
+        }
+
+        // 交付成果媒体附件提取
+        let deliverableMedia = extractDeliverableMedia(visibleMessages: visibleMessages, followUpMessages: followUpMessages)
+
+        // 兜底快捷确认解析（仅扫描尾部窗口 + 最新轮次，且在后台线程执行）
+        let fallbackConfirm = computeFallbackConfirm(
+            visibleMessages: visibleMessages,
+            hasLatestRoundWidgets: !latestRoundWidgetIds.isEmpty,
+            isBlockedState: progressSnapshot.state == .blocked,
+            latch: fallbackConfirmLatch
+        )
+
+        // 顺带在后台预热计划项与任务指令的行内 Markdown 缓存，确保主线程渲染零耗时
+        for step in planSteps.prefix(8) {
+            _ = LunaBoardInlineTextRenderer.attributedString(for: step.title)
+        }
+        if let u = taskInstructions.userInstruction, !u.isEmpty {
+            _ = LunaBoardInlineTextRenderer.attributedString(for: u)
+        }
+        if let d = taskInstructions.delegatedInstruction, !d.isEmpty {
+            _ = LunaBoardInlineTextRenderer.attributedString(for: d)
+        }
+
+        return LunaBoardDetailDerivedSnapshot(
+            taskInstructions: taskInstructions,
+            planSteps: planSteps,
+            thinkingOverview: thinkingOverview,
+            deliverableText: deliverableText,
+            structuredDeliverable: structuredDeliverable,
+            deliverableMedia: deliverableMedia,
+            followUpMessages: followUpMessages,
+            followUpRows: followUpRows,
+            allowEnglishByMessageId: allowEnglishByMessageId,
+            latestRoundWidgetIds: latestRoundWidgetIds,
+            activePendingWidgetIdSet: Set(activePendingWidgetIds),
+            fallbackConfirmResolution: fallbackConfirm,
+            progressSnapshot: progressSnapshot,
+            isReady: true
+        )
+    }
+
+    private static func extractDeliverableMedia(
+        visibleMessages: [LunaMausMessage],
+        followUpMessages: [LunaMausMessage]
+    ) -> (images: [LunaChatAttachmentItem], files: [LunaChatAttachmentItem]) {
+        let assistantMsgs = visibleMessages.filter { !$0.isUser && !$0.isCompaction }
+        guard !assistantMsgs.isEmpty else { return ([], []) }
+        let latestTurnId = assistantMsgs.last(where: { $0.effectiveTurnId != nil })?.effectiveTurnId
+        var images: [LunaChatAttachmentItem] = []
+        var files: [LunaChatAttachmentItem] = []
+        var seen = Set<String>()
+        func collect(from list: [LunaMausMessage]) {
+            for msg in list {
+                let ext = LunaMessageAttachmentsExtractor.extract(from: msg)
+                for img in ext.images {
+                    if seen.insert("img:\(img.cacheKey.lowercased())").inserted { images.append(img) }
+                }
+                for file in ext.files {
+                    if seen.insert("file:\(file.cacheKey.lowercased())").inserted { files.append(file) }
+                }
+            }
+        }
+        if let latestTurnId {
+            collect(from: assistantMsgs.filter { $0.effectiveTurnId == latestTurnId })
+        }
+        if images.isEmpty && files.isEmpty {
+            let followUpIds = Set(followUpMessages.map(\.id))
+            let primaryAssistant = assistantMsgs.filter { !followUpIds.contains($0.id) }
+            collect(from: primaryAssistant.isEmpty ? assistantMsgs : primaryAssistant)
+        }
+        return (images, files)
+    }
+
+    private static func computeFallbackConfirm(
+        visibleMessages: [LunaMausMessage],
+        hasLatestRoundWidgets: Bool,
+        isBlockedState: Bool,
+        latch: LunaQuickConfirmFallbackLatch
+    ) -> LunaQuickConfirmFallbackResolver.Resolution {
+        guard !hasLatestRoundWidgets else {
+            return .init(activeMessageId: nil, nextLatch: latch)
+        }
+        // 仅需扫描最近 24 条可见消息即可判定末轮是否需要快捷确认，避免 200 条历史消息全量跑正则
+        let tailWindow = visibleMessages.count > 24 ? Array(visibleMessages.suffix(24)) : visibleMessages
+        let arranged = LunaInlineWidgetLayout.arrange(tailWindow)
+        let snapshots: [LunaQuickConfirmRowSnapshot] = arranged.map { row in
+            let msg = row.message
+            let isStream = msg.id.hasPrefix("stream-")
+            let hasAttachedWidget = !row.attachedWidgets.isEmpty
+            if msg.isUser || msg.isWidget || msg.isCompaction {
+                return LunaQuickConfirmRowSnapshot(
+                    id: msg.id,
+                    isUser: msg.isUser,
+                    isWidget: msg.isWidget,
+                    isCompaction: msg.isCompaction,
+                    isStreamingPlaceholder: isStream,
+                    hasVisibleContent: msg.hasVisibleContent || hasAttachedWidget,
+                    renderedText: "",
+                    hasImagePreview: false,
+                    hasAttachedWidget: hasAttachedWidget
+                )
+            }
+            let extracted = LunaMessageAttachmentsExtractor.extract(from: msg)
+            let cleaned = LunaWorkNoiseFilter.extractReasoningAndCleanAssistantText(
+                extracted.cleanText,
+                isStreaming: isStream,
+                allowPureEnglish: false
+            )
+            let renderedText = cleaned.0
+            let hasVisible = hasAttachedWidget || !renderedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !extracted.images.isEmpty || !extracted.files.isEmpty
+            return LunaQuickConfirmRowSnapshot(
+                id: msg.id,
+                isUser: false,
+                isWidget: false,
+                isCompaction: false,
+                isStreamingPlaceholder: isStream,
+                hasVisibleContent: hasVisible,
+                renderedText: renderedText,
+                hasImagePreview: !extracted.images.isEmpty,
+                hasAttachedWidget: hasAttachedWidget
+            )
+        }
+        let base = LunaQuickConfirmFallbackResolver.resolve(rows: snapshots, latch: latch)
+        if base.activeMessageId != nil {
+            return base
+        }
+        if isBlockedState,
+           let latestAssistant = snapshots.last(where: { !$0.isUser && !$0.isWidget && !$0.isCompaction && !$0.isStreamingPlaceholder && $0.hasVisibleContent }),
+           !base.nextLatch.dismissedMessageIds.contains(latestAssistant.id) {
+            var nextLatch = base.nextLatch
+            nextLatch.latchedMessageId = latestAssistant.id
+            return .init(activeMessageId: latestAssistant.id, nextLatch: nextLatch)
+        }
+        return base
+    }
+}
+
+final class LunaBoardDetailSnapshotCache: @unchecked Sendable {
+    static let shared = LunaBoardDetailSnapshotCache()
+    private final class Box: NSObject {
+        let snapshot: LunaBoardDetailDerivedSnapshot
+        init(_ snapshot: LunaBoardDetailDerivedSnapshot) { self.snapshot = snapshot }
+    }
+    private let cache: NSCache<NSString, Box> = {
+        let c = NSCache<NSString, Box>()
+        c.countLimit = 40
+        return c
+    }()
+
+    func snapshot(forKey key: String) -> LunaBoardDetailDerivedSnapshot? {
+        cache.object(forKey: key as NSString)?.snapshot
+    }
+
+    func store(_ snapshot: LunaBoardDetailDerivedSnapshot, forKey key: String) {
+        cache.setObject(Box(snapshot), forKey: key as NSString)
+    }
+
+    func purgeAll() {
+        cache.removeAllObjects()
+    }
+}

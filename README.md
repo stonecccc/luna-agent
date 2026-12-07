@@ -48,7 +48,7 @@ curl -fsSL https://raw.githubusercontent.com/stonecccc/luna-agent/main/Scripts/i
 
 1. 在 iPhone / iPad 安装苹果官方 [TestFlight](https://apps.apple.com/app/testflight/id899247664)，然后点此加入公测：**[安装 Luna Agent 公测版](https://testflight.apple.com/join/XZb7qEkk)**（Mac 预编译安装包可在 **[GitHub Releases](https://github.com/stonecccc/luna-agent/releases/latest)** 获取）。
 2. 打开手机上的 Luna，首屏默认使用**官方中转（`https://llmrelay.ai`）**，直接对准电脑屏幕上的二维码一扫即可；如需自建服务端，可在首屏或「设置 → 服务与接口」一键切换为**私有化部署**并填写自有网关/中转地址。
-3. **3 秒内自动校验连通并直接进入聊天**——在家同 Wi-Fi 毫秒级直连，外出时自动无缝切到加密通道，无需手动切换。
+3. **3 秒内自动校验连通并直接进入聊天**——支持**三级竞速直连 + 局域网自动发现（Bonjour）**，在家同 Wi-Fi 毫秒级极速直连，外出时自动无缝切到加密通道，无需手动切换。
 
 > **Mac 安装包（`.dmg`）小贴士：** 首次双击打开从 [GitHub Releases](https://github.com/stonecccc/luna-agent/releases/latest) 下载的 Mac 安装包时，如果系统提示“无法验证开发者”，只需右键点一下图标选「打开」（或在「系统设置 → 隐私与安全性」点「仍要打开」）即可正常使用；希望离开电脑时手机也一直在线，建议插电并在「系统设置 → 电池 / 节能」开启“防止自动进入睡眠”。
 
@@ -80,6 +80,7 @@ curl -fsSL https://raw.githubusercontent.com/stonecccc/luna-agent/main/Scripts/i
 - **Gemini Live 实时语音通话**：聊天页一键开启低延迟全双工语音对话，支持自然插话打断与实时转写，通话中即可直接将复杂事项异步派发给后台智能体团队并行处理。
 - **Apple Health 每日健康打分与趋势解读**：原生接入苹果健康指标，自动提炼今日健康评分与直观易懂的趋势建议。
 - **交互式确认卡片**：重要选择与确认项支持一键点选，免去手机端反复打字，单手即可快速回应。
+- **行动导向通知中心与苹果原生联动**：待确认、执行进度与异常提醒按优先级聚合，支持一键直达处理；并原生支持 iOS 灵动岛实时活动、快捷指令 / 侧面操作按钮与 iCloud 多端偏好同步。
 - **场景自适应专属工作界面**：根据当前对话场景自动浮现对应的专属视图，专注当下任务、用完即隐。
 
 ### 2. 多机器人协作团队（Multi-Agent Team）
@@ -98,7 +99,7 @@ curl -fsSL https://raw.githubusercontent.com/stonecccc/luna-agent/main/Scripts/i
   <img src="docs/images/feature-03-kanban.png" alt="全局任务看板与协作态势沙盘" width="100%" />
 </p>
 
-- **全局任务看板与多人协作态势沙盘**：实时掌握每个 Agent 的推进进度、计划步骤与阶段性交付成果，全局态势一屏尽览。
+- **全局任务看板与排队硬队列**：实时掌握每个 Agent 的推进进度、计划步骤（完整 Markdown 渲染）与阶段性交付成果；支持「排队中」分区查看、置顶调优与左滑取消。
 - **待确认项醒目聚合**：所有等待你拍板的事项自动汇总高亮，关键卡点绝不会被长对话淹没。
 - **详情页一键拍板与自动归档**：任务详情页内置交互确认卡片，点一下即可确认推进；交付完成后自动收口归档，保持看板清爽有序。
 

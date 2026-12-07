@@ -479,7 +479,7 @@ final class InlineMarkdownCache: @unchecked Sendable {
                     i = end + tickCount
                     continue
                 }
-                plainBuf.append(c)
+                // 未闭合的孤立反引号平滑剥离，避免向用户暴露原始 Markdown 符号
                 i += 1
                 continue
             }
@@ -568,6 +568,10 @@ final class InlineMarkdownCache: @unchecked Sendable {
     }
 
     static func stripResidualMarkers(_ text: String) -> String {
-        text.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "__", with: "").replacingOccurrences(of: "~~", with: "")
+        text.replacingOccurrences(of: "```", with: "")
+            .replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "__", with: "")
+            .replacingOccurrences(of: "~~", with: "")
+            .replacingOccurrences(of: "`", with: "")
     }
 }

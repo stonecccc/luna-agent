@@ -104,6 +104,24 @@ final class LunaStore {
         officeNameOverrides[id] = trimmed; officeAppearanceOverrides[id] = appearance.rawValue
         defaults.set(officeNameOverrides, forKey: officeNameOverridesKey); defaults.set(officeAppearanceOverrides, forKey: officeAppearanceOverridesKey)
         persist(offices, forKey: customOfficesKey); actionNotice = "已将办公室更名为「\(trimmed)」"
+        LunaICloudSyncService.shared.markLocalSectionChanged("officeOverrides")
+    }
+
+    func exportOfficeOverridesForSync() -> (names: [String: String], appearances: [String: String]) {
+        (officeNameOverrides, officeAppearanceOverrides)
+    }
+
+    func applySyncedOfficeOverrides(names: [String: String], appearances: [String: String]) {
+        guard officeNameOverrides != names || officeAppearanceOverrides != appearances else { return }
+        officeNameOverrides = names
+        officeAppearanceOverrides = appearances
+        defaults.set(officeNameOverrides, forKey: officeNameOverridesKey)
+        defaults.set(officeAppearanceOverrides, forKey: officeAppearanceOverridesKey)
+        for i in offices.indices {
+            let id = offices[i].id
+            if let n = officeNameOverrides[id], !n.isEmpty { offices[i].name = n }
+            if let raw = officeAppearanceOverrides[id], let app = OfficeAppearanceKind(rawValue: raw) { offices[i].appearance = app }
+        }
     }
 
     func addOffice(name: String, deviceLabel: String, appearance: OfficeAppearanceKind) -> LunaOffice {

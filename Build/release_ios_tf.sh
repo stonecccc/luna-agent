@@ -60,6 +60,14 @@ if ! plutil -p "$TMP_VERIFY/Payload/Pi Link.app/Info.plist" | grep -q "NSHealthS
   echo "ERROR: Exported IPA Info.plist is missing NSHealthShareUsageDescription! Aborting upload." >&2
   exit 1
 fi
+if ! plutil -p "$TMP_VERIFY/Payload/Pi Link.app/Info.plist" | grep -Eq '"NSSupportsLiveActivities" => (1|true)'; then
+  echo "ERROR: Exported IPA Info.plist is missing NSSupportsLiveActivities=YES! Aborting upload." >&2
+  exit 1
+fi
+if [ ! -d "$TMP_VERIFY/Payload/Pi Link.app/PlugIns/LunaLiveActivity.appex" ]; then
+  echo "ERROR: Exported IPA is missing PlugIns/LunaLiveActivity.appex! Aborting upload." >&2
+  exit 1
+fi
 if unzip -l "$IPA_PATH" | grep -q "lifeos-workbench.json"; then
   echo "ERROR: Exported IPA contains private lifeos-workbench.json! Aborting upload." >&2
   exit 1

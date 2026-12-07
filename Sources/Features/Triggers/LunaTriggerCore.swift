@@ -343,6 +343,7 @@ final class LunaTriggerStore {
             if let t = dto.templates, !t.isEmpty { templates = t }
             if let e = dto.etag, !e.isEmpty { currentEtag = e }
             lastUpdatedAt = Date(); lastError = nil; persistCache()
+            LunaNotificationCenterStore.shared.scheduleRebuildFromLiveStores()
         } catch {
             if !OfficesCacheIO.isCancellation(error) { lastError = LunaTriggerPlainError.fromError(error) }
         }
@@ -374,6 +375,7 @@ final class LunaTriggerStore {
             if let nextSha = dto?.newSha256, !nextSha.isEmpty { currentEtag = nextSha }
             if let updated = dto?.rule { applyRuleLocally(updated) }
             recomputeCountsAndPersist()
+            LunaNotificationCenterStore.shared.scheduleRebuildFromLiveStores()
             if let hash = dto?.commitHash, !hash.isEmpty { showUndoBanner(commitHash: hash, message: "\(nextActive ? "已开启" : "已暂停")「\(rule.name)」", seconds: dto?.undoWindowSeconds ?? 8) }
         } catch {
             rules = prevRules; counts = prevCounts; lastError = LunaTriggerPlainError.fromError(error, fallback: "没连上电脑端，开关已恢复原状态。")
@@ -467,7 +469,8 @@ final class LunaTriggerStore {
             let rawMsg = (try? LunaJSON.decoder.decode(LunaTriggerActionResponseDTO.self, from: data))?.message?.trimmingCharacters(in: .whitespacesAndNewlines)
             let msg = (rawMsg?.isEmpty == false) ? rawMsg! : defaultSuccess
             showBriefActionNotice(msg)
-            Task { @MainActor [weak self] in try? await Task.sleep(for: .milliseconds(1200)); await self?.fetchDetail(ruleId: ruleId, limit: 10) }
+            LunaNotificationCenterStore.shared.scheduleRebuildFromLiveStores()
+            Task { @MainActor [weak self] in try? await Task.sleep(for: .milliseconds(1200)); await self?.fetchDetail(ruleId: ruleId, limit: 10); LunaNotificationCenterStore.shared.scheduleRebuildFromLiveStores() }
             return (true, msg)
         } catch { return (false, LunaTriggerPlainError.fromError(error, fallback: failFallback)) }
     }

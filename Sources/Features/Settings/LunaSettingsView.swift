@@ -29,6 +29,8 @@ struct LunaSettingsView: View {
     private var configStore = AppConfigStore.shared, avatarSkinStore = BotAvatarSkinStore.shared
     private var notificationsStore = LunaUnifiedNotificationsStore.shared
     private var watchDiary = LunaWatchDiaryManager.shared
+    private var iCloudSync = LunaICloudSyncService.shared
+    private var endpointRouter = LunaEndpointRouter.shared
 
     @State private var showAvatarSkinPicker = false; @State private var showQRScanner = false; @State private var showManualConnectSheet = false; @State private var showPairQRCode = false
     @State private var showAdvancedOptions = false; @State private var isManualSyncing = false
@@ -48,7 +50,10 @@ struct LunaSettingsView: View {
                             Text(connectionSubtitle).font(.caption).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
                         }
                         Spacer()
-                        LunaStatusBadge(text: mausBot.isConnected ? "在线" : (isUnifiedPaired ? "重连中" : "未连接"), tone: mausBot.isConnected ? .success : (isUnifiedPaired ? .warning : .neutral))
+                        LunaStatusBadge(
+                            text: mausBot.isConnected ? endpointRouter.activeChannelBadgeText : (isUnifiedPaired ? "重连中" : "未连接"),
+                            tone: mausBot.isConnected ? (endpointRouter.resolvedActiveEndpointKind.isDirectChannel ? .success : .neutral) : (isUnifiedPaired ? .warning : .neutral)
+                        )
                     }.padding(.vertical, 4)
 
                     #if os(macOS)
@@ -78,7 +83,7 @@ struct LunaSettingsView: View {
                     LunaSettingsNavRow(title: "主力与备选模型", subtitle: "当前主力：\(modelTiers.primaryPreviewText)", icon: "square.stack.3d.up.fill") { LunaSystemModelTiersView() }
                         .accessibilityIdentifier("settings.systemModelTiers")
 
-                    LunaSettingsNavRow(title: "通知管理", subtitle: notificationsStore.settingsSummaryText, icon: "bell.badge.fill") { LunaUnifiedNotificationsView() }
+                    LunaSettingsNavRow(title: "通知偏好", subtitle: notificationsStore.settingsSummaryText, icon: "bell.badge.fill") { LunaNotificationPreferencesView(isPresentedAsSheet: false) }
                         .accessibilityIdentifier("settings.unifiedNotifications")
 
                     LunaSettingsNavRow(
@@ -104,6 +109,33 @@ struct LunaSettingsView: View {
                     LunaSettingsNavRow(title: "常用文件夹", subtitle: workspaceDirectoriesSummaryText, icon: "folder.fill") { LunaWorkspaceDirectoriesPage() }
                         .accessibilityIdentifier("settings.workspaceDirectories")
                     #endif
+
+                    Toggle(isOn: Binding(
+                        get: { iCloudSync.isSyncEnabled },
+                        set: { enabled in
+                            LunaHaptics.selection()
+                            iCloudSync.setSyncEnabled(enabled)
+                        }
+                    )) {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text("iCloud 同步")
+                                    LunaStatusBadge(text: iCloudSync.statusBadgeText, tone: iCloudSync.statusTone)
+                                }
+                                Text(iCloudSync.statusSubtitle)
+                                    .font(.caption)
+                                    .foregroundStyle(LunaColors.secondaryText)
+                                    .lineLimit(2)
+                            }
+                        } icon: {
+                            Image(systemName: iCloudSync.isSyncEnabled && iCloudSync.isICloudAvailable ? "icloud.fill" : "icloud")
+                                .foregroundStyle(iCloudSync.isSyncEnabled && iCloudSync.isICloudAvailable ? LunaColors.accent : LunaColors.secondaryText)
+                        }
+                    }
+                    .accessibilityIdentifier("settings.iCloudSyncToggle")
+                } footer: {
+                    Text("只同步外观和常用偏好，账号密码仅保存在你的设备里。")
                 }
 
                 Section {
@@ -178,6 +210,10 @@ struct LunaSettingsView: View {
     }
 
     private func runManualSync() async {
+        iCloudSync.refreshAvailability()
+        if iCloudSync.isSyncEnabled && iCloudSync.isICloudAvailable {
+            iCloudSync.syncNow(reason: "settings-refresh")
+        }
         guard isUnifiedPaired else { syncResultIsError = true; syncResultMessage = "还没连上电脑端，请先扫码连接后再同步。"; return }
         isManualSyncing = true; syncResultMessage = nil; syncResultIsError = false; defer { isManualSyncing = false }
         async let cap: Void = ServerCapabilitiesStore.shared.refreshIfNeeded(force: true)

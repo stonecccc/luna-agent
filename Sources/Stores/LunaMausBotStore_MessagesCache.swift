@@ -7,6 +7,17 @@ import UIKit
 
 extension LunaMausBotStore {
 
+    /// 断网防抖判定：认证失效(401/403)立即判为断连，普通网络/超时抖动需连续失败 >= 2 次才置为断连。
+    public nonisolated static func shouldMarkDisconnectedAfterRefreshFailure(
+        consecutiveFailures: Int,
+        httpStatusCode: Int? = nil
+    ) -> Bool {
+        if let code = httpStatusCode, code == 401 || code == 403 {
+            return true
+        }
+        return consecutiveFailures >= 2
+    }
+
     public func refreshBots() async {
         reloadConfigFromPersistence()
         guard isConfigured else { isConnected = false; return }
@@ -21,12 +32,21 @@ extension LunaMausBotStore {
             let decoded: [LunaMausBot]? = await Task.detached(priority: .userInitiated) {
                 (try? APIClient.decoder.decode(MausBotsEnvelope.self, from: res.data))?.bots ?? (try? APIClient.decoder.decode([LunaMausBot].self, from: res.data))
             }.value
-            guard let validBots = decoded, (!validBots.isEmpty || bots.isEmpty) else { consecutiveFailures += 1; return }
+            guard let validBots = decoded, (!validBots.isEmpty || bots.isEmpty) else {
+                consecutiveFailures += 1
+                if Self.shouldMarkDisconnectedAfterRefreshFailure(consecutiveFailures: consecutiveFailures) {
+                    isConnected = false
+                }
+                return
+            }
             if bots != validBots { bots = validBots; localCache.saveBotsAsync(validBots) }
             if let tid = primaryBot?.activeThreadId, !tid.isEmpty { preloadThreadFromDiskIfNeeded(threadId: tid) }
             lastLatencyMs = elapsedMs; consecutiveFailures = 0; isConnected = true; lastError = nil; lastSyncAt = Date(); lastBotsRefreshAt = Date()
         } catch APIClient.ClientError.httpStatus(let code, _) {
-            isConnected = false; consecutiveFailures += 1
+            consecutiveFailures += 1
+            if Self.shouldMarkDisconnectedAfterRefreshFailure(consecutiveFailures: consecutiveFailures, httpStatusCode: code) {
+                isConnected = false
+            }
             if code == 401 || code == 403 {
                 lastError = "连接口令已经失效，扫一下电脑的新二维码就能立刻恢复，聊天记录不会丢。"
             } else if bots.isEmpty {
@@ -34,7 +54,10 @@ extension LunaMausBotStore {
                 lastError = "\(mapped.title)，\(mapped.detail)"
             }
         } catch {
-            isConnected = false; consecutiveFailures += 1
+            consecutiveFailures += 1
+            if Self.shouldMarkDisconnectedAfterRefreshFailure(consecutiveFailures: consecutiveFailures) {
+                isConnected = false
+            }
             if consecutiveFailures == 2 {
                 Task { await LunaEndpointRouter.shared.evaluateBestEndpointIfNeeded(reason: "bots-refresh-fail") }
             }
@@ -78,23 +101,23 @@ extension LunaMausBotStore {
                 if lastLatencyMs == nil { lastLatencyMs = elapsedMs }
                 consecutiveFailures = 0; isConnected = true; lastSyncAt = Date(); lastError = nil; return
             }
-            let parsed: (valid: Bool, visible: [LunaMausMessage], digests: [String: LunaMausDigest], boardSummary: LunaMausBoardSummary?) = await Task.detached(priority: .userInitiated) {
+            let parsed: (valid: Bool, visible: [LunaMausMessage], digests: [String: LunaMausDigest], boardSummary: LunaMausBoardSummary?, precomputed: LunaPrecomputedThreadFilterResult?) = await Task.detached(priority: .userInitiated) {
                 let raw: [LunaMausMessage]; let summary: LunaMausBoardSummary?
                 if let env = try? APIClient.decoder.decode(MausMessagesEnvelope.self, from: res.data), let list = env.messages { raw = list; summary = env.boardSummary }
                 else if let list = try? APIClient.decoder.decode([LunaMausMessage].self, from: res.data) { raw = list; summary = nil }
-                else { return (false, [], [:], nil) }
+                else { return (false, [], [:], nil, nil) }
                 var dMap: [String: LunaMausDigest] = [:]; var visible: [LunaMausMessage] = []; visible.reserveCapacity(raw.count)
                 for msg in raw {
                     if (msg.kind ?? "text").lowercased() == "digest" { if let tid = msg.turnId, let d = msg.digest { dMap[tid] = d } }
                     else if msg.hasVisibleContent { visible.append(msg) }
                 }
-                let cleaned = LunaWorkNoiseFilter.filterChatDisplayMessages(visible)
-                for msg in cleaned.visible.suffix(16) {
+                let precomputed = LunaPrecomputedThreadFilterResult.build(from: visible)
+                for msg in precomputed.chatDisplay.suffix(16) {
                     if let body = msg.text?.trimmingCharacters(in: .whitespacesAndNewlines), !body.isEmpty {
                         _ = LunaMarkdownView.parseSegments(body, isStreaming: false)
                     }
                 }
-                return (true, visible, dMap, summary)
+                return (true, visible, dMap, summary, precomputed)
             }.value
 
             guard parsed.valid else { consecutiveFailures += 1; return }
@@ -127,7 +150,10 @@ extension LunaMausBotStore {
             var summaryChanged = false
             if let s = parsed.boardSummary, _boardSummaryByThread[threadId] != s { setThreadBoardSummary(s, for: threadId); summaryChanged = true }
             let msgsChanged = existing != mergedVisible
-            if msgsChanged { setThreadMessages(mergedVisible, for: threadId) }
+            if msgsChanged {
+                let pre = (mergedVisible == parsed.visible) ? parsed.precomputed : nil
+                setThreadMessages(mergedVisible, for: threadId, precomputed: pre)
+            }
             if msgsChanged || digestsChanged || summaryChanged || !hadCached {
                 localCache.saveThreadAsync(threadId: threadId, messages: mergedVisible, digests: digestsByTurnId, boardSummary: _boardSummaryByThread[threadId])
             }
@@ -324,6 +350,7 @@ extension LunaMausBotStore {
         }
         if images.isEmpty && files.isEmpty {
             state.beginLiveSend(statusText: "收到，正在处理…", retryText: rawText, retryImages: [], retryFiles: [])
+            syncSystemLiveActivity()
             return await dispatchMessageWithUploadedAttachments(to: bot, threadId: tid, trimmedText: trimmed, uploadedAttachments: [], retryImages: [], retryFiles: [], clientContext: clientContext)
         }
         let statuses = images.map { LunaPendingUploadItemStatus(id: $0.id, filename: $0.filename, isImage: true, sizeBytes: $0.jpegData.count, phase: .waiting) }
@@ -393,6 +420,7 @@ extension LunaMausBotStore {
         for file in batch.files { if !(await uploadSingleBatchItem(threadId: tid, itemId: file.id, data: file.data, filename: file.filename, mimeType: file.mimeType, isImage: false, previewImage: file.previewImage, batch: &batch)) { return false } }
         let ordered = (batch.images.map(\.id) + batch.files.map(\.id)).compactMap { state.pendingUploadBatch?.completedAttachments[$0] ?? batch.completedAttachments[$0] }
         state.beginLiveSend(statusText: "收到，正在处理…", retryText: batch.text, retryImages: batch.images, retryFiles: batch.files)
+        syncSystemLiveActivity()
         let ok = await dispatchMessageWithUploadedAttachments(to: bot, threadId: tid, trimmedText: batch.text, uploadedAttachments: ordered, retryImages: batch.images, retryFiles: batch.files, clientContext: clientContext)
         if ok { state.pendingUploadBatch = nil } else { state.pendingUploadBatch?.isUploading = false; state.pendingUploadBatch?.overallError = lastError ?? "消息发送未成功，附件已传好，点「继续上传」直接重发。" }
         return ok
@@ -443,13 +471,19 @@ extension LunaMausBotStore {
             guard (200...299).contains(http.statusCode) else {
                 if var list = _messagesByThread[tid] { list.removeAll { $0.id == optimistic.id }; setThreadMessages(list, for: tid) }
                 let err = LunaFriendlyActionTranslator.translateErrorMessage(Self.extractServerError(from: respData), fallback: "消息没发出去，请点下方重试。")
-                lastError = err; state.markLiveFailed(err); return false
+                let startedAt = state.liveActivity?.startedAt
+                lastError = err; state.markLiveFailed(err)
+                syncSystemLiveActivity(terminalThreadId: tid, terminalPhase: .failed, terminalSummary: err, terminalStartedAt: startedAt)
+                return false
             }
-            lastError = nil; state.markLiveProcessing(); await refreshThreadAfterAction(tid); return true
+            lastError = nil; state.markLiveProcessing(); syncSystemLiveActivity(); await refreshThreadAfterAction(tid); return true
         } catch {
             if var list = _messagesByThread[tid] { list.removeAll { $0.id == optimistic.id }; setThreadMessages(list, for: tid) }
             let err = (error as? URLError)?.code == .timedOut ? "请求超时，可能网络较慢，请点重试。" : LunaFriendlyActionTranslator.translateErrorMessage(error.localizedDescription, fallback: "发送失败，请检查网络后点重试。")
-            lastError = err; state.markLiveFailed(err); return false
+            let startedAt = state.liveActivity?.startedAt
+            lastError = err; state.markLiveFailed(err)
+            syncSystemLiveActivity(terminalThreadId: tid, terminalPhase: .failed, terminalSummary: err, terminalStartedAt: startedAt)
+            return false
         }
     }
 
@@ -490,7 +524,7 @@ extension LunaMausBotStore {
         // 乐观即时切换为「已选」态，避免等网络返回时与整表刷新叠加引发闪屏
         let hadPreviousReceipt = LunaWidgetLocalReceiptStore.shared.receipt(for: messageId) != nil
         LunaWidgetLocalReceiptStore.shared.record(messageId: messageId, label: displayLabel, note: cleanRecorded.isEmpty ? nil : cleanRecorded)
-        state.markLiveProcessing(statusText: "已提交「\(displayLabel)」，正在处理…"); setThreadSending(true, for: tid); bumpMessageGeneration(for: tid)
+        state.markLiveProcessing(statusText: "已提交「\(displayLabel)」，正在处理…"); syncSystemLiveActivity(); setThreadSending(true, for: tid); bumpMessageGeneration(for: tid)
         defer { setThreadSending(false, for: tid) }
         do {
             let (respData, http) = try await APIClient.shared.send(baseURL: baseURL, token: resolvedToken, path: "/api/bots/\(bot.id)/messages", method: "POST", jsonBody: body, timeout: 30)
@@ -508,6 +542,7 @@ extension LunaMausBotStore {
             }
             invalidateBoardCache()
             lastError = nil
+            LunaNotificationCenterStore.shared.clearPendingDecisionRecord(botId: bot.id, threadId: tid)
             // 后台静默同步服务端消息与状态，避免与 SSE 推送重叠触发重复刷新和视图跳动
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(260))
@@ -604,6 +639,7 @@ extension LunaMausBotStore {
 
     public func setContextAutoCompactMode(_ mode: LunaContextAutoCompactMode) async -> (ok: Bool, syncedToServer: Bool, message: String) {
         contextAutoCompactMode = mode; defaults.set(mode.rawValue, forKey: contextAutoCompactModeKey)
+        LunaICloudSyncService.shared.markLocalSectionChanged("contextAutoCompact")
         guard isConfigured else { contextModeSyncedToGateway = false; return (true, false, "已切换为「\(mode.title)」（\(mode.subtitle)）") }
         isSyncingContextMode = true; defer { isSyncingContextMode = false }
         let ok = (try? await APIClient.shared.send(baseURL: baseURL, token: resolvedToken, path: "/api/config", method: "PUT", jsonBody: ["contextMode": mode.rawValue, "context": ["autoCompact": true, "compactAt": mode.thresholdFraction]], timeout: 15)).map { (200...299).contains($0.1.statusCode) } ?? false

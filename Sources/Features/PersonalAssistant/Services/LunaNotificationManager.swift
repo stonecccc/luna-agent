@@ -32,6 +32,14 @@ public enum LunaTaskCompletionOutcome: String, Sendable {
         }
     }
 
+    public var actionButtonTitle: String {
+        switch self {
+        case .completed: return "看成果"
+        case .failed: return "去重试"
+        case .needsInput: return "去拍板"
+        }
+    }
+
     public var tintColor: Color {
         switch self {
         case .completed: return LunaColors.success
@@ -45,6 +53,31 @@ public struct LunaTaskCompletionBannerItem: Identifiable, Equatable, Sendable {
     public let id: String; public let botId: String; public let botName: String
     public let threadId: String; public let taskTitle: String
     public let outcome: LunaTaskCompletionOutcome; public let isPrimary: Bool
+    public let summary: String
+    public let batchCount: Int
+    public let batchPendingDecisionCount: Int
+
+    public init(
+        id: String,
+        botId: String,
+        botName: String,
+        threadId: String,
+        taskTitle: String,
+        outcome: LunaTaskCompletionOutcome,
+        isPrimary: Bool,
+        summary: String = "",
+        batchCount: Int = 1,
+        batchPendingDecisionCount: Int = 0
+    ) {
+        self.id = id; self.botId = botId; self.botName = botName
+        self.threadId = threadId; self.taskTitle = taskTitle
+        self.outcome = outcome; self.isPrimary = isPrimary
+        self.summary = summary
+        self.batchCount = batchCount
+        self.batchPendingDecisionCount = batchPendingDecisionCount
+    }
+
+    public var isAggregatedBatch: Bool { batchCount >= 2 }
 }
 
 @MainActor
@@ -72,6 +105,7 @@ final class LunaNotificationManager: NSObject, @unchecked Sendable {
     private var hasRequestedAuthThisSession = false
     private var deliveredDedupKeys: Set<String> = []
     private var bannerDismissTask: Task<Void, Never>? = nil
+    private var lastBannerShownAt: Date? = nil
 
     private override init() {
         super.init()
@@ -165,13 +199,30 @@ final class LunaNotificationManager: NSObject, @unchecked Sendable {
         dedupKey: String, botId: String, botName: String, threadId: String, taskTitle: String,
         outcome: LunaTaskCompletionOutcome, isPrimary: Bool, summary: String? = nil
     ) {
-        guard LunaUnifiedNotificationsStore.shared.shouldDeliverLocalNotification(isCritical: outcome == .failed) else { return }
-        guard deliveredDedupKeys.insert(dedupKey).inserted else { return }
+        let centerStore = LunaNotificationCenterStore.shared
+        guard !deliveredDedupKeys.contains(dedupKey), !centerStore.hasDeliveredDedupKey(dedupKey) else { return }
+        deliveredDedupKeys.insert(dedupKey)
         if deliveredDedupKeys.count > 200 { deliveredDedupKeys = Set(deliveredDedupKeys.suffix(120)) }
+        centerStore.markDeliveredDedupKey(dedupKey)
 
         let cleanBot = botName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "AI 助手" : botName
         let cleanTitle = taskTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let displayTitle = cleanTitle.isEmpty ? "\(cleanBot) 后台任务" : cleanTitle
+        let cleanSummary = LunaNotificationCopySanitizer.sanitizeSummary(summary, fallback: displayTitle)
+
+        // 先落盘入通知中心，再判定免打扰，杜绝免打扰期间丢单
+        centerStore.recordTaskTransition(
+            dedupKey: dedupKey,
+            botId: botId,
+            botName: cleanBot,
+            threadId: threadId,
+            taskTitle: displayTitle,
+            outcome: outcome,
+            isPrimary: isPrimary,
+            summary: cleanSummary
+        )
+
+        guard LunaUnifiedNotificationsStore.shared.shouldDeliverLocalNotification(isCritical: outcome == .failed) else { return }
 
         #if canImport(UIKit)
         let isForeground = UIApplication.shared.applicationState == .active
@@ -186,11 +237,45 @@ final class LunaNotificationManager: NSObject, @unchecked Sendable {
             default: LunaHaptics.warning()
             }
             bannerDismissTask?.cancel()
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
-                activeCompletionBanner = LunaTaskCompletionBannerItem(
-                    id: dedupKey, botId: botId, botName: cleanBot, threadId: threadId,
-                    taskTitle: displayTitle, outcome: outcome, isPrimary: isPrimary
+            let now = Date()
+            let nextBanner: LunaTaskCompletionBannerItem
+            if let existing = activeCompletionBanner,
+               let lastAt = lastBannerShownAt,
+               now.timeIntervalSince(lastAt) <= 3.0 {
+                let nextCount = existing.batchCount + 1
+                let nextPending = existing.batchPendingDecisionCount + (outcome == .needsInput ? 1 : 0)
+                let batchSummary = nextPending > 0
+                    ? "收到 \(nextCount) 条新通知（\(nextPending) 项等你拍板）"
+                    : "收到 \(nextCount) 条新通知，点这里统一查看"
+                nextBanner = LunaTaskCompletionBannerItem(
+                    id: "batch-\(Int(now.timeIntervalSince1970))-\(nextCount)",
+                    botId: botId,
+                    botName: "通知中心",
+                    threadId: threadId,
+                    taskTitle: batchSummary,
+                    outcome: nextPending > 0 ? .needsInput : (outcome == .failed ? .failed : existing.outcome),
+                    isPrimary: isPrimary,
+                    summary: batchSummary,
+                    batchCount: nextCount,
+                    batchPendingDecisionCount: nextPending
                 )
+            } else {
+                nextBanner = LunaTaskCompletionBannerItem(
+                    id: dedupKey,
+                    botId: botId,
+                    botName: cleanBot,
+                    threadId: threadId,
+                    taskTitle: displayTitle,
+                    outcome: outcome,
+                    isPrimary: isPrimary,
+                    summary: cleanSummary,
+                    batchCount: 1,
+                    batchPendingDecisionCount: outcome == .needsInput ? 1 : 0
+                )
+            }
+            lastBannerShownAt = now
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
+                activeCompletionBanner = nextBanner
             }
             bannerDismissTask = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(5.5))
@@ -199,7 +284,7 @@ final class LunaNotificationManager: NSObject, @unchecked Sendable {
         } else {
             scheduleLocalTaskNotification(
                 identifier: "luna-task-\(dedupKey)", botId: botId, botName: cleanBot,
-                threadId: threadId, taskTitle: displayTitle, outcome: outcome, isPrimary: isPrimary, summary: summary
+                threadId: threadId, taskTitle: displayTitle, outcome: outcome, isPrimary: isPrimary, summary: cleanSummary
             )
         }
     }
@@ -261,35 +346,96 @@ extension LunaNotificationManager: UNUserNotificationCenterDelegate {
 
 struct LunaTaskCompletionBannerView: View {
     var manager: LunaNotificationManager
-    let onTap: (LunaTaskCompletionBannerItem) -> Void
+    let onPrimaryAction: (LunaTaskCompletionBannerItem) -> Void
+    var onOpenCenter: (() -> Void)? = nil
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var dragOffsetY: CGFloat = 0
 
     var body: some View {
         if let item = manager.activeCompletionBanner {
             HStack(spacing: 10) {
-                Image(systemName: item.outcome.iconName)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(item.outcome.tintColor)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("\(item.botName) · \(item.outcome.badgeTitle)")
-                        .font(.caption.weight(.semibold)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
-                    Text(item.taskTitle).font(.caption2).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
+                Button {
+                    manager.dismissCompletionBanner()
+                    if item.isAggregatedBatch, let onOpenCenter {
+                        onOpenCenter()
+                    } else if let onOpenCenter {
+                        onOpenCenter()
+                    } else {
+                        onPrimaryAction(item)
+                    }
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: item.outcome.iconName)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(item.outcome.tintColor)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.isAggregatedBatch ? item.taskTitle : "\(item.botName) · \(item.outcome.badgeTitle)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(LunaColors.primaryText)
+                                .lineLimit(1)
+                            if !item.isAggregatedBatch {
+                                Text(item.summary.isEmpty ? item.taskTitle : item.summary)
+                                    .font(.caption2)
+                                    .foregroundStyle(LunaColors.secondaryText)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength: 4)
+                    }
+                    .contentShape(Rectangle())
                 }
-                Spacer(minLength: 4)
-                Text("查看").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.accent)
+                .buttonStyle(.plain)
+
+                Button {
+                    manager.dismissCompletionBanner()
+                    if item.isAggregatedBatch, let onOpenCenter {
+                        onOpenCenter()
+                    } else {
+                        onPrimaryAction(item)
+                    }
+                } label: {
+                    Text(item.isAggregatedBatch ? "打开通知" : item.outcome.actionButtonTitle)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(item.outcome.tintColor, in: Capsule())
+                }
+                .buttonStyle(LunaTactileButtonStyle(scale: 0.95))
+
                 Button { manager.dismissCompletionBanner() } label: {
                     Image(systemName: "xmark").font(.system(size: 10, weight: .bold))
                         .foregroundStyle(LunaColors.secondaryText).padding(4)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("关闭提醒横幅")
             }
             .padding(.horizontal, 13).padding(.vertical, 10)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(item.outcome.tintColor.opacity(0.32), lineWidth: 0.9))
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(item.outcome.tintColor.opacity(0.32), lineWidth: 0.9))
             .shadow(color: Color.black.opacity(0.10), radius: 10, y: 4)
             .padding(.horizontal, 14).padding(.top, 8)
-            .contentShape(Rectangle())
-            .onTapGesture { manager.dismissCompletionBanner(); onTap(item) }
-            .transition(.move(edge: .top).combined(with: .opacity))
+            .offset(y: min(0, dragOffsetY))
+            .gesture(
+                DragGesture(minimumDistance: 8)
+                    .onChanged { value in
+                        if value.translation.height < 0 {
+                            dragOffsetY = value.translation.height
+                        }
+                    }
+                    .onEnded { value in
+                        if value.translation.height < -24 {
+                            dragOffsetY = 0
+                            manager.dismissCompletionBanner()
+                        } else {
+                            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                dragOffsetY = 0
+                            }
+                        }
+                    }
+            )
+            .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
         }
     }
 }

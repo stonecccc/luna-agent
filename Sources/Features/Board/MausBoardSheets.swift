@@ -15,9 +15,18 @@ public struct LunaMausCreateBoardCardSheet: View {
     @State private var isSaving = false
     @State private var notice: String?
 
-    public init(defaultColumn: LunaMausBoardColumn = .todo, defaultBotId: String = "") {
+    public init(
+        defaultColumn: LunaMausBoardColumn = .todo,
+        defaultBotId: String = "",
+        initialTitle: String = "",
+        initialDescription: String = "",
+        defaultDispatchNow: Bool = true
+    ) {
+        _title = State(initialValue: initialTitle)
+        _descriptionText = State(initialValue: initialDescription)
         _column = State(initialValue: defaultColumn)
         _selectedBotId = State(initialValue: defaultBotId)
+        _dispatchNow = State(initialValue: defaultDispatchNow)
     }
 
     public var body: some View {

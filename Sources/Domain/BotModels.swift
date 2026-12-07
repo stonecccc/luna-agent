@@ -286,6 +286,13 @@ public final class LunaBotAvatarStore {
         let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         overrides[botId] = trimmed.isEmpty ? nil : trimmed
         UserDefaults.standard.set(overrides, forKey: defaultsKey)
+        LunaICloudSyncService.shared.markLocalSectionChanged("botAvatarOverrides")
+    }
+
+    public func applySyncedOverrides(_ next: [String: String]) {
+        guard overrides != next else { return }
+        overrides = next
+        UserDefaults.standard.set(overrides, forKey: defaultsKey)
     }
 
     public func resolvedAssetName(for bot: LunaMausBot) -> String? {

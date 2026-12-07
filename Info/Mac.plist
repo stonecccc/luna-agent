@@ -39,6 +39,12 @@
 			</array>
 		</dict>
 	</array>
+	<key>NSUserActivityTypes</key>
+	<array>
+		<string>ai.llmrelay.pilink.activity.chat</string>
+		<string>ai.llmrelay.pilink.activity.task</string>
+		<string>ai.llmrelay.pilink.activity.tab</string>
+	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

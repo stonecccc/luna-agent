@@ -44,9 +44,9 @@ extension LunaMausBotChatView {
                             }
                         }
                     }
-                }.buttonStyle(.plain).accessibilityLabel("切换或关闭会话")
+                }.buttonStyle(.plain).layoutPriority(1).accessibilityLabel("切换或关闭会话")
 
-                Spacer(minLength: 6)
+                Spacer(minLength: 4)
 
                 Button { LunaHaptics.selection(); showQuickModelPicker = true } label: {
                     HStack(spacing: 5) {
@@ -56,7 +56,8 @@ extension LunaMausBotChatView {
                     .padding(.horizontal, 9).padding(.vertical, 5)
                     .background(LunaColors.surfaceElevated, in: Capsule())
                     .overlay(Capsule().strokeBorder(LunaColors.separator, lineWidth: 0.5))
-                }.buttonStyle(LunaTactileButtonStyle(scale: 0.95)).accessibilityLabel("快速切换模型")
+                    .frame(maxWidth: 96)
+                }.buttonStyle(LunaTactileButtonStyle(scale: 0.95)).layoutPriority(-1).accessibilityLabel("快速切换模型")
 
                 if workspaceMode != .standard || !isWorkspaceModeAuto {
                     Menu {
@@ -119,6 +120,10 @@ extension LunaMausBotChatView {
                         .overlay(Capsule().strokeBorder(specialized ? accent.opacity(0.4) : LunaColors.separator, lineWidth: 0.5))
                     }
                     .accessibilityLabel("当前专属界面设置")
+                }
+
+                if embedded {
+                    LunaNotificationBellButton()
                 }
 
                 if embedded, let onOpenSettings {

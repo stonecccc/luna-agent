@@ -602,6 +602,7 @@ public extension LunaMausBotStore {
                 if boardCards != nextCards { boardCards = nextCards }
                 if threadColumns != nextCols { threadColumns = nextCols }
             }
+            LunaNotificationCenterStore.shared.scheduleRebuildFromLiveStores()
         } catch {}
     }
 
@@ -1070,5 +1071,468 @@ public extension LunaMausBotStore {
         }
         lastCollabResumeNotice = summary
         return (succeeded, failed, summary)
+    }
+}
+
+// MARK: - 硬任务队列模型与看板接入（GET / PATCH / DELETE /api/queue）
+
+public struct LunaTaskQueueSummary: Codable, Hashable, Sendable {
+    public let total: Int
+    public let queued: Int
+    public let running: Int
+    public let done: Int
+    public let cancelled: Int
+
+    public init(total: Int = 0, queued: Int = 0, running: Int = 0, done: Int = 0, cancelled: Int = 0) {
+        self.total = total
+        self.queued = queued
+        self.running = running
+        self.done = done
+        self.cancelled = cancelled
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case total, queued, running, done, cancelled
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.total = (try? c.decodeIfPresent(Int.self, forKey: .total)) ?? 0
+        self.queued = (try? c.decodeIfPresent(Int.self, forKey: .queued)) ?? 0
+        self.running = (try? c.decodeIfPresent(Int.self, forKey: .running)) ?? 0
+        self.done = (try? c.decodeIfPresent(Int.self, forKey: .done)) ?? 0
+        self.cancelled = (try? c.decodeIfPresent(Int.self, forKey: .cancelled)) ?? 0
+    }
+}
+
+public struct LunaTaskQueueLocks: Codable, Hashable, Sendable {
+    public let busyRepos: [String]
+    public let busyBots: [String]
+
+    public static let empty = LunaTaskQueueLocks(busyRepos: [], busyBots: [])
+
+    public init(busyRepos: [String] = [], busyBots: [String] = []) {
+        self.busyRepos = busyRepos
+        self.busyBots = busyBots
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case busyRepos = "busy_repos"
+        case busyBots = "busy_bots"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.busyRepos = (try? c.decodeIfPresent([String].self, forKey: .busyRepos)) ?? []
+        self.busyBots = (try? c.decodeIfPresent([String].self, forKey: .busyBots)) ?? []
+    }
+}
+
+public struct LunaTaskQueueScheduler: Codable, Hashable, Sendable {
+    public let running: Bool
+    public let sseConnected: Bool?
+    public let pollIntervalMs: Int?
+    public let stalledThresholdMs: Int?
+    public let lastTickAt: String?
+    public let lastTickError: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case running
+        case sseConnected = "sse_connected"
+        case pollIntervalMs = "poll_interval_ms"
+        case stalledThresholdMs = "stalled_threshold_ms"
+        case lastTickAt = "last_tick_at"
+        case lastTickError = "last_tick_error"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.running = (try? c.decodeIfPresent(Bool.self, forKey: .running)) ?? false
+        self.sseConnected = try? c.decodeIfPresent(Bool.self, forKey: .sseConnected)
+        self.pollIntervalMs = try? c.decodeIfPresent(Int.self, forKey: .pollIntervalMs)
+        self.stalledThresholdMs = try? c.decodeIfPresent(Int.self, forKey: .stalledThresholdMs)
+        self.lastTickAt = try? c.decodeIfPresent(String.self, forKey: .lastTickAt)
+        self.lastTickError = try? c.decodeIfPresent(String.self, forKey: .lastTickError)
+    }
+}
+
+public struct LunaTaskQueueItem: Identifiable, Codable, Hashable, Sendable {
+    public let id: String
+    public var title: String
+    public var targetBotId: String
+    public var repoKey: String
+    public var priority: Int
+    public var priorityLabel: String?
+    public var status: String
+    public var brief: String
+    public var createdAt: String?
+    public var updatedAt: String?
+    public var startedAt: String?
+    public var finishedAt: String?
+    public var threadId: String?
+    public var stalledNotifiedAt: String?
+    public var dispatchAttempts: Int
+    public var lastDispatchError: String?
+
+    public init(
+        id: String,
+        title: String,
+        targetBotId: String,
+        repoKey: String = "",
+        priority: Int = 50,
+        priorityLabel: String? = nil,
+        status: String = "queued",
+        brief: String = "",
+        createdAt: String? = nil,
+        updatedAt: String? = nil,
+        startedAt: String? = nil,
+        finishedAt: String? = nil,
+        threadId: String? = nil,
+        stalledNotifiedAt: String? = nil,
+        dispatchAttempts: Int = 0,
+        lastDispatchError: String? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.targetBotId = targetBotId
+        self.repoKey = repoKey
+        self.priority = priority
+        self.priorityLabel = priorityLabel
+        self.status = status
+        self.brief = brief
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.startedAt = startedAt
+        self.finishedAt = finishedAt
+        self.threadId = threadId
+        self.stalledNotifiedAt = stalledNotifiedAt
+        self.dispatchAttempts = dispatchAttempts
+        self.lastDispatchError = lastDispatchError
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, priority, status, brief
+        case targetBotId = "target_bot_id"
+        case repoKey = "repo_key"
+        case priorityLabel = "priority_label"
+        case createdAt = "created_at"
+        case updatedAt = "updated_at"
+        case startedAt = "started_at"
+        case finishedAt = "finished_at"
+        case threadId = "thread_id"
+        case stalledNotifiedAt = "stalled_notified_at"
+        case dispatchAttempts = "dispatch_attempts"
+        case lastDispatchError = "last_dispatch_error"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? UUID().uuidString
+        self.title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? "排队任务"
+        self.targetBotId = (try? c.decodeIfPresent(String.self, forKey: .targetBotId)) ?? ""
+        self.repoKey = (try? c.decodeIfPresent(String.self, forKey: .repoKey)) ?? ""
+        if let intVal = try? c.decodeIfPresent(Int.self, forKey: .priority) {
+            self.priority = intVal
+        } else if let dblVal = try? c.decodeIfPresent(Double.self, forKey: .priority) {
+            self.priority = Int(dblVal.rounded())
+        } else if let strVal = try? c.decodeIfPresent(String.self, forKey: .priority) {
+            self.priority = Self.numericPriority(from: strVal)
+        } else {
+            self.priority = 50
+        }
+        self.priorityLabel = try? c.decodeIfPresent(String.self, forKey: .priorityLabel)
+        self.status = ((try? c.decodeIfPresent(String.self, forKey: .status)) ?? "queued")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        self.brief = (try? c.decodeIfPresent(String.self, forKey: .brief)) ?? ""
+        self.createdAt = try? c.decodeIfPresent(String.self, forKey: .createdAt)
+        self.updatedAt = try? c.decodeIfPresent(String.self, forKey: .updatedAt)
+        self.startedAt = try? c.decodeIfPresent(String.self, forKey: .startedAt)
+        self.finishedAt = try? c.decodeIfPresent(String.self, forKey: .finishedAt)
+        self.threadId = try? c.decodeIfPresent(String.self, forKey: .threadId)
+        self.stalledNotifiedAt = try? c.decodeIfPresent(String.self, forKey: .stalledNotifiedAt)
+        self.dispatchAttempts = (try? c.decodeIfPresent(Int.self, forKey: .dispatchAttempts)) ?? 0
+        self.lastDispatchError = try? c.decodeIfPresent(String.self, forKey: .lastDispatchError)
+    }
+
+    public var isQueued: Bool { status == "queued" }
+    public var isRunning: Bool { status == "running" }
+
+    public var resolvedPriority: LunaMausBoardPriority {
+        if let label = priorityLabel?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           let parsed = LunaMausBoardPriority(rawValue: label) {
+            return parsed
+        }
+        if priority >= 90 { return .urgent }
+        if priority >= 70 { return .high }
+        if priority >= 35 { return .medium }
+        return .low
+    }
+
+    public static func numericPriority(for priority: LunaMausBoardPriority) -> Int {
+        switch priority {
+        case .urgent: return 100
+        case .high: return 80
+        case .medium: return 50
+        case .low: return 20
+        }
+    }
+
+    public static func numericPriority(from raw: String) -> Int {
+        let key = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch key {
+        case "urgent", "p0": return 100
+        case "high", "p1": return 80
+        case "medium", "normal", "p2": return 50
+        case "low", "p3": return 20
+        default:
+            if let num = Int(key) { return min(100, max(0, num)) }
+            return 50
+        }
+    }
+
+    public var createdDate: Date? {
+        Self.parseISODate(createdAt)
+    }
+
+    public static func parseISODate(_ raw: String?) -> Date? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let f1 = ISO8601DateFormatter()
+        f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = f1.date(from: trimmed) { return d }
+        let f2 = ISO8601DateFormatter()
+        f2.formatOptions = [.withInternetDateTime]
+        return f2.date(from: trimmed)
+    }
+
+    /// 以纯大白话格式化已等待时间（用于看板卡片，不依赖任何英文缩写）
+    public func waitingDurationText(now: Date = Date()) -> String {
+        guard let created = createdDate else { return "等待中" }
+        let seconds = max(0, Int(now.timeIntervalSince(created)))
+        if seconds < 60 { return "刚刚入队" }
+        let minutes = seconds / 60
+        if minutes < 60 { return "已等 \(minutes) 分钟" }
+        let hours = minutes / 60
+        let remMinutes = minutes % 60
+        if hours < 24 {
+            return remMinutes > 0 ? "已等 \(hours) 小时 \(remMinutes) 分" : "已等 \(hours) 小时"
+        }
+        let days = hours / 24
+        let remHours = hours % 24
+        return remHours > 0 ? "已等 \(days) 天 \(remHours) 小时" : "已等 \(days) 天"
+    }
+
+    /// 结合当前锁与助手忙闲状态，给出 0 技术黑话的等待原因
+    public func waitingReasonText(botIsWorking: Bool, locks: LunaTaskQueueLocks) -> String {
+        if isRunning { return "已轮到执行，正在处理中" }
+        let normalizedRepo = repoKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !normalizedRepo.isEmpty,
+           locks.busyRepos.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == normalizedRepo }) {
+            return "同项目正在改动，避免冲突排队中"
+        }
+        if botIsWorking || locks.busyBots.contains(targetBotId) {
+            return "负责助手正忙，忙完自动接手"
+        }
+        if let err = lastDispatchError?.trimmingCharacters(in: .whitespacesAndNewlines), !err.isEmpty {
+            return "刚才派发遇到波动，系统会自动重试"
+        }
+        return "正在等待轮到执行"
+    }
+
+    /// 与服务端一致的队列排序：高优先级在前，同优先级先入队在前
+    public static func sortForBoard(_ items: [LunaTaskQueueItem]) -> [LunaTaskQueueItem] {
+        items.sorted { a, b in
+            if a.priority != b.priority { return a.priority > b.priority }
+            let ta = a.createdDate?.timeIntervalSince1970 ?? 0
+            let tb = b.createdDate?.timeIntervalSince1970 ?? 0
+            if ta != tb { return ta < tb }
+            return a.id < b.id
+        }
+    }
+}
+
+public struct LunaTaskQueueEnvelope: Codable, Sendable {
+    public let ok: Bool
+    public let items: [LunaTaskQueueItem]
+    public let summary: LunaTaskQueueSummary?
+    public let locks: LunaTaskQueueLocks?
+    public let scheduler: LunaTaskQueueScheduler?
+
+    private enum CodingKeys: String, CodingKey {
+        case ok, items, summary, locks, scheduler
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.ok = (try? c.decodeIfPresent(Bool.self, forKey: .ok)) ?? true
+        self.items = (try? c.decodeIfPresent([LunaTaskQueueItem].self, forKey: .items)) ?? []
+        self.summary = try? c.decodeIfPresent(LunaTaskQueueSummary.self, forKey: .summary)
+        self.locks = try? c.decodeIfPresent(LunaTaskQueueLocks.self, forKey: .locks)
+        self.scheduler = try? c.decodeIfPresent(LunaTaskQueueScheduler.self, forKey: .scheduler)
+    }
+}
+
+private struct LunaTaskQueueMutationEnvelope: Decodable, Sendable {
+    let ok: Bool?
+    let item: LunaTaskQueueItem?
+    let error: String?
+}
+
+public extension LunaMausBotStore {
+    /// 看板当前可见的「排队中」任务（按选中助手筛选、按优先级与入队顺序排列）
+    func visibleQueuedTasks(selectedBotId: String) -> [LunaTaskQueueItem] {
+        let onlyQueued = queuedTasks.filter { $0.isQueued }
+        let filtered = selectedBotId.isEmpty ? onlyQueued : onlyQueued.filter { $0.targetBotId == selectedBotId }
+        return LunaTaskQueueItem.sortForBoard(filtered)
+    }
+
+    /// 复用看板统一同步管线拉取硬任务队列（不另起后台轮询；原版网关返回 404/503 时自动静默降级）
+    func refreshTaskQueue(force: Bool = false) async {
+        guard isConfigured else {
+            if !queuedTasks.isEmpty { queuedTasks = [] }
+            taskQueueSummary = nil
+            taskQueueLocks = .empty
+            return
+        }
+        if ServerCapabilitiesStore.shared.profile == .coreOnly {
+            if !queuedTasks.isEmpty { queuedTasks = [] }
+            return
+        }
+        let currentBase = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !force, taskQueueUnsupportedBaseURL == currentBase {
+            return
+        }
+        isLoadingTaskQueue = true
+        defer { isLoadingTaskQueue = false }
+
+        do {
+            let res = try await APIClient.shared.getDataWithCache(
+                baseURL: baseURL,
+                token: resolvedToken,
+                path: "/api/queue?status=queued,running",
+                timeout: 12,
+                coalesce: !force,
+                useETagCache: false
+            )
+            taskQueueUnsupportedBaseURL = nil
+            if let env = await Task.detached(priority: .userInitiated, operation: {
+                try? APIClient.decoder.decode(LunaTaskQueueEnvelope.self, from: res.data)
+            }).value {
+                let sorted = LunaTaskQueueItem.sortForBoard(env.items)
+                if queuedTasks != sorted { queuedTasks = sorted }
+                taskQueueSummary = env.summary
+                taskQueueLocks = env.locks ?? .empty
+            }
+        } catch let APIClient.ClientError.httpStatus(code, _) where code == 404 || code == 503 {
+            taskQueueUnsupportedBaseURL = currentBase
+            if !queuedTasks.isEmpty { queuedTasks = [] }
+            taskQueueSummary = nil
+            taskQueueLocks = .empty
+        } catch {
+            // 网络短暂抖动时保留上次缓存，不打断用户看看板
+        }
+    }
+
+    /// 调整排队任务优先级（含一键置顶为紧急）
+    @discardableResult
+    func updateQueueTaskPriority(id: String, to priority: LunaMausBoardPriority) async -> (ok: Bool, message: String, retryable: Bool) {
+        guard isConfigured else {
+            return (false, "还没连上电脑端，请先连接后再试。", false)
+        }
+        guard let encodedId = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed), !encodedId.isEmpty else {
+            return (false, "这条排队记录暂时无法修改，请下拉刷新后再试。", false)
+        }
+        mutatingQueueTaskIds.insert(id)
+        defer { mutatingQueueTaskIds.remove(id) }
+
+        do {
+            let (data, http) = try await APIClient.shared.send(
+                baseURL: baseURL,
+                token: resolvedToken,
+                path: "/api/queue/\(encodedId)",
+                method: "PATCH",
+                jsonBody: ["priority": priority.rawValue],
+                timeout: 15
+            )
+            if (200...299).contains(http.statusCode) {
+                if let env = try? APIClient.decoder.decode(LunaTaskQueueMutationEnvelope.self, from: data),
+                   let updated = env.item {
+                    applyLocalQueueItemUpdate(updated)
+                } else if let idx = queuedTasks.firstIndex(where: { $0.id == id }) {
+                    queuedTasks[idx].priority = LunaTaskQueueItem.numericPriority(for: priority)
+                    queuedTasks[idx].priorityLabel = priority.rawValue
+                    queuedTasks = LunaTaskQueueItem.sortForBoard(queuedTasks)
+                }
+                await refreshTaskQueue(force: true)
+                let tip = priority == .urgent ? "已置顶为紧急优先，空闲时会最先开始" : "优先级已调整为「\(priority.label)」"
+                return (true, tip, false)
+            }
+            if http.statusCode == 409 {
+                await refreshTaskQueue(force: true)
+                return (false, "这项任务已经开始执行或结束，暂时不能再改优先级，列表已为你刷新。", false)
+            }
+            if http.statusCode == 404 {
+                queuedTasks.removeAll { $0.id == id }
+                return (false, "这项排队任务已不存在，已为你同步最新列表。", false)
+            }
+            return (false, "刚刚没能改好优先级，请点重试再试一次。", true)
+        } catch {
+            return (false, "网络连接有点波动，没能改好优先级，请点重试。", true)
+        }
+    }
+
+    /// 取消排队任务并释放锁
+    @discardableResult
+    func cancelQueueTask(id: String) async -> (ok: Bool, message: String, retryable: Bool) {
+        guard isConfigured else {
+            return (false, "还没连上电脑端，请先连接后再试。", false)
+        }
+        guard let encodedId = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed), !encodedId.isEmpty else {
+            return (false, "这条排队记录暂时无法取消，请下拉刷新后再试。", false)
+        }
+        mutatingQueueTaskIds.insert(id)
+        defer { mutatingQueueTaskIds.remove(id) }
+
+        do {
+            let (_, http) = try await APIClient.shared.send(
+                baseURL: baseURL,
+                token: resolvedToken,
+                path: "/api/queue/\(encodedId)",
+                method: "DELETE",
+                timeout: 15
+            )
+            if (200...299).contains(http.statusCode) {
+                queuedTasks.removeAll { $0.id == id }
+                await refreshTaskQueue(force: true)
+                return (true, "已取消这项排队任务", false)
+            }
+            if http.statusCode == 404 {
+                queuedTasks.removeAll { $0.id == id }
+                await refreshTaskQueue(force: true)
+                return (true, "这项排队任务已不在队列中，列表已同步", false)
+            }
+            if http.statusCode == 409 {
+                await refreshTaskQueue(force: true)
+                return (false, "这项任务状态刚发生变化，列表已为你刷新，请再确认。", false)
+            }
+            return (false, "刚刚没能取消排队，请点重试再试一次。", true)
+        } catch {
+            return (false, "网络连接有点波动，没能取消排队，请点重试。", true)
+        }
+    }
+
+    private func applyLocalQueueItemUpdate(_ item: LunaTaskQueueItem) {
+        if item.isQueued || item.isRunning {
+            if let idx = queuedTasks.firstIndex(where: { $0.id == item.id }) {
+                queuedTasks[idx] = item
+            } else {
+                queuedTasks.append(item)
+            }
+            queuedTasks = LunaTaskQueueItem.sortForBoard(queuedTasks)
+        } else {
+            queuedTasks.removeAll { $0.id == item.id }
+        }
     }
 }
