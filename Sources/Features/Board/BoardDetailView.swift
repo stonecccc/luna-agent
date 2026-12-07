@@ -6,6 +6,9 @@ import UIKit
 struct LunaMausBoardTaskDetailView: View {
     let item: LunaMausUnifiedBoardItem
     private var maus = LunaMausBotStore.shared
+    private var router = AppRouter.shared
+    private var receiptStore = LunaWidgetLocalReceiptStore.shared
+    @State private var handoffToken = UUID()
 
     @State private var currentColumn: LunaMausBoardColumn
     @State private var isInstructionsExpanded = false
@@ -26,11 +29,15 @@ struct LunaMausBoardTaskDetailView: View {
     @State private var pendingQuote: LunaChatQuoteDraft? = nil
     @State private var quoteSelectionTarget: LunaQuoteSelectionTarget? = nil
     @State private var composerFocusRequestToken = 0
+    @State private var flashedWidgetId: String? = nil
+    @State private var widgetHighlightTask: Task<Void, Never>? = nil
+    @State private var derivedSnapshot: LunaBoardDetailDerivedSnapshot
 
     init(item: LunaMausUnifiedBoardItem) {
         self.item = item
         self._currentColumn = State(initialValue: item.column)
         self._isThinkingSectionExpanded = State(initialValue: item.isWorking)
+        self._derivedSnapshot = State(initialValue: .placeholder(isWorking: item.isWorking, column: item.column, title: item.title))
     }
 
     private var bot: LunaMausBot? { item.bot.map { b in maus.bots.first { $0.id == b.id } ?? b } }
@@ -40,19 +47,20 @@ struct LunaMausBoardTaskDetailView: View {
     private var visibleMessages: [LunaMausMessage] { threadState?.chatDisplayMessages ?? threadState?.visibleWorkMessages ?? [] }
     private var boardSummary: LunaMausBoardSummary? { threadState?.boardSummary }
     private var job: LunaMausJobSnapshot? { threadState?.job }
-    private var customCard: LunaMausBoardCard? { if case .customCard(let c) = item.source { return c }; return nil }
+    private var customCard: LunaMausBoardCard? {
+        if case .customCard(let c) = item.source {
+            return maus.boardCards.first { $0.id == c.id } ?? c
+        }
+        return nil
+    }
     private var matchedTask: LunaMausTask? { threadId.flatMap { tid in bot?.tasks?.first { $0.threadId == tid } } }
-
-    private var followUpMessages: [LunaMausMessage] {
-        guard let first = visibleMessages.firstIndex(where: { $0.isUser }) else { return [] }
-        let after = visibleMessages.index(after: first)
-        guard after < visibleMessages.endIndex, let second = visibleMessages[after...].firstIndex(where: { $0.isUser }) else { return [] }
-        return Array(visibleMessages[second...])
+    private var activeHandoffPayload: LunaHandoffPayload? {
+        guard router.selectedTab == .board || router.selectedTab == .inbox else { return nil }
+        return LunaHandoffPayload.task(botId: bot?.id, threadId: threadId, itemId: item.id)
     }
 
-    private var taskInstructions: (userInstruction: String?, delegatedInstruction: String?) {
-        LunaWorkNoiseFilter.extractInstructions(summary: boardSummary, task: matchedTask, messages: messages)
-    }
+    private var followUpMessages: [LunaMausMessage] { derivedSnapshot.followUpMessages }
+    private var taskInstructions: (userInstruction: String?, delegatedInstruction: String?) { derivedSnapshot.taskInstructions }
 
     private var isWorking: Bool {
         if let tid = threadId, !tid.isEmpty {
@@ -62,94 +70,93 @@ struct LunaMausBoardTaskDetailView: View {
     }
 
     private var contextDisplayState: LunaContextDisplayState { LunaContextDisplayState.resolve(task: matchedTask, messages: messages) }
-    private var progressSnapshot: LunaChatProgressSnapshot {
-        LunaChatProgressSnapshot.build(botName: bot?.name ?? "助手", isBusy: isWorking, job: job, summary: boardSummary, task: matchedTask, column: currentColumn, messages: messages, startedAt: workingStartedAt)
-    }
-    private var planSteps: [LunaBoardPlanStep] { Self.extractPlanSteps(summary: boardSummary, card: customCard, task: matchedTask, messages: messages, fallbackTitle: item.title, isDoneColumn: currentColumn == .done) }
-    private var thinkingOverview: LunaBoardThinkingOverview { Self.extractThinkingOverview(summary: boardSummary, card: customCard, task: matchedTask, messages: messages, digests: maus.digestsByTurnId) }
-    private var deliverableText: String? { Self.extractDeliverableText(summary: boardSummary, card: customCard, task: matchedTask, messages: messages) }
+    private var progressSnapshot: LunaChatProgressSnapshot { derivedSnapshot.progressSnapshot }
+    private var planSteps: [LunaBoardPlanStep] { derivedSnapshot.planSteps }
+    private var thinkingOverview: LunaBoardThinkingOverview { derivedSnapshot.thinkingOverview }
+    private var deliverableText: String? { derivedSnapshot.deliverableText }
     private var parentMainTarget: LunaBotJumpTarget? { LunaBotLinkResolver.resolveParentMainTarget(currentBot: bot, currentThreadId: threadId, task: matchedTask, card: customCard, in: maus) }
 
-    private var latestInteractionEvaluation: LunaLatestRoundInteractionResolver.Evaluation {
-        let serverClaims = job?.isAwaitingUserConfirmation == true || matchedTask?.isAwaitingUserConfirmation == true
-        let doneCount = planSteps.filter(\.isDone).count
-        return LunaLatestRoundInteractionResolver.evaluate(
-            messages: messages,
-            serverClaimsAwaitingUser: serverClaims,
-            isArchivedOrClosed: matchedTask?.isArchivedOrClosed == true,
-            isBusy: isWorking,
-            doneSteps: doneCount,
-            totalSteps: planSteps.count,
-            isDoneColumn: currentColumn == .done
-        )
-    }
-
     private var latestRoundWidgetMessages: [LunaMausMessage] {
-        let ids = Set(latestInteractionEvaluation.latestRoundWidgetIds)
+        let ids = Set(derivedSnapshot.latestRoundWidgetIds)
         guard !ids.isEmpty else { return [] }
         return messages.filter { ids.contains($0.id) }
     }
 
     private var activePendingWidgetIdSet: Set<String> {
-        Set(latestInteractionEvaluation.activePendingWidgetIds)
+        derivedSnapshot.activePendingWidgetIdSet
     }
 
-    private func resolveFallbackConfirmResolution() -> LunaQuickConfirmFallbackResolver.Resolution {
+    /// 快照重算键：囊括线程消息、任务/卡片摘要、回执/忽略状态、阻塞态与工作计时等全部派生输入，避免命中旧快照
+    private var snapshotComputeKey: String {
+        let tid = threadId ?? item.id
+        let rev = threadState?.revision ?? 0
+        let msgCount = messages.count
+        let lastMsgId = messages.last?.id ?? ""
+        let digestCount = maus.digestsByTurnId.count
+        let jobAwait = job?.isAwaitingUserConfirmation == true ? 1 : 0
+        let jobState = job?.state ?? ""
+        let jobInterrupted = job?.isInterrupted == true ? 1 : 0
+        let taskAwait = matchedTask?.isAwaitingUserConfirmation == true ? 1 : 0
+        let archived = matchedTask?.isArchivedOrClosed == true ? 1 : 0
+        let blockedInput = (jobAwait == 1 || taskAwait == 1) ? 1 : 0
+        let latch = threadState?.fallbackConfirmLatch
+        let latchSig = "\(latch?.latchedMessageId ?? "")|\(latch?.dismissedMessageIds.count ?? 0)"
+        let receiptSig = "\(receiptStore.mutationVersion)|\(receiptStore.receipts.count)|\(receiptStore.dismissedIds.count)"
+        let taskSig = matchedTask.map { "\(Int($0.updatedAt ?? 0))|\($0.hashValue)" } ?? "nil"
+        let cardSig = customCard.map { "\($0.id)|\(Int($0.updatedAt ?? 0))|\($0.hashValue)" } ?? "nil"
+        let startedSec = workingStartedAt.map { Int($0.timeIntervalSince1970) } ?? 0
+        let botNameSig = bot?.name ?? ""
+        return "\(tid)#r\(rev)#m\(msgCount)#l\(lastMsgId)#d\(digestCount)#w\(isWorking ? 1 : 0)#c\(currentColumn.rawValue)#ja\(jobAwait)#js\(jobState)#ji\(jobInterrupted)#ta\(taskAwait)#ar\(archived)#bl\(blockedInput)#fc\(latchSig)#rc\(receiptSig)#tk\(taskSig)#cd\(cardSig)#st\(startedSec)#bn\(botNameSig)"
+    }
+
+    private func recomputeDerivedSnapshot(forKey key: String) async {
+        if let cached = LunaBoardDetailSnapshotCache.shared.snapshot(forKey: key) {
+            derivedSnapshot = cached
+            threadState?.syncFallbackConfirmLatch(cached.fallbackConfirmResolution.nextLatch)
+            return
+        }
+        let msgs = messages
+        let visMsgs = visibleMessages
+        let summary = boardSummary
+        let card = customCard
+        let task = matchedTask
+        let currentJob = job
+        let digests = maus.digestsByTurnId
+        let botName = bot?.name ?? "助手"
+        let fallbackTitle = item.title
+        let column = currentColumn
+        let busy = isWorking
+        let startedAt = workingStartedAt
         let latch = threadState?.fallbackConfirmLatch ?? .init()
-        guard latestRoundWidgetMessages.isEmpty else {
-            return .init(activeMessageId: nil, nextLatch: latch)
-        }
-        let arranged = LunaInlineWidgetLayout.arrange(visibleMessages)
-        let snapshots: [LunaQuickConfirmRowSnapshot] = arranged.map { row in
-            let msg = row.message
-            let isStream = msg.id.hasPrefix("stream-")
-            let hasAttachedWidget = !row.attachedWidgets.isEmpty
-            if msg.isUser || msg.isWidget || msg.isCompaction {
-                return LunaQuickConfirmRowSnapshot(
-                    id: msg.id,
-                    isUser: msg.isUser,
-                    isWidget: msg.isWidget,
-                    isCompaction: msg.isCompaction,
-                    isStreamingPlaceholder: isStream,
-                    hasVisibleContent: msg.hasVisibleContent || hasAttachedWidget,
-                    renderedText: "",
-                    hasImagePreview: false,
-                    hasAttachedWidget: hasAttachedWidget
-                )
-            }
-            let extracted = LunaMessageAttachmentsExtractor.extract(from: msg)
-            let cleaned = LunaWorkNoiseFilter.extractReasoningAndCleanAssistantText(
-                extracted.cleanText,
-                isStreaming: isStream,
-                allowPureEnglish: false
+        // 主线程仅提取少量 widget 的本地回执/忽略布尔状态（O(widget数)），所有全量消息扫描全部交给后台线程一次性完成
+        let widgetLocalStates = LunaLatestRoundInteractionResolver.extractWidgetLocalStates(
+            from: msgs,
+            receiptStore: receiptStore
+        )
+
+        let computed = await Task.detached(priority: .userInitiated) {
+            LunaBoardDetailDerivedSnapshot.compute(
+                messages: msgs,
+                visibleMessages: visMsgs,
+                boardSummary: summary,
+                card: card,
+                task: task,
+                job: currentJob,
+                digests: digests,
+                botName: botName,
+                fallbackTitle: fallbackTitle,
+                column: column,
+                isWorking: busy,
+                startedAt: startedAt,
+                widgetLocalStates: widgetLocalStates,
+                fallbackConfirmLatch: latch
             )
-            let renderedText = cleaned.0
-            let hasVisible = hasAttachedWidget || !renderedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !extracted.images.isEmpty || !extracted.files.isEmpty
-            return LunaQuickConfirmRowSnapshot(
-                id: msg.id,
-                isUser: false,
-                isWidget: false,
-                isCompaction: false,
-                isStreamingPlaceholder: isStream,
-                hasVisibleContent: hasVisible,
-                renderedText: renderedText,
-                hasImagePreview: !extracted.images.isEmpty,
-                hasAttachedWidget: hasAttachedWidget
-            )
-        }
-        let base = LunaQuickConfirmFallbackResolver.resolve(rows: snapshots, latch: latch)
-        if base.activeMessageId != nil {
-            return base
-        }
-        // 若任务明确处于「等待回复」且服务端未下发交互卡片，为最新已完成助手消息兜底提供一键确认胶囊
-        if progressSnapshot.state == .blocked,
-           let latestAssistant = snapshots.last(where: { !$0.isUser && !$0.isWidget && !$0.isCompaction && !$0.isStreamingPlaceholder && $0.hasVisibleContent }),
-           !base.nextLatch.dismissedMessageIds.contains(latestAssistant.id) {
-            var nextLatch = base.nextLatch
-            nextLatch.latchedMessageId = latestAssistant.id
-            return .init(activeMessageId: latestAssistant.id, nextLatch: nextLatch)
-        }
-        return base
+        }.value
+
+        guard !Task.isCancelled else { return }
+        LunaBoardDetailSnapshotCache.shared.store(computed, forKey: key)
+        derivedSnapshot = computed
+        threadState?.syncFallbackConfirmLatch(computed.fallbackConfirmResolution.nextLatch)
     }
 
     private func sendQuickConfirmReply(_ text: String, dismissing messageId: String) {
@@ -190,11 +197,7 @@ struct LunaMausBoardTaskDetailView: View {
                     .lunaReadableWidth(960)
             }
             .background(LunaColors.background)
-            .refreshable { await refreshAll() }
-            .onChange(of: messages.count) { _, _ in
-                let res = resolveFallbackConfirmResolution()
-                threadState?.syncFallbackConfirmLatch(res.nextLatch)
-            }
+            .refreshable { await refreshAll(forceBotsRefresh: true) }
             .onChange(of: followUpMessages.count) { _, c in if c > 0 { scrollToBottom(proxy) } }
             .onChange(of: scrollRequestToken) { _, _ in scrollToBottom(proxy) }
             .onChange(of: isWorking) { _, busy in
@@ -202,7 +205,59 @@ struct LunaMausBoardTaskDetailView: View {
                 if !hasUserToggledThinking { withAnimation(LunaMotion.snappy) { isThinkingSectionExpanded = busy; isShowingAllThinkingHistory = false } }
                 if busy { scrollToBottom(proxy) }
             }
-            .onAppear { if isWorking && workingStartedAt == nil { workingStartedAt = Date() } }
+            .onAppear {
+                if isWorking && workingStartedAt == nil { workingStartedAt = Date() }
+                consumePendingWidgetHighlightIfNeeded(proxy: proxy)
+            }
+            .onChange(of: router.widgetHighlightNonce) { _, _ in
+                consumePendingWidgetHighlightIfNeeded(proxy: proxy)
+            }
+            .onChange(of: latestRoundWidgetMessages.count) { _, _ in
+                consumePendingWidgetHighlightIfNeeded(proxy: proxy)
+            }
+        }
+    }
+
+    private func consumePendingWidgetHighlightIfNeeded(proxy: ScrollViewProxy) {
+        if let targetBotId = router.pendingHighlightWidgetBotId, !targetBotId.isEmpty,
+           let myBotId = item.bot?.id, myBotId != targetBotId {
+            return
+        }
+        let targetTid = router.pendingHighlightWidgetThreadId
+        let targetMsgId = router.pendingHighlightWidgetMessageId
+        guard targetTid != nil || targetMsgId != nil else { return }
+        if let targetTid, !targetTid.isEmpty, let myTid = threadId, myTid != targetTid { return }
+        widgetHighlightTask?.cancel()
+        widgetHighlightTask = Task { @MainActor in
+            var attempts = 0
+            while latestRoundWidgetMessages.isEmpty && attempts < 18 {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard !Task.isCancelled else { return }
+                attempts += 1
+            }
+            let resolvedId: String? = {
+                if let targetMsgId, !targetMsgId.isEmpty,
+                   latestRoundWidgetMessages.contains(where: { $0.id == targetMsgId }) {
+                    return targetMsgId
+                }
+                return latestRoundWidgetMessages.last(where: { activePendingWidgetIdSet.contains($0.id) })?.id
+                    ?? latestRoundWidgetMessages.last?.id
+            }()
+            if let widgetId = resolvedId {
+                let anchorId = LunaInlineWidgetLayout.widgetAnchorId(for: widgetId)
+                withAnimation(.easeInOut(duration: 0.28)) {
+                    proxy.scrollTo(anchorId, anchor: .center)
+                }
+                withAnimation(.easeInOut(duration: 0.2)) { flashedWidgetId = widgetId }
+                router.clearPendingWidgetHighlight()
+                try? await Task.sleep(for: .milliseconds(1200))
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: 0.25)) {
+                    if flashedWidgetId == widgetId { flashedWidgetId = nil }
+                }
+            } else {
+                router.clearPendingWidgetHighlight()
+            }
         }
     }
 
@@ -292,16 +347,33 @@ struct LunaMausBoardTaskDetailView: View {
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 LunaConnectionStatusLight()
-                Button { Task { await refreshAll() } } label: { Image(systemName: "arrow.clockwise") }.accessibilityLabel("刷新任务与会话")
+                Button { Task { await refreshAll(forceBotsRefresh: true) } } label: { Image(systemName: "arrow.clockwise") }.accessibilityLabel("刷新任务与会话")
             }
         }
+        .task(id: snapshotComputeKey) {
+            await recomputeDerivedSnapshot(forKey: snapshotComputeKey)
+        }
         .task(id: threadId ?? item.id) {
-            if let tid = threadId, !tid.isEmpty { maus.setActiveThreadForLiveUpdates(tid) }
-            await refreshAll()
+            if let tid = threadId, !tid.isEmpty {
+                maus.setActiveThreadForLiveUpdates(tid)
+                // 若内存已有缓存消息，先让出 NavigationStack push 转场动画黄金帧窗口，再后台静默拉取最新数据
+                if !messages.isEmpty {
+                    try? await Task.sleep(for: .milliseconds(180))
+                    guard !Task.isCancelled else { return }
+                }
+            }
+            await refreshAll(forceBotsRefresh: false)
+        }
+        .onAppear {
+            router.pushActiveTaskDetail(handoffToken)
         }
         .onDisappear {
+            router.popActiveTaskDetail(handoffToken)
             contextToastDismissTask?.cancel()
             if let tid = threadId, !tid.isEmpty { maus.clearActiveThreadForLiveUpdates(ifMatching: tid) }
+        }
+        .userActivity(LunaHandoffActivityType.task, element: activeHandoffPayload) { payload, activity in
+            LunaHandoffCodec.configure(activity, with: payload)
         }
         .onChange(of: isWorking) { _, busy in if !busy { triggerAutoCompactIfNeeded() } }
         .onChange(of: matchedTask?.usage?.context?.tokens ?? 0) { _, t in if t > 0 && !isWorking { triggerAutoCompactIfNeeded() } }
@@ -326,10 +398,19 @@ struct LunaMausBoardTaskDetailView: View {
         }
     }
 
-    private func refreshAll() async {
+    private func refreshAll(forceBotsRefresh: Bool = false) async {
         guard let tid = threadId, !tid.isEmpty else { await maus.refreshBots(); return }
-        async let b: Void = maus.refreshBots(); async let m: Void = maus.loadMessages(threadId: tid, limit: 200, bypassCoalesce: true); async let j: Void = maus.loadJob(threadId: tid)
-        _ = await (b, m, j)
+        let shouldRefreshBots = forceBotsRefresh || maus.bots.isEmpty || Date().timeIntervalSince(maus.lastBotsRefreshAt) > 15
+        if shouldRefreshBots {
+            async let b: Void = maus.refreshBots()
+            async let m: Void = maus.loadMessages(threadId: tid, limit: 200, bypassCoalesce: forceBotsRefresh)
+            async let j: Void = maus.loadJob(threadId: tid)
+            _ = await (b, m, j)
+        } else {
+            async let m: Void = maus.loadMessages(threadId: tid, limit: 200, bypassCoalesce: forceBotsRefresh)
+            async let j: Void = maus.loadJob(threadId: tid)
+            _ = await (m, j)
+        }
     }
 
     private func scrollToBottom(_ proxy: ScrollViewProxy) {
@@ -339,9 +420,10 @@ struct LunaMausBoardTaskDetailView: View {
     private var detailScrollContent: some View {
         let latestWidgets = latestRoundWidgetMessages
         let latestWidgetIds = Set(latestWidgets.map(\.id))
-        let activeFallbackId = resolveFallbackConfirmResolution().activeMessageId
-        let followUpRows = LunaInlineWidgetLayout.arrange(followUpMessages)
+        let activeFallbackId = derivedSnapshot.fallbackConfirmResolution.activeMessageId
+        let followUpRows = derivedSnapshot.followUpRows
         let fallbackRenderedInFollowUps = activeFallbackId != nil && followUpRows.contains(where: { $0.message.id == activeFallbackId })
+        let subBotItems = relatedSubBotItems
 
         return LazyVStack(alignment: .leading, spacing: 14) {
             compactTaskHeader
@@ -355,8 +437,8 @@ struct LunaMausBoardTaskDetailView: View {
             if let fallbackId = activeFallbackId, !fallbackRenderedInFollowUps, bot != nil {
                 fallbackQuickConfirmSection(messageId: fallbackId)
             }
-            if !relatedSubBotItems.isEmpty {
-                relatedSubBotsStrip
+            if !subBotItems.isEmpty {
+                relatedSubBotsStrip(items: subBotItems)
             }
             if let err = sendErrorNotice, !err.isEmpty {
                 LunaNoticeBanner(title: "发送未成功", message: err, tone: .danger)
@@ -497,7 +579,12 @@ struct LunaMausBoardTaskDetailView: View {
     private func instructionQuoteBlock(_ title: String, _ text: String, titleColor: Color, bodyColor: Color, barColor: Color) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title).font(.caption2.weight(.semibold)).foregroundStyle(titleColor)
-            Text(text).font(.caption).foregroundStyle(bodyColor).lineLimit(isInstructionsExpanded ? nil : 3).fixedSize(horizontal: false, vertical: true)
+            Text(LunaBoardInlineTextRenderer.attributedString(for: text))
+                .font(.caption)
+                .foregroundStyle(bodyColor)
+                .tint(LunaColors.accent)
+                .lineLimit(isInstructionsExpanded ? nil : 3)
+                .fixedSize(horizontal: false, vertical: true)
         }.padding(.leading, 8).overlay(alignment: .leading) { Capsule().fill(barColor).frame(width: 2.5) }
     }
 
@@ -545,7 +632,7 @@ struct LunaMausBoardTaskDetailView: View {
                     message: widgetMsg,
                     bot: targetBot,
                     threadId: threadId ?? targetBot.activeThreadId,
-                    isHighlighted: activePendingWidgetIdSet.contains(widgetMsg.id)
+                    isHighlighted: activePendingWidgetIdSet.contains(widgetMsg.id) || flashedWidgetId == widgetMsg.id
                 )
                 .id(LunaInlineWidgetLayout.widgetAnchorId(for: widgetMsg.id))
             }
@@ -593,54 +680,35 @@ struct LunaMausBoardTaskDetailView: View {
         }
     }
 
-    /// 提取交付成果中的 attach_file 图片与文件附件（确保看板详情页 03 交付成果直接展示图片，不被吞掉）
+    /// 交付成果中的 attach_file 图片与文件附件（直接读取后台预计算快照）
     private var deliverableMediaAttachments: (images: [LunaChatAttachmentItem], files: [LunaChatAttachmentItem]) {
-        let assistantMsgs = visibleMessages.filter { !$0.isUser && !$0.isCompaction }
-        guard !assistantMsgs.isEmpty else { return ([], []) }
-        let latestTurnId = assistantMsgs.last(where: { $0.effectiveTurnId != nil })?.effectiveTurnId
-        var images: [LunaChatAttachmentItem] = []
-        var files: [LunaChatAttachmentItem] = []
-        var seen = Set<String>()
-        func collect(from list: [LunaMausMessage]) {
-            for msg in list {
-                let ext = LunaMessageAttachmentsExtractor.extract(from: msg)
-                for img in ext.images {
-                    if seen.insert("img:\(img.cacheKey.lowercased())").inserted { images.append(img) }
-                }
-                for file in ext.files {
-                    if seen.insert("file:\(file.cacheKey.lowercased())").inserted { files.append(file) }
-                }
-            }
-        }
-        if let latestTurnId {
-            collect(from: assistantMsgs.filter { $0.effectiveTurnId == latestTurnId })
-        }
-        if images.isEmpty && files.isEmpty {
-            let followUpIds = Set(followUpMessages.map(\.id))
-            let primaryAssistant = assistantMsgs.filter { !followUpIds.contains($0.id) }
-            collect(from: primaryAssistant.isEmpty ? assistantMsgs : primaryAssistant)
-        }
-        return (images, files)
+        derivedSnapshot.deliverableMedia
     }
 
     private var unifiedTriSectionPanel: some View {
         let doneCount = planSteps.filter(\.isDone).count
+        let isPreparing = !derivedSnapshot.isReady && (!messages.isEmpty || threadState?.isLoading == true)
         return VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 10) {
                 sectionHeader("01", "计划") {
                     if !planSteps.isEmpty { Text("\(doneCount) / \(planSteps.count) 完成").font(.system(size: 11, weight: .medium, design: .monospaced)).foregroundStyle(LunaColors.secondaryText) }
                 }
-                if planSteps.isEmpty { Text("等待拆解步骤").font(.footnote).foregroundStyle(LunaColors.secondaryText) }
-                else {
+                if planSteps.isEmpty {
+                    Text(isPreparing ? "正在整理任务计划…" : "等待拆解步骤")
+                        .font(.footnote)
+                        .foregroundStyle(LunaColors.secondaryText)
+                } else {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(planSteps.prefix(8).enumerated()), id: \.element.id) { idx, step in
                             let isCurrent = isWorking && idx == doneCount
                             HStack(alignment: .top, spacing: 10) {
                                 Image(systemName: step.isDone ? "checkmark.circle.fill" : (isCurrent ? "circle.dashed" : "circle"))
                                     .font(.system(size: 15, weight: .medium)).foregroundStyle(step.isDone ? LunaColors.success : (isCurrent ? LunaColors.accent : LunaColors.tertiaryText)).padding(.top, 1)
-                                Text(String(format: "%02d. %@", idx + 1, step.title))
+                                Text(LunaBoardInlineTextRenderer.formattedPlanStepText(index: idx + 1, title: step.title))
                                     .font(.system(size: 14, weight: step.isDone ? .regular : .medium))
-                                    .foregroundStyle(step.isDone ? LunaColors.secondaryText : LunaColors.primaryText).fixedSize(horizontal: false, vertical: true)
+                                    .foregroundStyle(step.isDone ? LunaColors.secondaryText : LunaColors.primaryText)
+                                    .tint(LunaColors.accent)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }.padding(.vertical, 9)
                             if idx < min(planSteps.count, 8) - 1 { Rectangle().fill(LunaColors.separator).frame(height: 0.5) }
                         }
@@ -674,8 +742,7 @@ struct LunaMausBoardTaskDetailView: View {
                     LunaChatBubbleFilesView(files: media.files)
                         .padding(.top, 2)
                 }
-                if let res = deliverableText, !res.isEmpty {
-                    let s = LunaStructuredDeliverable.parse(from: res)
+                if let s = derivedSnapshot.structuredDeliverable {
                     HStack(alignment: .top, spacing: 10) {
                         RoundedRectangle(cornerRadius: 1.5).fill(LunaColors.success).frame(width: 2.5)
                         Text(s.headline).font(.system(size: 15, weight: .semibold)).foregroundStyle(LunaColors.primaryText).fixedSize(horizontal: false, vertical: true)
@@ -705,7 +772,9 @@ struct LunaMausBoardTaskDetailView: View {
                         }
                     }
                 } else if media.images.isEmpty && media.files.isEmpty {
-                    Text(isWorking ? "正在产出最终成果…" : "尚未产出结果摘要").font(.footnote).foregroundStyle(LunaColors.secondaryText)
+                    Text(isPreparing ? "正在整理交付成果…" : (isWorking ? "正在产出最终成果…" : "尚未产出结果摘要"))
+                        .font(.footnote)
+                        .foregroundStyle(LunaColors.secondaryText)
                 }
             }.padding(16).lunaCardSurface(cornerRadius: 22)
         }
@@ -814,12 +883,12 @@ struct LunaMausBoardTaskDetailView: View {
 
     // MARK: - 3. 关联子 Bot 协同条 & 4. 追加对话
 
-    private var relatedSubBotsStrip: some View {
+    private func relatedSubBotsStrip(items: [LunaMausUnifiedBoardItem]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("关联子任务（\(relatedSubBotItems.count)）").font(.caption.weight(.bold)).foregroundStyle(LunaColors.secondaryText)
+            Text("关联子任务（\(items.count)）").font(.caption.weight(.bold)).foregroundStyle(LunaColors.secondaryText)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    ForEach(relatedSubBotItems) { sub in
+                    ForEach(items) { sub in
                         if let subBot = sub.bot {
                             LunaBotJumpChip(target: .init(bot: subBot, threadId: sub.threadId, taskTitle: sub.title, isWorking: sub.isWorking, isPrimaryReturn: false, boardItem: sub)) { drilldownSubItem = sub }
                         }
@@ -861,10 +930,7 @@ struct LunaMausBoardTaskDetailView: View {
             baseExtracted.files.forEach(append)
             return (baseExtracted.cleanText, images, files)
         }()
-        let allowEnglish: Bool = {
-            guard let idx = followUpMessages.firstIndex(where: { $0.id == msg.id }), let prev = followUpMessages[..<idx].last(where: { $0.isUser }) else { return false }
-            let c = LunaWorkNoiseFilter.scriptCounts(prev.displayText); return c.asciiLetters > 0 && c.cjk == 0
-        }()
+        let allowEnglish = derivedSnapshot.allowEnglishByMessageId[msg.id] ?? false
         let renderedText = msg.isUser ? extracted.cleanText : LunaWorkNoiseFilter.cleanAssistantDisplayText(extracted.cleanText, isStreaming: isStreaming, allowPureEnglish: allowEnglish)
         let jumpTargets = LunaBotLinkResolver.resolveMessageTargets(message: msg, cleanText: renderedText, digest: msg.turnId.flatMap { maus.digestsByTurnId[$0] }, currentBotId: bot?.id ?? "", currentThreadId: threadId ?? "", in: maus)
         let hasBody = msg.isWidget || !attachedWidgets.isEmpty || !renderedText.isEmpty || !extracted.images.isEmpty || !extracted.files.isEmpty || !jumpTargets.isEmpty

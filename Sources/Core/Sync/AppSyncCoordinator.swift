@@ -39,9 +39,10 @@ public final class AppSyncCoordinator {
             Task(priority: .userInitiated) {
                 let maus = LunaMausBotStore.shared
                 async let mb: Void = maus.isConfigured ? maus.refreshBoard() : ()
+                async let tq: Void = maus.isConfigured ? maus.refreshTaskQueue(force: false) : ()
                 async let b: Void = caps.supportsGroupBoard ? LunaGroupBoardStore.shared.refreshIfNeeded(force: false) : ()
                 async let a: Void = caps.supportsAutomationMonitor ? LunaAutomationMonitorStore.shared.refreshIfNeeded(force: false) : ()
-                _ = await (mb, b, a)
+                _ = await (mb, tq, b, a)
             }
         case .results:
             Task(priority: .userInitiated) { [weak self] in
@@ -77,6 +78,7 @@ public final class AppSyncCoordinator {
             let maus = LunaMausBotStore.shared
             let caps = ServerCapabilitiesStore.shared
             maus.reloadConfigFromPersistence()
+            LunaICloudSyncService.shared.syncNow(reason: trigger.rawValue)
             if trigger == .foreground || trigger == .manualReconnect {
                 await LunaEndpointRouter.shared.evaluateBestEndpointIfNeeded(reason: trigger.rawValue, force: trigger == .manualReconnect)
             }
@@ -116,6 +118,7 @@ public final class AppSyncCoordinator {
             self.lastWave1RequestCount = wave1Reqs
             self.lastWave1DurationMs = max(1, Int(Date().timeIntervalSince(wave1Start) * 1000))
             self.lastFullSyncAt = Date()
+            LunaNotificationCenterStore.shared.scheduleRebuildFromLiveStores()
 
             // T2：强制刷新（下拉刷新 / 手动重连）立即并行补齐全部辅助模块；冷启动 / 回前台延后 1.5s 以 .utility 错峰预热
             if trigger.isForced {
@@ -144,6 +147,7 @@ public final class AppSyncCoordinator {
         let shouldPullWhiteboard = maus.isConfigured && LunaWhiteboardStore.shared.hasLoadedLocal
         async let instsTask: Void = maus.isConfigured ? maus.refreshInstances() : ()
         async let mausBoardTask: Void = maus.isConfigured ? maus.refreshBoard() : ()
+        async let taskQueueTask: Void = maus.isConfigured ? maus.refreshTaskQueue(force: forceAux) : ()
         async let whiteboardTask: Void = shouldPullWhiteboard ? LunaWhiteboardStore.shared.pullFromServerIfPossible() : ()
         async let boardTask: Void = caps.supportsGroupBoard ? LunaGroupBoardStore.shared.refreshIfNeeded(force: forceAux) : ()
         async let autoTask: Void = caps.supportsAutomationMonitor ? LunaAutomationMonitorStore.shared.refreshIfNeeded(force: forceAux) : ()
@@ -153,8 +157,9 @@ public final class AppSyncCoordinator {
         async let usageTask: Void = caps.supportsTokenUsage ? LunaTokenUsageStore.shared.refreshIfNeeded(force: forceAux) : ()
         async let tiersTask: Void = caps.supportsModelTiers ? LunaSystemModelTiersStore.shared.refreshIfNeeded(force: forceAux) : ()
         async let triggersTask: Void = caps.supportsTriggers ? LunaTriggerStore.shared.refreshIfNeeded(force: forceAux) : ()
-        _ = await (instsTask, mausBoardTask, whiteboardTask, boardTask, autoTask, assistantTask, configTask, workbenchTask, usageTask, tiersTask, triggersTask)
+        _ = await (instsTask, mausBoardTask, taskQueueTask, whiteboardTask, boardTask, autoTask, assistantTask, configTask, workbenchTask, usageTask, tiersTask, triggersTask)
         loadedTabs.formUnion([.inbox, .board, .results])
+        LunaNotificationCenterStore.shared.scheduleRebuildFromLiveStores()
     }
 
     private func syncPersonalAssistantQuietly(force: Bool, syncArchive: Bool) async {

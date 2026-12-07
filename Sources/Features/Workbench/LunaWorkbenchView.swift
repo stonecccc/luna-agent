@@ -37,7 +37,7 @@ private struct WorkbenchMetrics {
         let w = store.workbench
         visibleCustomSections = w.customSections.filter {
             let id = $0.id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), title = $0.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            return id != "sec-luna-framework-files" && !title.hasPrefix("Luna 总框架") && !id.contains("private-vault") && !title.lowercased().replacingOccurrences(of: " ", with: "").contains("privatevault")
+            return id != "sec-luna-framework-files" && !title.hasPrefix("Luna 总框架") && !id.contains("peopleos") && !title.lowercased().replacingOccurrences(of: " ", with: "").contains("peopleos")
         }
         runtimeCount = w.providerChannels.count + w.modelRoutes.count + max(maus.bots.count, w.bots.count) + w.automations.count
         capabilityCount = w.skills.count + w.mcpTools.count
@@ -98,6 +98,7 @@ struct LunaResultsView: View {
                                 .font(.subheadline).foregroundStyle(LunaColors.secondaryText)
                         }
                         Spacer(minLength: 8)
+                        LunaNotificationBellButton()
                         Button { LunaHaptics.selection(); store.selectedTab = .inbox } label: {
                             HStack(spacing: 8) {
                                 LunaLivePrimaryBotAvatar(size: 38)

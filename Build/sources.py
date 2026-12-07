@@ -1,4 +1,4 @@
-"""Refresh explicit Swift references in project.pbxproj for PiLinkPhone, PiLinkMac, and PiLinkWatch."""
+"""Refresh explicit Swift references in project.pbxproj for PiLinkPhone, PiLinkMac, PiLinkWatch, and PiLinkLiveActivity."""
 import hashlib
 import re
 import tempfile
@@ -21,7 +21,7 @@ def _iter_swift_files(folder: Path, recursive: bool):
             continue
         if re.search(r"^\s*(?:@testable\s+)?import\s+(?:XCTest|Testing)\b", p.read_text(), re.M):
             continue
-        if not re.fullmatch(r"[\w-]+\.swift", p.name):
+        if not re.fullmatch(r"[\w+-]+\.swift", p.name):
             raise ValueError("Unexpected Swift filename: " + p.name)
         results.append(p)
     return results
@@ -30,12 +30,18 @@ def _iter_swift_files(folder: Path, recursive: bool):
 def refresh():
     project = ROOT / "PiLink.xcodeproj/project.pbxproj"
     previous = project.read_text()
-    blocks = {k: [] for k in ("refs", "buildrefs", "Shared", "Phone", "Sources", "Watch", "PhoneSources", "MacSources", "WatchSources")}
+    blocks = {k: [] for k in (
+        "refs", "buildrefs", "Shared", "Phone", "Sources", "Watch",
+        "LiveActivityShared", "LiveActivity",
+        "PhoneSources", "MacSources", "WatchSources", "LiveActivitySources",
+    )}
     configs = (
         ("Shared", False, ("PhoneSources", "MacSources")),
         ("Phone", False, ("PhoneSources",)),
         ("Sources", True, ("PhoneSources", "MacSources")),
         ("Watch", False, ("WatchSources",)),
+        ("LiveActivityShared", False, ("PhoneSources", "MacSources", "LiveActivitySources")),
+        ("LiveActivity", False, ("LiveActivitySources",)),
     )
     for folder, recursive, targets in configs:
         base = ROOT / folder

@@ -43,6 +43,7 @@ public struct LunaMausBotChatView: View {
     @State var visibleWindowSize = 60
     @State var composerPhotoPickerToken = 0
     @State var composerFocusRequestToken = 0
+    @State var composerTextInjection: LunaComposerTextInjection? = nil
     @State var workingStartedAt: Date? = nil
     @State var lastAutoScrollAt: Date = .distantPast
     @State var isNearBottom = true
@@ -122,6 +123,11 @@ public struct LunaMausBotChatView: View {
     }
 
     var isPrimaryBotChat: Bool { maus.isPrimaryBot(bot) }
+    var activeHandoffPayload: LunaHandoffPayload? {
+        guard !router.isTaskDetailActive else { return nil }
+        guard !embedded || router.selectedTab == .inbox else { return nil }
+        return LunaHandoffPayload.chat(botId: bot.id, threadId: currentThreadId, isPrimary: isPrimaryBotChat)
+    }
     var primaryAvatarLiveState: BotAvatarState {
         BotAvatarSkinStore.shared.resolveLiveState(
             for: bot,
@@ -684,6 +690,7 @@ public struct LunaMausBotChatView: View {
                     isBusy: isThreadBusy, isSending: threadState.isSending, photoPickerRequestToken: composerPhotoPickerToken,
                     focusRequestToken: composerFocusRequestToken,
                     pendingQuote: $pendingQuote,
+                    textInjection: composerTextInjection,
                     onStartVoiceCall: ServerCapabilitiesStore.shared.supportsGeminiLive ? { showGeminiLiveCall = true } : nil,
                     onInterrupt: { LunaHaptics.light(); Task { await maus.interrupt(bot: bot, threadId: currentThreadId) } },
                     onSend: { text, imagesToSend, filesToSend in
@@ -845,7 +852,21 @@ public struct LunaMausBotChatView: View {
         .onChange(of: router.primaryNavigationNonce) { _, _ in
             if maus.isPrimaryBot(bot) {
                 switchThread(to: (router.pendingPrimaryThreadId?.isEmpty == false) ? router.pendingPrimaryThreadId! : bot.activeThreadId)
+                consumePendingIntentComposerAction()
+                consumePendingWidgetHighlightIfNeeded()
             }
+        }
+        .onChange(of: router.pendingComposerFocusNonce) { _, _ in
+            if maus.isPrimaryBot(bot) { consumePendingIntentComposerAction() }
+        }
+        .onChange(of: router.pendingVoiceCallNonce) { _, _ in
+            if maus.isPrimaryBot(bot) { consumePendingIntentVoiceAction() }
+        }
+        .onChange(of: router.widgetHighlightNonce) { _, _ in
+            consumePendingWidgetHighlightIfNeeded()
+        }
+        .onAppear {
+            consumePendingWidgetHighlightIfNeeded()
         }
         .onChange(of: maus.connectionHealth) { _, nextHealth in
             switch nextHealth {
@@ -879,6 +900,10 @@ public struct LunaMausBotChatView: View {
             maus.preloadThreadFromDiskIfNeeded(threadId: currentThreadId)
             refreshWorkspaceState(immediate: true)
             threadState.syncFallbackConfirmLatch(fallbackResolution.nextLatch)
+            if maus.isPrimaryBot(bot) {
+                consumePendingIntentComposerAction()
+                consumePendingIntentVoiceAction()
+            }
         }
         .onChange(of: fallbackResolution.nextLatch) { _, nextLatch in
             threadState.syncFallbackConfirmLatch(nextLatch)
@@ -892,6 +917,61 @@ public struct LunaMausBotChatView: View {
             workspaceRefreshTask?.cancel()
             if meetingRecorder.isRecording { meetingRecorder.cancelRecording() }
             maus.clearActiveThreadForLiveUpdates(ifMatching: currentThreadId)
+        }
+        .userActivity(LunaHandoffActivityType.chat, element: activeHandoffPayload) { payload, activity in
+            LunaHandoffCodec.configure(activity, with: payload)
+        }
+    }
+
+    private func consumePendingIntentComposerAction() {
+        if let prefill = router.consumePendingComposerPrefill(), !prefill.isEmpty {
+            router.pendingComposerFocusNonce = 0
+            composerTextInjection = LunaComposerTextInjection(text: prefill, replaceTrailingAt: false)
+            composerFocusRequestToken &+= 1
+            return
+        }
+        if router.pendingComposerFocusNonce > 0 {
+            router.pendingComposerFocusNonce = 0
+            composerFocusRequestToken &+= 1
+        }
+    }
+
+    private func consumePendingIntentVoiceAction() {
+        guard router.pendingVoiceCallNonce > 0 else { return }
+        router.pendingVoiceCallNonce = 0
+        if ServerCapabilitiesStore.shared.supportsGeminiLive {
+            showGeminiLiveCall = true
+        } else {
+            composerFocusRequestToken &+= 1
+        }
+    }
+
+    private func consumePendingWidgetHighlightIfNeeded() {
+        guard router.matchesPendingWidgetHighlight(botId: bot.id) else { return }
+        let targetTid = router.pendingHighlightWidgetThreadId
+        let targetMsgId = router.pendingHighlightWidgetMessageId
+        guard targetTid != nil || targetMsgId != nil else { return }
+        if let targetTid, !targetTid.isEmpty, targetTid != currentThreadId {
+            guard maus.isPrimaryBot(bot) else { return }
+            switchThread(to: targetTid)
+        }
+        Task { @MainActor in
+            var resolvedId = targetMsgId
+            if resolvedId == nil {
+                var attempts = 0
+                while maus.pendingWidgets(for: currentThreadId).isEmpty && attempts < 15 {
+                    try? await Task.sleep(for: .milliseconds(100))
+                    attempts += 1
+                }
+                resolvedId = maus.pendingWidgets(for: currentThreadId).last?.id
+            }
+            if let widgetId = resolvedId, !widgetId.isEmpty {
+                pendingWidgetJumpId = widgetId
+                widgetJumpToken &+= 1
+            }
+            if router.matchesPendingWidgetHighlight(botId: bot.id) {
+                router.clearPendingWidgetHighlight()
+            }
         }
     }
 

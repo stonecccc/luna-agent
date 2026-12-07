@@ -103,7 +103,12 @@ final class WatchNotificationStore: NSObject {
         }
         var changed = false
         for incoming in list.reversed() {
-            if !items.contains(where: { $0.id == incoming.id }) {
+            if let existingIdx = items.firstIndex(where: { $0.id == incoming.id }) {
+                if incoming.isRead && !items[existingIdx].isRead {
+                    items[existingIdx].isRead = true
+                    changed = true
+                }
+            } else {
                 items.insert(incoming, at: 0)
                 changed = true
             }
@@ -114,6 +119,16 @@ final class WatchNotificationStore: NSObject {
         if changed {
             save()
         }
+    }
+    func handleReadAck(_ ids: [String]) {
+        let idSet = Set(ids)
+        guard !idSet.isEmpty else { return }
+        var changed = false
+        for idx in items.indices where idSet.contains(items[idx].id) && !items[idx].isRead {
+            items[idx].isRead = true
+            changed = true
+        }
+        if changed { save() }
     }
     func handleActionAck(_ ack: [String: Any]) {
         guard let notifId = ack["notificationId"] as? String else { return }

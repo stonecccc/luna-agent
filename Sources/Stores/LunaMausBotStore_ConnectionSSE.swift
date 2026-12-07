@@ -446,7 +446,10 @@ extension LunaMausBotStore {
         if ev.isThinking {
             if let tid = threadId, !tid.isEmpty {
                 let st = threadState(for: tid)
-                if st.liveActivity != nil || tid == activeThreadIdForSSE { st.markLiveProcessing(statusText: "正在整理思路…") }
+                if st.liveActivity != nil || tid == activeThreadIdForSSE {
+                    st.markLiveProcessing(statusText: "正在整理思路…")
+                    syncSystemLiveActivity()
+                }
             }
             return
         }
@@ -461,6 +464,7 @@ extension LunaMausBotStore {
             if let tid = threadId, !tid.isEmpty {
                 let st = threadState(for: tid)
                 st.recordLiveStep(toolName: ev.toolName, summary: ev.summaryHint.isEmpty ? nil : ev.summaryHint, target: ev.targetName, isDone: ev.isToolDone, isFailed: ev.isToolFailed)
+                syncSystemLiveActivity()
                 if ev.isToolFailed {
                     if ev.isAttachTool { st.pendingImagePlaceholderAt = nil }
                     if ev.isWidgetTool { st.pendingWidgetPlaceholderAt = nil }
@@ -485,7 +489,10 @@ extension LunaMausBotStore {
             if let tid = (threadId?.isEmpty == false ? threadId : activeThreadIdForSSE), !tid.isEmpty {
                 let state = threadState(for: tid)
                 state.isCompactingContext = ev.isContextSummarizing ? ev.contextActiveFlag : false
-                if ev.isContextSummarizing && ev.contextActiveFlag { state.updateLiveStatusText("正在压缩上下文要点…") }
+                if ev.isContextSummarizing && ev.contextActiveFlag {
+                    state.updateLiveStatusText("正在压缩上下文要点…")
+                    syncSystemLiveActivity()
+                }
                 if !ev.contextActiveFlag || !ev.isContextSummarizing {
                     Task { @MainActor [weak self] in
                         guard let self else { return }
@@ -548,6 +555,7 @@ extension LunaMausBotStore {
         if ev.isStatusOrRuntimeEvent {
             if let tid = threadId, !tid.isEmpty, let act = ev.activityText {
                 threadState(for: tid).updateLiveStatusText(act)
+                syncSystemLiveActivity()
             }
             let activeTid = activeThreadIdForSSE
             let needBots = Date().timeIntervalSince(lastBotsRefreshAt) >= 2.5
@@ -687,7 +695,10 @@ extension LunaMausBotStore {
         if !st.activeStreamBubble.hasVisibleStreamingText {
             if st.liveActivity == nil || st.liveActivity?.steps.isEmpty == true {
                 st.markLiveProcessing(statusText: "正在整理思路…")
+                syncSystemLiveActivity()
             }
+        } else if st.liveActivity != nil {
+            syncSystemLiveActivity()
         }
     }
 }

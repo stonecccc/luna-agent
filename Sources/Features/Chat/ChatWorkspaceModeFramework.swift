@@ -824,12 +824,14 @@ final class LunaChatWorkspaceModeStore {
         enabledOverrides[mode.rawValue] = enabled
         UserDefaults.standard.set(enabledOverrides, forKey: enabledOverridesKey)
         autoModeCache.removeAll(keepingCapacity: true)
+        LunaICloudSyncService.shared.markLocalSectionChanged("chatWorkspace")
     }
 
     func resetModeEnableOverrides() {
         enabledOverrides.removeAll()
         UserDefaults.standard.removeObject(forKey: enabledOverridesKey)
         autoModeCache.removeAll(keepingCapacity: true)
+        LunaICloudSyncService.shared.markLocalSectionChanged("chatWorkspace")
     }
 
     var settingsSummaryText: String {
@@ -940,6 +942,21 @@ final class LunaChatWorkspaceModeStore {
     func setMode(_ mode: LunaChatWorkspaceMode, for bot: LunaMausBot) {
         overrides[bot.id] = mode.rawValue
         UserDefaults.standard.set(overrides, forKey: overridesKeyV2)
+        LunaICloudSyncService.shared.markLocalSectionChanged("chatWorkspace")
+    }
+
+    func applySyncedPreferences(overrides nextOverrides: [String: String], enabledOverrides nextEnabled: [String: Bool]) {
+        let validOverrides = nextOverrides.filter { LunaChatWorkspaceMode(rawValue: $0.value) != nil }
+        let validEnabled = nextEnabled.filter { LunaChatWorkspaceMode(rawValue: $0.key) != nil }
+        if overrides != validOverrides {
+            overrides = validOverrides
+            UserDefaults.standard.set(overrides, forKey: overridesKeyV2)
+        }
+        if enabledOverrides != validEnabled {
+            enabledOverrides = validEnabled
+            UserDefaults.standard.set(enabledOverrides, forKey: enabledOverridesKey)
+            autoModeCache.removeAll(keepingCapacity: true)
+        }
     }
     func isTopStripCollapsed(for mode: LunaChatWorkspaceMode) -> Bool { collapsedByMode[mode.rawValue] ?? false }
     func setTopStripCollapsed(_ collapsed: Bool, for mode: LunaChatWorkspaceMode) {

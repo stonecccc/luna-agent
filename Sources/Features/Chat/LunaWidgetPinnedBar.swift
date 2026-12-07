@@ -87,28 +87,14 @@ public struct LunaPinnedWidgetOverlayBar: View {
         LunaHaptics.selection()
 
         let msg = target.message
-        let root = msg.widget?.root
-        let allowed = root?.fieldNamesInScope(for: quick.ref) ?? []
-        let initial = root?.collectInitialFieldValues() ?? [:]
-        var scopedValues: [String: LunaWidgetFieldValue] = [:]
-        for name in allowed {
-            if let val = initial[name] { scopedValues[name] = val }
-        }
-
         let targetTid = resolvedThreadId(for: target)
         isQuickSubmitting = true
         Task {
-            let result = await LunaMausBotStore.shared.submitWidgetAction(
-                to: bot,
+            let result = await LunaWidgetQuickSubmitHelper.submit(
+                bot: bot,
                 threadId: targetTid,
-                messageId: msg.id,
-                ref: quick.ref,
-                label: quick.label,
-                rev: msg.widget?.rev,
-                values: scopedValues,
-                other: [:],
-                extraNote: nil,
-                recordedNote: nil
+                message: msg,
+                quick: quick
             )
             isQuickSubmitting = false
             if result.ok {

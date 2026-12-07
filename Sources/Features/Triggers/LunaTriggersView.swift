@@ -75,7 +75,7 @@ struct LunaTriggersContentView: View {
     }
 
     private var unifiedNotificationEntryBar: some View {
-        NavigationLink { LunaUnifiedNotificationsView() } label: {
+        NavigationLink { LunaNotificationPreferencesView(isPresentedAsSheet: false) } label: {
             HStack(spacing: 10) {
                 Image(systemName: "bell.badge.fill")
                     .font(.subheadline.weight(.semibold))
@@ -83,7 +83,7 @@ struct LunaTriggersContentView: View {
                     .frame(width: 28, height: 28)
                     .background(LunaColors.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("通知管理（手机与飞书）")
+                    Text("通知偏好（手机与飞书）")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(LunaColors.primaryText)
                     Text(notificationsStore.settingsSummaryText)

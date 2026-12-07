@@ -108,7 +108,13 @@ public final class BotAvatarSkinStore {
         didSet {
             guard selectedSkin != oldValue else { return }
             UserDefaults.standard.set(selectedSkin.rawValue, forKey: skinDefaultsKey)
+            LunaICloudSyncService.shared.markLocalSectionChanged("avatarSkin")
         }
+    }
+
+    public func applySyncedSkin(_ skin: BotAvatarSkin) {
+        guard selectedSkin != skin else { return }
+        selectedSkin = skin
     }
 
     /// 最近一次主 Bot 刚从忙碌平稳结束的时间（用于自动呈现 2.5s 的 .done 开心动效）

@@ -79,7 +79,7 @@ public enum LunaSessionActivityState: Equatable, Sendable {
 
 // MARK: - 进度信息快照
 
-public struct LunaChatProgressSnapshot: Equatable {
+public struct LunaChatProgressSnapshot: Equatable, Sendable {
     private static let stepPrefixRegex = try? NSRegularExpression(pattern: #"^(\[[xX ]\]|✓|○)\s*"#)
 
     public let state: LunaSessionActivityState, doneSteps: Int, totalSteps: Int
@@ -95,11 +95,71 @@ public struct LunaChatProgressSnapshot: Equatable {
         state.isInProgressLike || [.queued, .failed, .blocked].contains(state) || totalSteps > 0 || toolCallCount > 0
     }
 
+    /// 零消息扫描的轻量占位快照，用于详情页首帧 push 转场瞬间渲染，避免主线程卡顿
+    public static func lightweightPlaceholder(
+        isWorking: Bool,
+        column: LunaMausBoardColumn?,
+        title: String = "",
+        startedAt: Date? = nil
+    ) -> LunaChatProgressSnapshot {
+        let state: LunaSessionActivityState = {
+            if isWorking { return .working }
+            switch column {
+            case .done: return .completed
+            case .inReview, .inProgress: return .waitingReview
+            default: return .idle
+            }
+        }()
+        let phaseLabel = isWorking ? "正在处理中…" : (state == .completed ? "任务已完成" : state.shortLabel)
+        let focus = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? state.detailSubtitle : title
+        return .init(
+            state: state,
+            doneSteps: 0,
+            totalSteps: 0,
+            currentPhaseLabel: phaseLabel,
+            focusDetailText: focus,
+            activeToolName: nil,
+            toolCallCount: 0,
+            runningCount: isWorking ? 1 : 0,
+            queuedCount: 0,
+            startedAt: startedAt
+        )
+    }
+
     @MainActor
     public static func build(
         botName: String, isBusy: Bool, job: LunaMausJobSnapshot?, summary: LunaMausBoardSummary?,
         task: LunaMausTask? = nil, column: LunaMausBoardColumn? = nil, messages: [LunaMausMessage] = [],
         startedAt: Date? = nil, hiddenProcessSummary: String? = nil
+    ) -> LunaChatProgressSnapshot {
+        let widgetStates = LunaLatestRoundInteractionResolver.extractWidgetLocalStates(from: messages)
+        return buildDetached(
+            botName: botName,
+            isBusy: isBusy,
+            job: job,
+            summary: summary,
+            task: task,
+            column: column,
+            messages: messages,
+            startedAt: startedAt,
+            hiddenProcessSummary: hiddenProcessSummary,
+            widgetLocalStates: widgetStates
+        )
+    }
+
+    /// 非 MainActor 纯计算入口：支持在后台线程复用已算好的 interactionEval，避免重复扫描 200 条消息
+    public static func buildDetached(
+        botName: String,
+        isBusy: Bool,
+        job: LunaMausJobSnapshot?,
+        summary: LunaMausBoardSummary?,
+        task: LunaMausTask? = nil,
+        column: LunaMausBoardColumn? = nil,
+        messages: [LunaMausMessage] = [],
+        startedAt: Date? = nil,
+        hiddenProcessSummary: String? = nil,
+        precomputedInteractionEval: LunaLatestRoundInteractionResolver.Evaluation? = nil,
+        widgetLocalStates: [String: LunaWidgetLocalStateSnapshot] = [:]
     ) -> LunaChatProgressSnapshot {
         var doneSteps = 0, totalSteps = 0, activePlanTitle: String? = nil
 
@@ -121,8 +181,9 @@ public struct LunaChatProgressSnapshot: Equatable {
         }
 
         let serverClaimsAwaiting = job?.isAwaitingUserConfirmation == true || task?.isAwaitingUserConfirmation == true
-        let interactionEval = LunaLatestRoundInteractionResolver.evaluate(
+        let interactionEval = precomputedInteractionEval ?? LunaLatestRoundInteractionResolver.evaluate(
             messages: messages,
+            widgetLocalStates: widgetLocalStates,
             serverClaimsAwaitingUser: serverClaimsAwaiting,
             isArchivedOrClosed: task?.isArchivedOrClosed == true,
             isBusy: isBusy,

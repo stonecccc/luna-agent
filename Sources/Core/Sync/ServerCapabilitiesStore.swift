@@ -233,6 +233,7 @@ public struct LunaServerCapabilitiesPayload: Codable, Sendable, Equatable {
     public let capabilities: LunaServerFeatureFlags?
     public let workbenchSections: LunaWorkbenchSectionsConfig?
     public let chatWorkspaces: LunaServerChatWorkspacesConfig?
+    public let endpoints: [LunaEndpointCandidate]?
 }
 
 // MARK: - 能力发现门控 Store
@@ -511,6 +512,9 @@ public final class ServerCapabilitiesStore {
         self.payload = payload
         self.lastFetchedAt = Date()
         saveCache(PersistedCache(baseURL: baseURL, profile: profile, payload: payload, fetchedAt: Date()))
+        if let advertisedEndpoints = payload?.endpoints, !advertisedEndpoints.isEmpty {
+            LunaEndpointRouter.shared.mergeCapabilitiesEndpoints(advertisedEndpoints)
+        }
     }
 
     private func loadCacheIfMatchingCurrentServer() {

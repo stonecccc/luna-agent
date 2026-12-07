@@ -512,6 +512,7 @@ public final class LunaWidgetLocalReceiptStore {
     private let dismissedStorageKey = "luna.widget.dismissedIds.v1"
     public private(set) var receipts: [String: LunaWidgetLocalReceipt] = [:]
     public private(set) var dismissedIds: Set<String> = []
+    public private(set) var mutationVersion: Int = 0
 
     private init() {
         if let data = UserDefaults.standard.data(forKey: storageKey),
@@ -540,6 +541,7 @@ public final class LunaWidgetLocalReceiptStore {
         dismissedIds.insert(message.id)
         var arr = Array(dismissedIds)
         if arr.count > 300 { arr = Array(arr.suffix(250)); dismissedIds = Set(arr) }
+        mutationVersion &+= 1
         UserDefaults.standard.set(arr, forKey: dismissedStorageKey)
     }
 
@@ -555,11 +557,13 @@ public final class LunaWidgetLocalReceiptStore {
     public func record(messageId: String, label: String, note: String? = nil) {
         let clean = note?.trimmingCharacters(in: .whitespacesAndNewlines)
         receipts[messageId] = LunaWidgetLocalReceipt(messageId: messageId, label: label, note: clean?.isEmpty == false ? clean : nil)
+        mutationVersion &+= 1
         pruneAndPersist()
     }
 
     public func remove(messageId: String) {
         receipts.removeValue(forKey: messageId)
+        mutationVersion &+= 1
         pruneAndPersist()
     }
 

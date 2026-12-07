@@ -121,24 +121,56 @@ public enum LunaChannelRoute: String, Codable, Hashable, CaseIterable, Sendable 
 public enum LunaEndpointKind: String, Codable, Hashable, CaseIterable, Sendable {
     case lan = "lan"
     case bonjour = "bonjour"
+    case ipv6Direct = "ipv6_direct"
     case tailnet = "tailnet"
     case tunnel = "tunnel"
     case publicEndpoint = "public"
 
     public var isLocalNetwork: Bool { self == .lan || self == .bonjour }
+    public var isDirectChannel: Bool { self == .lan || self == .bonjour || self == .ipv6Direct }
+
     public var defaultPriority: Int {
         switch self {
         case .lan: return 10
         case .bonjour: return 20
+        case .ipv6Direct: return 25
         case .tailnet: return 30
         case .tunnel: return 40
         case .publicEndpoint: return 50
         }
     }
-    public var displayName: String {
+
+    /// 零黑话通道状态徽章文案（不暴露 IP、端口或工程术语）
+    public var channelBadgeText: String {
         switch self {
-        case .lan, .bonjour: return "局域网直连"
-        case .tailnet, .tunnel, .publicEndpoint: return "安全远程通道"
+        case .lan, .bonjour: return "家里极速直连"
+        case .ipv6Direct: return "外出直连中"
+        case .tailnet, .tunnel, .publicEndpoint: return "安全云端通道"
+        }
+    }
+
+    /// 对应原生 SF Symbol 图标名
+    public var channelSymbolName: String {
+        switch self {
+        case .lan, .bonjour: return "house.fill"
+        case .ipv6Direct: return "bolt.fill"
+        case .tailnet, .tunnel, .publicEndpoint: return "cloud.fill"
+        }
+    }
+
+    public var displayName: String { channelBadgeText }
+
+    public static func parseRawKind(_ raw: String?) -> LunaEndpointKind? {
+        guard let normalized = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !normalized.isEmpty else { return nil }
+        if let exact = LunaEndpointKind(rawValue: normalized) {
+            return exact
+        }
+        switch normalized {
+        case "ipv6-direct", "ipv6direct", "ipv6":
+            return .ipv6Direct
+        default:
+            return nil
         }
     }
 }
@@ -158,8 +190,8 @@ public struct LunaEndpointCandidate: Codable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        let rawKind = (try? c.decodeIfPresent(String.self, forKey: .kind))?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "public"
-        self.kind = LunaEndpointKind(rawValue: rawKind) ?? .publicEndpoint
+        let rawKind = try? c.decodeIfPresent(String.self, forKey: .kind)
+        self.kind = LunaEndpointKind.parseRawKind(rawKind) ?? .publicEndpoint
         self.url = (try? c.decodeIfPresent(String.self, forKey: .url))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         self.priority = (try? c.decodeIfPresent(Int.self, forKey: .priority))
             ?? (try? c.decodeIfPresent(Int.self, forKey: .p))

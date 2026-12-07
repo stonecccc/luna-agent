@@ -513,5 +513,8 @@ extension WatchDiaryRecorder: WCSessionDelegate {
         if let ack = payload["watchActionAck"] as? [String: Any] {
             WatchNotificationStore.shared.handleActionAck(ack)
         }
+        if let readIds = payload["watchReadAck"] as? [String] {
+            WatchNotificationStore.shared.handleReadAck(readIds)
+        }
     }
 }

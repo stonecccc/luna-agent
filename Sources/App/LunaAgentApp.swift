@@ -4,7 +4,7 @@ import UIKit
 #endif
 
 @main
-struct PiLinkPhoneApp: App {
+struct LunaAgentApp: App {
     #if os(iOS)
     @UIApplicationDelegateAdaptor(LunaAppDelegate.self) private var appDelegate
     #endif
@@ -38,6 +38,7 @@ struct PiLinkPhoneApp: App {
                 Button("工作台") { store.selectedTab = .results }.keyboardShortcut("1", modifiers: .command)
                 Button("智能助理") { store.selectedTab = .inbox }.keyboardShortcut("2", modifiers: .command)
                 Button("看板") { store.selectedTab = .board }.keyboardShortcut("3", modifiers: .command)
+                Button("通知中心") { AppRouter.shared.toggleNotificationCenter() }.keyboardShortcut("4", modifiers: .command)
                 Divider()
                 #if os(macOS)
                 Button("手机扫码配对…") { AppRouter.shared.showMacPairQRSheet = true }.keyboardShortcut("p", modifiers: [.command, .shift])
@@ -64,11 +65,13 @@ struct PiLinkPhoneApp: App {
             return sent ? (isFix ? "已派给 \(primary.name) 立即修复" : "已派给 \(primary.name) 探明原因") : "发送失败，请检查 Luna Agent 连接状态"
         }
         AppRouter.shared.bind(store: store)
+        LunaAppShortcutsProvider.updateAppShortcutParameters()
         LunaNotificationManager.shared.onOpenTaskNotification = { [store] botId, threadId, isPrimary in
             AppRouter.shared.openTaskRoute(botId: botId, threadId: threadId.isEmpty ? nil : threadId, isPrimary: isPrimary, store: store)
         }
 
         LunaEndpointRouter.shared.startMonitoringIfNeeded()
+        LunaICloudSyncService.shared.startIfNeeded(store: store)
         LunaOnboardingState.shared.evaluateAutoPresent(store: store)
         // 延后非关键 WatchSession 激活，让首帧与主会话连接零阻塞
         Task(priority: .utility) { @MainActor in
@@ -76,6 +79,9 @@ struct PiLinkPhoneApp: App {
             LunaWatchDiaryManager.shared.activateWatchSession()
         }
         await AppSyncCoordinator.shared.syncAll(trigger: .coldStart, store: store)
+        LunaSystemLiveActivityCoordinator.shared.reconcileOnLaunch(hasActiveTasks: !LunaMausBotStore.shared.trackedActiveTasks.isEmpty)
+        AppRouter.shared.consumePendingHandoffIfReady(store: store)
+        AppRouter.shared.restorePendingDraftIfReady(store: store)
     }
 }
 
@@ -88,9 +94,19 @@ private struct LunaRootTopBannersOverlay: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            LunaTaskCompletionBannerView(manager: notificationManager) { item in
-                AppRouter.shared.openTaskRoute(botId: item.botId, threadId: item.threadId, isPrimary: item.isPrimary)
-            }
+            LunaTaskCompletionBannerView(
+                manager: notificationManager,
+                onPrimaryAction: { item in
+                    if item.outcome == .needsInput {
+                        AppRouter.shared.openPendingWidget(botId: item.botId, threadId: item.threadId, widgetMessageId: nil, isPrimary: item.isPrimary)
+                    } else {
+                        AppRouter.shared.openTaskRoute(botId: item.botId, threadId: item.threadId, isPrimary: item.isPrimary)
+                    }
+                },
+                onOpenCenter: {
+                    AppRouter.shared.openNotificationCenter()
+                }
+            )
             if let hint = endpointRouter.activeNetworkHint, !hint.isEmpty {
                 HStack(spacing: 8) {
                     Image(systemName: "wifi.exclamationmark").foregroundStyle(LunaColors.warning)
@@ -137,6 +153,11 @@ struct LunaRootTabView: View {
     @State private var deepLinkAlertMessage: String? = nil
 
     private var shouldShowBottomTabBar: Bool { !layoutClass.isRegular && !isKeyboardVisible && !router.isCustomTabBarHidden }
+    private var fallbackTabHandoffPayload: LunaHandoffPayload? {
+        guard !router.isTaskDetailActive else { return nil }
+        if store.selectedTab == .inbox, maus.isConfigured, maus.primaryBot != nil { return nil }
+        return LunaHandoffPayload.tab(store.selectedTab.rawValue)
+    }
 
     var body: some View {
         @Bindable var bindableStore = store
@@ -179,16 +200,25 @@ struct LunaRootTabView: View {
             if LunaMarkdownReaderPresenter.shared.openIfMarkdownURL(url) { return .handled }
             return LunaInAppBrowserPresenter.shared.open(url) ? .handled : .systemAction
         })
-        .onAppear { mountedTabs.insert(store.selectedTab) }
+        .onAppear {
+            mountedTabs.insert(store.selectedTab)
+            router.selectedTab = store.selectedTab
+        }
         .onChange(of: store.selectedTab) { _, next in
             mountedTabs.insert(next)
+            router.selectedTab = next
             AppSyncCoordinator.shared.ensureTabDataLoaded(tab: next, store: store)
+        }
+        .onChange(of: maus.botsVersion) { _, _ in
+            router.consumePendingHandoffIfReady(store: store)
+            router.restorePendingDraftIfReady(store: store)
         }
         #if os(iOS)
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
             LunaChatImageMemoryCache.shared.purgeAll()
             RichMarkdownBlockCache.shared.purgeAll()
             InlineMarkdownCache.shared.purgeAll()
+            LunaBoardDetailSnapshotCache.shared.purgeAll()
             Task { await APIClient.shared.purgeMemoryCache() }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
@@ -214,6 +244,11 @@ struct LunaRootTabView: View {
         .fullScreenCover(item: $visualPresenter.activeItem, onDismiss: { isKeyboardVisible = false }) { LunaVisualFullScreenView(item: $0) { visualPresenter.dismiss() } }
         .fullScreenCover(isPresented: $onboarding.isPresented) { LunaOnboardingView(store: store, onOpenQRScanner: nil, onFinish: { onboarding.markCompleted() }) }
         .sheet(isPresented: Binding(get: { router.showMacPairQRSheet }, set: { router.showMacPairQRSheet = $0 })) { LunaPairQRCodeSheet() }
+        .sheet(isPresented: Binding(get: { router.showNotificationCenter }, set: { router.showNotificationCenter = $0 })) {
+            LunaNotificationCenterView(initialFilter: router.notificationInitialFilter)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+        }
         .sheet(isPresented: Binding(get: { router.showGlobalSettingsSheet }, set: { router.showGlobalSettingsSheet = $0 })) {
             LunaSettingsView().environment(store).lunaAdaptiveSheetFrame(minWidth: 540, minHeight: 580)
         }
@@ -243,6 +278,18 @@ struct LunaRootTabView: View {
         .onOpenURL { url in
             handleIncomingDeepLink(url)
         }
+        .userActivity(LunaHandoffActivityType.tab, element: fallbackTabHandoffPayload) { payload, activity in
+            LunaHandoffCodec.configure(activity, with: payload)
+        }
+        .onContinueUserActivity(LunaHandoffActivityType.chat) { activity in
+            AppRouter.shared.handleHandoffActivity(activity, store: store)
+        }
+        .onContinueUserActivity(LunaHandoffActivityType.task) { activity in
+            AppRouter.shared.handleHandoffActivity(activity, store: store)
+        }
+        .onContinueUserActivity(LunaHandoffActivityType.tab) { activity in
+            AppRouter.shared.handleHandoffActivity(activity, store: store)
+        }
         .alert("切换到这台电脑？", isPresented: $showDeepLinkSwitchConfirm) {
             Button("切换到这台电脑", role: .destructive) {
                 if let raw = pendingDeepLinkPairRaw {
@@ -265,6 +312,19 @@ struct LunaRootTabView: View {
     }
 
     private func handleIncomingDeepLink(_ url: URL) {
+        if let intentRoute = LunaAppIntentURLCodec.parse(url) {
+            AppRouter.shared.applyIntentRoute(intentRoute, store: store)
+            return
+        }
+        if let route = LunaLiveActivityDeepLink.parse(url) {
+            AppRouter.shared.openTaskRoute(
+                botId: route.botId,
+                threadId: route.threadId,
+                isPrimary: route.isPrimary,
+                store: store
+            )
+            return
+        }
         let scheme = url.scheme?.lowercased() ?? ""
         guard scheme == "luna-agent" || scheme == "openmausbot" else { return }
         let raw = url.absoluteString
@@ -401,6 +461,11 @@ private struct LunaAdaptiveSidebarView: View {
                     }.padding(.horizontal, 10).padding(.vertical, 8).background(LunaColors.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 9, style: .continuous)).contentShape(Rectangle())
                 }.buttonStyle(.plain)
 
+                LunaNotificationSidebarRow(isCollapsed: isCollapsed) {
+                    LunaHaptics.selection()
+                    AppRouter.shared.openNotificationCenter()
+                }
+
                 Button(action: onOpenSettings) {
                     HStack(spacing: 8) {
                         Image(systemName: "gearshape").font(.system(size: 14, weight: .medium)).foregroundStyle(LunaColors.secondaryText).frame(width: 20)
@@ -412,7 +477,7 @@ private struct LunaAdaptiveSidebarView: View {
             if !isCollapsed {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("快捷键").font(.system(size: 10, weight: .semibold)).foregroundStyle(LunaColors.tertiaryText)
-                    Text("⌘1/2/3 切换 · ⌘, 设置").font(.system(size: 11)).foregroundStyle(LunaColors.secondaryText)
+                    Text("⌘1/2/3 切换 · ⌘4 通知 · ⌘, 设置").font(.system(size: 11)).foregroundStyle(LunaColors.secondaryText)
                 }.padding(.horizontal, 12).padding(.bottom, 14)
             }
         }

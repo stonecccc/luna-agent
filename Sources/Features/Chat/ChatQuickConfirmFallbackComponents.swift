@@ -656,27 +656,56 @@ public enum LunaLatestRoundInteractionResolver {
 }
 // END_QUICK_CONFIRM_FALLBACK_CORE
 
-// MARK: - 真实消息列表适配器（MainActor）
+// MARK: - 真实消息列表适配器（MainActor 轻量提取 + 后台纯值计算）
+
+public struct LunaWidgetLocalStateSnapshot: Sendable, Hashable {
+    public let isPendingActionable: Bool
+    public let isLocallyResolved: Bool
+
+    public init(isPendingActionable: Bool, isLocallyResolved: Bool) {
+        self.isPendingActionable = isPendingActionable
+        self.isLocallyResolved = isLocallyResolved
+    }
+}
 
 extension LunaLatestRoundInteractionResolver {
+    /// 仅在主线程提取少量 widget 消息的本地回执/忽略布尔状态（O(widget数)），避免在主线程全量扫描所有消息正文与附件
     @MainActor
+    public static func extractWidgetLocalStates(
+        from messages: [LunaMausMessage],
+        receiptStore: LunaWidgetLocalReceiptStore? = nil
+    ) -> [String: LunaWidgetLocalStateSnapshot] {
+        let store = receiptStore ?? .shared
+        var map: [String: LunaWidgetLocalStateSnapshot] = [:]
+        for msg in messages where msg.isWidget {
+            let isPending = store.isPendingActionable(msg)
+            let isResolved = !isPending && (
+                msg.widget?.settled != nil || store.receipt(for: msg.id) != nil || store.isDismissed(msg)
+            )
+            map[msg.id] = LunaWidgetLocalStateSnapshot(
+                isPendingActionable: isPending,
+                isLocallyResolved: isResolved
+            )
+        }
+        return map
+    }
+
+    /// 非 MainActor 纯计算入口：可在 Task.detached 后台线程一次性完成全量消息交互判定
     public static func evaluate(
         messages: [LunaMausMessage],
+        widgetLocalStates: [String: LunaWidgetLocalStateSnapshot],
         serverClaimsAwaitingUser: Bool,
         isArchivedOrClosed: Bool = false,
         isBusy: Bool = false,
         doneSteps: Int = 0,
         totalSteps: Int = 0,
-        isDoneColumn: Bool = false,
-        receiptStore: LunaWidgetLocalReceiptStore? = nil
+        isDoneColumn: Bool = false
     ) -> Evaluation {
-        let store = receiptStore ?? .shared
         let snapshots: [LunaTaskMessageInteractionSnapshot] = messages.map { msg in
             let isStream = msg.id.hasPrefix("stream-")
-            let isPending = store.isPendingActionable(msg)
-            let isLocallyResolved = msg.isWidget && !isPending && (
-                msg.widget?.settled != nil || store.receipt(for: msg.id) != nil || store.isDismissed(msg)
-            )
+            let localState = msg.isWidget ? widgetLocalStates[msg.id] : nil
+            let isPending = localState?.isPendingActionable ?? false
+            let isLocallyResolved = localState?.isLocallyResolved ?? (msg.isWidget && msg.widget?.settled != nil)
             let extracted = msg.isWidget || msg.isCompaction || msg.isUser
                 ? nil
                 : LunaMessageAttachmentsExtractor.extract(from: msg)
@@ -701,6 +730,30 @@ extension LunaLatestRoundInteractionResolver {
         }
         return evaluate(
             messages: snapshots,
+            serverClaimsAwaitingUser: serverClaimsAwaitingUser,
+            isArchivedOrClosed: isArchivedOrClosed,
+            isBusy: isBusy,
+            doneSteps: doneSteps,
+            totalSteps: totalSteps,
+            isDoneColumn: isDoneColumn
+        )
+    }
+
+    @MainActor
+    public static func evaluate(
+        messages: [LunaMausMessage],
+        serverClaimsAwaitingUser: Bool,
+        isArchivedOrClosed: Bool = false,
+        isBusy: Bool = false,
+        doneSteps: Int = 0,
+        totalSteps: Int = 0,
+        isDoneColumn: Bool = false,
+        receiptStore: LunaWidgetLocalReceiptStore? = nil
+    ) -> Evaluation {
+        let widgetStates = extractWidgetLocalStates(from: messages, receiptStore: receiptStore)
+        return evaluate(
+            messages: messages,
+            widgetLocalStates: widgetStates,
             serverClaimsAwaitingUser: serverClaimsAwaitingUser,
             isArchivedOrClosed: isArchivedOrClosed,
             isBusy: isBusy,

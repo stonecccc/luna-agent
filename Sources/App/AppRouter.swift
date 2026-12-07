@@ -13,17 +13,41 @@ final class AppRouter {
     var showRootQRScanner: Bool = false
     var showMacPairQRSheet: Bool = false
     var showGlobalSettingsSheet: Bool = false
+    var showNotificationCenter: Bool = false
+    var notificationInitialFilter: LunaNotificationFilter = .all
 
     var pendingPrimaryThreadId: String? = nil
     var primaryNavigationNonce: Int = 0
     var pendingBoardItem: LunaMausUnifiedBoardItem? = nil
     var boardNavigationNonce: Int = 0
+    var pendingHighlightWidgetBotId: String? = nil
+    var pendingHighlightWidgetMessageId: String? = nil
+    var pendingHighlightWidgetThreadId: String? = nil
+    var widgetHighlightNonce: Int = 0
+
+    // MARK: - App Intents / 侧面操作按钮 / Siri 一键直达路由状态
+    var pendingComposerFocusNonce: Int = 0
+    var pendingVoiceCallNonce: Int = 0
+    var pendingComposerPrefillText: String? = LunaPendingIntentDraftStore.peek()
+    var pendingOpenBoardCreateSheet: Bool = false
+    var pendingBoardCreateTitle: String = ""
+    var pendingBoardCreateDescription: String = ""
+    var pendingBoardCreateDefaultColumn: LunaMausBoardColumn = .todo
+    var pendingBoardFilterNeedsAttention: Bool = false
 
     private var hiddenTabBarIds: Set<UUID> = []
     var isCustomTabBarHidden: Bool { !hiddenTabBarIds.isEmpty }
 
     func pushHideRootTabBar(_ token: UUID) { hiddenTabBarIds.insert(token) }
     func popHideRootTabBar(_ token: UUID) { hiddenTabBarIds.remove(token) }
+
+    private var activeTaskDetailTokens: Set<UUID> = []
+    var isTaskDetailActive: Bool { !activeTaskDetailTokens.isEmpty }
+
+    func pushActiveTaskDetail(_ token: UUID) { activeTaskDetailTokens.insert(token) }
+    func popActiveTaskDetail(_ token: UUID) { activeTaskDetailTokens.remove(token) }
+
+    var pendingHandoffPayload: LunaHandoffPayload? = nil
 
     @ObservationIgnored weak var boundStore: LunaStore?
 
@@ -44,6 +68,41 @@ final class AppRouter {
         selectedTab = .board
     }
 
+    func openNotificationCenter(filter: LunaNotificationFilter = .all) {
+        notificationInitialFilter = filter
+        showNotificationCenter = true
+    }
+
+    func toggleNotificationCenter() {
+        if showNotificationCenter {
+            showNotificationCenter = false
+        } else {
+            openNotificationCenter(filter: .all)
+        }
+    }
+
+    func openPendingWidget(botId: String, threadId: String, widgetMessageId: String?, isPrimary: Bool, store: LunaStore? = nil) {
+        let cleanedBotId = botId.trimmingCharacters(in: .whitespacesAndNewlines)
+        pendingHighlightWidgetBotId = cleanedBotId.isEmpty ? nil : cleanedBotId
+        pendingHighlightWidgetMessageId = (widgetMessageId?.isEmpty == false) ? widgetMessageId : nil
+        pendingHighlightWidgetThreadId = threadId.isEmpty ? nil : threadId
+        widgetHighlightNonce &+= 1
+        openTaskRoute(botId: botId, threadId: threadId.isEmpty ? nil : threadId, isPrimary: isPrimary, store: store)
+    }
+
+    func matchesPendingWidgetHighlight(botId: String) -> Bool {
+        guard let targetBotId = pendingHighlightWidgetBotId, !targetBotId.isEmpty else {
+            return false
+        }
+        return targetBotId == botId
+    }
+
+    func clearPendingWidgetHighlight() {
+        pendingHighlightWidgetBotId = nil
+        pendingHighlightWidgetMessageId = nil
+        pendingHighlightWidgetThreadId = nil
+    }
+
     func openTaskRoute(botId: String, threadId: String?, isPrimary: Bool, store: LunaStore? = nil) {
         let maus = LunaMausBotStore.shared
         let targetStore = store ?? boundStore
@@ -55,6 +114,144 @@ final class AppRouter {
         }
         targetStore?.selectedTab = .board
         selectedTab = .board
+    }
+
+    func applyIntentRoute(_ route: LunaAppIntentRoute, store: LunaStore? = nil) {
+        let targetStore = store ?? boundStore
+        switch route {
+        case .askLuna(let message, let startVoice):
+            openPrimarySession(threadId: nil, store: targetStore)
+            if let cleaned = LunaAppIntentFormatter.cleanedText(message) {
+                pendingComposerPrefillText = cleaned
+                LunaPendingIntentDraftStore.save(cleaned)
+                pendingComposerFocusNonce &+= 1
+            } else if startVoice {
+                pendingVoiceCallNonce &+= 1
+            } else {
+                pendingComposerFocusNonce &+= 1
+            }
+
+        case .checkProgress(let filterNeedsAttention):
+            pendingBoardItem = nil
+            pendingOpenBoardCreateSheet = false
+            pendingBoardFilterNeedsAttention = filterNeedsAttention
+            boardNavigationNonce &+= 1
+            targetStore?.selectedTab = .board
+            selectedTab = .board
+
+        case .createQuickNote(let content, let kind):
+            if let payload = LunaAppIntentFormatter.buildQuickNotePayload(rawContent: content, kind: kind) {
+                pendingBoardCreateTitle = payload.title
+                pendingBoardCreateDescription = payload.detail
+            } else {
+                pendingBoardCreateTitle = ""
+                pendingBoardCreateDescription = ""
+            }
+            pendingBoardCreateDefaultColumn = .todo
+            pendingOpenBoardCreateSheet = true
+            pendingBoardFilterNeedsAttention = false
+            boardNavigationNonce &+= 1
+            targetStore?.selectedTab = .board
+            selectedTab = .board
+        }
+    }
+
+    /// 消费并清除待回填的 Siri / 快捷指令待发草稿（仅在主对话框真正拿到文本回填输入框时调用）
+    func consumePendingComposerPrefill() -> String? {
+        let draft = LunaAppIntentFormatter.cleanedText(pendingComposerPrefillText)
+            ?? LunaPendingIntentDraftStore.peek()
+        pendingComposerPrefillText = nil
+        LunaPendingIntentDraftStore.clear()
+        return draft
+    }
+
+    /// 配对连上电脑或冷启动拉取 Bots 完成后，自动将持久化的待发草稿恢复到主对话框输入框
+    func restorePendingDraftIfReady(store: LunaStore? = nil) {
+        let maus = LunaMausBotStore.shared
+        guard maus.isConfigured, maus.primaryBot != nil else { return }
+        guard let draft = LunaAppIntentFormatter.cleanedText(pendingComposerPrefillText)
+            ?? LunaPendingIntentDraftStore.peek() else { return }
+        pendingComposerPrefillText = draft
+        pendingComposerFocusNonce &+= 1
+        if selectedTab != .inbox {
+            openPrimarySession(threadId: nil, store: store ?? boundStore)
+        }
+    }
+
+    /// 处理来自另一台 Apple 设备的 Handoff 接力活动
+    @discardableResult
+    func handleHandoffActivity(_ activity: NSUserActivity, store: LunaStore? = nil) -> Bool {
+        guard let payload = LunaHandoffCodec.decode(activity) else { return false }
+        return applyHandoffPayload(payload, store: store, allowDeferWhenLoading: true)
+    }
+
+    /// 冷启动拉取 Bots 完成后自动兑现尚未完成的 Handoff 接力跳转
+    func consumePendingHandoffIfReady(store: LunaStore? = nil) {
+        guard let payload = pendingHandoffPayload else { return }
+        guard !LunaMausBotStore.shared.bots.isEmpty else { return }
+        pendingHandoffPayload = nil
+        _ = applyHandoffPayload(payload, store: store, allowDeferWhenLoading: false)
+    }
+
+    @discardableResult
+    func applyHandoffPayload(_ payload: LunaHandoffPayload, store: LunaStore? = nil, allowDeferWhenLoading: Bool = true) -> Bool {
+        let maus = LunaMausBotStore.shared
+        let targetStore = store ?? boundStore
+        let decision = LunaHandoffCodec.resolveRoute(for: payload)
+
+        switch decision {
+        case .switchTab(let rawValue):
+            pendingHandoffPayload = nil
+            let tab = LunaTab(rawValue: rawValue) ?? .inbox
+            targetStore?.selectedTab = tab
+            selectedTab = tab
+            return true
+
+        case .openPrimaryChat(let threadId):
+            openPrimarySession(threadId: threadId, store: targetStore)
+            if allowDeferWhenLoading && maus.isConfigured && maus.bots.isEmpty {
+                pendingHandoffPayload = payload
+            } else {
+                pendingHandoffPayload = nil
+            }
+            return true
+
+        case .openTask(let botId, let threadId, let itemId):
+            if allowDeferWhenLoading && maus.isConfigured && maus.bots.isEmpty {
+                pendingHandoffPayload = payload
+                targetStore?.selectedTab = .board
+                selectedTab = .board
+                return true
+            }
+            let allItems = maus.boardItems(includePrimaryBot: true)
+            if let itemId, let matched = allItems.first(where: { $0.id == itemId }) {
+                pendingHandoffPayload = nil
+                openBoardTask(matched, store: targetStore)
+                return true
+            }
+            if let threadId, let matched = allItems.first(where: { $0.threadId == threadId }) {
+                pendingHandoffPayload = nil
+                if payload.kind == .chat, let b = matched.bot, maus.isPrimaryBot(b) {
+                    openPrimarySession(threadId: threadId, store: targetStore)
+                } else {
+                    openBoardTask(matched, store: targetStore)
+                }
+                return true
+            }
+            if let botId, let bot = maus.bots.first(where: { $0.id == botId }) {
+                pendingHandoffPayload = nil
+                if maus.isPrimaryBot(bot) {
+                    openPrimarySession(threadId: threadId, store: targetStore)
+                } else {
+                    openBoardTask(LunaBotLinkResolver.boardItem(for: bot, threadId: threadId, in: maus), store: targetStore)
+                }
+                return true
+            }
+            pendingHandoffPayload = nil
+            targetStore?.selectedTab = .board
+            selectedTab = .board
+            return true
+        }
     }
 }
 

@@ -612,7 +612,7 @@ public final class LunaUnifiedNotificationsStore {
             if case let APIClient.ClientError.httpStatus(code, _) = error, code == 404 {
                 serverAvailable = false
                 if !silent {
-                    lastError = "电脑端暂未开启统一通知接口，更新电脑端后即可联动管理飞书通知。"
+                    lastError = "电脑端更新后，就能同步管理飞书提醒。"
                 }
                 return
             }
@@ -775,7 +775,7 @@ public final class LunaUnifiedNotificationsStore {
             let fallback: String
             if http.statusCode == 404 {
                 serverAvailable = false
-                fallback = "电脑端暂未开启统一通知接口，更新电脑端后再试。"
+                fallback = "电脑端更新后，就能同步管理飞书提醒。"
             } else {
                 fallback = APIClient.friendlyErrorMessage(APIClient.ClientError.httpStatus(http.statusCode, ""), fallback: "没能保存通知设置，请稍后重试。")
             }

@@ -281,18 +281,62 @@ public struct LunaPairEndpointSpec: Equatable, Hashable, Sendable {
 public enum LunaPairEndpointKind: String, CaseIterable, Hashable, Sendable {
     case lan = "lan"
     case bonjour = "bonjour"
+    case ipv6Direct = "ipv6_direct"
     case tailnet = "tailnet"
     case tunnel = "tunnel"
     case publicEndpoint = "public"
 
     public var isLocalNetwork: Bool { self == .lan || self == .bonjour }
+    public var isDirectChannel: Bool { self == .lan || self == .bonjour || self == .ipv6Direct }
+
+    /// 三级竞速分层：1 = 家内局域网/Bonjour，2 = 室外公网 IPv6 直连，3 = 云端中转托底
+    public var raceTier: Int {
+        switch self {
+        case .lan, .bonjour: return 1
+        case .ipv6Direct: return 2
+        case .tailnet, .tunnel, .publicEndpoint: return 3
+        }
+    }
+
     public var defaultPriority: Int {
         switch self {
         case .lan: return 10
         case .bonjour: return 20
+        case .ipv6Direct: return 25
         case .tailnet: return 30
         case .tunnel: return 40
         case .publicEndpoint: return 50
+        }
+    }
+
+    /// 零黑话通道状态徽章文案（遵循 apple-pm-ux v2，严禁暴露 IP、端口或技术黑话）
+    public var channelBadgeText: String {
+        switch self {
+        case .lan, .bonjour: return "家里极速直连"
+        case .ipv6Direct: return "外出直连中"
+        case .tailnet, .tunnel, .publicEndpoint: return "安全云端通道"
+        }
+    }
+
+    public var channelSymbolName: String {
+        switch self {
+        case .lan, .bonjour: return "house.fill"
+        case .ipv6Direct: return "bolt.fill"
+        case .tailnet, .tunnel, .publicEndpoint: return "cloud.fill"
+        }
+    }
+
+    public static func parseRawKind(_ raw: String?) -> LunaPairEndpointKind? {
+        guard let normalized = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !normalized.isEmpty else { return nil }
+        if let exact = LunaPairEndpointKind(rawValue: normalized) {
+            return exact
+        }
+        switch normalized {
+        case "ipv6-direct", "ipv6direct", "ipv6":
+            return .ipv6Direct
+        default:
+            return nil
         }
     }
 }
@@ -347,17 +391,38 @@ public enum LunaPairPayloadParser {
         return false
     }
 
+    public static func isIPv6LiteralHost(_ host: String) -> Bool {
+        let low = host.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+            .lowercased()
+        guard low.contains(":"), low != "::1" else { return false }
+        // 链路本地地址 fe80:: 不作为公网 IPv6 直连
+        if low.hasPrefix("fe80:") { return false }
+        return true
+    }
+
     public static func inferEndpointKind(from urlString: String, explicitKind: String? = nil) -> LunaPairEndpointKind {
-        if let exp = explicitKind?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-           let parsed = LunaPairEndpointKind(rawValue: exp) {
+        if let parsed = LunaPairEndpointKind.parseRawKind(explicitKind) {
             return parsed
         }
         guard let host = URL(string: urlString)?.host?.lowercased() else { return .publicEndpoint }
         if host.hasSuffix(".local") { return .bonjour }
         if isLocalNetworkHost(host) { return .lan }
+        if isIPv6LiteralHost(host) || host.hasPrefix("v6.") || host.hasPrefix("ipv6.") { return .ipv6Direct }
         if host.hasSuffix(".ts.net") || host.contains("tailscale") { return .tailnet }
         if host.hasSuffix(".openmausbot.app") || host.contains("trycloudflare.com") { return .tunnel }
         return .publicEndpoint
+    }
+
+    /// 供零黑话通道状态徽章展示的归类：Mac 连本机回环（127.0.0.1 / localhost / ::1）归为 `.lan`（显示「家里极速直连」）
+    public static func resolveDisplayEndpointKind(from urlString: String) -> LunaPairEndpointKind {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .publicEndpoint }
+        let normalized = trimmed.contains("://") ? trimmed : "http://\(trimmed)"
+        if let host = URL(string: normalized)?.host, isLoopbackHost(host) {
+            return .lan
+        }
+        return inferEndpointKind(from: normalized)
     }
 
     /// 校验扫码直连端点：严禁回环地址入码；公网/远程通道强制 https://；仅私网 IP 与 .local 允许 http://
@@ -740,6 +805,289 @@ public enum LunaEndpointRaceSelector {
         if let winner = remote.first { return winner }
 
         return valid.sorted { ($0.endpoint.priority, $0.latencyMs) < ($1.endpoint.priority, $1.latencyMs) }.first
+    }
+}
+
+// MARK: - 3.1 真 Happy Eyeballs 分级早停竞速引擎（5G 跳过 LAN + 250ms 领跑窗 + 早停取消）
+
+public enum LunaHappyEyeballsRacer {
+    public static let defaultLeadWindowMs: Int = 250
+
+    private enum RaceEvent: Sendable {
+        case probe(LunaEndpointProbeOutcome)
+        case leadWindowElapsed
+    }
+
+    /// 过滤并规范化当前网络环境下的候选端点：
+    /// - 蜂窝 5G（isOnCellularOnly == true）时直接跳过 lan/bonjour，杜绝干等 1.2s 局域网超时；
+    /// - 去重并按 (priority, url) 升序排列。
+    public static func filteredCandidates(
+        _ candidates: [LunaPairEndpointSpec],
+        isOnCellularOnly: Bool
+    ) -> [LunaPairEndpointSpec] {
+        var seen: Set<String> = []
+        return candidates
+            .filter { cand in
+                if isOnCellularOnly && cand.kind.isLocalNetwork { return false }
+                let key = cand.url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                guard !key.isEmpty, seen.insert(key).inserted else { return false }
+                return true
+            }
+            .sorted { ($0.priority, $0.url) < ($1.priority, $1.url) }
+    }
+
+    public static func isOutcomeAuthorized(
+        _ outcome: LunaEndpointProbeOutcome,
+        expectedEnvId: String?
+    ) -> Bool {
+        guard outcome.reachable else { return false }
+        let expected = expectedEnvId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !expected.isEmpty {
+            let actual = outcome.returnedEnvId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !actual.isEmpty, actual == expected else { return false }
+        }
+        return true
+    }
+
+    /// 分级早停竞速：
+    /// - Tier 1（lan/bonjour）有效返回立即胜出并 cancelAll；
+    /// - Tier 2（ipv6Direct）在无待决 Tier 1 或领跑窗已过时立即胜出并 cancelAll；
+    /// - Tier 3（tailnet/tunnel/public）在无待决更高层或领跑窗已过时立即胜出并 cancelAll；
+    /// - 领跑窗（默认 250ms）到期时若已有任意有效候选，立即择优胜出并 cancelAll 取消慢/死探针。
+    public static func race(
+        candidates: [LunaPairEndpointSpec],
+        expectedEnvId: String? = nil,
+        isOnCellularOnly: Bool = false,
+        leadWindowMs: Int = defaultLeadWindowMs,
+        timeoutSeconds: TimeInterval = 1.2,
+        probe: @escaping @Sendable (LunaPairEndpointSpec, TimeInterval) async -> LunaEndpointProbeOutcome
+    ) async -> LunaEndpointProbeOutcome? {
+        let active = filteredCandidates(candidates, isOnCellularOnly: isOnCellularOnly)
+        guard !active.isEmpty else { return nil }
+
+        let initialPendingTier1 = active.filter { $0.kind.raceTier == 1 }.count
+        let initialPendingTier2 = active.filter { $0.kind.raceTier == 2 }.count
+        let initialPendingTier3 = active.filter { $0.kind.raceTier >= 3 }.count
+        let needsLeadWindow = leadWindowMs > 0 && (
+            (initialPendingTier1 > 0 && (initialPendingTier2 > 0 || initialPendingTier3 > 0))
+            || (initialPendingTier2 > 0 && initialPendingTier3 > 0)
+        )
+
+        return await withTaskGroup(of: RaceEvent.self, returning: LunaEndpointProbeOutcome?.self) { group in
+            for cand in active {
+                group.addTask {
+                    let result = await probe(cand, timeoutSeconds)
+                    return .probe(result)
+                }
+            }
+            if needsLeadWindow {
+                let delayNs = UInt64(max(1, leadWindowMs)) * 1_000_000
+                group.addTask {
+                    try? await Task.sleep(nanoseconds: delayNs)
+                    return .leadWindowElapsed
+                }
+            }
+
+            var pendingTier1 = initialPendingTier1
+            var pendingTier2 = initialPendingTier2
+            var remainingProbes = active.count
+            var leadExpired = !needsLeadWindow
+            var validOutcomes: [LunaEndpointProbeOutcome] = []
+
+            func pickBestValid() -> LunaEndpointProbeOutcome? {
+                LunaEndpointRaceSelector.selectWinner(
+                    from: validOutcomes,
+                    expectedEnvId: expectedEnvId,
+                    lanWindowMs: max(LunaEndpointRaceSelector.lanPreferenceWindowMs, Int(timeoutSeconds * 1000))
+                )
+            }
+
+            while let event = await group.next() {
+                switch event {
+                case .leadWindowElapsed:
+                    leadExpired = true
+                    if let winner = pickBestValid() {
+                        group.cancelAll()
+                        return winner
+                    }
+
+                case .probe(let outcome):
+                    remainingProbes -= 1
+                    switch outcome.endpoint.kind.raceTier {
+                    case 1: pendingTier1 = max(0, pendingTier1 - 1)
+                    case 2: pendingTier2 = max(0, pendingTier2 - 1)
+                    default: break
+                    }
+
+                    if isOutcomeAuthorized(outcome, expectedEnvId: expectedEnvId) {
+                        validOutcomes.append(outcome)
+                        let tier = outcome.endpoint.kind.raceTier
+                        let canWinImmediately: Bool
+                        switch tier {
+                        case 1:
+                            canWinImmediately = true
+                        case 2:
+                            canWinImmediately = (pendingTier1 == 0) || leadExpired
+                        default:
+                            canWinImmediately = (pendingTier1 == 0 && pendingTier2 == 0) || leadExpired
+                        }
+                        if canWinImmediately, let winner = pickBestValid() {
+                            group.cancelAll()
+                            return winner
+                        }
+                    } else if !validOutcomes.isEmpty {
+                        // 高优先级探针失败后，若当前已无待决更高层且手里已有合法备选，立刻早停返回，不等 250ms
+                        let bestSoFar = pickBestValid()
+                        if let best = bestSoFar {
+                            let bestTier = best.endpoint.kind.raceTier
+                            let higherStillPending = (bestTier >= 2 && pendingTier1 > 0) || (bestTier >= 3 && pendingTier2 > 0)
+                            if !higherStillPending || leadExpired {
+                                group.cancelAll()
+                                return best
+                            }
+                        }
+                    }
+
+                    if remainingProbes <= 0 {
+                        group.cancelAll()
+                        return pickBestValid()
+                    }
+                }
+            }
+            return pickBestValid()
+        }
+    }
+}
+
+// MARK: - 3.2 Bonjour / mDNS 服务解析与候选合并纯函数（零硬编码、防冒充校验）
+
+public struct LunaBonjourDiscoveredService: Equatable, Hashable, Sendable {
+    public let serviceName: String
+    public let envId: String?
+    public let endpoint: LunaPairEndpointSpec
+
+    public init(serviceName: String, envId: String?, endpoint: LunaPairEndpointSpec) {
+        self.serviceName = serviceName
+        self.envId = envId
+        self.endpoint = endpoint
+    }
+}
+
+public enum LunaBonjourServiceParser {
+    public static let serviceTypes: [String] = ["_luna-agent._tcp", "_openmausbot._tcp"]
+
+    /// 解析 Bonjour 服务记录为安全局域网候选端点：
+    /// - 必须提供非空 expectedEnvId 锚点（缺失或为空一律拒收，防止公共 Wi-Fi 冒充主机窃取 Token）；
+    /// - 若 TXT 中自带 envId 但与 expectedEnvId 不匹配，直接丢弃；
+    /// - 严禁解析或采信 TXT 中的任何口令/token 字段；
+    /// - 仅允许合法局域网地址或 `.local` 主机名，严禁 127.0.0.1 / localhost。
+    public static func parse(
+        serviceName: String,
+        txtRecord: [String: String],
+        resolvedHost: String?,
+        resolvedPort: Int?,
+        expectedEnvId: String? = nil
+    ) -> LunaBonjourDiscoveredService? {
+        let expected = expectedEnvId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !expected.isEmpty else { return nil }
+
+        let normalizedTXT: [String: String] = Dictionary(
+            txtRecord.map { ($0.key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), $0.value.trimmingCharacters(in: .whitespacesAndNewlines)) },
+            uniquingKeysWith: { first, _ in first }
+        )
+
+        let txtEnvId = normalizedTXT["envid"] ?? normalizedTXT["env_id"] ?? normalizedTXT["id"]
+        if let advertisedEnv = txtEnvId, !advertisedEnv.isEmpty, advertisedEnv != expected {
+            return nil
+        }
+
+        let rawHost = (resolvedHost?.trimmingCharacters(in: .whitespacesAndNewlines))
+            .flatMap { $0.isEmpty ? nil : $0 }
+            ?? normalizedTXT["host"]
+            ?? sanitizeBonjourHostFallback(serviceName: serviceName)
+        guard let host = rawHost?.trimmingCharacters(in: CharacterSet(charactersIn: ". ")),
+              !host.isEmpty,
+              !LunaPairPayloadParser.isLoopbackHost(host) else {
+            return nil
+        }
+
+        let txtPort = normalizedTXT["port"].flatMap(Int.init)
+        let port = resolvedPort ?? txtPort ?? 8799
+        guard (1...65535).contains(port) else { return nil }
+
+        let rawScheme = (normalizedTXT["scheme"] ?? "http").lowercased()
+        let scheme = (rawScheme == "https") ? "https" : "http"
+        let isDefaultPort = (scheme == "http" && port == 80) || (scheme == "https" && port == 443)
+        let hostPart = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
+        let urlString = isDefaultPort ? "\(scheme)://\(hostPart)" : "\(scheme)://\(hostPart):\(port)"
+
+        let preferredKind: LunaPairEndpointKind = host.lowercased().hasSuffix(".local") ? .bonjour : .lan
+        let sanitized = LunaPairPayloadParser.sanitizeEndpoint(
+            url: urlString,
+            explicitKind: preferredKind.rawValue,
+            priority: preferredKind.defaultPriority
+        )
+        guard let spec = sanitized.spec, spec.kind.isLocalNetwork else { return nil }
+        return LunaBonjourDiscoveredService(
+            serviceName: serviceName,
+            envId: txtEnvId?.isEmpty == false ? txtEnvId : nil,
+            endpoint: spec
+        )
+    }
+
+    private static func sanitizeBonjourHostFallback(serviceName: String) -> String? {
+        let trimmed = serviceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.lowercased().hasSuffix(".local") { return trimmed }
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-"))
+        let cleaned = trimmed.unicodeScalars.map { allowed.contains($0) ? Character($0) : "-" }
+        let label = String(cleaned).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        guard !label.isEmpty else { return nil }
+        return "\(label).local"
+    }
+}
+
+public enum LunaEndpointListMerger {
+    /// 将老用户当前非空且非回环的单地址（如 api.mausBotURL / store.baseURL）按 inferEndpointKind 种子化合并进基线端点，
+    /// 防止切流覆盖 mausBotURL 后永久丢失原有远程托底通道。
+    public static func seededSpecs(
+        existing: [LunaPairEndpointSpec],
+        baselineURLs: [String]
+    ) -> [LunaPairEndpointSpec] {
+        var seeds: [LunaPairEndpointSpec] = []
+        for raw in baselineURLs {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let res = LunaPairPayloadParser.sanitizeEndpoint(url: trimmed)
+            guard !res.wasLoopback, let spec = res.spec else { continue }
+            seeds.append(spec)
+        }
+        return merge(existing: existing, discovered: seeds)
+    }
+
+    /// 合并已有端点与动态发现/能力下发端点：过滤回环与非法协议、按 URL 去重、按优先级排序
+    public static func merge(
+        existing: [LunaPairEndpointSpec],
+        discovered: [LunaPairEndpointSpec]
+    ) -> [LunaPairEndpointSpec] {
+        var byURL: [String: LunaPairEndpointSpec] = [:]
+        for item in existing + discovered {
+            let res = LunaPairPayloadParser.sanitizeEndpoint(
+                url: item.url,
+                explicitKind: item.kind.rawValue,
+                priority: item.priority
+            )
+            guard let spec = res.spec else { continue }
+            let key = spec.url.lowercased()
+            if let prev = byURL[key] {
+                if spec.priority < prev.priority {
+                    byURL[key] = spec
+                }
+            } else {
+                byURL[key] = spec
+            }
+        }
+        return byURL.values.sorted { ($0.priority, $0.url) < ($1.priority, $1.url) }
     }
 }
 

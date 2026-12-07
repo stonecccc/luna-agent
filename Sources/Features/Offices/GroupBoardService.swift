@@ -117,6 +117,7 @@ final class LunaGroupBoardStore {
         if anyUpdated {
             lastUpdatedAt = Date()
             OfficesCacheIO.save(GroupBoardCachePayload(devices: devices, posts: posts, summary: summary, updatedAt: lastUpdatedAt ?? Date()), filename: Self.cacheFile)
+            LunaNotificationCenterStore.shared.scheduleRebuildFromLiveStores()
         }
         if let err = firstError { lastError = APIClient.friendlyErrorMessage(err) }
     }
