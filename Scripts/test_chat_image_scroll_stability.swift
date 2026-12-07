@@ -109,6 +109,35 @@ expect("卡片跳转保护窗口内非强制滚动不抢滚",
 expect("强制滚动优先于跳转保护",
        LunaChatBottomAnchorPolicy.shouldAutoScrollToBottom(isNearBottom: false, now: t0, stickyBottomUntil: stickyExpired, suppressAutoScrollUntil: suppressActive, force: true))
 
+// 3.1 打开会话初始贴底保护、历史异步落屏与切回前台贴底策略
+expect("初始进入贴底保护期大于 1.5 秒以覆盖首帧懒加载布局",
+       LunaChatBottomAnchorPolicy.initialEntryStickyDuration >= 1.5)
+
+let hydrationDiff = LunaChatBottomAnchorPolicy.parseWatchKeyDiff(oldKey: "0||0|", newKey: "42|msg-42|0|")
+expect("空列表到历史消息落屏识别为初始填充",
+       hydrationDiff.isInitialHistoryHydration && hydrationDiff.countIncreased && hydrationDiff.lastIdChanged && hydrationDiff.hasScrollRelevantChange)
+
+let uploadDiff = LunaChatBottomAnchorPolicy.parseWatchKeyDiff(oldKey: "42|msg-42|0|", newKey: "42|msg-42|0|batch-1")
+expect("第 4 段上传批次变化正确识别",
+       !uploadDiff.isInitialHistoryHydration && uploadDiff.pendingUploadChanged && uploadDiff.hasScrollRelevantChange)
+
+let unchangedDiff = LunaChatBottomAnchorPolicy.parseWatchKeyDiff(oldKey: "42|msg-42|0|", newKey: "42|msg-42|0|")
+expect("watchKey 无变化时不触发滚动", !unchangedDiff.hasScrollRelevantChange)
+
+expect("首次历史异步加载完成且用户未上滑时强制贴底（即便弱网超过初始粘性期）",
+       LunaChatBottomAnchorPolicy.shouldPinToBottomOnInitialHydration(isInitialHistoryHydration: true, hasUserScrolledUp: false, now: t0, suppressAutoScrollUntil: noSuppress))
+expect("首次历史异步加载时若用户已手动上滑则绝不抢滚",
+       !LunaChatBottomAnchorPolicy.shouldPinToBottomOnInitialHydration(isInitialHistoryHydration: true, hasUserScrolledUp: true, now: t0, suppressAutoScrollUntil: noSuppress))
+expect("首次历史异步加载时若处于卡片跳转保护期则不抢滚",
+       !LunaChatBottomAnchorPolicy.shouldPinToBottomOnInitialHydration(isInitialHistoryHydration: true, hasUserScrolledUp: false, now: t0, suppressAutoScrollUntil: suppressActive))
+
+expect("切回前台时原本停在底部则自动贴底",
+       LunaChatBottomAnchorPolicy.shouldPinToBottomOnForegroundReturn(isNearBottom: true, hasUserScrolledUp: false, now: t0, stickyBottomUntil: stickyExpired, suppressAutoScrollUntil: noSuppress))
+expect("切回前台时若用户此前已上滑看历史则保持原位不拉回",
+       !LunaChatBottomAnchorPolicy.shouldPinToBottomOnForegroundReturn(isNearBottom: false, hasUserScrolledUp: true, now: t0, stickyBottomUntil: stickyActive, suppressAutoScrollUntil: noSuppress))
+expect("切回前台时若处于卡片跳转保护期则不抢滚",
+       !LunaChatBottomAnchorPolicy.shouldPinToBottomOnForegroundReturn(isNearBottom: true, hasUserScrolledUp: false, now: t0, stickyBottomUntil: stickyActive, suppressAutoScrollUntil: suppressActive))
+
 // 4. 带图乐观消息与服务端消息合并去重
 let localImgWithText = LunaOptimisticMessageComparable(
     isUser: true,

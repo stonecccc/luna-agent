@@ -163,7 +163,7 @@ extension LunaMausBotChatView {
         let tb = bot, tid = currentThreadId
         sendErrorNotice = nil
         showNoModelGuideBanner = false
-        isNearBottom = true; hasUnreadBelow = false
+        isNearBottom = true; hasUnreadBelow = false; hasUserScrolledUpInThread = false
         stickyBottomUntil = Date().addingTimeInterval(files.isEmpty ? 2.5 : 6.0)
         scrollRequestToken += 1
         Task {
@@ -182,7 +182,7 @@ extension LunaMausBotChatView {
         let tb = bot, tid = currentThreadId
         sendErrorNotice = nil
         showNoModelGuideBanner = false
-        isNearBottom = true; hasUnreadBelow = false
+        isNearBottom = true; hasUnreadBelow = false; hasUserScrolledUpInThread = false
         stickyBottomUntil = Date().addingTimeInterval((payload.images.isEmpty && payload.files.isEmpty) ? 2.5 : 6.0)
         scrollRequestToken += 1; LunaHaptics.light()
         Task {
@@ -220,7 +220,10 @@ extension LunaMausBotChatView {
 
     func locatePendingWidget(_ target: LunaPendingConfirmationTarget) {
         widgetLocateTask?.cancel()
+        hasUserScrolledUpInThread = true
         isNearBottom = false
+        stickyBottomUntil = .distantPast
+        bottomRecenterTask?.cancel()
         suppressAutoScrollUntil = Date().addingTimeInterval(3.5)
 
         let widgetMsg = target.message
@@ -262,22 +265,35 @@ extension LunaMausBotChatView {
         }
     }
 
-    func handleScrollBottomWatchKeyChanged(oldKey: String, newKey: String, proxy: ScrollViewProxy) {
-        let oldParts = oldKey.split(separator: "|", omittingEmptySubsequences: false)
-        let newParts = newKey.split(separator: "|", omittingEmptySubsequences: false)
-        let oldCount = oldParts.indices.contains(0) ? (Int(oldParts[0]) ?? 0) : 0
-        let newCount = newParts.indices.contains(0) ? (Int(newParts[0]) ?? 0) : 0
-        let oldLastId = oldParts.indices.contains(1) ? String(oldParts[1]) : ""
-        let newLastId = newParts.indices.contains(1) ? String(newParts[1]) : ""
-        let oldPending = oldParts.indices.contains(2) ? String(oldParts[2]) : ""
-        let newPending = newParts.indices.contains(2) ? String(newParts[2]) : ""
+    func pinToBottomForSessionEntry(_ proxy: ScrollViewProxy) {
+        let now = Date()
+        guard pendingWidgetJumpId == nil, now >= suppressAutoScrollUntil else { return }
+        hasUserScrolledUpInThread = false
+        isNearBottom = true
+        hasUnreadBelow = false
+        stickyBottomUntil = max(stickyBottomUntil, now.addingTimeInterval(LunaChatBottomAnchorPolicy.initialEntryStickyDuration))
+        scrollToBottom(proxy, animated: false, throttled: false, force: true, recenterAfterLayout: true)
+    }
 
-        let pendingChanged = oldPending != newPending
-        let countIncreased = newCount > oldCount
-        let lastIdChanged = oldLastId != newLastId && !newLastId.isEmpty
-        guard pendingChanged || countIncreased || lastIdChanged else { return }
+    func handleScrollBottomWatchKeyChanged(oldKey: String, newKey: String, proxy: ScrollViewProxy) {
+        let diff = LunaChatBottomAnchorPolicy.parseWatchKeyDiff(oldKey: oldKey, newKey: newKey)
+        guard diff.hasScrollRelevantChange else { return }
 
         let now = Date()
+        if LunaChatBottomAnchorPolicy.shouldPinToBottomOnInitialHydration(
+            isInitialHistoryHydration: diff.isInitialHistoryHydration,
+            hasUserScrolledUp: hasUserScrolledUpInThread,
+            now: now,
+            suppressAutoScrollUntil: suppressAutoScrollUntil
+        ) {
+            isNearBottom = true
+            hasUnreadBelow = false
+            stickyBottomUntil = max(stickyBottomUntil, now.addingTimeInterval(LunaChatBottomAnchorPolicy.initialEntryStickyDuration))
+            scrollToBottom(proxy, animated: false, throttled: false, force: true, recenterAfterLayout: true)
+            return
+        }
+
+        let pendingChanged = diff.streamStateChanged || diff.pendingUploadChanged
         if LunaChatBottomAnchorPolicy.shouldAutoScrollToBottom(
             isNearBottom: isNearBottom,
             now: now,
@@ -292,9 +308,9 @@ extension LunaMausBotChatView {
                 animated: false,
                 throttled: !shouldForce,
                 force: shouldForce,
-                recenterAfterLayout: pendingChanged || lastIdChanged || isSticky
+                recenterAfterLayout: pendingChanged || diff.lastIdChanged || isSticky
             )
-        } else if countIncreased && LunaChatBottomAnchorPolicy.shouldMarkUnreadBelow(
+        } else if diff.countIncreased && LunaChatBottomAnchorPolicy.shouldMarkUnreadBelow(
             isNearBottom: isNearBottom,
             now: now,
             stickyBottomUntil: stickyBottomUntil
@@ -348,12 +364,17 @@ extension LunaMausBotChatView {
                 proxy.scrollTo("maus-chat-bottom", anchor: .bottom)
             }
             if recenterAfterLayout {
-                try? await Task.sleep(for: .milliseconds(140))
-                guard !Task.isCancelled else { return }
-                let nowCheck = Date()
-                if !force && nowCheck < suppressAutoScrollUntil { return }
-                if isNearBottom || nowCheck < stickyBottomUntil {
-                    proxy.scrollTo("maus-chat-bottom", anchor: .bottom)
+                for delayMs in [120, 320] {
+                    try? await Task.sleep(for: .milliseconds(delayMs))
+                    guard !Task.isCancelled else { return }
+                    let nowCheck = Date()
+                    if !force && nowCheck < suppressAutoScrollUntil { return }
+                    guard !hasUserScrolledUpInThread else { return }
+                    if isNearBottom || nowCheck < stickyBottomUntil {
+                        proxy.scrollTo("maus-chat-bottom", anchor: .bottom)
+                    } else {
+                        return
+                    }
                 }
             }
         }
