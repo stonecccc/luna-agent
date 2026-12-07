@@ -1,0 +1,21 @@
+title = "Luna Agent Gitleaks Configuration"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Allow documented placeholder examples"
+paths = [
+  '''deploy/selfhost/\.env\.example$''',
+  '''deploy/selfhost/Caddyfile\.example$''',
+  '''deploy/selfhost/nginx\.conf\.example$''',
+  '''deploy/selfhost/cloudflared\.yml\.example$''',
+]
+
+[[allowlists]]
+description = "Allow Swift UserDefaults dot-separated preference keys (e.g. luna.pa.healthBotId.v1)"
+regexTarget = "secret"
+regexes = [
+  '''^luna\.[a-zA-Z0-9._-]+\.v[0-9]+$''',
+  '''^piLink\.[a-zA-Z0-9._-]+\.v[0-9]+$''',
+]

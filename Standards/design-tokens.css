@@ -1,0 +1,44 @@
+/* Luna Agent Multi-Platform Design Tokens (Single Source of Truth)
+ * Synced with Shared/LunaTheme.swift & Standards/design-tokens.json
+ */
+:root {
+  --luna-bg: #F7F8FA;
+  --luna-bg-secondary: #FFFFFF;
+  --luna-bg-tertiary: #EEF1F6;
+  --luna-border: #E4E7EC;
+  --luna-text-primary: #111827;
+  --luna-text-secondary: #6B7280;
+  --luna-accent: #2563EB;
+  --luna-success: #16A34A;
+  --luna-warning: #D97706;
+  --luna-danger: #DC2626;
+
+  --luna-space-xs: 4px;
+  --luna-space-sm: 8px;
+  --luna-space-md: 12px;
+  --luna-space-lg: 16px;
+  --luna-space-xl: 24px;
+
+  --luna-radius-sm: 6px;
+  --luna-radius-md: 10px;
+  --luna-radius-lg: 14px;
+  --luna-radius-pill: 999px;
+
+  --luna-sidebar-width: 232px;
+  --luna-list-width: 440px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --luna-bg: #0F1115;
+    --luna-bg-secondary: #171A21;
+    --luna-bg-tertiary: #1F242E;
+    --luna-border: #272C37;
+    --luna-text-primary: #F3F4F6;
+    --luna-text-secondary: #9CA3AF;
+    --luna-accent: #3B82F6;
+    --luna-success: #22C55E;
+    --luna-warning: #F59E0B;
+    --luna-danger: #EF4444;
+  }
+}

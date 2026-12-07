@@ -1,0 +1,398 @@
+#if canImport(PhotosUI)
+import PhotosUI
+#endif
+import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
+import UniformTypeIdentifiers
+
+// MARK: - 附件格式化、相机封装、剪贴板与独立状态隔离输入栏
+
+enum LunaAttachmentFormatters {
+    private static let mimeMap: [String: String] = [
+        "pdf": "application/pdf", "jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png",
+        "gif": "image/gif", "webp": "image/webp", "heic": "image/heic", "heif": "image/heic",
+        "txt": "text/plain", "md": "text/markdown", "markdown": "text/markdown", "json": "application/json",
+        "csv": "text/csv", "doc": "application/msword",
+        "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls": "application/vnd.ms-excel", "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt": "application/vnd.ms-powerpoint", "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "zip": "application/zip", "mp3": "audio/mpeg", "m4a": "audio/mp4", "wav": "audio/wav",
+        "mp4": "video/mp4", "mov": "video/quicktime", "m4v": "video/x-m4v",
+        "webm": "video/webm", "mkv": "video/x-matroska", "avi": "video/x-msvideo", "3gp": "video/3gpp"
+    ]
+    private static let videoExtensions: Set<String> = ["mp4", "mov", "m4v", "webm", "mkv", "avi", "3gp"]
+
+    static func byteSize(_ bytes: Int) -> String {
+        if bytes < 1024 { return "\(bytes) B" }
+        if bytes < 1024 * 1024 { return String(format: "%.1f KB", Double(bytes) / 1024.0) }
+        return String(format: "%.1f MB", Double(bytes) / (1024.0 * 1024.0))
+    }
+
+    static func formatDuration(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds.rounded()))
+        let h = total / 3600, m = (total % 3600) / 60, s = total % 60
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%d:%02d", m, s)
+    }
+
+    static func isVideo(filename: String, mime: String) -> Bool {
+        let ext = (filename as NSString).pathExtension.lowercased()
+        return mime.lowercased().hasPrefix("video/") || videoExtensions.contains(ext)
+    }
+
+    static func mimeType(forExtension ext: String) -> String { mimeMap[ext.lowercased()] ?? "application/octet-stream" }
+
+    static func iconName(forFilename name: String, mime: String) -> String {
+        let ext = (name as NSString).pathExtension.lowercased()
+        if mime.hasPrefix("image/") || ["jpg", "jpeg", "png", "gif", "webp", "heic"].contains(ext) { return "photo.fill" }
+        if ext == "pdf" || mime == "application/pdf" { return "doc.richtext.fill" }
+        if ["xls", "xlsx", "csv"].contains(ext) { return "tablecells.fill" }
+        if ["ppt", "pptx"].contains(ext) { return "rectangle.on.rectangle.angled" }
+        if ["zip", "rar", "7z", "gz", "tar"].contains(ext) { return "archivebox.fill" }
+        if mime.hasPrefix("audio/") || ["mp3", "m4a", "wav"].contains(ext) { return "waveform" }
+        if isVideo(filename: name, mime: mime) { return "film.fill" }
+        return "doc.text.fill"
+    }
+}
+
+#if os(iOS)
+struct LunaCameraImagePicker: UIViewControllerRepresentable {
+    let onPicked: (UIImage) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = UIImagePickerController.isSourceTypeAvailable(.camera) ? .camera : .photoLibrary
+        picker.delegate = context.coordinator
+        return picker
+    }
+    func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
+
+    final class Coordinator: NSObject, UINavigationControllerDelegate, UIImagePickerControllerDelegate {
+        let parent: LunaCameraImagePicker
+        init(parent: LunaCameraImagePicker) { self.parent = parent }
+        func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            if let img = info[.originalImage] as? UIImage { parent.onPicked(img) }
+            parent.dismiss()
+        }
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { parent.dismiss() }
+    }
+}
+#else
+struct LunaCameraImagePicker: View {
+    let onPicked: (UIImage) -> Void
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        VStack(spacing: 12) {
+            Text("macOS 端请使用「选择文件」或「相册」添加图片").font(.subheadline).foregroundStyle(LunaColors.secondaryText)
+            Button("关闭") { dismiss() }
+        }.padding(24)
+    }
+}
+#endif
+
+enum LunaClipboard {
+    static func copy(_ text: String) { UIPasteboard.general.string = text }
+}
+
+private struct LunaPickedVideoTransfer: Transferable {
+    let url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(contentType: .movie) { video in
+            SentTransferredFile(video.url)
+        } importing: { received in
+            let ext = received.file.pathExtension.isEmpty ? "mov" : received.file.pathExtension.lowercased()
+            let dest = FileManager.default.temporaryDirectory.appendingPathComponent("luna_pick_\(UUID().uuidString).\(ext)")
+            try FileManager.default.copyItem(at: received.file, to: dest)
+            return Self(url: dest)
+        }
+    }
+}
+
+struct LunaComposerTextInjection: Equatable {
+    let id = UUID()
+    let text: String
+    let replaceTrailingAt: Bool
+}
+
+struct LunaChatComposerBar: View {
+    let placeholder: String, isBusy: Bool, isSending: Bool
+    var photoPickerRequestToken: Int = 0
+    var focusRequestToken: Int = 0
+    @Binding var pendingQuote: LunaChatQuoteDraft?
+    var textInjection: LunaComposerTextInjection? = nil
+    var onDraftTextChanged: ((String) -> Void)? = nil
+    var onMentionTriggerTap: (() -> Void)? = nil
+    let onInterrupt: () -> Void
+    let onSend: (_ text: String, _ images: [LunaPendingChatImage], _ files: [LunaPendingChatFile]) async -> String?
+
+    init(
+        placeholder: String,
+        isBusy: Bool,
+        isSending: Bool,
+        photoPickerRequestToken: Int = 0,
+        focusRequestToken: Int = 0,
+        pendingQuote: Binding<LunaChatQuoteDraft?> = .constant(nil),
+        textInjection: LunaComposerTextInjection? = nil,
+        onDraftTextChanged: ((String) -> Void)? = nil,
+        onMentionTriggerTap: (() -> Void)? = nil,
+        onInterrupt: @escaping () -> Void,
+        onSend: @escaping (_ text: String, _ images: [LunaPendingChatImage], _ files: [LunaPendingChatFile]) async -> String?
+    ) {
+        self.placeholder = placeholder
+        self.isBusy = isBusy
+        self.isSending = isSending
+        self.photoPickerRequestToken = photoPickerRequestToken
+        self.focusRequestToken = focusRequestToken
+        self._pendingQuote = pendingQuote
+        self.textInjection = textInjection
+        self.onDraftTextChanged = onDraftTextChanged
+        self.onMentionTriggerTap = onMentionTriggerTap
+        self.onInterrupt = onInterrupt
+        self.onSend = onSend
+    }
+
+    @State private var draftText = ""
+    @State private var pendingImages: [LunaPendingChatImage] = []
+    @State private var pendingFiles: [LunaPendingChatFile] = []
+    @State private var selectedPhotoItems: [PhotosPickerItem] = []
+    @State private var showPhotoPicker = false
+    @State private var showCameraPicker = false
+    @State private var showFileImporter = false
+    @State private var isUploading = false
+    @State private var isPreparingAttachment = false
+    @State private var attachmentNotice: String? = nil
+    @FocusState private var composerFocused: Bool
+
+    private var hasDraftContent: Bool {
+        !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingImages.isEmpty || !pendingFiles.isEmpty
+    }
+    private var canSend: Bool { hasDraftContent && !isUploading && !isSending }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let quote = pendingQuote {
+                LunaChatQuotePreviewBar(quote: quote) {
+                    withAnimation(LunaMotion.snappy) { pendingQuote = nil }
+                }
+            }
+            if isPreparingAttachment {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text("正在准备所选附件…").font(.caption2.weight(.medium)).foregroundStyle(LunaColors.secondaryText)
+                    Spacer()
+                }.padding(.horizontal, 16).padding(.top, 6)
+            }
+            if let notice = attachmentNotice {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.circle.fill").font(.caption).foregroundStyle(LunaColors.warning)
+                    Text(notice).font(.caption2).foregroundStyle(LunaColors.primaryText).lineLimit(2)
+                    Spacer(minLength: 4)
+                    Button { attachmentNotice = nil } label: {
+                        Image(systemName: "xmark").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.secondaryText)
+                    }.buttonStyle(.plain)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .background(LunaColors.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .padding(.horizontal, 14).padding(.top, 6)
+            }
+            LunaPendingAttachmentsStrip(images: $pendingImages, files: $pendingFiles)
+            HStack(alignment: .bottom, spacing: 8) {
+                Menu {
+                    Button { showPhotoPicker = true } label: { Label("从相册选照片或视频", systemImage: "photo.on.rectangle.angled") }
+                    Button { showCameraPicker = true } label: { Label("拍照发送", systemImage: "camera") }
+                    Button { showFileImporter = true } label: { Label("选择文件或视频", systemImage: "paperclip") }
+                } label: {
+                    Image(systemName: "plus").font(.system(size: 16, weight: .medium)).foregroundStyle(LunaColors.secondaryText)
+                        .frame(width: 34, height: 34).background(LunaColors.surfaceElevated.opacity(0.85), in: Circle())
+                }.accessibilityLabel("发送照片、视频或文件附件")
+
+                if let onMentionTriggerTap {
+                    Button {
+                        LunaHaptics.selection()
+                        onMentionTriggerTap()
+                    } label: {
+                        Text("@")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(LunaColors.accent)
+                            .frame(width: 30, height: 34)
+                            .background(LunaColors.accent.opacity(0.11), in: Circle())
+                    }
+                    .buttonStyle(LunaTactileButtonStyle(scale: 0.92))
+                    .accessibilityLabel("点名指定某位同事")
+                }
+
+                TextField(placeholder, text: $draftText, axis: .vertical)
+                    .lineLimit(1...5).textFieldStyle(.plain)
+                    .font(.system(size: 15)).foregroundStyle(LunaColors.primaryText)
+                    .frame(minHeight: 34)
+                    .padding(.horizontal, 4).padding(.vertical, 5).focused($composerFocused)
+
+                if isBusy && !hasDraftContent {
+                    Button(action: onInterrupt) {
+                        Image(systemName: "stop.fill").font(.system(size: 12, weight: .bold)).foregroundStyle(.white)
+                            .frame(width: 34, height: 34).background(LunaColors.danger, in: Circle())
+                    }.buttonStyle(LunaTactileButtonStyle(scale: 0.92)).help("停止当前回复")
+                } else {
+                    Button(action: sendNow) {
+                        Image(systemName: (isUploading || isSending) ? "hourglass" : "arrow.up").font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(canSend ? .white : LunaColors.tertiaryText)
+                            .frame(width: 34, height: 34).background(canSend ? LunaColors.accent : LunaColors.surfaceElevated, in: Circle())
+                    }
+                    .buttonStyle(LunaTactileButtonStyle(scale: 0.92)).disabled(!canSend)
+                    #if os(macOS)
+                    .keyboardShortcut(.return, modifiers: .command).help("发送消息 (⌘↩)")
+                    #else
+                    .help("发送消息")
+                    #endif
+                }
+            }
+            .padding(.horizontal, 10).padding(.vertical, 7)
+            .background(LunaColors.glassSurface, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .strokeBorder(composerFocused ? LunaColors.accent.opacity(0.55) : LunaColors.rimTop, lineWidth: composerFocused ? 0.75 : 0.5)
+                    .animation(LunaMotion.snappy, value: composerFocused)
+            )
+            .shadow(color: .black.opacity(0.28), radius: 14, y: 6)
+            .padding(.horizontal, 14).padding(.top, 6).padding(.bottom, 10)
+        }
+        .frame(maxWidth: .infinity)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(LunaColors.background)
+        .contentShape(Rectangle())
+        .animation(LunaMotion.snappy, value: pendingQuote?.id)
+        .onChange(of: pendingQuote?.id) { _, newId in
+            if let newId {
+                composerFocused = true
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(60))
+                    if pendingQuote?.id == newId {
+                        composerFocused = true
+                    }
+                }
+            }
+        }
+        .onChange(of: draftText) { _, next in
+            onDraftTextChanged?(next)
+        }
+        .onChange(of: textInjection) { _, injection in
+            guard let injection else { return }
+            if injection.replaceTrailingAt, draftText.hasSuffix("@") {
+                draftText.removeLast()
+            }
+            if !draftText.isEmpty && !draftText.hasSuffix(" ") && !draftText.hasSuffix("\n") {
+                draftText += " "
+            }
+            draftText += injection.text
+            composerFocused = true
+        }
+        .onChange(of: photoPickerRequestToken) { _, v in if v > 0 { showPhotoPicker = true } }
+        .onChange(of: focusRequestToken) { _, token in
+            guard token > 0 else { return }
+            composerFocused = true
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(60))
+                composerFocused = true
+            }
+        }
+        .photosPicker(isPresented: $showPhotoPicker, selection: $selectedPhotoItems, maxSelectionCount: 4, matching: .any(of: [.images, .videos]))
+        .onChange(of: selectedPhotoItems) { _, newItems in
+            guard !newItems.isEmpty else { return }
+            Task {
+                isPreparingAttachment = true
+                attachmentNotice = nil
+                defer { isPreparingAttachment = false }
+                var added = false
+                var failedNote: String? = nil
+                for item in newItems {
+                    let isVideoItem = item.supportedContentTypes.contains { $0.conforms(to: .movie) || $0.conforms(to: .video) }
+                    if isVideoItem {
+                        if let picked = try? await item.loadTransferable(type: LunaPickedVideoTransfer.self) {
+                            defer { try? FileManager.default.removeItem(at: picked.url) }
+                            let res = await LunaPendingChatFile.fromVideoURL(picked.url)
+                            switch res {
+                            case .success(let file):
+                                pendingFiles.append(file); added = true
+                            case .failure(let err):
+                                failedNote = err.localizedDescription
+                            }
+                        } else {
+                            failedNote = "有视频未能从相册读取，请确认已在本地下载后再试。"
+                        }
+                    } else if let data = try? await item.loadTransferable(type: Data.self), !data.isEmpty,
+                              let pending = await Task.detached(priority: .userInitiated, operation: {
+                                  LunaChatImageMemoryCache.downsampledThumbnail(from: data, maxPixelSize: 1600).flatMap { LunaPendingChatImage.from(image: $0) }
+                              }).value {
+                        pendingImages.append(pending); added = true
+                    } else {
+                        failedNote = "有照片未能读取，请重新选择试试。"
+                    }
+                }
+                selectedPhotoItems = []
+                if let failedNote { attachmentNotice = failedNote }
+                if added { composerFocused = true }
+            }
+        }
+        .sheet(isPresented: $showCameraPicker) {
+            LunaCameraImagePicker { captured in
+                Task {
+                    isPreparingAttachment = true
+                    defer { isPreparingAttachment = false }
+                    if let p = await Task.detached(priority: .userInitiated, operation: { LunaPendingChatImage.from(image: captured) }).value {
+                        pendingImages.append(p)
+                    }
+                }
+            }
+        }
+        .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.item, .movie, .mpeg4Movie, .quickTimeMovie, .video], allowsMultipleSelection: true) { result in
+            if case .success(let urls) = result, !urls.isEmpty {
+                Task {
+                    isPreparingAttachment = true
+                    attachmentNotice = nil
+                    defer { isPreparingAttachment = false }
+                    var added = false
+                    var failedNote: String? = nil
+                    for url in urls {
+                        switch await LunaPendingChatFile.fromSecurityScopedURLAsync(url) {
+                        case .success(let file):
+                            pendingFiles.append(file); added = true
+                        case .failure(let err):
+                            failedNote = err.localizedDescription
+                        }
+                    }
+                    if let failedNote { attachmentNotice = failedNote }
+                    if added { composerFocused = true }
+                }
+            }
+        }
+    }
+
+    private func sendNow() {
+        let rawText = draftText.trimmingCharacters(in: .whitespacesAndNewlines), imgs = pendingImages, files = pendingFiles
+        guard !rawText.isEmpty || !imgs.isEmpty || !files.isEmpty else { return }
+        let quote = pendingQuote
+        let composedText = quote?.composeMarkdown(with: rawText) ?? rawText
+        LunaHaptics.light()
+        #if os(iOS)
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        #endif
+        composerFocused = false
+        draftText = ""; pendingImages = []; pendingFiles = []; pendingQuote = nil
+        isUploading = !imgs.isEmpty || !files.isEmpty
+
+        Task {
+            defer { isUploading = false }
+            if await onSend(composedText, imgs, files) != nil {
+                if draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { draftText = rawText }
+                if pendingQuote == nil, let quote { pendingQuote = quote }
+                if pendingImages.isEmpty && !imgs.isEmpty { pendingImages = imgs }
+                if pendingFiles.isEmpty && !files.isEmpty { pendingFiles = files }
+            }
+        }
+    }
+}

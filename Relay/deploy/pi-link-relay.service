@@ -1,0 +1,30 @@
+[Unit]
+Description=Pi Link opaque WebSocket relay
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/pi-link-relay
+ExecStart=/opt/pi-link-relay/bin/node /opt/pi-link-relay/src/main.mjs
+Environment=NODE_ENV=production
+Environment=PI_LINK_PORT=18106
+# Only for the same-host nginx example, which overwrites X-Real-IP.
+Environment=PI_LINK_PROXY_MODE=1
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+UMask=0077
+LimitCORE=0
+LimitNOFILE=2048
+# Initial containment for a shared model host; review after a load test.
+CPUQuota=25%
+CPUWeight=20
+MemoryHigh=160M
+MemoryMax=256M
+Restart=on-failure
+RestartSec=3s
+
+[Install]
+WantedBy=multi-user.target

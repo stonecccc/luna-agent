@@ -1,0 +1,24 @@
+# 使用方式：
+#   cp Caddyfile.example Caddyfile
+#   docker compose --profile caddy up -d
+# Caddy 会自动为 PUBLIC_DOMAIN 申请并续期 Let's Encrypt HTTPS 证书。
+
+{$PUBLIC_DOMAIN} {
+    encode gzip zstd
+
+    # 允许上传较大图片与附件（最高 100MB）
+    request_body {
+        max_size 100MB
+    }
+
+    # 后端 API、WebSocket、图片/附件静态访问、健康检查直连后端，不经过前端代理
+    @backend path /ws /api/* /uploads/* /health /v1/*
+    handle @backend {
+        reverse_proxy backend:8080
+    }
+
+    # 其余网页路由交给前端
+    handle {
+        reverse_proxy frontend:3000
+    }
+}

@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>$(DEVELOPMENT_LANGUAGE)</string>
+	<key>CFBundleDisplayName</key>
+	<string>Luna Agent</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>Luna Agent</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.productivity</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>用于按需读取近期日历日程并自动识别出行信息，在「健康与情境」中展示并供 Luna Agent 综合分析。</string>
+	<key>NSLocationUsageDescription</key>
+	<string>用于按需记录当前所在城市与地点，在「健康与情境」中供 Luna Agent 结合位置提供建议。</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>用于录制语音备忘或测试语音转文字。</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>用于按需读取待办提醒事项，在「健康与情境」中整合今日情境并供 Luna Agent 参考。</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>用于将录制的音频在本地转为中文文字。</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+</dict>
+</plist>

@@ -1,0 +1,435 @@
+import CryptoKit
+import Foundation
+
+// MARK: - 1. 媒体传输进度与结果模型
+
+public struct LunaMediaUploadProgress: Sendable, Equatable {
+    public let sentBytes, totalBytes: Int64; public let isResumed: Bool
+    public var fraction: Double { totalBytes > 0 ? min(max(Double(sentBytes) / Double(totalBytes), 0), 1) : 0 }
+    public var percentInt: Int { Int((fraction * 100.0).rounded()) }
+}
+
+public struct LunaMediaDownloadProgress: Sendable, Equatable {
+    public let receivedBytes, totalBytes: Int64; public let isResumed: Bool
+    public var fraction: Double { totalBytes > 0 ? min(max(Double(receivedBytes) / Double(totalBytes), 0), 1) : 0 }
+    public var percentInt: Int { Int((fraction * 100.0).rounded()) }
+}
+
+public struct LunaUploadedAttachment: Sendable, Hashable {
+    public let id, url, thumbUrl: String?
+    public let kind, path, name, mime: String
+    public let size: Int; public let usedTus: Bool
+
+    public func toMessagePayloadDictionary() -> [String: Any] {
+        var dict: [String: Any] = ["kind": kind, "path": path, "name": name, "mime": mime, "size": size]
+        if let id, !id.isEmpty { dict["id"] = id }
+        if let url, !url.isEmpty { dict["url"] = url }
+        if let thumbUrl, !thumbUrl.isEmpty { dict["thumbUrl"] = thumbUrl }
+        return dict
+    }
+}
+
+// MARK: - 2. tus 1.0.0 分片断点续传上传器
+
+public actor LunaTusUploader {
+    public static let shared = LunaTusUploader()
+
+    public enum TusError: LocalizedError, Sendable {
+        case unsupportedByGateway, invalidGatewayURL, invalidServerResponse
+        case serverRejected(statusCode: Int, message: String)
+        case interrupted(sentBytes: Int64, totalBytes: Int64, underlyingMessage: String)
+
+        public var errorDescription: String? {
+            switch self {
+            case .unsupportedByGateway: return "当前网关暂不支持断点续传，正在改用兼容模式上传。"
+            case .invalidGatewayURL: return "服务地址无效，请检查连接设置。"
+            case .invalidServerResponse: return "服务端返回格式异常，请稍后重试。"
+            case .serverRejected(_, let msg): let c = msg.trimmingCharacters(in: .whitespacesAndNewlines); return c.isEmpty ? "上传未通过，请重试。" : c
+            case .interrupted(let sent, let total, _):
+                return (sent > 0 && total > 0) ? "网络中断，已上传 \(Int((Double(sent) / Double(total) * 100.0).rounded()))%，恢复网络后点「继续上传」可从断点接着传。" : "网络不稳定，上传中断，请点「重试」继续。"
+            }
+        }
+    }
+
+    private struct SavedTusSession: Codable, Sendable { let uploadURL: String; let totalBytes: Int64; var lastOffset: Int64; let updatedAt: TimeInterval }
+    private enum PatchResult { case advanced(newOffset: Int64, headers: [AnyHashable: Any]), conflict(serverOffset: Int64?) }
+
+    private static let tusVersion = "1.0.0"
+    private static let sessionStorageKey = "luna.media.tus.sessions.v1"
+    private static let sessionTTLSeconds: TimeInterval = 24 * 3600
+    private static let encoder = JSONEncoder()
+
+    private var sessions: [String: SavedTusSession] = [:]
+    private var loadedFromDefaults = false
+    private let session: URLSession = {
+        let cfg = URLSessionConfiguration.default; cfg.timeoutIntervalForRequest = 45; cfg.timeoutIntervalForResource = 600; cfg.waitsForConnectivity = false
+        return URLSession(configuration: cfg)
+    }()
+
+    private func loadSessionsIfNeeded() {
+        guard !loadedFromDefaults else { return }
+        loadedFromDefaults = true
+        guard let data = UserDefaults.standard.data(forKey: Self.sessionStorageKey),
+              let decoded = try? APIClient.decoder.decode([String: SavedTusSession].self, from: data) else { return }
+        let now = Date().timeIntervalSince1970
+        sessions = decoded.filter { now - $0.value.updatedAt < Self.sessionTTLSeconds }
+    }
+
+    private func persistSessions() {
+        let now = Date().timeIntervalSince1970
+        sessions = sessions.filter { now - $0.value.updatedAt < Self.sessionTTLSeconds }
+        if let data = try? Self.encoder.encode(sessions) { UserDefaults.standard.set(data, forKey: Self.sessionStorageKey) }
+    }
+
+    public static func fingerprint(baseURL: String, filename: String, mimeType: String, data: Data) -> String {
+        var hasher = SHA256()
+        hasher.update(data: Data("\(baseURL)|\(filename)|\(mimeType)|\(data.count)|".utf8))
+        let n = 65_536
+        if data.count <= n * 2 { hasher.update(data: data) }
+        else { hasher.update(data: data.prefix(n)); let mid = data.count / 2 - n / 2; hasher.update(data: data[mid..<(mid + n)]); hasher.update(data: data.suffix(n)) }
+        return String(hasher.finalize().map { String(format: "%02x", $0) }.joined().prefix(32))
+    }
+
+    public func clearSession(for key: String) { loadSessionsIfNeeded(); if sessions.removeValue(forKey: key) != nil { persistSessions() } }
+
+    private func saveProgress(key: String, uploadURL: String, totalBytes: Int64, offset: Int64, isResumed: Bool, onProgress: (@Sendable (LunaMediaUploadProgress) -> Void)?) {
+        sessions[key] = SavedTusSession(uploadURL: uploadURL, totalBytes: totalBytes, lastOffset: offset, updatedAt: Date().timeIntervalSince1970)
+        persistSessions()
+        onProgress?(LunaMediaUploadProgress(sentBytes: offset, totalBytes: totalBytes, isResumed: isResumed))
+    }
+
+    public func upload(baseURL: String, token: String, data: Data, filename: String, mimeType: String, kind: String, resumeKey explicitKey: String? = nil, onProgress: (@Sendable (LunaMediaUploadProgress) -> Void)? = nil) async throws -> LunaUploadedAttachment {
+        loadSessionsIfNeeded()
+        let trimmedBase = APIClient.trimBaseURL(baseURL)
+        guard !trimmedBase.isEmpty else { throw TusError.invalidGatewayURL }
+        let totalBytes = Int64(data.count)
+        let sessionKey = explicitKey ?? Self.fingerprint(baseURL: trimmedBase, filename: filename, mimeType: mimeType, data: data)
+        var uploadURLString: String?; var currentOffset: Int64 = 0; var isResumed = false
+
+        if let saved = sessions[sessionKey], saved.totalBytes == totalBytes {
+            if let head = try await headOffset(uploadURLString: saved.uploadURL, token: token) {
+                uploadURLString = saved.uploadURL; currentOffset = min(max(0, head.offset), totalBytes); isResumed = currentOffset > 0
+                saveProgress(key: sessionKey, uploadURL: saved.uploadURL, totalBytes: totalBytes, offset: currentOffset, isResumed: isResumed, onProgress: onProgress)
+            } else { sessions.removeValue(forKey: sessionKey); persistSessions() }
+        }
+        if uploadURLString == nil {
+            let created = try await createUpload(trimmedBase: trimmedBase, token: token, totalBytes: totalBytes, filename: filename, mimeType: mimeType, kind: kind)
+            uploadURLString = created.uploadURL; currentOffset = created.offset
+            saveProgress(key: sessionKey, uploadURL: created.uploadURL, totalBytes: totalBytes, offset: currentOffset, isResumed: false, onProgress: onProgress)
+        }
+        guard let activeURL = uploadURLString else { throw TusError.invalidServerResponse }
+
+        let chunkSize = totalBytes > 20 * 1024 * 1024 ? 4 * 1024 * 1024 : 2 * 1024 * 1024
+        var lastHeaders: [AnyHashable: Any] = [:]; var conflictRetries = 0
+
+        while currentOffset < totalBytes {
+            try Task.checkCancellation()
+            let endOffset = min(currentOffset + Int64(chunkSize), totalBytes)
+            let chunk = Data(data[Int(currentOffset)..<Int(endOffset)])
+            var succeeded = false; var lastErr: Error?
+
+            for attempt in 0..<3 {
+                try Task.checkCancellation()
+                do {
+                    switch try await patchChunk(uploadURLString: activeURL, token: token, offset: currentOffset, chunk: chunk) {
+                    case .advanced(let newOffset, let headers):
+                        currentOffset = max(currentOffset, min(newOffset, totalBytes)); lastHeaders = headers; conflictRetries = 0
+                        saveProgress(key: sessionKey, uploadURL: activeURL, totalBytes: totalBytes, offset: currentOffset, isResumed: isResumed, onProgress: onProgress)
+                        succeeded = true
+                    case .conflict(let serverOffset):
+                        conflictRetries += 1
+                        if conflictRetries > 5 { throw TusError.interrupted(sentBytes: currentOffset, totalBytes: totalBytes, underlyingMessage: "分片偏移校验多次冲突") }
+                        if let serverOffset { currentOffset = min(max(0, serverOffset), totalBytes) }
+                        else if let head = try await headOffset(uploadURLString: activeURL, token: token) { currentOffset = min(max(0, head.offset), totalBytes) }
+                        isResumed = currentOffset > 0
+                        saveProgress(key: sessionKey, uploadURL: activeURL, totalBytes: totalBytes, offset: currentOffset, isResumed: isResumed, onProgress: onProgress)
+                        succeeded = true
+                    }
+                    if succeeded { break }
+                } catch is CancellationError { throw CancellationError() } catch {
+                    lastErr = error
+                    if attempt < 2 {
+                        try? await Task.sleep(nanoseconds: attempt == 0 ? 800_000_000 : 2_000_000_000)
+                        if let head = try? await headOffset(uploadURLString: activeURL, token: token) {
+                            let synced = min(max(0, head.offset), totalBytes)
+                            if synced != currentOffset {
+                                currentOffset = synced; isResumed = currentOffset > 0
+                                saveProgress(key: sessionKey, uploadURL: activeURL, totalBytes: totalBytes, offset: currentOffset, isResumed: isResumed, onProgress: onProgress)
+                                succeeded = true; break
+                            }
+                        }
+                    }
+                }
+            }
+            if !succeeded { throw TusError.interrupted(sentBytes: currentOffset, totalBytes: totalBytes, underlyingMessage: lastErr?.localizedDescription ?? "网络中断") }
+        }
+
+        let headerAtt = parseAttachmentFromHeaders(lastHeaders, fallbackName: filename, fallbackMime: mimeType, fallbackKind: kind, fallbackSize: data.count)
+        let att: LunaUploadedAttachment?
+        if let headerAtt {
+            att = headerAtt
+        } else {
+            att = try await fetchCompletedAttachmentMetadata(uploadURLString: activeURL, token: token, fallbackName: filename, fallbackMime: mimeType, fallbackKind: kind, fallbackSize: data.count)
+        }
+        guard let finalAtt = att else { throw TusError.invalidServerResponse }
+        sessions.removeValue(forKey: sessionKey); persistSessions()
+        onProgress?(LunaMediaUploadProgress(sentBytes: totalBytes, totalBytes: totalBytes, isResumed: isResumed))
+        return finalAtt
+    }
+
+    private func makeTusRequest(_ urlStr: String, method: String, token: String, timeout: TimeInterval, headers: [String: String] = [:], body: Data? = nil) throws -> URLRequest {
+        guard let url = URL(string: urlStr) else { throw TusError.invalidGatewayURL }
+        var h = headers; h["Tus-Resumable"] = Self.tusVersion
+        return APIClient.makeBearerRequest(url: url, method: method, token: token, timeout: timeout, headers: h, body: body)
+    }
+
+    private func createUpload(trimmedBase: String, token: String, totalBytes: Int64, filename: String, mimeType: String, kind: String) async throws -> (uploadURL: String, offset: Int64) {
+        let meta = ["filename \(Data(filename.utf8).base64EncodedString())", "filetype \(Data((mimeType.isEmpty ? "application/octet-stream" : mimeType).utf8).base64EncodedString())", "kind \(Data((kind.isEmpty ? "auto" : kind).utf8).base64EncodedString())"].joined(separator: ",")
+        let (respData, resp) = try await session.data(for: try makeTusRequest("\(trimmedBase)/api/media/tus", method: "POST", token: token, timeout: 30, headers: ["Upload-Length": "\(totalBytes)", "Upload-Metadata": meta]))
+        guard let http = resp as? HTTPURLResponse else { throw TusError.invalidServerResponse }
+        if [404, 405, 501].contains(http.statusCode) { throw TusError.unsupportedByGateway }
+        guard (200...299).contains(http.statusCode) else { throw TusError.serverRejected(statusCode: http.statusCode, message: String(data: respData.prefix(200), encoding: .utf8) ?? "") }
+        guard let rawLoc = http.value(forHTTPHeaderField: "Location")?.trimmingCharacters(in: .whitespacesAndNewlines), !rawLoc.isEmpty else { throw TusError.invalidServerResponse }
+        let resolved = (rawLoc.hasPrefix("http://") || rawLoc.hasPrefix("https://")) ? rawLoc : trimmedBase + (rawLoc.hasPrefix("/") ? rawLoc : "/\(rawLoc)")
+        return (resolved, max(0, Int64(http.value(forHTTPHeaderField: "Upload-Offset") ?? "0") ?? 0))
+    }
+
+    private func headOffset(uploadURLString: String, token: String) async throws -> (offset: Int64, length: Int64?)? {
+        guard let req = try? makeTusRequest(uploadURLString, method: "HEAD", token: token, timeout: 20) else { return nil }
+        let (_, resp) = try await session.data(for: req)
+        guard let http = resp as? HTTPURLResponse, ![404, 410].contains(http.statusCode), (200...299).contains(http.statusCode),
+              let offset = http.value(forHTTPHeaderField: "Upload-Offset").flatMap(Int64.init) else { return nil }
+        return (max(0, offset), http.value(forHTTPHeaderField: "Upload-Length").flatMap(Int64.init))
+    }
+
+    private func patchChunk(uploadURLString: String, token: String, offset: Int64, chunk: Data) async throws -> PatchResult {
+        let (respData, resp) = try await session.data(for: try makeTusRequest(uploadURLString, method: "PATCH", token: token, timeout: 60, headers: ["Content-Type": "application/offset+octet-stream", "Upload-Offset": "\(offset)"], body: chunk))
+        guard let http = resp as? HTTPURLResponse else { throw TusError.invalidServerResponse }
+        if http.statusCode == 409 { return .conflict(serverOffset: http.value(forHTTPHeaderField: "Upload-Offset").flatMap(Int64.init)) }
+        guard (200...299).contains(http.statusCode) else { throw TusError.serverRejected(statusCode: http.statusCode, message: String(data: respData.prefix(200), encoding: .utf8) ?? "") }
+        return .advanced(newOffset: http.value(forHTTPHeaderField: "Upload-Offset").flatMap(Int64.init) ?? (offset + Int64(chunk.count)), headers: http.allHeaderFields)
+    }
+
+    private func headerValue(_ headers: [AnyHashable: Any], name: String) -> String? {
+        let lower = name.lowercased()
+        for (k, v) in headers where String(describing: k).lowercased() == lower {
+            let s = String(describing: v).trimmingCharacters(in: .whitespacesAndNewlines); return s.isEmpty ? nil : s
+        }
+        return nil
+    }
+
+    private func parseAttachmentFromHeaders(_ headers: [AnyHashable: Any], fallbackName: String, fallbackMime: String, fallbackKind: String, fallbackSize: Int) -> LunaUploadedAttachment? {
+        guard let path = headerValue(headers, name: "X-Attachment-Path"), !path.isEmpty else { return nil }
+        let rawName = headerValue(headers, name: "X-Attachment-Name"); let decoded = rawName?.removingPercentEncoding ?? rawName ?? fallbackName
+        let mime = headerValue(headers, name: "X-Attachment-Mime") ?? fallbackMime
+        return LunaUploadedAttachment(id: headerValue(headers, name: "X-Attachment-Id"), url: headerValue(headers, name: "X-Attachment-Url"), thumbUrl: headerValue(headers, name: "X-Attachment-Thumb-Url"), kind: headerValue(headers, name: "X-Attachment-Kind") ?? fallbackKind, path: path, name: decoded.isEmpty ? fallbackName : decoded, mime: mime.isEmpty ? fallbackMime : mime, size: headerValue(headers, name: "X-Attachment-Size").flatMap(Int.init) ?? fallbackSize, usedTus: true)
+    }
+
+    private func fetchCompletedAttachmentMetadata(uploadURLString: String, token: String, fallbackName: String, fallbackMime: String, fallbackKind: String, fallbackSize: Int) async throws -> LunaUploadedAttachment? {
+        guard let req = try? makeTusRequest(uploadURLString, method: "GET", token: token, timeout: 20) else { return nil }
+        let (data, resp) = try await session.data(for: req)
+        guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let obj = (root["attachment"] as? [String: Any]) ?? root
+        guard let path = obj["path"] as? String, !path.isEmpty else { return nil }
+        let name = (obj["name"] as? String) ?? fallbackName; let mime = (obj["mime"] as? String) ?? (obj["mimeType"] as? String) ?? fallbackMime
+        return LunaUploadedAttachment(id: obj["id"] as? String, url: obj["url"] as? String, thumbUrl: (obj["thumbUrl"] as? String) ?? (obj["thumb_url"] as? String), kind: (obj["kind"] as? String) ?? fallbackKind, path: path, name: name.isEmpty ? fallbackName : name, mime: mime.isEmpty ? fallbackMime : mime, size: (obj["size"] as? Int) ?? fallbackSize, usedTus: true)
+    }
+}
+
+// MARK: - 3. 缩略图持久化磁盘缓存（ETag/304）+ HTTP Range 206 断点下载服务
+
+public actor LunaMediaCacheService {
+    public static let shared = LunaMediaCacheService()
+    private static let encoder = JSONEncoder()
+
+    private struct CacheMeta: Codable, Sendable { var etag, contentType: String?; var totalBytes: Int64?; var updatedAt: TimeInterval; var lastRevalidatedAt: TimeInterval? }
+
+    private let session: URLSession = {
+        let cfg = URLSessionConfiguration.default; cfg.timeoutIntervalForRequest = 45; cfg.timeoutIntervalForResource = 600; cfg.waitsForConnectivity = false
+        return URLSession(configuration: cfg)
+    }()
+    private let revalidateCooldown: TimeInterval = 600
+    private var revalidatingKeys = Set<String>()
+    private var inFlightDownloads: [String: Task<(localURL: URL, totalBytes: Int64), Error>] = [:]
+
+    private nonisolated static func ensureDir(_ sub: String) -> URL {
+        let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("LunaAgent/AttachmentCache/\(sub)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    public nonisolated static func stableHash(_ text: String) -> String { String(SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined().prefix(20)) }
+    public nonisolated static func sanitizedFilename(_ raw: String) -> String {
+        let c = raw.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: ":", with: "_").trimmingCharacters(in: .whitespacesAndNewlines)
+        return c.isEmpty ? "media.bin" : String(c.prefix(80))
+    }
+    public nonisolated static func originalCacheURL(urlOrPath: String, filename: String) -> URL { ensureDir("originals").appendingPathComponent("\(stableHash(urlOrPath))_\(sanitizedFilename(filename))") }
+    public nonisolated static func partialDownloadURL(for originalURL: URL) -> URL { originalURL.appendingPathExtension("part") }
+    public nonisolated static func thumbnailCacheURL(urlOrPath: String, width: Int = 480) -> URL { ensureDir("thumbs").appendingPathComponent("\(stableHash("\(urlOrPath)|w=\(width)")).thumb") }
+    private nonisolated static func metaURL(for fileURL: URL) -> URL { fileURL.appendingPathExtension("meta.json") }
+
+    public nonisolated static func resolveURLString(urlOrPath: String, thumbUrl: String? = nil, baseURL: String, preferThumbnail: Bool, width: Int = 480) -> (urlString: String, isGatewayURL: Bool, isThumbnailQuery: Bool) {
+        let base = APIClient.trimBaseURL(baseURL)
+        let explicit = thumbUrl?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let raw = (preferThumbnail && !explicit.isEmpty) ? explicit : urlOrPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isAbs = raw.hasPrefix("http://") || raw.hasPrefix("https://")
+        let full = isAbs ? raw : base + (raw.hasPrefix("/") ? raw : "/\(raw)")
+        let isGW = isAbs ? (!base.isEmpty && raw.hasPrefix(base)) : true
+        guard preferThumbnail, isGW, var comps = URLComponents(string: full) else { return (full, isGW, false) }
+        let low = comps.path.lowercased()
+        guard low.contains("/api/attachments/") || low.contains("/file") else { return (full, isGW, false) }
+        var items = comps.queryItems ?? []
+        for (k, v) in [("thumb", "1"), ("w", "\(width)"), ("format", "jpeg")] where !items.contains(where: { $0.name == k }) { items.append(URLQueryItem(name: k, value: v)) }
+        comps.queryItems = items
+        return (comps.url?.absoluteString ?? full, true, true)
+    }
+
+    public func fetchThumbnailData(urlOrPath: String, thumbUrl: String?, filename: String, baseURL: String, token: String, width: Int = 480, forceRefresh: Bool = false) async throws -> (data: Data, localURL: URL) {
+        let thumbURL = Self.thumbnailCacheURL(urlOrPath: urlOrPath, width: width)
+        let metaFile = Self.metaURL(for: thumbURL)
+        if !forceRefresh, let cached = try? Data(contentsOf: thumbURL), !cached.isEmpty {
+            scheduleBackgroundETagRevalidationIfNeeded(urlOrPath: urlOrPath, thumbUrl: thumbUrl, baseURL: baseURL, token: token, width: width, thumbFileURL: thumbURL, metaFileURL: metaFile)
+            return (cached, thumbURL)
+        }
+        let origURL = Self.originalCacheURL(urlOrPath: urlOrPath, filename: filename)
+        if !forceRefresh, let orig = try? Data(contentsOf: origURL), !orig.isEmpty { return (orig, origURL) }
+
+        let resolved = Self.resolveURLString(urlOrPath: urlOrPath, thumbUrl: thumbUrl, baseURL: baseURL, preferThumbnail: true, width: width)
+        guard let url = URL(string: resolved.urlString) else { throw APIClient.ClientError.invalidURL(resolved.urlString) }
+        let existingMeta = readMeta(at: metaFile)
+        var headers: [String: String] = [:]
+        if let etag = existingMeta?.etag, !etag.isEmpty, FileManager.default.fileExists(atPath: thumbURL.path) { headers["If-None-Match"] = etag }
+        do {
+            let (data, resp) = try await session.data(for: APIClient.makeBearerRequest(url: url, method: "GET", token: resolved.isGatewayURL ? token : "", timeout: 30, headers: headers))
+            guard let http = resp as? HTTPURLResponse else { throw APIClient.ClientError.invalidResponse }
+            let now = Date().timeIntervalSince1970
+            if http.statusCode == 304, let cached = try? Data(contentsOf: thumbURL), !cached.isEmpty {
+                var next = existingMeta ?? CacheMeta(etag: nil, contentType: nil, totalBytes: Int64(cached.count), updatedAt: now, lastRevalidatedAt: nil)
+                next.lastRevalidatedAt = now; writeMeta(next, to: metaFile); return (cached, thumbURL)
+            }
+            if (200...299).contains(http.statusCode), !data.isEmpty {
+                try? data.write(to: thumbURL, options: .atomic)
+                writeMeta(CacheMeta(etag: http.value(forHTTPHeaderField: "ETag"), contentType: http.value(forHTTPHeaderField: "Content-Type"), totalBytes: Int64(data.count), updatedAt: now, lastRevalidatedAt: now), to: metaFile)
+                return (data, thumbURL)
+            }
+            if resolved.isThumbnailQuery && [400, 404, 415, 501].contains(http.statusCode) {
+                let fb = try await fetchOriginalWithRangeResume(urlOrPath: urlOrPath, filename: filename, baseURL: baseURL, token: token, onProgress: nil)
+                return (try Data(contentsOf: fb.localURL), fb.localURL)
+            }
+            throw APIClient.ClientError.httpStatus(http.statusCode, String(data: data.prefix(160), encoding: .utf8) ?? "")
+        } catch {
+            if let cached = try? Data(contentsOf: thumbURL), !cached.isEmpty { return (cached, thumbURL) }
+            throw error
+        }
+    }
+
+    public func fetchOriginalWithRangeResume(urlOrPath: String, filename: String, baseURL: String, token: String, forceRedownload: Bool = false, onProgress: (@Sendable (LunaMediaDownloadProgress) -> Void)? = nil) async throws -> (localURL: URL, totalBytes: Int64) {
+        let finalURL = Self.originalCacheURL(urlOrPath: urlOrPath, filename: filename)
+        let partURL = Self.partialDownloadURL(for: finalURL)
+        if !forceRedownload, let size = fileSize(at: finalURL), size > 0 {
+            onProgress?(LunaMediaDownloadProgress(receivedBytes: size, totalBytes: size, isResumed: false)); return (finalURL, size)
+        }
+        if forceRedownload { try? FileManager.default.removeItem(at: finalURL); try? FileManager.default.removeItem(at: partURL) }
+        let resolved = Self.resolveURLString(urlOrPath: urlOrPath, thumbUrl: nil, baseURL: baseURL, preferThumbnail: false)
+        guard let url = URL(string: resolved.urlString) else { throw APIClient.ClientError.invalidURL(resolved.urlString) }
+        let downloadKey = finalURL.path
+        if let existingTask = inFlightDownloads[downloadKey] {
+            return try await existingTask.value
+        }
+        let task = Task<(localURL: URL, totalBytes: Int64), Error> {
+            try await self.performRangeDownload(
+                url: url, isGatewayURL: resolved.isGatewayURL, token: token,
+                finalURL: finalURL, partURL: partURL, metaFileURL: Self.metaURL(for: finalURL),
+                allowRetryOn416: true, onProgress: onProgress
+            )
+        }
+        inFlightDownloads[downloadKey] = task
+        defer { inFlightDownloads.removeValue(forKey: downloadKey) }
+        return try await task.value
+    }
+
+    private func fileSize(at url: URL) -> Int64? {
+        guard FileManager.default.fileExists(atPath: url.path), let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
+        return (attrs[.size] as? NSNumber)?.int64Value
+    }
+
+    private func performRangeDownload(url: URL, isGatewayURL: Bool, token: String, finalURL: URL, partURL: URL, metaFileURL: URL, allowRetryOn416: Bool, onProgress: (@Sendable (LunaMediaDownloadProgress) -> Void)?) async throws -> (localURL: URL, totalBytes: Int64) {
+        var existingBytes = max(0, fileSize(at: partURL) ?? 0)
+        let req = APIClient.makeBearerRequest(url: url, method: "GET", token: isGatewayURL ? token : "", timeout: 60, headers: existingBytes > 0 ? ["Range": "bytes=\(existingBytes)-"] : [:])
+        let (asyncBytes, resp) = try await session.bytes(for: req)
+        guard let http = resp as? HTTPURLResponse else { throw APIClient.ClientError.invalidResponse }
+        if http.statusCode == 416, allowRetryOn416 {
+            try? FileManager.default.removeItem(at: partURL)
+            return try await performRangeDownload(url: url, isGatewayURL: isGatewayURL, token: token, finalURL: finalURL, partURL: partURL, metaFileURL: metaFileURL, allowRetryOn416: false, onProgress: onProgress)
+        }
+        guard http.statusCode == 206 || (200...299).contains(http.statusCode) else { throw APIClient.ClientError.httpStatus(http.statusCode, "") }
+        let isPartial = http.statusCode == 206 && existingBytes > 0
+        if !isPartial || !FileManager.default.fileExists(atPath: partURL.path) {
+            existingBytes = 0; try? FileManager.default.removeItem(at: partURL); FileManager.default.createFile(atPath: partURL.path, contents: nil)
+        }
+        let expectedTotal: Int64 = {
+            if isPartial, let cr = http.value(forHTTPHeaderField: "Content-Range"), let slash = cr.lastIndex(of: "/"),
+               let total = Int64(cr[cr.index(after: slash)...].trimmingCharacters(in: .whitespaces)), total > 0 { return total }
+            return http.expectedContentLength > 0 ? existingBytes + http.expectedContentLength : 0
+        }()
+
+        let fh = try FileHandle(forWritingTo: partURL)
+        var handleClosed = false
+        defer { if !handleClosed { try? fh.close(); handleClosed = true } }
+        if isPartial { try fh.seekToEnd() }
+        var received = existingBytes, lastReported = received, buffer = Data(); buffer.reserveCapacity(131_072)
+        if received > 0 { onProgress?(LunaMediaDownloadProgress(receivedBytes: received, totalBytes: expectedTotal, isResumed: isPartial)) }
+        for try await byte in asyncBytes {
+            try Task.checkCancellation(); buffer.append(byte)
+            if buffer.count >= 131_072 {
+                try fh.write(contentsOf: buffer); received += Int64(buffer.count); buffer.removeAll(keepingCapacity: true)
+                if received - lastReported >= 131_072 { lastReported = received; onProgress?(LunaMediaDownloadProgress(receivedBytes: received, totalBytes: expectedTotal, isResumed: isPartial)) }
+            }
+        }
+        if !buffer.isEmpty { try fh.write(contentsOf: buffer); received += Int64(buffer.count) }
+        try fh.synchronize()
+        try fh.close()
+        handleClosed = true
+        if FileManager.default.fileExists(atPath: finalURL.path) { try? FileManager.default.removeItem(at: finalURL) }
+        try FileManager.default.moveItem(at: partURL, to: finalURL)
+        let now = Date().timeIntervalSince1970
+        writeMeta(CacheMeta(etag: http.value(forHTTPHeaderField: "ETag"), contentType: http.value(forHTTPHeaderField: "Content-Type"), totalBytes: received, updatedAt: now, lastRevalidatedAt: now), to: metaFileURL)
+        onProgress?(LunaMediaDownloadProgress(receivedBytes: received, totalBytes: max(expectedTotal, received), isResumed: isPartial))
+        return (finalURL, received)
+    }
+
+    public func seedThumbnailCache(urlOrPath: String, data: Data, width: Int = 480) {
+        guard !urlOrPath.isEmpty, !data.isEmpty else { return }
+        try? data.write(to: Self.thumbnailCacheURL(urlOrPath: urlOrPath, width: width), options: .atomic)
+    }
+
+    private func scheduleBackgroundETagRevalidationIfNeeded(urlOrPath: String, thumbUrl: String?, baseURL: String, token: String, width: Int, thumbFileURL: URL, metaFileURL: URL) {
+        guard let meta = readMeta(at: metaFileURL), let etag = meta.etag, !etag.isEmpty else { return }
+        if let last = meta.lastRevalidatedAt, Date().timeIntervalSince1970 - last < revalidateCooldown { return }
+        let key = thumbFileURL.lastPathComponent
+        guard revalidatingKeys.insert(key).inserted else { return }
+        Task.detached(priority: .utility) { [weak self] in
+            await self?.performBackgroundRevalidate(key: key, urlOrPath: urlOrPath, thumbUrl: thumbUrl, baseURL: baseURL, token: token, width: width, etag: etag, thumbFileURL: thumbFileURL, metaFileURL: metaFileURL)
+        }
+    }
+
+    private func performBackgroundRevalidate(key: String, urlOrPath: String, thumbUrl: String?, baseURL: String, token: String, width: Int, etag: String, thumbFileURL: URL, metaFileURL: URL) async {
+        defer { revalidatingKeys.remove(key) }
+        let resolved = Self.resolveURLString(urlOrPath: urlOrPath, thumbUrl: thumbUrl, baseURL: baseURL, preferThumbnail: true, width: width)
+        guard let url = URL(string: resolved.urlString),
+              let (data, resp) = try? await session.data(for: APIClient.makeBearerRequest(url: url, method: "GET", token: resolved.isGatewayURL ? token : "", timeout: 15, headers: ["If-None-Match": etag])),
+              let http = resp as? HTTPURLResponse else { return }
+        let now = Date().timeIntervalSince1970
+        if http.statusCode == 304 {
+            var updated = readMeta(at: metaFileURL) ?? CacheMeta(etag: etag, contentType: nil, totalBytes: nil, updatedAt: now, lastRevalidatedAt: now)
+            updated.lastRevalidatedAt = now; writeMeta(updated, to: metaFileURL)
+        } else if (200...299).contains(http.statusCode), !data.isEmpty {
+            try? data.write(to: thumbFileURL, options: .atomic)
+            writeMeta(CacheMeta(etag: http.value(forHTTPHeaderField: "ETag") ?? etag, contentType: http.value(forHTTPHeaderField: "Content-Type"), totalBytes: Int64(data.count), updatedAt: now, lastRevalidatedAt: now), to: metaFileURL)
+        }
+    }
+
+    private func readMeta(at url: URL) -> CacheMeta? { (try? Data(contentsOf: url)).flatMap { try? APIClient.decoder.decode(CacheMeta.self, from: $0) } }
+    private func writeMeta(_ meta: CacheMeta, to url: URL) { if let data = try? Self.encoder.encode(meta) { try? data.write(to: url, options: .atomic) } }
+}

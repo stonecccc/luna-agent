@@ -1,0 +1,28 @@
+# Include ONLY inside your existing trusted cloudflared ingress server:
+# server { listen 127.0.0.1:8090; server_name example.com; ... }
+# Do not include on a listener reachable by public clients.
+location ~ ^/pi-link/(v1|health)$ {
+    access_log off;
+    error_log /dev/null crit;
+    if ($http_cf_connecting_ip = "") { return 400; }
+    limit_req zone=pilink_handshakes burst=20 nodelay;
+    limit_req_status 429;
+
+    proxy_pass http://127.0.0.1:18106;
+    proxy_http_version 1.1;
+    proxy_buffering off;
+    proxy_request_buffering off;
+    proxy_pass_request_headers off;
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+    proxy_set_header Host localhost;
+    proxy_set_header Connection $pilink_connection;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Sec-WebSocket-Key $http_sec_websocket_key;
+    proxy_set_header Sec-WebSocket-Version $http_sec_websocket_version;
+    proxy_set_header X-Real-IP $http_cf_connecting_ip;
+    proxy_connect_timeout 3s;
+    proxy_read_timeout 75s;
+    proxy_send_timeout 15s;
+    send_timeout 15s;
+}

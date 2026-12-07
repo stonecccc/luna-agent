@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>$(DEVELOPMENT_LANGUAGE)</string>
+	<key>CFBundleDisplayName</key>
+	<string>Luna Agent</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>Luna Agent</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+	<key>LSRequiresIPhoneOS</key>
+	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>用于扫描电脑端配对二维码，以及拍摄病历、体检报告或化验单上传保存。</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>用于在「密钥与中转」中通过面容 ID 保护密钥查看、编辑以及生成或吊销设备授权链接。</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>用于在「手表语音日记」中录制语音备忘或测试语音转文字。</string>
+	<key>NSHealthShareUsageDescription</key>
+	<string>用于读取 Apple Health 与手表同步的心率、心率变异性（HRV）、睡眠、血氧、运动与情绪数据，生成健康打分并供 Luna Agent 分析。</string>
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>用于在您主动记录情绪或正念状态时同步健康记录（本应用默认仅读取健康数据用于打分与分析）。</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>用于高精度记录当前所在位置与每日行动轨迹，并在个人助理地图页展示清晰的路线与停留点。</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>用于在后台持续记录高精度行动轨迹，即使切出应用也能在个人助理地图页完整绘制当日路线与停留点。</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+		<string>location</string>
+	</array>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>用于按需读取近期日历日程并自动识别其中的航班、高铁等出行信息，在「健康与情境」中展示并供 Luna Agent 综合分析。</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>用于按需读取待办提醒事项，在「健康与情境」中整合今日情境并供 Luna Agent 参考。</string>
+	<key>NSMotionUsageDescription</key>
+	<string>用于按需读取当前步行、跑步、乘车或静止等活动状态，完善「健康与情境」中的个人情境感知。</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>用于将手表回传或手机录制的音频在本地转为中文文字。</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>用于从相册选择照片、视频、体检报告或病历图片，发送给助手或上传归档。</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>用于将助手生成的图片与视频成片一键保存到您的系统相册。</string>
+	<key>UILaunchScreen</key>
+	<dict/>
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+	</dict>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+	<key>UISupportedInterfaceOrientations~ipad</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
+	</array>
+</dict>
+</plist>

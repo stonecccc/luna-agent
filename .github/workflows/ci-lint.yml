@@ -1,0 +1,59 @@
+name: CI Lint & Validation
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compose-and-scripts:
+    name: Compose, Scripts & Relay Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate self-host Docker Compose syntax
+        env:
+          POSTGRES_PASSWORD: dummy_ci_password
+          JWT_SECRET: dummy_ci_value
+          PUBLIC_URL: https://luna.example.com
+        run: docker compose -f deploy/selfhost/docker-compose.yml config --quiet
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: Relay/package-lock.json
+
+      - name: Check Scripts/*.mjs syntax
+        run: |
+          for f in Scripts/*.mjs; do
+            echo "Checking $f"
+            node --check "$f"
+          done
+
+      - name: Run Relay unit tests
+        working-directory: Relay
+        run: |
+          npm ci
+          npm test
+
+  swiftlint:
+    name: SwiftLint Baseline
+    runs-on: macos-latest
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install SwiftLint
+        run: brew install swiftlint
+
+      - name: Run SwiftLint (baseline)
+        run: swiftlint lint --config .swiftlint.yml --quiet

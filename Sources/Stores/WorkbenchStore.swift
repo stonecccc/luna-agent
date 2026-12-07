@@ -1,0 +1,347 @@
+import Foundation
+import SwiftUI
+
+/// 应用级协调状态（路由、办公室、统一配对与工作台台账，零后台轮询）
+@MainActor
+final class LunaStore: ObservableObject {
+    struct PendingAttachment: Identifiable { let id = UUID(); let filename, mimeType: String; let data: Data; let isImage: Bool }
+
+    @Published var selectedTab: LunaTab = .inbox
+    @Published var selectedOfficeId: String? = nil
+    @Published var offices: [LunaOffice] = []
+    @Published var unifiedAPIConfig: LunaAPIConfig = LunaAPIConfig()
+    @Published var actionNotice: String? = nil
+
+    @Published var workbench: LunaWorkbenchData = .empty
+    @Published var workbenchTests: [String: LunaWBTestRecord] = [:]
+    @Published var workbenchTestingKeys: Set<String> = []
+    @Published var workbenchAdvices: [LunaWBAdviceRecord] = []
+    @Published var workbenchRefreshingAdviceIds: Set<String> = []
+
+    private let defaults = UserDefaults.standard
+    private let unifiedAPIConfigKey = "luna.unifiedAPIConfig.v1"
+    private let officeNameOverridesKey = "luna.officeNameOverrides.v1"
+    private let officeAppearanceOverridesKey = "luna.officeAppearanceOverrides.v1"
+    private let customOfficesKey = "luna.customOffices.v1"
+    private let workbenchKey = "luna.workbench.data.v3"
+    private let workbenchTestsKey = "luna.workbench.tests.v1"
+    private let workbenchAdvicesKey = "luna.workbench.advices.v1"
+
+    private var officeNameOverrides: [String: String] = [:]
+    private var officeAppearanceOverrides: [String: String] = [:]
+    private var didLoadWorkbench = false
+    private var lastWorkbenchFetchAt: Date? = nil
+    private static let encoder = JSONEncoder()
+    private static let wbNowFormatter: DateFormatter = { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH:mm"; return f }()
+    private static let redactionRegexes: [NSRegularExpression] = [
+        #"sk-[A-Za-z0-9_\-]{16,}"#, #"ghp_[A-Za-z0-9]{20,}"#, #"Bearer\s+[A-Za-z0-9\.\-_]{16,}"#,
+        #"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"#
+    ].compactMap { try? NSRegularExpression(pattern: $0) }
+
+    private static var workbenchSnapshotFileURL: URL {
+        let fm = FileManager.default
+        let dir = (fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? fm.temporaryDirectory).appendingPathComponent("LunaAgent", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("WorkbenchSnapshot.json")
+    }
+
+    init() {
+        self.offices = []
+        Task { [weak self] in await self?.hydratePersistedStateAsync() }
+    }
+
+    private func hydratePersistedStateAsync() async {
+        let snapURL = Self.workbenchSnapshotFileURL
+        let loaded = await Task.detached(priority: .userInitiated) { [defaults, unifiedAPIConfigKey, officeNameOverridesKey, officeAppearanceOverridesKey, customOfficesKey, workbenchKey, workbenchTestsKey, workbenchAdvicesKey, snapURL] () -> (LunaAPIConfig?, [String: String], [String: String], [LunaOffice], LunaWorkbenchData?, [String: LunaWBTestRecord], [LunaWBAdviceRecord]) in
+            let dec = APIClient.decoder
+            let api = defaults.data(forKey: unifiedAPIConfigKey).flatMap { try? dec.decode(LunaAPIConfig.self, from: $0) }
+            let names = (defaults.dictionary(forKey: officeNameOverridesKey) as? [String: String]) ?? [:]
+            let apps = (defaults.dictionary(forKey: officeAppearanceOverridesKey) as? [String: String]) ?? [:]
+            let custom = defaults.data(forKey: customOfficesKey).flatMap { try? dec.decode([LunaOffice].self, from: $0) } ?? []
+            let diskWB = (try? Data(contentsOf: snapURL)).flatMap { try? dec.decode(LunaWorkbenchData.self, from: $0) }
+            let legacyWB = diskWB == nil ? defaults.data(forKey: workbenchKey).flatMap { try? dec.decode(LunaWorkbenchData.self, from: $0) } : nil
+            if diskWB == nil, let legacyWB, let encoded = try? Self.encoder.encode(legacyWB) { try? encoded.write(to: snapURL, options: .atomic) }
+            return (api, names, apps, custom, diskWB ?? legacyWB,
+                    defaults.data(forKey: workbenchTestsKey).flatMap { try? dec.decode([String: LunaWBTestRecord].self, from: $0) } ?? [:],
+                    defaults.data(forKey: workbenchAdvicesKey).flatMap { try? dec.decode([LunaWBAdviceRecord].self, from: $0) } ?? [])
+        }.value
+
+        if var api = loaded.0 { api.normalize(); unifiedAPIConfig = api }
+        officeNameOverrides = loaded.1; officeAppearanceOverrides = loaded.2
+        for o in loaded.3 where !offices.contains(where: { $0.id == o.id }) { offices.append(o) }
+        for i in offices.indices {
+            let id = offices[i].id
+            if let n = officeNameOverrides[id], !n.isEmpty { offices[i].name = n }
+            if let raw = officeAppearanceOverrides[id], let app = OfficeAppearanceKind(rawValue: raw) { offices[i].appearance = app }
+        }
+        let deduped = LunaOffice.deduplicated(offices)
+        if deduped.count != offices.count { offices = deduped; persist(offices, forKey: customOfficesKey) }
+        workbench = loaded.4 ?? .empty; workbenchTests = loaded.5; workbenchAdvices = loaded.6; didLoadWorkbench = true
+    }
+
+    var currentOffice: LunaOffice? { selectedOfficeId.flatMap { id in offices.first(where: { $0.id == id }) } }
+    func office(for id: String) -> LunaOffice? { offices.first(where: { $0.id == id }) }
+    var footerCaption: String { LunaMausBotStore.shared.isConnected ? "已连接 OpenMausBot · 实时同步" : "Luna Agent · OpenMausBot 原生客户端" }
+
+    func applyOfficeOverrides(to office: LunaOffice) -> LunaOffice {
+        var copy = office
+        if let n = officeNameOverrides[office.id], !n.isEmpty { copy.name = n }
+        if let raw = officeAppearanceOverrides[office.id], let app = OfficeAppearanceKind(rawValue: raw) { copy.appearance = app }
+        return copy
+    }
+
+    func updateOffice(id: String, name: String, deviceLabel: String? = nil, appearance: OfficeAppearanceKind, fallbackOffice: LunaOffice? = nil) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines); guard !trimmed.isEmpty else { return }
+        let dev = deviceLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if let idx = offices.firstIndex(where: { $0.id == id }) {
+            offices[idx].name = trimmed; if !dev.isEmpty { offices[idx].deviceLabel = dev }; offices[idx].appearance = appearance
+        } else {
+            let label = !dev.isEmpty ? dev : ((fallbackOffice?.deviceLabel.isEmpty == false ? fallbackOffice!.deviceLabel : nil) ?? "主工作站")
+            offices.append(LunaOffice(id: id, name: trimmed, deviceLabel: label, appearance: appearance, isBound: fallbackOffice?.isBound ?? true, lastSyncLabel: fallbackOffice?.lastSyncLabel ?? "已配置", sourceTag: fallbackOffice?.sourceTag ?? "在线"))
+        }
+        officeNameOverrides[id] = trimmed; officeAppearanceOverrides[id] = appearance.rawValue
+        defaults.set(officeNameOverrides, forKey: officeNameOverridesKey); defaults.set(officeAppearanceOverrides, forKey: officeAppearanceOverridesKey)
+        persist(offices, forKey: customOfficesKey); actionNotice = "已将办公室更名为「\(trimmed)」"
+    }
+
+    func addOffice(name: String, deviceLabel: String, appearance: OfficeAppearanceKind) -> LunaOffice {
+        let dev = deviceLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let created = LunaOffice(id: "office-\(UUID().uuidString.prefix(8).lowercased())", name: name.trimmingCharacters(in: .whitespacesAndNewlines), deviceLabel: dev.isEmpty ? "自定义设备" : dev, appearance: appearance, isBound: false, lastSyncLabel: "待绑定", sourceTag: "本机")
+        offices.append(created); persist(offices, forKey: customOfficesKey); return created
+    }
+
+    func saveUnifiedAPIConfig(_ api: LunaAPIConfig) {
+        var norm = api; norm.normalize(); let env = AppConfigStore.shared.config.api
+        if norm.relayBaseURL.isEmpty { norm.relayBaseURL = !unifiedAPIConfig.relayBaseURL.isEmpty ? unifiedAPIConfig.relayBaseURL : env.relayBaseURL }
+        if norm.mausBotURL.isEmpty { norm.mausBotURL = !LunaMausBotStore.shared.baseURL.isEmpty ? LunaMausBotStore.shared.baseURL : (!unifiedAPIConfig.mausBotURL.isEmpty ? unifiedAPIConfig.mausBotURL : env.mausBotURL) }
+        if norm.remoteConfigURL.isEmpty { norm.remoteConfigURL = !unifiedAPIConfig.remoteConfigURL.isEmpty ? unifiedAPIConfig.remoteConfigURL : env.remoteConfigURL }
+        unifiedAPIConfig = norm
+
+        var sanitized = norm; sanitized.mausBotToken = ""; sanitized.relayAPIKey = ""; sanitized.remoteConfigToken = ""
+        persist(sanitized, forKey: unifiedAPIConfigKey)
+        if !norm.relayAPIKey.isEmpty { LunaKeychain.saveRelayAPIKey(norm.relayAPIKey) }
+        if !norm.remoteConfigToken.isEmpty { LunaKeychain.saveRemoteConfigToken(norm.remoteConfigToken) }
+        if !norm.mausBotURL.isEmpty || !norm.mausBotToken.isEmpty { LunaMausBotStore.shared.applyConfig(baseURL: norm.mausBotURL, token: norm.mausBotToken.isEmpty ? nil : norm.mausBotToken) }
+        var syncedEnv = norm
+        if syncedEnv.remoteConfigToken.isEmpty { syncedEnv.remoteConfigToken = env.remoteConfigToken }
+        if syncedEnv.relayAPIKey.isEmpty { syncedEnv.relayAPIKey = env.relayAPIKey }
+        if syncedEnv.mausBotToken.isEmpty { syncedEnv.mausBotToken = env.mausBotToken }
+        if AppConfigStore.shared.config.api != syncedEnv { AppConfigStore.shared.config.api = syncedEnv; _ = AppConfigStore.shared.save(message: "已同步接口配置") }
+    }
+
+    func applyImportedConfigFile(_ file: LunaAgentConfigFile) {
+        var norm = file; norm.normalize(); saveUnifiedAPIConfig(norm.api)
+        guard !norm.offices.isEmpty else { return }
+        for cfg in norm.offices {
+            let app = OfficeAppearanceKind(rawValue: cfg.appearanceRaw) ?? .macMini
+            if let idx = offices.firstIndex(where: { $0.matchesDevice(id: cfg.id, name: cfg.name, label: cfg.deviceLabel) }) {
+                offices[idx].name = cfg.name; offices[idx].deviceLabel = cfg.deviceLabel; offices[idx].appearance = app
+            } else {
+                offices.append(LunaOffice(id: cfg.id, name: cfg.name, deviceLabel: cfg.deviceLabel.isEmpty ? "已通过配置导入" : cfg.deviceLabel, appearance: app, isBound: false, lastSyncLabel: "配置导入", sourceTag: cfg.note.isEmpty ? "配置导入" : cfg.note))
+            }
+        }
+        offices = LunaOffice.deduplicated(offices); persist(offices, forKey: customOfficesKey)
+    }
+
+    private static func firstString(in obj: [String: Any], keys: [String]) -> String {
+        keys.compactMap { (obj[$0] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""
+    }
+
+    func applyUnifiedPairQRCode(_ raw: String) async -> (ok: Bool, message: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return (false, "配对码为空，请重试。") }
+        var nextAPI = AppConfigStore.shared.config.api; var matched = false
+        if let p = LunaMulticaPairPayload.parse(raw: trimmed) {
+            if let v = p.mausBotURL, !v.isEmpty { nextAPI.mausBotURL = v; matched = true }
+            if let v = p.mausBotToken, !v.isEmpty { nextAPI.mausBotToken = v }
+            if let v = p.relayBaseURL, !v.isEmpty { nextAPI.relayBaseURL = v }
+            if let v = p.relayAPIKey, !v.isEmpty { nextAPI.relayAPIKey = v }
+            if let v = p.remoteConfigURL, !v.isEmpty { nextAPI.remoteConfigURL = v }
+            if let v = p.remoteConfigToken, !v.isEmpty { nextAPI.remoteConfigToken = v }
+            if let v = p.announcementURL, !v.isEmpty { nextAPI.announcementURL = v }
+        }
+        let jsonObj: [String: Any]? = {
+            if let d = trimmed.data(using: .utf8), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] { return o }
+            if let url = URL(string: trimmed), let b64 = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "data" })?.value {
+                var std = b64.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+                while std.count % 4 != 0 { std.append("=") }
+                if let d = Data(base64Encoded: std), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] { return o }
+            }
+            return nil
+        }()
+        var kDirs: [String] = [], pDirs: [String] = []
+        if let obj = jsonObj {
+            let mURL = Self.firstString(in: obj, keys: ["mausBotURL", "baseURL", "baseUrl", "serverURL", "url"])
+            let mTok = Self.firstString(in: obj, keys: ["mausBotToken", "token", "bearerToken", "apiKey"])
+            if !mURL.isEmpty { nextAPI.mausBotURL = mURL; matched = true }
+            if !mTok.isEmpty { nextAPI.mausBotToken = mTok }
+            for (keys, kp) in [
+                (["relayBaseURL"], \LunaAPIConfig.relayBaseURL), (["relayAPIKey"], \.relayAPIKey), (["relayAPIFormat"], \.relayAPIFormat),
+                (["remoteConfigURL", "groupBoardURL"], \.remoteConfigURL), (["remoteConfigToken", "groupBoardToken"], \.remoteConfigToken), (["announcementURL"], \.announcementURL)
+            ] { let v = Self.firstString(in: obj, keys: keys); if !v.isEmpty { nextAPI[keyPath: kp] = v } }
+            if let arr = obj["knowledgeDirs"] as? [String] { kDirs = arr.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty } }
+            let vr = Self.firstString(in: obj, keys: ["vaultRoot"]); if !vr.isEmpty && !kDirs.contains(vr) { kDirs.insert(vr, at: 0) }
+            if let arr = obj["projectDirs"] as? [String] { pDirs = arr.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty } }
+        }
+        guard matched else { return (false, "这个二维码没认出来，请对准电脑上显示的配对二维码再扫一次。") }
+        nextAPI.normalize(); saveUnifiedAPIConfig(nextAPI)
+        if !kDirs.isEmpty || !pDirs.isEmpty {
+            AppConfigStore.shared.updateWorkspacePaths(knowledgeDirs: kDirs.isEmpty ? nil : kDirs, projectDirs: pDirs.isEmpty ? nil : pDirs, message: "已同步电脑端知识库与项目目录")
+        }
+        let tok = nextAPI.mausBotToken.isEmpty ? LunaMausBotStore.shared.resolvedToken : nextAPI.mausBotToken
+        if (await LunaMausBotStore.shared.testConnection(baseURL: nextAPI.mausBotURL, token: tok)).ok {
+            await AppSyncCoordinator.shared.syncAll(trigger: .manualReconnect, store: self)
+            LunaOnboardingState.shared.markCompleted(); selectedTab = .inbox
+            return (true, "连接成功！现在可以直接和助手聊天了。")
+        }
+        return (false, "暂时没连上电脑，请确认电脑端已打开且网络通畅后重试。")
+    }
+
+    var workbenchLastSyncedDisplay: String {
+        let raw = workbench.generatedAt.trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw.isEmpty ? "尚未同步" : LunaTokenFormatter.localDateTimeDisplay(from: raw)
+    }
+
+    func saveWorkbench() {
+        persist(workbench, forKey: workbenchKey)
+        let snap = workbench, url = Self.workbenchSnapshotFileURL
+        Task.detached(priority: .utility) { if let d = try? Self.encoder.encode(snap) { try? d.write(to: url, options: .atomic) } }
+    }
+    func saveWorkbenchTests() { persist(workbenchTests, forKey: workbenchTestsKey) }
+    func saveWorkbenchAdvices() { persist(workbenchAdvices, forKey: workbenchAdvicesKey) }
+
+    @discardableResult
+    func fetchWorkbenchSnapshotFromServer(force: Bool = false) async -> Bool {
+        if !force, let last = lastWorkbenchFetchAt, Date().timeIntervalSince(last) < 30 { return false }
+        let maus = LunaMausBotStore.shared, base = APIClient.trimBaseURL(maus.baseURL), token = maus.resolvedToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !base.isEmpty, !token.isEmpty else { return false }
+        if force { await APIClient.shared.invalidateCache(matchingPathSubstring: "/api/workbench/snapshot") }
+        do {
+            let res = try await APIClient.shared.getDataWithCache(baseURL: base, token: token, path: "/api/workbench/snapshot", timeout: 15, coalesce: !force)
+            if !force && res.notModified && !workbench.generatedAt.isEmpty { lastWorkbenchFetchAt = Date(); return true }
+            let decoded: LunaWorkbenchData? = await Task.detached(priority: .userInitiated) {
+                if let direct = try? APIClient.decoder.decode(LunaWorkbenchData.self, from: res.data),
+                   (!direct.generatedAt.isEmpty || !direct.providerChannels.isEmpty || !direct.skills.isEmpty || !direct.brainNotes.isEmpty || !direct.devices.isEmpty) { return direct }
+                if let w = try? JSONSerialization.jsonObject(with: res.data) as? [String: Any], let inner = (w["snapshot"] ?? w["data"] ?? w["workbench"]),
+                   JSONSerialization.isValidJSONObject(inner), let d = try? JSONSerialization.data(withJSONObject: inner) {
+                    return try? APIClient.decoder.decode(LunaWorkbenchData.self, from: d)
+                }
+                return nil
+            }.value
+            guard let snap = decoded else { return false }
+            workbench = snap; lastWorkbenchFetchAt = Date(); saveWorkbench(); return true
+        } catch { return false }
+    }
+
+    private func wbNowString() -> String { Self.wbNowFormatter.string(from: Date()) }
+
+    func requestWorkbenchSnapshotSync() async {
+        if await fetchWorkbenchSnapshotFromServer(force: true) { actionNotice = "已从电脑端同步最新工作台快照"; return }
+        await sendWorkbenchPromptToPrimaryBot(title: "【工作台配置同步】刷新工作台配置快照", body: "请从最新真值刷新工作台配置快照，检查无明文密钥后供客户端拉取。\n当前快照时间：\(workbench.generatedAt.isEmpty ? "尚未同步" : workbench.generatedAt)")
+    }
+
+    private static func sanitizeNoPlaintextSecrets(_ raw: String) -> String {
+        redactionRegexes.reduce(raw) { $1.stringByReplacingMatches(in: $0, range: NSRange($0.startIndex..<$0.endIndex, in: $0), withTemplate: "[REDACTED_SECRET_REF_ONLY]") }
+    }
+
+    func syncWorkbenchChangeToWorkspace(category: String, itemTitle: String, sourcePath: String, updatedContent: String) async {
+        let safe = Self.sanitizeNoPlaintextSecrets(updatedContent)
+        let goal = (sourcePath.contains("models-in-use.yaml") || sourcePath.contains("models-config.json"))
+            ? "用户已在 Luna Agent 工作台「模型与供应」中修改并确认了这项配置，请按下方内容更新模型配置并刷新工作台快照，随后校验提交（严守无明文密钥边界）。"
+            : "用户已在 Luna Agent 工作台中修改并确认了这项配置，请按下方结构化变更内容更新对应配置文件，随后刷新工作台快照并校验提交（严守无明文密钥边界）。"
+        let ok = await sendWorkbenchPromptToPrimaryBot(title: "【工作台配置调节】\(category) · \(itemTitle)", body: "目标：\(goal)\n文件路径：\(sourcePath)\n变更内容（已脱敏）：\n\(String(safe.prefix(6000)))", switchToInbox: false)
+        actionNotice = ok ? "已将「\(category) · \(itemTitle)」变更指令提交主助手落盘" : "提交失败，请确认 AI 服务已连接"
+    }
+
+    private func recordEndpointTest(key: String, label: String, endpoint: String, outcome: LunaWBTestOutcome, latencyMs: Int? = nil, statusCode: Int? = nil, summary: String) {
+        workbenchTests[key] = LunaWBTestRecord(id: key, targetKey: key, targetLabel: label, endpoint: endpoint, outcome: outcome, latencyMs: latencyMs, statusCode: statusCode, summary: summary, testedAt: wbNowString(), issueId: nil, issueIdentifier: nil)
+        saveWorkbenchTests()
+    }
+
+    func runQuickEndpointTest(targetKey: String, targetLabel: String, endpoint: String) async {
+        let trimmed = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        workbenchTestingKeys.insert(targetKey); defer { workbenchTestingKeys.remove(targetKey) }
+        let low = trimmed.lowercased()
+        if low.isEmpty || low.contains("127.0.0.1") || low.contains("localhost") || low.contains("::1") {
+            recordEndpointTest(key: targetKey, label: targetLabel, endpoint: trimmed, outcome: .localOnly, summary: trimmed.isEmpty ? "未填入口地址，需由服务端主机实测。" : "该地址为本机内网，手机无法直连；请点「实测出字」由服务端主机验证。"); return
+        }
+        guard let url = URL(string: trimmed.hasPrefix("http") ? trimmed : "https://\(trimmed)") else {
+            recordEndpointTest(key: targetKey, label: targetLabel, endpoint: trimmed, outcome: .failed, summary: "入口地址格式无效。"); return
+        }
+        var req = URLRequest(url: url, timeoutInterval: 6); req.httpMethod = "HEAD"
+        let start = Date()
+        do {
+            let (_, resp) = try await URLSession.shared.data(for: req)
+            let ms = max(1, Int(Date().timeIntervalSince(start) * 1000)), code = (resp as? HTTPURLResponse)?.statusCode ?? 0, ok = (200..<500).contains(code)
+            recordEndpointTest(key: targetKey, label: targetLabel, endpoint: trimmed, outcome: ok ? .ok : .failed, latencyMs: ms, statusCode: code, summary: ok ? "通道可达（\(ms)ms，HTTP \(code)）。" : "服务端异常（HTTP \(code)）。")
+        } catch { recordEndpointTest(key: targetKey, label: targetLabel, endpoint: trimmed, outcome: .failed, summary: "连接失败：\(error.localizedDescription)") }
+    }
+
+    func requestServerRealModelTest(targetKey: String, targetLabel: String, channelName: String, endpoint: String, authRef: String = "", modelName: String? = nil) async {
+        workbenchTestingKeys.insert(targetKey); defer { workbenchTestingKeys.remove(targetKey) }
+        let ok = await sendWorkbenchPromptToPrimaryBot(title: "【模型通道实测】\(targetLabel)", body: "请在服务端主机上对以下模型通道做一次只读最小出字测试，汇报连通性、首字耗时与报错（不修改配置）：\n- 通道：\(channelName)\n- 入口：\(endpoint)\n- 凭据引用：\(authRef.isEmpty ? "无" : authRef)\n- 模型：\(modelName ?? "默认")", switchToInbox: false)
+        recordEndpointTest(key: targetKey, label: targetLabel, endpoint: endpoint, outcome: ok ? .remoteDispatched : .failed, summary: ok ? "已派发给主助手在服务端实测，请到「智能助理」页查看结果。" : "派发失败，请先连接 AI 服务。")
+    }
+
+    func advices(forModule moduleKey: String, itemKey: String? = nil) -> [LunaWBAdviceRecord] { workbenchAdvices.filter { $0.moduleKey == moduleKey && (itemKey?.isEmpty != false || $0.itemKey == itemKey) } }
+    func activeAdviceCount(forModule moduleKey: String) -> Int { workbenchAdvices.filter { $0.moduleKey == moduleKey && ($0.status == .analyzing || $0.status == .pendingConfirm) }.count }
+    var totalPendingWorkbenchAdvices: Int { workbenchAdvices.filter { $0.status == .analyzing || $0.status == .pendingConfirm }.count }
+
+    @discardableResult
+    func requestWorkbenchAIAdvice(moduleKey: String, moduleTitle: String, itemKey: String = "module", itemTitle: String, sourcePath: String, currentContent: String, focusNote: String = "", generateNewVaultTemplate: Bool = false) async -> LunaWBAdviceRecord? {
+        let focus = focusNote.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ok = await sendWorkbenchPromptToPrimaryBot(title: generateNewVaultTemplate ? "【新库配置生成】\(itemTitle)" : "【AI 只读优化建议】\(moduleTitle) · \(itemTitle)", body: "重要红线：本次仅做只读分析并给出具体方案，在用户明确回复确认前严禁修改任何文件！\n所属模块：\(moduleTitle)\n检查对象：\(itemTitle)\n路径：\(sourcePath)\n补充关注点：\(focus.isEmpty ? "全面检查并给出可落地建议" : focus)\n当前内容：\n\(String(currentContent.prefix(2000)))", switchToInbox: false)
+        let now = wbNowString()
+        let record = LunaWBAdviceRecord(id: "adv-\(UUID().uuidString.prefix(8))", moduleKey: moduleKey, moduleTitle: moduleTitle, itemKey: itemKey, itemTitle: itemTitle, sourcePath: sourcePath, focusNote: focus, issueId: LunaMausBotStore.shared.primaryBot?.activeThreadId ?? "", issueIdentifier: LunaMausBotStore.shared.primaryBot?.name, status: ok ? .pendingConfirm : .dismissed, latestAdviceText: ok ? "已发给主 Bot 进行只读分析，可前往「智能助理」页查看完整回复并确认执行。" : "发送失败，请先连接 MausBot。", createdAt: now, updatedAt: now, userDecisionNote: nil)
+        if ok { workbenchAdvices.insert(record, at: 0); saveWorkbenchAdvices() }
+        return ok ? record : nil
+    }
+
+    func refreshWorkbenchAdvice(_ adviceId: String) async {
+        guard let idx = workbenchAdvices.firstIndex(where: { $0.id == adviceId }) else { return }
+        workbenchRefreshingAdviceIds.insert(adviceId); defer { workbenchRefreshingAdviceIds.remove(adviceId) }
+        guard let primary = LunaMausBotStore.shared.primaryBot else { return }
+        await LunaMausBotStore.shared.loadMessages(threadId: primary.activeThreadId)
+        if let last = (LunaMausBotStore.shared.messagesByThread[primary.activeThreadId] ?? []).last(where: { $0.role == "assistant" && !($0.text ?? "").isEmpty }) {
+            workbenchAdvices[idx].latestAdviceText = String((last.text ?? "").prefix(800)); workbenchAdvices[idx].status = .pendingConfirm; workbenchAdvices[idx].updatedAt = wbNowString(); saveWorkbenchAdvices()
+        }
+    }
+
+    func refreshWorkbenchAdvices(forModule moduleKey: String) async {
+        for rec in workbenchAdvices where rec.moduleKey == moduleKey && (rec.status == .analyzing || rec.status == .pendingConfirm) { await refreshWorkbenchAdvice(rec.id) }
+    }
+
+    func approveWorkbenchAdvice(_ adviceId: String) async -> Bool {
+        guard let idx = workbenchAdvices.firstIndex(where: { $0.id == adviceId }) else { return false }
+        let rec = workbenchAdvices[idx]
+        let ok = await sendWorkbenchPromptToPrimaryBot(title: "【确认执行优化】\(rec.moduleTitle) · \(rec.itemTitle)", body: "用户已确认采纳上述建议，请按建议执行修改、跑完校验并回报结果。", switchToInbox: false)
+        if ok { workbenchAdvices[idx].status = .approved; workbenchAdvices[idx].userDecisionNote = "已确认，按建议执行"; workbenchAdvices[idx].updatedAt = wbNowString(); saveWorkbenchAdvices() }
+        return ok
+    }
+
+    func commentWorkbenchAdvice(_ adviceId: String, instruction: String) async -> Bool {
+        let t = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, let idx = workbenchAdvices.firstIndex(where: { $0.id == adviceId }) else { return false }
+        let rec = workbenchAdvices[idx]
+        let ok = await sendWorkbenchPromptToPrimaryBot(title: "【优化批注】\(rec.moduleTitle) · \(rec.itemTitle)", body: "用户批注指示（请严格按以下要求执行）：\n\n\(t)", switchToInbox: false)
+        if ok { workbenchAdvices[idx].status = .approved; workbenchAdvices[idx].userDecisionNote = t; workbenchAdvices[idx].updatedAt = wbNowString(); saveWorkbenchAdvices() }
+        return ok
+    }
+
+    func dismissWorkbenchAdvice(_ adviceId: String, notifySession: Bool = false) async {
+        guard let idx = workbenchAdvices.firstIndex(where: { $0.id == adviceId }) else { return }
+        workbenchAdvices[idx].status = .dismissed; workbenchAdvices[idx].userDecisionNote = "已忽略"; workbenchAdvices[idx].updatedAt = wbNowString(); saveWorkbenchAdvices()
+    }
+
+    func openWorkbenchSession(issueId: String) { selectedTab = .inbox }
+
+    @discardableResult
+    private func sendWorkbenchPromptToPrimaryBot(title: String, body: String, switchToInbox: Bool = true) async -> Bool {
+        guard let primary = LunaMausBotStore.shared.primaryBot else { actionNotice = "尚未连接 MausBot，请先扫码配对"; return false }
+        let ok = await LunaMausBotStore.shared.sendMessage(to: primary, threadId: nil, text: "\(title)\n\n\(body)")
+        if ok && switchToInbox { selectedTab = .inbox }
+        return ok
+    }
+
+    private func persist<T: Encodable>(_ value: T, forKey key: String) { if let d = try? Self.encoder.encode(value) { defaults.set(d, forKey: key) } }
+}

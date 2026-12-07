@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.com/schemas/luna-config.schema.json",
+  "title": "Luna Agent Unified Configuration",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "api",
+    "offices",
+    "employees"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1
+    },
+    "updatedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "api": {
+      "type": "object",
+      "required": [
+        "multicaServerURL",
+        "groupBoardURL",
+        "relayWebSocketURL",
+        "gatewayURL"
+      ],
+      "properties": {
+        "multicaServerURL": {
+          "type": "string",
+          "format": "uri",
+          "description": "云端任务接口地址"
+        },
+        "groupBoardURL": {
+          "type": "string",
+          "format": "uri",
+          "description": "集团公告板地址"
+        },
+        "relayWebSocketURL": {
+          "type": "string",
+          "format": "uri",
+          "description": "远程中继 WebSocket 地址"
+        },
+        "gatewayURL": {
+          "type": "string",
+          "format": "uri",
+          "description": "模型网关地址"
+        },
+        "preferredChannel": {
+          "type": "string",
+          "enum": [
+            "direct",
+            "relay",
+            "auto"
+          ]
+        },
+        "localServicePort": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        }
+      }
+    },
+    "offices": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "deviceLabel": {
+            "type": "string"
+          },
+          "workspaceId": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "employees": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "displayName"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "officeId": {
+            "type": "string"
+          },
+          "providerId": {
+            "type": "string"
+          },
+          "modelId": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

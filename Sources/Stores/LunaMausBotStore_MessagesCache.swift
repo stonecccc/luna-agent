@@ -1,0 +1,595 @@
+import Foundation
+#if canImport(UIKit)
+import UIKit
+#endif
+
+// MARK: - Bots / 消息 / Job 拉取（ETag 304 + compact=1 + 后台解码）、附件上传与消息收发
+
+extension LunaMausBotStore {
+
+    public func refreshBots() async {
+        reloadConfigFromPersistence()
+        guard isConfigured else { isConnected = false; return }
+        isLoadingBots = true; defer { isLoadingBots = false }
+        let reqStart = Date()
+        do {
+            let res = try await APIClient.shared.getDataWithCache(baseURL: baseURL, token: resolvedToken, path: "/api/bots?messages=0&compact=1", timeout: 18, coalesce: true)
+            let elapsedMs = max(1, Int(Date().timeIntervalSince(reqStart) * 1000))
+            if res.notModified && !bots.isEmpty {
+                lastLatencyMs = elapsedMs; consecutiveFailures = 0; isConnected = true; lastError = nil; lastSyncAt = Date(); lastBotsRefreshAt = Date(); return
+            }
+            let decoded: [LunaMausBot]? = await Task.detached(priority: .userInitiated) {
+                (try? APIClient.decoder.decode(MausBotsEnvelope.self, from: res.data))?.bots ?? (try? APIClient.decoder.decode([LunaMausBot].self, from: res.data))
+            }.value
+            guard let validBots = decoded, (!validBots.isEmpty || bots.isEmpty) else { consecutiveFailures += 1; return }
+            if bots != validBots { bots = validBots; localCache.saveBotsAsync(validBots) }
+            if let tid = primaryBot?.activeThreadId, !tid.isEmpty { preloadThreadFromDiskIfNeeded(threadId: tid) }
+            lastLatencyMs = elapsedMs; consecutiveFailures = 0; isConnected = true; lastError = nil; lastSyncAt = Date(); lastBotsRefreshAt = Date()
+        } catch APIClient.ClientError.httpStatus(let code, _) {
+            isConnected = false; consecutiveFailures += 1
+            if code == 401 || code == 403 { lastError = "Bot 会话密钥未生效，请在右上角配置或重新扫码同步。" }
+            else if bots.isEmpty { lastError = "MausBot 服务返回 HTTP \(code)" }
+        } catch {
+            isConnected = false; consecutiveFailures += 1
+            if bots.isEmpty { lastError = LunaFriendlyActionTranslator.translateErrorMessage(error.localizedDescription, fallback: "暂时连不上服务，请检查网络后重试。") }
+        }
+    }
+
+    public func loadMessages(threadId: String, limit: Int = 80, bypassCoalesce: Bool = false) async {
+        guard !threadId.isEmpty else { return }
+        if (_messagesByThread[threadId] ?? []).isEmpty { await preloadThreadFromDiskAsync(threadId: threadId) }
+        guard isConfigured else { return }
+
+        let myGen = bumpMessageGeneration(for: threadId)
+        let hadCached = !(_messagesByThread[threadId] ?? []).isEmpty
+        if !hadCached { setThreadLoading(true, for: threadId) }
+        defer { setThreadLoading(false, for: threadId) }
+        let reqStart = Date()
+        do {
+            let res = try await APIClient.shared.getDataWithCache(baseURL: baseURL, token: resolvedToken, path: "/api/threads/\(threadId)/messages?limit=\(limit)", timeout: 18, coalesce: !bypassCoalesce)
+            let elapsedMs = max(1, Int(Date().timeIntervalSince(reqStart) * 1000))
+            if res.notModified && !(_messagesByThread[threadId] ?? []).isEmpty {
+                if lastLatencyMs == nil { lastLatencyMs = elapsedMs }
+                consecutiveFailures = 0; isConnected = true; lastSyncAt = Date(); lastError = nil; return
+            }
+            let parsed: (valid: Bool, visible: [LunaMausMessage], digests: [String: LunaMausDigest], boardSummary: LunaMausBoardSummary?) = await Task.detached(priority: .userInitiated) {
+                let raw: [LunaMausMessage]; let summary: LunaMausBoardSummary?
+                if let env = try? APIClient.decoder.decode(MausMessagesEnvelope.self, from: res.data), let list = env.messages { raw = list; summary = env.boardSummary }
+                else if let list = try? APIClient.decoder.decode([LunaMausMessage].self, from: res.data) { raw = list; summary = nil }
+                else { return (false, [], [:], nil) }
+                var dMap: [String: LunaMausDigest] = [:]; var visible: [LunaMausMessage] = []; visible.reserveCapacity(raw.count)
+                for msg in raw {
+                    if (msg.kind ?? "text").lowercased() == "digest" { if let tid = msg.turnId, let d = msg.digest { dMap[tid] = d } }
+                    else if msg.hasVisibleContent { visible.append(msg) }
+                }
+                let cleaned = LunaWorkNoiseFilter.filterChatDisplayMessages(visible)
+                for msg in cleaned.visible.suffix(16) {
+                    if let body = msg.text?.trimmingCharacters(in: .whitespacesAndNewlines), !body.isEmpty {
+                        _ = LunaMarkdownView.parseSegments(body, isStreaming: false)
+                    }
+                }
+                return (true, visible, dMap, summary)
+            }.value
+
+            guard parsed.valid else { consecutiveFailures += 1; return }
+            let existing = messagesByThread[threadId] ?? []
+            let existingServer = existing.filter { !$0.id.hasPrefix("local-") && !$0.id.hasPrefix("stream-") }
+            if (messageFetchGeneration[threadId] ?? myGen) != myGen, parsed.visible.count <= existingServer.count, (parsed.visible.last?.at ?? 0) <= (existingServer.last?.at ?? 0) { return }
+            if parsed.visible.isEmpty && !existing.isEmpty { return }
+
+            let mergedVisible = mergeThreadMessages(existing: existing, existingServer: existingServer, incoming: parsed.visible, threadId: threadId)
+            var digestsChanged = false; var nextDigests = digestsByTurnId
+            for (k, v) in parsed.digests where nextDigests[k] != v { nextDigests[k] = v; digestsChanged = true }
+            if digestsChanged { digestsByTurnId = nextDigests }
+            var summaryChanged = false
+            if let s = parsed.boardSummary, _boardSummaryByThread[threadId] != s { setThreadBoardSummary(s, for: threadId); summaryChanged = true }
+            let msgsChanged = existing != mergedVisible
+            if msgsChanged { setThreadMessages(mergedVisible, for: threadId) }
+            if msgsChanged || digestsChanged || summaryChanged || !hadCached {
+                localCache.saveThreadAsync(threadId: threadId, messages: mergedVisible, digests: digestsByTurnId, boardSummary: _boardSummaryByThread[threadId])
+            }
+            if lastLatencyMs == nil { lastLatencyMs = elapsedMs }
+            consecutiveFailures = 0; isConnected = true; lastSyncAt = Date(); lastError = nil
+        } catch {
+            consecutiveFailures += 1
+            if !hadCached { lastError = LunaFriendlyActionTranslator.translateErrorMessage(error.localizedDescription, fallback: "加载消息失败，请下拉刷新重试。") }
+        }
+    }
+
+    private func mergeThreadMessages(existing: [LunaMausMessage], existingServer: [LunaMausMessage], incoming: [LunaMausMessage], threadId: String) -> [LunaMausMessage] {
+        var merged: [LunaMausMessage]
+        if !existingServer.isEmpty && incoming.count < existingServer.count {
+            var byId: [String: LunaMausMessage] = [:]; var ordered: [String] = []
+            for m in existingServer { byId[m.id] = m; ordered.append(m.id) }
+            for m in incoming { if byId[m.id] == nil { ordered.append(m.id) }; byId[m.id] = m }
+            merged = ordered.compactMap { byId[$0] }
+        } else { merged = incoming }
+
+        let nowMs = Date().timeIntervalSince1970 * 1000.0
+        for p in existing where p.id.hasPrefix("local-") {
+            let age = nowMs - (p.at ?? 0)
+            guard sendingThreadIds.contains(threadId) || (age >= -5_000 && age < 45_000) else { continue }
+            let norm = p.displayText.trimmingCharacters(in: .whitespacesAndNewlines), pAt = p.at ?? 0
+            let pAttKeys = Self.attachmentMatchKeys(for: p)
+            let persisted = merged.contains { m in
+                guard m.isUser else { return false }
+                guard m.displayText.trimmingCharacters(in: .whitespacesAndNewlines) == norm else { return false }
+                guard m.at == nil || pAt <= 0 || abs((m.at ?? 0) - pAt) < 120_000 else { return false }
+                if !pAttKeys.isEmpty {
+                    let mAttKeys = Self.attachmentMatchKeys(for: m)
+                    return !pAttKeys.isDisjoint(with: mAttKeys)
+                }
+                return true
+            }
+            if !persisted { merged.append(p) }
+        }
+        for s in existing where s.id.hasPrefix("stream-") {
+            let age = nowMs - (s.at ?? 0)
+            guard age >= -5_000 && age < 120_000 else { continue }
+            let sAt = s.at ?? 0, prefix = String(s.displayText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(24))
+            let persisted = merged.contains { r in
+                guard !r.isUser, !r.id.hasPrefix("stream-") else { return false }
+                if let rAt = r.at, sAt > 0, rAt >= sAt - 10_000 { return true }
+                if !prefix.isEmpty { let rt = r.displayText.trimmingCharacters(in: .whitespacesAndNewlines); return rt.hasPrefix(prefix) || rt.contains(prefix) }
+                return false
+            }
+            if !persisted { merged.append(s) }
+        }
+        return merged
+    }
+
+    public func loadMessages(for bot: LunaMausBot, limit: Int = 80) async { await loadMessages(threadId: bot.activeThreadId, limit: limit) }
+
+    public func loadJob(threadId: String) async {
+        guard !threadId.isEmpty, isConfigured else { return }
+        do {
+            let res = try await APIClient.shared.getDataWithCache(baseURL: baseURL, token: resolvedToken, path: "/api/threads/\(threadId)/job", timeout: 12, coalesce: true)
+            if res.notModified && _jobByThread[threadId] != nil { return }
+            if let snap = await Task.detached(priority: .userInitiated, operation: { try? APIClient.decoder.decode(LunaMausJobSnapshot.self, from: res.data) }).value { setThreadJob(snap, for: threadId) }
+        } catch {}
+    }
+
+    // MARK: - 附件上传（tus 1.0.0 断点续传 + 老网关降级）与消息收发
+
+    private func uploadBinaryAttachmentLegacy(pathAndQuery: String, data bodyData: Data, contentType: String, fallbackName: String, kind: String, timeout: TimeInterval) async throws -> LunaUploadedAttachment {
+        let base = APIClient.trimBaseURL(baseURL)
+        guard !base.isEmpty, let url = URL(string: base + pathAndQuery) else { throw APIClient.ClientError.invalidURL(pathAndQuery) }
+        let (data, resp) = try await URLSession.shared.data(for: APIClient.makeBearerRequest(url: url, method: "POST", token: resolvedToken, timeout: timeout, headers: ["Content-Type": contentType], body: bodyData))
+        guard let http = resp as? HTTPURLResponse else { throw APIClient.ClientError.invalidResponse }
+        guard (200...299).contains(http.statusCode) else { throw APIClient.ClientError.httpStatus(http.statusCode, String(data: data.prefix(200), encoding: .utf8) ?? "") }
+        let parsed = await Task.detached(priority: .userInitiated) { () -> (String, String, String?, String?, String?)? in
+            guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let path = json["path"] as? String, !path.isEmpty else { return nil }
+            let name = (json["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (path, (name?.isEmpty == false ? name! : fallbackName), json["id"] as? String, json["url"] as? String, (json["thumbUrl"] as? String) ?? (json["thumb_url"] as? String))
+        }.value
+        guard let p = parsed else { throw APIClient.ClientError.invalidResponse }
+        return LunaUploadedAttachment(id: p.2, url: p.3, thumbUrl: p.4, kind: kind, path: p.0, name: p.1, mime: contentType, size: bodyData.count, usedTus: false)
+    }
+
+    public func uploadAttachmentResumable(data: Data, filename: String, mimeType: String, isImage: Bool, resumeKey: String? = nil, onProgress: (@Sendable (LunaMediaUploadProgress) -> Void)? = nil) async throws -> LunaUploadedAttachment {
+        let safeMime = mimeType.isEmpty ? (isImage ? "image/jpeg" : "application/octet-stream") : mimeType
+        do {
+            return try await LunaTusUploader.shared.upload(baseURL: baseURL, token: resolvedToken, data: data, filename: filename, mimeType: safeMime, kind: isImage ? "image" : "file", resumeKey: resumeKey, onProgress: onProgress)
+        } catch LunaTusUploader.TusError.unsupportedByGateway {
+            onProgress?(LunaMediaUploadProgress(sentBytes: 0, totalBytes: Int64(data.count), isResumed: false))
+            let isVideo = !isImage && LunaAttachmentFormatters.isVideo(filename: filename, mime: safeMime)
+            let path = isImage ? "/api/attachments?uploadId=\(UUID().uuidString)" : "/api/files?name=\(filename.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "file.bin")"
+            let legacy = try await uploadBinaryAttachmentLegacy(pathAndQuery: path, data: data, contentType: safeMime, fallbackName: filename, kind: isImage ? "image" : "file", timeout: isVideo ? 300 : (isImage ? 60 : 120))
+            onProgress?(LunaMediaUploadProgress(sentBytes: Int64(data.count), totalBytes: Int64(data.count), isResumed: false))
+            return legacy
+        }
+    }
+
+    public func uploadImageAttachment(jpegData: Data, filename: String) async throws -> (path: String, name: String) {
+        let r = try await uploadAttachmentResumable(data: jpegData, filename: filename, mimeType: "image/jpeg", isImage: true); return (r.path, r.name)
+    }
+    public func uploadFileAttachment(data fileData: Data, filename: String, mimeType: String) async throws -> (path: String, name: String) {
+        let r = try await uploadAttachmentResumable(data: fileData, filename: filename, mimeType: mimeType, isImage: false); return (r.path, r.name)
+    }
+
+    private static func xmlEscape(_ s: String) -> String {
+        s.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+    }
+
+    private static func attachmentMatchKeys(for msg: LunaMausMessage) -> Set<String> {
+        var keys = Set<String>()
+        for att in msg.attachments ?? [] {
+            for candidate in [att.path, att.url, att.downloadUrl, att.name] {
+                if let raw = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+                    let tail = (raw as NSString).lastPathComponent.lowercased()
+                    if !tail.isEmpty { keys.insert(tail) }
+                }
+            }
+        }
+        if keys.isEmpty, let raw = msg.text, raw.contains("<attached-") {
+            let ext = LunaMessageAttachmentsExtractor.extract(from: msg)
+            for item in ext.images + ext.files {
+                let k = item.cacheKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !k.isEmpty { keys.insert(k) }
+            }
+        }
+        return keys
+    }
+
+    private static func friendlyUploadErrorMessage(for error: Error, filename: String) -> String {
+        if let tusErr = error as? LunaTusUploader.TusError { return tusErr.localizedDescription }
+        if let urlErr = error as? URLError {
+            if [.notConnectedToInternet, .networkConnectionLost, .dataNotAllowed].contains(urlErr.code) { return "网络已断开，连上网后点「继续上传」可从断点接着传。" }
+            if urlErr.code == .timedOut { return "当前网络较慢，上传超时，点「继续上传」可从断点接着传。" }
+        }
+        return "「\(filename)」没传完，点「继续上传」可从断点接着传。"
+    }
+
+    @discardableResult
+    public func sendMessageWithAttachments(to bot: LunaMausBot, threadId explicitThreadId: String? = nil, text rawText: String, attachments: [(filename: String, mimeType: String, data: Data, isImage: Bool)]) async -> Bool {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || !attachments.isEmpty else { return false }
+        var uploaded: [LunaUploadedAttachment] = []
+        for att in attachments {
+            do { uploaded.append(try await uploadAttachmentResumable(data: att.data, filename: att.filename, mimeType: att.mimeType, isImage: att.isImage)) }
+            catch { lastError = Self.friendlyUploadErrorMessage(for: error, filename: att.filename); return false }
+        }
+        return await dispatchMessageWithUploadedAttachments(to: bot, threadId: explicitThreadId, trimmedText: trimmed, uploadedAttachments: uploaded, retryImages: [], retryFiles: [])
+    }
+
+    @discardableResult
+    public func sendMessage(to bot: LunaMausBot, threadId explicitThreadId: String? = nil, text rawText: String, images: [LunaPendingChatImage] = [], files: [LunaPendingChatFile] = []) async -> Bool {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || !images.isEmpty || !files.isEmpty else { return false }
+        let tid = (explicitThreadId?.isEmpty == false ? explicitThreadId! : bot.activeThreadId)
+        let state = threadState(for: tid)
+        guard isConfigured else {
+            let msg = "助手还没连上，请先完成配对或检查网络。"; lastError = msg
+            state.beginLiveSend(statusText: "收到，正在处理…", retryText: rawText, retryImages: images, retryFiles: files); state.markLiveFailed(msg)
+            return false
+        }
+        if images.isEmpty && files.isEmpty {
+            state.beginLiveSend(statusText: "收到，正在处理…", retryText: rawText, retryImages: [], retryFiles: [])
+            return await dispatchMessageWithUploadedAttachments(to: bot, threadId: tid, trimmedText: trimmed, uploadedAttachments: [], retryImages: [], retryFiles: [])
+        }
+        let statuses = images.map { LunaPendingUploadItemStatus(id: $0.id, filename: $0.filename, isImage: true, sizeBytes: $0.jpegData.count, phase: .waiting) }
+            + files.map { LunaPendingUploadItemStatus(id: $0.id, filename: $0.filename, isImage: false, sizeBytes: $0.data.count, phase: .waiting) }
+        state.pendingUploadBatch = LunaPendingUploadBatch(id: "upload-\(UUID().uuidString)", createdAt: Date(), text: trimmed, images: images, files: files, items: statuses, completedAttachments: [:], isUploading: true, overallError: nil)
+        return await executePendingUploadBatch(for: bot, threadId: tid)
+    }
+
+    @discardableResult
+    public func retryPendingUpload(to bot: LunaMausBot, threadId explicitThreadId: String? = nil) async -> Bool {
+        let tid = (explicitThreadId?.isEmpty == false ? explicitThreadId! : bot.activeThreadId)
+        guard let batch = threadState(for: tid).pendingUploadBatch, !batch.isUploading else { return false }
+        return await executePendingUploadBatch(for: bot, threadId: tid)
+    }
+
+    public func cancelPendingUpload(threadId: String) { threadState(for: threadId).pendingUploadBatch = nil }
+
+    private func uploadSingleBatchItem(threadId tid: String, itemId: UUID, data: Data, filename: String, mimeType: String, isImage: Bool, previewImage: UIImage? = nil, batch: inout LunaPendingUploadBatch) async -> Bool {
+        let state = threadState(for: tid)
+        if batch.completedAttachments[itemId] != nil { updatePendingUploadItem(threadId: tid, itemId: itemId, phase: .uploaded); return true }
+        let total = Int64(data.count)
+        updatePendingUploadItem(threadId: tid, itemId: itemId, phase: .uploading(fraction: 0.02, sentBytes: 0, totalBytes: total, isResumed: false))
+        do {
+            let uploaded = try await uploadAttachmentResumable(data: data, filename: filename, mimeType: mimeType, isImage: isImage) { [weak self] p in
+                Task { @MainActor [weak self] in self?.updatePendingUploadItem(threadId: tid, itemId: itemId, phase: .uploading(fraction: p.fraction, sentBytes: p.sentBytes, totalBytes: p.totalBytes, isResumed: p.isResumed)) }
+            }
+            batch.completedAttachments[itemId] = uploaded; state.pendingUploadBatch?.completedAttachments[itemId] = uploaded
+            updatePendingUploadItem(threadId: tid, itemId: itemId, phase: .uploaded)
+            if isImage, let previewImage {
+                let cacheKey = (uploaded.path as NSString).lastPathComponent
+                LunaChatImageMemoryCache.shared.set(previewImage, for: cacheKey)
+                let target = uploaded.url ?? "/api/attachments/\(cacheKey.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cacheKey)"
+                Task.detached(priority: .utility) { await LunaMediaCacheService.shared.seedThumbnailCache(urlOrPath: target, data: data) }
+            } else if LunaAttachmentFormatters.isVideo(filename: uploaded.name, mime: uploaded.mime) {
+                let cacheKey = (uploaded.path as NSString).lastPathComponent
+                let target = uploaded.url ?? "/api/attachments/\(cacheKey.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cacheKey)"
+                if let previewImage {
+                    LunaChatImageMemoryCache.shared.set(previewImage, for: "vthumb:\(cacheKey)")
+                }
+                let localDest = LunaMediaCacheService.originalCacheURL(urlOrPath: target, filename: uploaded.name)
+                Task.detached(priority: .utility) {
+                    if !FileManager.default.fileExists(atPath: localDest.path) {
+                        try? data.write(to: localDest, options: .atomic)
+                    }
+                }
+            }
+            return true
+        } catch {
+            let friendly = Self.friendlyUploadErrorMessage(for: error, filename: filename)
+            let (sent, tot): (Int64, Int64) = { if case LunaTusUploader.TusError.interrupted(let s, let t, _) = error { return (s, t) }; return (0, total) }()
+            updatePendingUploadItem(threadId: tid, itemId: itemId, phase: .failed(message: friendly, sentBytes: sent, totalBytes: tot))
+            state.pendingUploadBatch?.isUploading = false; state.pendingUploadBatch?.overallError = friendly; lastError = friendly
+            return false
+        }
+    }
+
+    private func executePendingUploadBatch(for bot: LunaMausBot, threadId tid: String) async -> Bool {
+        let state = threadState(for: tid)
+        guard var batch = state.pendingUploadBatch else { return false }
+        batch.isUploading = true; batch.overallError = nil; state.pendingUploadBatch = batch
+        for img in batch.images { if !(await uploadSingleBatchItem(threadId: tid, itemId: img.id, data: img.jpegData, filename: img.filename, mimeType: "image/jpeg", isImage: true, previewImage: img.previewImage, batch: &batch)) { return false } }
+        for file in batch.files { if !(await uploadSingleBatchItem(threadId: tid, itemId: file.id, data: file.data, filename: file.filename, mimeType: file.mimeType, isImage: false, previewImage: file.previewImage, batch: &batch)) { return false } }
+        let ordered = (batch.images.map(\.id) + batch.files.map(\.id)).compactMap { state.pendingUploadBatch?.completedAttachments[$0] ?? batch.completedAttachments[$0] }
+        state.beginLiveSend(statusText: "收到，正在处理…", retryText: batch.text, retryImages: batch.images, retryFiles: batch.files)
+        let ok = await dispatchMessageWithUploadedAttachments(to: bot, threadId: tid, trimmedText: batch.text, uploadedAttachments: ordered, retryImages: batch.images, retryFiles: batch.files)
+        if ok { state.pendingUploadBatch = nil } else { state.pendingUploadBatch?.isUploading = false; state.pendingUploadBatch?.overallError = lastError ?? "消息发送未成功，附件已传好，点「继续上传」直接重发。" }
+        return ok
+    }
+
+    private func updatePendingUploadItem(threadId: String, itemId: UUID, phase: LunaPendingUploadItemStatus.Phase) {
+        let state = threadState(for: threadId)
+        guard var batch = state.pendingUploadBatch, let idx = batch.items.firstIndex(where: { $0.id == itemId }) else { return }
+        batch.items[idx].phase = phase; state.pendingUploadBatch = batch
+    }
+
+    private func dispatchMessageWithUploadedAttachments(to bot: LunaMausBot, threadId explicitThreadId: String?, trimmedText: String, uploadedAttachments: [LunaUploadedAttachment], retryImages: [LunaPendingChatImage], retryFiles: [LunaPendingChatFile]) async -> Bool {
+        let tid = (explicitThreadId?.isEmpty == false ? explicitThreadId! : bot.activeThreadId)
+        let state = threadState(for: tid)
+        // 无论是否经由 tus 断点续传，OpenMausBot 上游 POST /api/bots/:id/messages
+        // 仅从 text 中的 <attached-image>/<attached-file> 标签识别并持久化附件，忽略顶层 attachments 字段。
+        var textParts = uploadedAttachments.map {
+            "<\($0.kind == "image" ? "attached-image" : "attached-file") path=\"\(Self.xmlEscape($0.path))\" name=\"\(Self.xmlEscape($0.name))\" />"
+        }
+        if !trimmedText.isEmpty { textParts.append(trimmedText) }
+        let finalText = textParts.joined(separator: "\n\n")
+        let optimisticAtts: [LunaMausAttachment]? = uploadedAttachments.isEmpty ? nil : uploadedAttachments.map {
+            LunaMausAttachment(kind: $0.kind, path: $0.path, name: $0.name, mime: $0.mime, mimeType: $0.mime, isImage: $0.kind == "image", size: $0.size, url: $0.url, downloadUrl: $0.url, thumbUrl: $0.thumbUrl)
+        }
+        setThreadSending(true, for: tid); bumpMessageGeneration(for: tid)
+        let optimistic = LunaMausMessage(
+            id: "local-\(UUID().uuidString)",
+            at: Date().timeIntervalSince1970 * 1000.0,
+            role: "user",
+            kind: "text",
+            text: finalText,
+            displayTextOverride: uploadedAttachments.isEmpty ? nil : trimmedText,
+            attachments: optimisticAtts,
+            turnId: nil,
+            turnTerminal: nil,
+            turnSucceeded: nil,
+            digest: nil
+        )
+        var existing = _messagesByThread[tid] ?? []; existing.append(optimistic)
+        setThreadMessages(existing, for: tid); localCache.saveThreadAsync(threadId: tid, messages: existing, digests: digestsByTurnId)
+        defer { setThreadSending(false, for: tid) }
+
+        var payload: [String: Any] = ["text": finalText, "threadId": tid]
+        if !uploadedAttachments.isEmpty { payload["attachments"] = uploadedAttachments.map { $0.toMessagePayloadDictionary() } }
+        do {
+            let (respData, http) = try await APIClient.shared.send(baseURL: baseURL, token: resolvedToken, path: "/api/bots/\(bot.id)/messages", method: "POST", jsonBody: payload, timeout: 30)
+            guard (200...299).contains(http.statusCode) else {
+                if var list = _messagesByThread[tid] { list.removeAll { $0.id == optimistic.id }; setThreadMessages(list, for: tid) }
+                let err = LunaFriendlyActionTranslator.translateErrorMessage(Self.extractServerError(from: respData), fallback: "消息没发出去，请点下方重试。")
+                lastError = err; state.markLiveFailed(err); return false
+            }
+            lastError = nil; state.markLiveProcessing(); await refreshThreadAfterAction(tid); return true
+        } catch {
+            if var list = _messagesByThread[tid] { list.removeAll { $0.id == optimistic.id }; setThreadMessages(list, for: tid) }
+            let err = (error as? URLError)?.code == .timedOut ? "请求超时，可能网络较慢，请点重试。" : LunaFriendlyActionTranslator.translateErrorMessage(error.localizedDescription, fallback: "发送失败，请检查网络后点重试。")
+            lastError = err; state.markLiveFailed(err); return false
+        }
+    }
+
+    public func submitWidgetAction(to bot: LunaMausBot, threadId explicitThreadId: String? = nil, messageId: String, ref: String, label: String, rev: Int? = nil, values: [String: LunaWidgetFieldValue] = [:], other: [String: String] = [:], extraNote: String? = nil, recordedNote: String? = nil) async -> (ok: Bool, errorMessage: String?) {
+        guard isConfigured else { return (false, "请先配置服务地址与访问密钥") }
+        let tid = (explicitThreadId?.isEmpty == false ? explicitThreadId! : bot.activeThreadId)
+        guard !tid.isEmpty, !messageId.isEmpty else { return (false, "当前会话信息不完整，请刷新后重试") }
+        let cleanExtra = (extraNote ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanRecorded = (recordedNote ?? extraNote ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayLabel = label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "已确认" : label
+        let state = threadState(for: tid)
+        var body: [String: Any] = ["threadId": tid, "sendId": UUID().uuidString]
+        var optimisticMsgId: String? = nil
+
+        if !cleanExtra.isEmpty {
+            var lines: [String] = label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? [] : ["已选：\(label)"]
+            for (k, v) in values.sorted(by: { $0.key < $1.key }) { let t = v.textValue.trimmingCharacters(in: .whitespacesAndNewlines); if !t.isEmpty && t != "false" { lines.append("\(k): \(t == "true" ? "是" : t)") } }
+            for (k, v) in other.sorted(by: { $0.key < $1.key }) { let t = v.trimmingCharacters(in: .whitespacesAndNewlines); if !t.isEmpty { lines.append("\(k): \(t)") } }
+            lines.append("备注：\(cleanExtra)")
+            let composedText = lines.joined(separator: "\n")
+            body["text"] = composedText; body["replyToId"] = messageId
+
+            let localId = "local-\(UUID().uuidString)"
+            optimisticMsgId = localId
+            let optimistic = LunaMausMessage(id: localId, at: Date().timeIntervalSince1970 * 1000.0, role: "user", kind: "text", text: composedText)
+            var current = _messagesByThread[tid] ?? []
+            current.append(optimistic)
+            setThreadMessages(current, for: tid)
+        } else {
+            var actionObj: [String: Any] = ["messageId": messageId, "ref": ref]
+            if !values.isEmpty { actionObj["values"] = values.mapValues(\.anyJSONValue) }
+            let nonEmptyOther = other.compactMapValues { let t = $0.trimmingCharacters(in: .whitespacesAndNewlines); return t.isEmpty ? nil : t }
+            if !nonEmptyOther.isEmpty { actionObj["other"] = nonEmptyOther }
+            if let rev { actionObj["rev"] = rev }
+            body["widgetAction"] = actionObj
+        }
+
+        // 乐观即时切换为「已选」态，避免等网络返回时与整表刷新叠加引发闪屏
+        let hadPreviousReceipt = LunaWidgetLocalReceiptStore.shared.receipt(for: messageId) != nil
+        LunaWidgetLocalReceiptStore.shared.record(messageId: messageId, label: displayLabel, note: cleanRecorded.isEmpty ? nil : cleanRecorded)
+        state.markLiveProcessing(statusText: "已提交「\(displayLabel)」，正在处理…"); setThreadSending(true, for: tid); bumpMessageGeneration(for: tid)
+        defer { setThreadSending(false, for: tid) }
+        do {
+            let (respData, http) = try await APIClient.shared.send(baseURL: baseURL, token: resolvedToken, path: "/api/bots/\(bot.id)/messages", method: "POST", jsonBody: body, timeout: 30)
+            guard (200...299).contains(http.statusCode) else {
+                if http.statusCode != 409 && !hadPreviousReceipt {
+                    LunaWidgetLocalReceiptStore.shared.remove(messageId: messageId)
+                }
+                if let localId = optimisticMsgId, var list = _messagesByThread[tid] {
+                    list.removeAll { $0.id == localId }; setThreadMessages(list, for: tid)
+                }
+                let err = LunaFriendlyActionTranslator.translateErrorMessage(Self.extractServerError(from: respData), fallback: http.statusCode == 409 ? "该卡片已提交或已更新，正在为你同步最新状态。" : "提交失败（状态码 \(http.statusCode)），请重试。")
+                lastError = err; state.clearLiveActivity()
+                if http.statusCode == 409 { Task { await loadMessages(threadId: tid, bypassCoalesce: true) } }
+                return (false, err)
+            }
+            invalidateBoardCache()
+            lastError = nil
+            // 后台静默同步服务端消息与状态，避免与 SSE 推送重叠触发重复刷新和视图跳动
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(260))
+                guard let self else { return }
+                async let m: Void = self.loadMessages(threadId: tid, bypassCoalesce: false)
+                async let j: Void = self.loadJob(threadId: tid)
+                async let b: Void = self.refreshBots()
+                _ = await (m, j, b)
+            }
+            return (true, nil)
+        } catch {
+            if !hadPreviousReceipt { LunaWidgetLocalReceiptStore.shared.remove(messageId: messageId) }
+            if let localId = optimisticMsgId, var list = _messagesByThread[tid] {
+                list.removeAll { $0.id == localId }; setThreadMessages(list, for: tid)
+            }
+            let err = (error as? URLError)?.code == .timedOut ? "提交超时，请检查网络后重试。" : LunaFriendlyActionTranslator.translateErrorMessage(error.localizedDescription, fallback: "提交失败，请检查网络后重试。")
+            lastError = err; state.clearLiveActivity(); return (false, err)
+        }
+    }
+
+    public func interrupt(bot: LunaMausBot, threadId explicitThreadId: String? = nil) async {
+        guard isConfigured else { return }
+        let tid = (explicitThreadId?.isEmpty == false ? explicitThreadId! : bot.activeThreadId)
+        threadStates[tid]?.clearLiveActivity()
+        _ = try? await APIClient.shared.send(baseURL: baseURL, token: resolvedToken, path: "/api/bots/\(bot.id)/interrupt", method: "POST", jsonBody: ["threadId": tid], timeout: 20)
+        await refreshThreadAfterAction(tid)
+    }
+
+    public func compactContext(botId: String, threadId: String) async -> (ok: Bool, message: String) {
+        let cBot = botId.trimmingCharacters(in: .whitespacesAndNewlines), cTid = threadId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isConfigured else { return (false, "请先配置服务地址与访问密钥") }
+        guard !cBot.isEmpty, !cTid.isEmpty else { return (false, "当前会话信息不完整，请刷新后重试") }
+        let state = threadState(for: cTid)
+        guard !state.isCompactingContext else { return (false, "正在压缩上下文，请稍候…") }
+
+        let beforeTask = bots.first(where: { $0.id == cBot })?.tasks?.first(where: { $0.threadId == cTid })
+        let beforeMsgs = _messagesByThread[cTid] ?? []
+        let beforeDisp = LunaContextDisplayState.resolve(task: beforeTask, messages: beforeMsgs)
+        let beforeTokens = beforeDisp.effectiveTokens ?? beforeTask?.usage?.context?.tokens ?? 0
+        let beforeCompId = beforeMsgs.last(where: { $0.isCompaction })?.id
+
+        state.isCompactingContext = true; manualCompactingThreads.insert(cTid)
+        defer { state.isCompactingContext = false; manualCompactingThreads.remove(cTid) }
+        do {
+            let (data, http) = try await APIClient.shared.send(baseURL: baseURL, token: resolvedToken, path: "/api/bots/\(cBot)/compact", method: "POST", jsonBody: ["threadId": cTid], timeout: 30)
+            if http.statusCode == 409 { return (false, "当前正在回复中，请等本轮结束后再压缩") }
+            guard (200...299).contains(http.statusCode) else { return (false, LunaFriendlyActionTranslator.translateErrorMessage(Self.extractServerError(from: data), fallback: "上下文压缩失败，请稍后重试。")) }
+            lastError = nil
+            var idlePolls = 0
+            for pollIdx in 0..<36 {
+                try? await Task.sleep(nanoseconds: UInt64(pollIdx == 0 ? 700 : (pollIdx < 6 ? 1000 : 1300)) * 1_000_000)
+                await refreshThreadAfterAction(cTid)
+                let afterTask = bots.first(where: { $0.id == cBot })?.tasks?.first(where: { $0.threadId == cTid })
+                let afterMsgs = _messagesByThread[cTid] ?? []
+                let afterComp = afterMsgs.last(where: { $0.isCompaction })
+                let afterRaw = afterTask?.usage?.context?.tokens ?? 0
+                let afterDisp = LunaContextDisplayState.resolve(task: afterTask, messages: afterMsgs)
+                let dropped = beforeTokens > 0 && afterRaw > 0 && afterRaw < beforeTokens
+                if (afterComp?.id != nil && afterComp?.id != beforeCompId) || dropped {
+                    let afterTok = dropped ? afterRaw : ((afterDisp.effectiveTokens ?? 0) > 0 ? afterDisp.effectiveTokens! : (afterComp?.compaction?.estimatedTokensAfter ?? 0))
+                    let refBefore = max(beforeTokens, afterComp?.compaction?.tokensBefore ?? 0)
+                    if refBefore > 0 && afterTok > 0 && afterTok < refBefore {
+                        let pct = max(1, Int((Double(refBefore - afterTok) / Double(refBefore) * 100.0).rounded()))
+                        return (true, "上下文已压缩：\(LunaMausTask.formatContextTokens(refBefore, window: nil)) → \(LunaMausTask.formatContextTokens(afterTok, window: nil, approximate: !dropped))（减少约 \(pct)%）")
+                    }
+                    return (true, "上下文已压缩，关键要点已保留")
+                }
+                let busy = (threadState(for: cTid).job?.isActive ?? false) || (bots.first(where: { $0.id == cBot })?.isBusy ?? false)
+                if !busy {
+                    idlePolls += 1
+                    if pollIdx >= 2 && idlePolls >= 3 {
+                        if beforeDisp.isFreshlyCompacted { return (false, "当前上下文已是压缩状态，发新消息后再压缩即可") }
+                        if afterMsgs.filter({ !$0.isCompaction }).count < 2 { return (false, "当前对话历史较短，暂无需压缩") }
+                        return (false, "未产生新的压缩记录，可能当前上下文无需压缩或该模型暂不支持")
+                    }
+                } else { idlePolls = 0 }
+            }
+            return (true, "后台仍在整理上下文要点，完成后将自动刷新")
+        } catch { return (false, LunaFriendlyActionTranslator.translateErrorMessage(error.localizedDescription, fallback: "上下文压缩失败，请检查网络后重试。")) }
+    }
+
+    public func startFreshContext(botId: String, threadId: String) async -> (ok: Bool, message: String) {
+        let cBot = botId.trimmingCharacters(in: .whitespacesAndNewlines), cTid = threadId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isConfigured else { return (false, "请先配置服务地址与访问密钥") }
+        guard !cBot.isEmpty, !cTid.isEmpty else { return (false, "当前会话信息不完整，请刷新后重试") }
+        do {
+            let (data, http) = try await APIClient.shared.send(baseURL: baseURL, token: resolvedToken, path: "/api/bots/\(cBot)/start-fresh", method: "POST", jsonBody: ["threadId": cTid], timeout: 30)
+            if http.statusCode == 409 { return (false, "当前正在回复中，稍后再试") }
+            guard (200...299).contains(http.statusCode) else { return (false, LunaFriendlyActionTranslator.translateErrorMessage(Self.extractServerError(from: data), fallback: "操作失败，请稍后重试。")) }
+            lastError = nil; await refreshThreadAfterAction(cTid)
+            return (true, "已清空上下文，下条消息将全新开始")
+        } catch { return (false, LunaFriendlyActionTranslator.translateErrorMessage(error.localizedDescription, fallback: "操作失败，请检查网络后重试。")) }
+    }
+
+    public func setContextAutoCompactMode(_ mode: LunaContextAutoCompactMode) async -> (ok: Bool, syncedToServer: Bool, message: String) {
+        contextAutoCompactMode = mode; defaults.set(mode.rawValue, forKey: contextAutoCompactModeKey)
+        guard isConfigured else { contextModeSyncedToGateway = false; return (true, false, "已切换为「\(mode.title)」（\(mode.subtitle)）") }
+        isSyncingContextMode = true; defer { isSyncingContextMode = false }
+        let ok = (try? await APIClient.shared.send(baseURL: baseURL, token: resolvedToken, path: "/api/config", method: "PUT", jsonBody: ["contextMode": mode.rawValue, "context": ["autoCompact": true, "compactAt": mode.thresholdFraction]], timeout: 15)).map { (200...299).contains($0.1.statusCode) } ?? false
+        contextModeSyncedToGateway = ok
+        return (true, ok, ok ? "已切换为「\(mode.title)」（\(mode.subtitle)）" : "已切换为「\(mode.title)」（客户端自动执行，网关待同步）")
+    }
+
+    @discardableResult
+    public func evaluateAutoCompactIfNeeded(botId: String, threadId: String, task: LunaMausTask?, isBusy: Bool) async -> String? {
+        let cBot = botId.trimmingCharacters(in: .whitespacesAndNewlines), cTid = threadId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isConfigured, !isBusy, !cBot.isEmpty, !cTid.isEmpty else { return nil }
+        let state = threadState(for: cTid)
+        guard !state.isCompactingContext else { return nil }
+        let msgs = _messagesByThread[cTid] ?? []
+        let resolvedTask = task ?? bots.first(where: { $0.id == cBot })?.tasks?.first(where: { $0.threadId == cTid })
+        guard !LunaContextDisplayState.resolve(task: resolvedTask, messages: msgs).isFreshlyCompacted,
+              let tokens = resolvedTask?.usage?.context?.tokens, tokens > 0, let window = resolvedTask?.usage?.context?.window, window > 0 else { return nil }
+        let mode = contextAutoCompactMode
+        guard Double(tokens) / Double(window) >= mode.thresholdFraction else { return nil }
+        let now = Date()
+        if let prev = lastAutoCompactAttemptByThread[cTid], now.timeIntervalSince(prev.at) < 90 || (msgs.count <= prev.msgCount && tokens <= prev.tokens) { return nil }
+        lastAutoCompactAttemptByThread[cTid] = (now, msgs.count, tokens)
+        guard (await compactContext(botId: cBot, threadId: cTid)).ok else { return nil }
+        let afterTask = bots.first(where: { $0.id == cBot })?.tasks?.first(where: { $0.threadId == cTid })
+        let pct = Int((LunaContextDisplayState.resolve(task: afterTask, messages: _messagesByThread[cTid] ?? []).usageFraction * 100.0).rounded())
+        let notice = pct > 0 ? "\(mode.autoCompactToastPrefix)，上下文降至约 \(pct)%" : "\(mode.autoCompactToastPrefix)，关键要点已保留"
+        state.postAutoCompactNotice(notice); return notice
+    }
+
+    // MARK: - 会话关闭与恢复
+
+    public func closeThread(botId: String, threadId: String) async -> (ok: Bool, syncedToServer: Bool, message: String) {
+        let cBot = botId.trimmingCharacters(in: .whitespacesAndNewlines), cTid = threadId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cBot.isEmpty, !cTid.isEmpty else { return (false, false, "会话信息不完整，请刷新后重试") }
+        let archivedMs = Date().timeIntervalSince1970 * 1000.0
+        markThreadLocallyClosed(cTid); applyOptimisticArchiveState(botId: cBot, threadId: cTid, archivedAt: archivedMs)
+        guard isConfigured else { return (true, false, "已在本地隐藏会话（未连接服务）") }
+        do {
+            let (data, http) = try await APIClient.shared.send(baseURL: baseURL, token: resolvedToken, path: "/api/bots/\(cBot)/tasks/\(cTid)", method: "PATCH", jsonBody: ["archivedAt": Int64(archivedMs)], timeout: 20)
+            if (200...299).contains(http.statusCode) {
+                lastError = nil; await refreshBots()
+                if bots.first(where: { $0.id == cBot })?.tasks?.first(where: { $0.threadId == cTid })?.isArchivedOrClosed == true { unmarkThreadLocallyClosed(cTid) }
+                return (true, true, "已关闭会话")
+            }
+            if http.statusCode == 409 { return (true, false, "会话仍在执行中，已先在本地隐藏") }
+            if [404, 405, 501].contains(http.statusCode) { return (true, false, "已在本地隐藏会话") }
+            return (true, false, LunaFriendlyActionTranslator.translateErrorMessage(Self.extractServerError(from: data) ?? "", fallback: "已在本地隐藏会话（云端暂未同步）"))
+        } catch { return (true, false, "已在本地隐藏会话（网络异常，稍后自动同步）") }
+    }
+
+    public func reopenThread(botId: String, threadId: String) async -> (ok: Bool, message: String) {
+        let cBot = botId.trimmingCharacters(in: .whitespacesAndNewlines), cTid = threadId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cBot.isEmpty, !cTid.isEmpty else { return (false, "会话信息不完整，请刷新后重试") }
+        unmarkThreadLocallyClosed(cTid); applyOptimisticArchiveState(botId: cBot, threadId: cTid, archivedAt: nil)
+        guard isConfigured else { return (true, "已在本地恢复会话") }
+        do {
+            let (data, http) = try await APIClient.shared.send(baseURL: baseURL, token: resolvedToken, path: "/api/bots/\(cBot)/tasks/\(cTid)", method: "PATCH", jsonBody: ["archivedAt": NSNull()], timeout: 20)
+            if (200...299).contains(http.statusCode) { lastError = nil; await refreshBots(); return (true, "已恢复会话") }
+            return (true, LunaFriendlyActionTranslator.translateErrorMessage(Self.extractServerError(from: data), fallback: "已在本地恢复会话"))
+        } catch { return (true, "已在本地恢复会话") }
+    }
+
+    private func applyOptimisticArchiveState(botId: String, threadId: String, archivedAt: Double?) {
+        guard let bIdx = bots.firstIndex(where: { $0.id == botId }), var tasks = bots[bIdx].tasks, let tIdx = tasks.firstIndex(where: { $0.threadId == threadId }) else { return }
+        tasks[tIdx].archivedAt = archivedAt
+        if archivedAt == nil { tasks[tIdx].closedAt = nil; tasks[tIdx].closedBy = nil }
+        var updated = bots; updated[bIdx].tasks = tasks; bots = updated; localCache.saveBotsAsync(updated)
+    }
+}

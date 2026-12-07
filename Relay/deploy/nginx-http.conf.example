@@ -1,0 +1,6 @@
+# Include once in nginx's http {} context, alongside your existing reverse proxy config.
+limit_req_zone $http_cf_connecting_ip zone=pilink_handshakes:2m rate=5r/s;
+map $http_upgrade $pilink_connection {
+    default upgrade;
+    ''      close;
+}

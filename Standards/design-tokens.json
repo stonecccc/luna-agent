@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "version": "1.0.0",
+  "product": "Luna Agent",
+  "color": {
+    "background": {
+      "light": "#F7F8FA",
+      "dark": "#0F1115"
+    },
+    "secondaryBackground": {
+      "light": "#FFFFFF",
+      "dark": "#171A21"
+    },
+    "tertiaryBackground": {
+      "light": "#EEF1F6",
+      "dark": "#1F242E"
+    },
+    "separator": {
+      "light": "#E4E7EC",
+      "dark": "#272C37"
+    },
+    "textPrimary": {
+      "light": "#111827",
+      "dark": "#F3F4F6"
+    },
+    "textSecondary": {
+      "light": "#6B7280",
+      "dark": "#9CA3AF"
+    },
+    "accent": {
+      "light": "#2563EB",
+      "dark": "#3B82F6"
+    },
+    "success": {
+      "light": "#16A34A",
+      "dark": "#22C55E"
+    },
+    "warning": {
+      "light": "#D97706",
+      "dark": "#F59E0B"
+    },
+    "danger": {
+      "light": "#DC2626",
+      "dark": "#EF4444"
+    }
+  },
+  "spacing": {
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 24
+  },
+  "radius": {
+    "sm": 6,
+    "md": 10,
+    "lg": 14,
+    "pill": 999
+  },
+  "layout": {
+    "desktop": {
+      "defaultWidth": 1280,
+      "defaultHeight": 820,
+      "minWidth": 1024,
+      "minHeight": 680,
+      "sidebarWidth": {
+        "min": 210,
+        "ideal": 232,
+        "max": 268
+      },
+      "listColumnWidth": {
+        "min": 350,
+        "ideal": 440,
+        "max": 640
+      }
+    },
+    "mobile": {
+      "tabBarItems": [
+        "workbench",
+        "sessions",
+        "board",
+        "offices"
+      ]
+    },
+    "web": {
+      "breakpoints": {
+        "mobile": 768,
+        "tablet": 1024,
+        "desktop": 1280
+      }
+    }
+  }
+}

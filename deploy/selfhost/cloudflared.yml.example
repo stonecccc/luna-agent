@@ -1,0 +1,8 @@
+# Cloudflare Tunnel 规则示例（放入 /etc/cloudflared/config.yml 的 ingress 中，放在 404 兜底规则之前）
+# 绑定 DNS：cloudflared tunnel route dns <你的隧道名> la.example.com
+
+- hostname: la.example.com
+  path: ^/(ws|api/|uploads/|health$|v1/)
+  service: http://127.0.0.1:18090
+- hostname: la.example.com
+  service: http://127.0.0.1:13000

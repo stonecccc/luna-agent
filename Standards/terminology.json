@@ -1,0 +1,96 @@
+{
+  "version": "1.0.0",
+  "brand": {
+    "productName": "Luna Agent",
+    "forbiddenUserFacingNames": [
+      "Pi Link",
+      "Pi Web",
+      "Pi",
+      "Multica",
+      "multica.ai"
+    ]
+  },
+  "navigation": {
+    "workbench": {
+      "zh": "工作台",
+      "en": "Workbench",
+      "iosTab": "results",
+      "desktopSection": "workbench"
+    },
+    "sessions": {
+      "zh": "会话",
+      "en": "Sessions",
+      "iosTab": "inbox",
+      "desktopSection": "sessions"
+    },
+    "board": {
+      "zh": "看板",
+      "en": "Board",
+      "iosTab": "board",
+      "desktopSection": "board"
+    },
+    "offices": {
+      "zh": "办公室",
+      "en": "Offices",
+      "iosTab": "offices",
+      "desktopSection": "offices"
+    },
+    "pairing": {
+      "zh": "本机与配对",
+      "en": "Local & Pairing",
+      "desktopSection": "pairing"
+    },
+    "settings": {
+      "zh": "设置",
+      "en": "Settings",
+      "desktopSection": "settings"
+    }
+  },
+  "taskStatus": {
+    "todo": {
+      "zh": "待开始",
+      "apiValues": [
+        "backlog",
+        "todo"
+      ]
+    },
+    "inProgress": {
+      "zh": "进行中",
+      "apiValues": [
+        "in_progress"
+      ]
+    },
+    "review": {
+      "zh": "待验收",
+      "apiValues": [
+        "in_review"
+      ]
+    },
+    "done": {
+      "zh": "已完成",
+      "apiValues": [
+        "done",
+        "closed"
+      ]
+    },
+    "blocked": {
+      "zh": "受阻",
+      "apiValues": [
+        "blocked"
+      ]
+    }
+  },
+  "runStatus": {
+    "queued": "排队中",
+    "running": "执行中",
+    "waitingApproval": "等你确认",
+    "failed": "失败",
+    "stuck": "卡住",
+    "completed": "已完成",
+    "needsCheck": "需检查"
+  },
+  "dataMode": {
+    "demo": "本地演示模式",
+    "live": "云端实时工作区"
+  }
+}

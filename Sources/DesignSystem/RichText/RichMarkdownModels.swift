@@ -1,0 +1,407 @@
+import SwiftUI
+import Charts
+import WebKit
+
+// MARK: - 1. 富文本 Markdown + Swift Charts + Mermaid 块级模型
+
+public enum LunaRichBlock: Identifiable {
+    case heading(id: Int, level: Int, text: String)
+    case table(id: Int, headers: [String], alignments: [LunaTableAlignment], rows: [[String]])
+    case callout(id: Int, kind: LunaCalloutKind, title: String?, text: String)
+    case bullet(id: Int, level: Int, marker: String, text: String)
+    case checklist(id: Int, level: Int, checked: Bool, text: String)
+    case quote(id: Int, text: String)
+    case divider(id: Int)
+    case chart(id: Int, rawJSON: String, spec: LunaChartSpec?, isStreaming: Bool)
+    case htmlView(id: Int, html: String, title: String?, isStreaming: Bool)
+    case mermaid(id: Int, code: String, isStreaming: Bool)
+    case code(id: Int, language: String, code: String, isStreaming: Bool)
+    case paragraph(id: Int, text: String)
+
+    public var id: Int {
+        switch self {
+        case .heading(let id, _, _), .table(let id, _, _, _), .callout(let id, _, _, _),
+             .bullet(let id, _, _, _), .checklist(let id, _, _, _), .quote(let id, _),
+             .divider(let id), .chart(let id, _, _, _), .htmlView(let id, _, _, _),
+             .mermaid(let id, _, _), .code(let id, _, _, _), .paragraph(let id, _):
+            return id
+        }
+    }
+
+    public var isFullWidthVisual: Bool {
+        switch self { case .chart, .htmlView, .mermaid, .table: return true; default: return false }
+    }
+}
+
+public enum LunaMarkdownSegment: Identifiable {
+    case text(id: Int, blocks: [LunaRichBlock])
+    case visual(id: Int, block: LunaRichBlock)
+
+    public var id: Int { switch self { case .text(let id, _), .visual(let id, _): return id } }
+
+    public static func split(_ blocks: [LunaRichBlock]) -> [LunaMarkdownSegment] {
+        var segments: [LunaMarkdownSegment] = [], buf: [LunaRichBlock] = [], nextId = 0
+        func flush() {
+            guard !buf.isEmpty else { return }
+            segments.append(.text(id: nextId, blocks: buf)); nextId += 1; buf.removeAll(keepingCapacity: true)
+        }
+        for block in blocks {
+            if block.isFullWidthVisual { flush(); segments.append(.visual(id: nextId, block: block)); nextId += 1 }
+            else { buf.append(block) }
+        }
+        flush()
+        return segments
+    }
+}
+
+public enum LunaTableAlignment {
+    case leading, center, trailing
+    var horizontalAlignment: HorizontalAlignment { switch self { case .leading: return .leading; case .center: return .center; case .trailing: return .trailing } }
+    var textAlignment: TextAlignment { switch self { case .leading: return .leading; case .center: return .center; case .trailing: return .trailing } }
+    var frameAlignment: Alignment { switch self { case .leading: return .leading; case .center: return .center; case .trailing: return .trailing } }
+}
+
+public enum LunaCalloutKind: String {
+    case summary, note, tip, important, warning, caution
+    var label: String {
+        switch self { case .summary: return "结论摘要"; case .note: return "说明"; case .tip: return "建议"; case .important: return "重点"; case .warning: return "注意"; case .caution: return "风险提示" }
+    }
+    var icon: String {
+        switch self { case .summary: return "sparkles"; case .note: return "info.circle.fill"; case .tip: return "lightbulb.fill"; case .important: return "exclamationmark.circle.fill"; case .warning: return "exclamationmark.triangle.fill"; case .caution: return "hand.raised.fill" }
+    }
+    var tint: Color {
+        switch self { case .summary: return LunaColors.accent; case .note: return .blue; case .tip: return .green; case .important: return .purple; case .warning: return .orange; case .caution: return .red }
+    }
+}
+
+// MARK: - 2. 极简 Chart JSON 数据模型
+
+public struct LunaChartSpec: Decodable {
+    public let type: String, title: String?, subtitle: String?, xLabel: String?, yLabel: String?, unit: String?
+    public let data: [LunaChartDatum]?, metrics: [LunaChartMetric]?
+
+    public var normalizedType: String { type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+    public var isValid: Bool {
+        switch normalizedType {
+        case "bar", "column", "horizontal_bar", "hbar", "line", "area", "pie", "donut": return !(data?.isEmpty ?? true)
+        default: return !(metrics?.isEmpty ?? true) || !(data?.isEmpty ?? true)
+        }
+    }
+
+    public static func parse(from raw: String) -> LunaChartSpec? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8),
+              let spec = try? LunaJSON.decoder.decode(LunaChartSpec.self, from: data), spec.isValid else { return nil }
+        return spec
+    }
+}
+
+public struct LunaChartDatum: Identifiable, Decodable {
+    public let id: String, label: String, value: Double, series: String?, unit: String?, note: String?
+    private enum CodingKeys: String, CodingKey { case label, name, x, category, value, y, count, amount, series, group, unit, note }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let lbl = [.label, .name, .x, .category].compactMap { try? c.decode(String.self, forKey: $0) }.first ?? ""
+        let val = [.value, .y, .count, .amount].compactMap { try? c.decode(Double.self, forKey: $0) }.first
+            ?? [.value, .y].compactMap { (try? c.decode(String.self, forKey: $0)).flatMap(Double.init) }.first ?? 0
+        let ser = (try? c.decode(String.self, forKey: .series)) ?? (try? c.decode(String.self, forKey: .group))
+        self.label = lbl; self.value = val; self.series = ser
+        self.unit = try? c.decode(String.self, forKey: .unit)
+        self.note = try? c.decode(String.self, forKey: .note)
+        self.id = "\(ser ?? "")|\(lbl)|\(val)"
+    }
+}
+
+public struct LunaChartMetric: Identifiable, Decodable {
+    public let id: String, label: String, value: String, delta: String?, trend: String?, note: String?
+    private enum CodingKeys: String, CodingKey { case label, title, name, value, text, delta, change, trend, note }
+
+    init(label: String, value: String, delta: String? = nil, trend: String? = nil, note: String? = nil) {
+        self.id = "\(label)|\(value)"; self.label = label; self.value = value; self.delta = delta; self.trend = trend; self.note = note
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let lbl = [.label, .title, .name].compactMap { try? c.decode(String.self, forKey: $0) }.first ?? ""
+        let val: String = (try? c.decode(String.self, forKey: .value))
+            ?? (try? c.decode(Double.self, forKey: .value)).map { n in
+                if n.isFinite, n >= Double(Int.min), n <= Double(Int.max), n.truncatingRemainder(dividingBy: 1) == 0 {
+                    return String(Int(n))
+                }
+                return String(format: "%.2f", n)
+            }
+            ?? (try? c.decode(String.self, forKey: .text)) ?? "—"
+        self.init(
+            label: lbl, value: val,
+            delta: (try? c.decode(String.self, forKey: .delta)) ?? (try? c.decode(String.self, forKey: .change)),
+            trend: try? c.decode(String.self, forKey: .trend),
+            note: try? c.decode(String.self, forKey: .note)
+        )
+    }
+}
+
+// MARK: - 3. 富文本块解析与内联 AttributedString LRU 缓存
+
+final class RichMarkdownBlockCache: @unchecked Sendable {
+    static let shared = RichMarkdownBlockCache()
+    private final class Box: NSObject { let blocks: [LunaRichBlock]; init(_ b: [LunaRichBlock]) { blocks = b } }
+    private let cache: NSCache<NSString, Box> = { let c = NSCache<NSString, Box>(); c.countLimit = 300; c.totalCostLimit = 6 * 1024 * 1024; return c }()
+    private let streamLock = NSLock()
+    private var lastStreamText = "", lastStreamBlocks: [LunaRichBlock] = []
+
+    func blocks(for text: String, isStreaming: Bool, parser: (String, Bool) -> [LunaRichBlock]) -> [LunaRichBlock] {
+        if isStreaming {
+            streamLock.lock()
+            if text == lastStreamText && !lastStreamBlocks.isEmpty { let hit = lastStreamBlocks; streamLock.unlock(); return hit }
+            streamLock.unlock()
+            let parsed = parser(text, true)
+            streamLock.lock(); lastStreamText = text; lastStreamBlocks = parsed; streamLock.unlock()
+            return parsed
+        }
+        let key = text as NSString
+        if let hit = cache.object(forKey: key) { return hit.blocks }
+        let parsed = parser(text, false)
+        cache.setObject(Box(parsed), forKey: key, cost: max(64, text.utf8.count))
+        return parsed
+    }
+}
+
+final class InlineMarkdownCache: @unchecked Sendable {
+    static let shared = InlineMarkdownCache()
+    private final class Box: NSObject { let value: AttributedString; init(_ v: AttributedString) { value = v } }
+    private let cache: NSCache<NSString, Box> = { let c = NSCache<NSString, Box>(); c.countLimit = 600; c.totalCostLimit = 8 * 1024 * 1024; return c }()
+
+    private static let statusKeywordTints: [(tokens: [String], color: Color)] = [
+        (["已办成：", "已办成:", "已完成：", "已完成:", "已验证：", "已验证:", "已修复：", "已修复:", "已上线：", "已上线:"], LunaColors.success),
+        (["风险：", "风险:", "卡点：", "卡点:", "失败：", "失败:", "阻塞：", "阻塞:", "未验证：", "未验证:"], LunaColors.warning),
+        (["需拍板：", "需拍板:", "待确认：", "待确认:", "下一步：", "下一步:", "建议：", "建议:", "结论：", "结论:"], LunaColors.accent)
+    ]
+
+    func attributedString(for raw: String, highlightStatusKeywords: Bool = false) -> AttributedString? {
+        let nsKey = ((highlightStatusKeywords ? "1|" : "0|") + raw) as NSString
+        if let hit = cache.object(forKey: nsKey) { return hit.value }
+        var built = Self.parseInlineMarkdown(raw)
+        if highlightStatusKeywords { Self.applyStatusKeywordAccent(&built) }
+        cache.setObject(Box(built), forKey: nsKey, cost: max(64, raw.utf8.count * 2))
+        return built
+    }
+
+    private static func applyStatusKeywordAccent(_ attr: inout AttributedString) {
+        for group in statusKeywordTints {
+            for token in group.tokens {
+                var range = attr.startIndex..<attr.endIndex
+                while let hit = attr[range].range(of: token) {
+                    attr[hit].foregroundColor = group.color
+                    attr[hit].inlinePresentationIntent = .stronglyEmphasized
+                    range = hit.upperBound..<attr.endIndex
+                }
+            }
+        }
+    }
+
+    static func parseInlineMarkdown(_ raw: String) -> AttributedString {
+        let sanitized = normalizeInlineArtifacts(sanitizeLeadingBlockArtifacts(raw))
+        // 含中文标点紧贴 ** / __、嵌套反引号或相对路径链接时，Apple CommonMark 原生解析易漏解导致符号直出；
+        // 先尝试原生解析，只要检测到任何残余 Markdown 符号立即无缝走递归容错解析器。
+        if !sanitized.contains("](/"),
+           let native = try? AttributedString(
+               markdown: sanitized,
+               options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)
+           ) {
+            let plain = String(native.characters)
+            if !hasResidualInlineSyntax(plain) { return native }
+        }
+        return buildSafeInlineAttributedString(sanitized, depth: 0)
+    }
+
+    private static func hasResidualInlineSyntax(_ plain: String) -> Bool {
+        if plain.contains("**") || plain.contains("__") || plain.contains("~~") || plain.contains("```") || plain.contains("`") {
+            return true
+        }
+        if plain.contains("](") { return true }
+        return false
+    }
+
+    private static func normalizeInlineArtifacts(_ input: String) -> String {
+        var s = input
+        if s.contains("<") {
+            s = s.replacingOccurrences(of: "<br\\s*/?>", with: "\n", options: [.regularExpression, .caseInsensitive])
+        }
+        if s.contains("&") {
+            s = s
+                .replacingOccurrences(of: "&nbsp;", with: " ")
+                .replacingOccurrences(of: "&quot;", with: "\"")
+                .replacingOccurrences(of: "&#39;", with: "'")
+                .replacingOccurrences(of: "&apos;", with: "'")
+                .replacingOccurrences(of: "&lt;", with: "<")
+                .replacingOccurrences(of: "&gt;", with: ">")
+                .replacingOccurrences(of: "&amp;", with: "&")
+        }
+        return s
+    }
+
+    private static func sanitizeLeadingBlockArtifacts(_ input: String) -> String {
+        guard input.contains("#") else { return input }
+        return input.components(separatedBy: "\n").map { line -> String in
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            let hashes = trimmed.prefix { $0 == "#" }
+            guard (1...6).contains(hashes.count) else { return line }
+            let rest = trimmed.dropFirst(hashes.count)
+            if rest.isEmpty { return "" }
+            if hashes.count >= 2 || [" ", "\t", "\u{3000}"].contains(rest.first) {
+                return String(rest).trimmingCharacters(in: .whitespaces)
+            }
+            return line
+        }.joined(separator: "\n")
+    }
+
+    private static func buildSafeInlineAttributedString(_ input: String, depth: Int = 0) -> AttributedString {
+        guard depth < 6 else { return AttributedString(stripResidualMarkers(input)) }
+        var result = AttributedString(), plainBuf = ""
+        let chars = Array(input), n = chars.count
+        var i = 0
+
+        func flushPlain() {
+            guard !plainBuf.isEmpty else { return }
+            result.append(AttributedString(plainBuf)); plainBuf.removeAll(keepingCapacity: true)
+        }
+        func findClosing(_ token: [Character], from start: Int, allowNewline: Bool = true) -> Int? {
+            let tLen = token.count
+            guard start + tLen <= n else { return nil }
+            for j in start...(n - tLen) {
+                if !allowNewline && chars[j] == "\n" { return nil }
+                if j > start && chars[j - 1] == "\\" { continue }
+                if (0..<tLen).allSatisfy({ chars[j + $0] == token[$0] }) { return j }
+            }
+            return nil
+        }
+        func findLinkClosingParen(from start: Int) -> Int? {
+            var parenDepth = 0
+            var j = start
+            while j < n {
+                let ch = chars[j]
+                if ch == "\n" { return nil }
+                if ch == "(" { parenDepth += 1 }
+                else if ch == ")" {
+                    if parenDepth == 0 { return j }
+                    parenDepth -= 1
+                }
+                j += 1
+            }
+            return nil
+        }
+
+        while i < n {
+            let c = chars[i]
+            // 1. Markdown 反斜杠转义（如 \* \_ \[ \] \# \` \\）
+            if c == "\\", i + 1 < n, "*_`[]()#~\\-!>+".contains(chars[i + 1]) {
+                plainBuf.append(chars[i + 1])
+                i += 2
+                continue
+            }
+            // 2. 行内代码（支持单反引号与双反引号，未闭合时不吞文本）
+            if c == "`" {
+                let tickCount = (i + 1 < n && chars[i + 1] == "`") ? 2 : 1
+                let token = Array(repeating: Character("`"), count: tickCount)
+                if let end = findClosing(token, from: i + tickCount, allowNewline: false), end > i + tickCount {
+                    flushPlain()
+                    let codeText = String(chars[(i + tickCount)..<end]).trimmingCharacters(in: tickCount == 2 ? .whitespaces : [])
+                    var attr = AttributedString(codeText)
+                    attr.font = .system(.footnote, design: .monospaced)
+                    result.append(attr)
+                    i = end + tickCount
+                    continue
+                }
+                plainBuf.append(c)
+                i += 1
+                continue
+            }
+            // 3. 链接 [label](url)（支持 http/https/mailto/相对路径 /api/... 及嵌套格式）
+            if c == "[", let cb = findClosing(["]"], from: i + 1, allowNewline: false), cb + 1 < n, chars[cb + 1] == "(",
+               let cp = findLinkClosingParen(from: cb + 2) {
+                let label = String(chars[(i + 1)..<cb])
+                let rawURLStr = String(chars[(cb + 2)..<cp]).trimmingCharacters(in: .whitespaces)
+                flushPlain()
+                let displayLabel = label.isEmpty ? (rawURLStr.removingPercentEncoding ?? rawURLStr) : label
+                var attr = buildSafeInlineAttributedString(displayLabel, depth: depth + 1)
+                let resolvedURL: URL? = {
+                    if let u = URL(string: rawURLStr) {
+                        if let scheme = u.scheme?.lowercased(), ["http", "https", "mailto"].contains(scheme) { return u }
+                        if u.scheme == nil, rawURLStr.hasPrefix("/") { return u }
+                    }
+                    if let encoded = rawURLStr.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed),
+                       let u = URL(string: encoded) {
+                        if let scheme = u.scheme?.lowercased(), ["http", "https", "mailto"].contains(scheme) { return u }
+                        if u.scheme == nil, rawURLStr.hasPrefix("/") { return u }
+                    }
+                    return nil
+                }()
+                if let resolvedURL { attr.link = resolvedURL }
+                result.append(attr)
+                i = cp + 1
+                continue
+            }
+            // 4. 加粗 **...** 或 __...__（递归解析内部代码/链接，完美支持中文标点紧贴）
+            if i + 1 < n && ((c == "*" && chars[i + 1] == "*") || (c == "_" && chars[i + 1] == "_")) {
+                if let end = findClosing([c, c], from: i + 2, allowNewline: true), end > i + 2 {
+                    flushPlain()
+                    let inner = String(chars[(i + 2)..<end])
+                    var attr = buildSafeInlineAttributedString(inner, depth: depth + 1)
+                    for run in attr.runs {
+                        if run.inlinePresentationIntent == nil {
+                            attr[run.range].inlinePresentationIntent = .stronglyEmphasized
+                        } else if let existing = run.inlinePresentationIntent {
+                            attr[run.range].inlinePresentationIntent = existing.union(.stronglyEmphasized)
+                        }
+                    }
+                    result.append(attr)
+                    i = end + 2
+                    continue
+                }
+                // 未闭合的孤立 **（如流式截断）平滑剥离，不向用户暴露星号源码
+                i += 2
+                continue
+            }
+            // 5. 删除线 ~~...~~
+            if i + 1 < n && c == "~" && chars[i + 1] == "~" {
+                if let end = findClosing(["~", "~"], from: i + 2, allowNewline: false), end > i + 2 {
+                    flushPlain()
+                    let inner = String(chars[(i + 2)..<end])
+                    var attr = buildSafeInlineAttributedString(inner, depth: depth + 1)
+                    attr.strikethroughStyle = .single
+                    result.append(attr)
+                    i = end + 2
+                    continue
+                }
+                i += 2
+                continue
+            }
+            // 6. 斜体 *...*（仅限同行、前后非空格，不误伤乘号）
+            if c == "*", i + 1 < n, chars[i + 1] != " ", chars[i + 1] != "*",
+               let end = findClosing(["*"], from: i + 1, allowNewline: false),
+               end > i + 1, chars[end - 1] != " " {
+                flushPlain()
+                let inner = String(chars[(i + 1)..<end])
+                var attr = buildSafeInlineAttributedString(inner, depth: depth + 1)
+                for run in attr.runs {
+                    if run.inlinePresentationIntent == nil {
+                        attr[run.range].inlinePresentationIntent = .emphasized
+                    } else if let existing = run.inlinePresentationIntent {
+                        attr[run.range].inlinePresentationIntent = existing.union(.emphasized)
+                    }
+                }
+                result.append(attr)
+                i = end + 1
+                continue
+            }
+            plainBuf.append(c); i += 1
+        }
+        flushPlain()
+        return result
+    }
+
+    static func stripResidualMarkers(_ text: String) -> String {
+        text.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "__", with: "").replacingOccurrences(of: "~~", with: "")
+    }
+}

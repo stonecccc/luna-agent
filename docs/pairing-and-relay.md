@@ -1,0 +1,63 @@
+# E2EE Device Pairing & Relay Guide / 端到端加密配对与中继指南
+
+Luna Agent uses a lightweight, stateless WebSocket relay (`Relay/`) to bridge macOS and iOS devices across networks. All application payloads are encrypted end-to-end on the clients using **X25519 + AES-GCM**.
+
+Luna Agent 通过轻量级无状态 WebSocket 中继服务（`Relay/`）连接 Mac 与 iOS 设备，所有业务数据均在客户端侧通过 **X25519 + AES-GCM** 完成端到端加密，中继节点无法解密消息正文。
+
+---
+
+## Security Model / 安全模型
+
+- **Zero accounts & zero storage**: The relay requires no user accounts, database, disk queues, or message logs.
+- **Strict room forwarding**: Clients cannot specify target hosts, ports, or arbitrary URLs; the relay never initiates outbound TCP/SOCKS tunnels.
+- **Metadata visibility**: The relay only observes room IDs (64-char lowercase hex), roles (`mac` / `phone`), source IP, payload size, and timestamps. Treat pairing as transport setup, not identity proof.
+
+---
+
+## Local Run & Verification / 本地启动与测试
+
+Requires **Node.js 22+**:
+
+```bash
+cd Relay
+npm ci --ignore-scripts
+npm test
+npm start
+```
+
+- Default listen address: `127.0.0.1:18106` (override via `PI_LINK_PORT`).
+- Local WebSocket endpoint: `ws://127.0.0.1:18106/pi-link/v1`.
+- Health check: `GET /pi-link/health` → `{"product":"pi-link-relay","version":"1.0.0","protocol":1}`.
+
+---
+
+## Protocol v1 Summary / 协议要点
+
+1. Connect to exact path `/pi-link/v1` (no query string) and send a JSON join frame:
+   ```json
+   {"type":"join","room":"<64-hex-chars>","role":"mac"}
+   ```
+   Valid roles are `mac` and `phone`.
+2. On join, the client receives `{"type":"ready"}`. When both roles are present, both receive `{"type":"peer"}`.
+3. After joining, only binary frames are accepted and forwarded verbatim to the peer.
+4. When a peer disconnects, the remaining side receives `{"type":"left"}` and waits for a fresh handshake.
+
+### Built-in Limits / 默认安全限额
+
+| Dimension | Default Limit |
+|---|---|
+| Capacity | 64 WebSockets total, 32 rooms, 8 connections per IP |
+| Timeouts | 5s to join; 120s idle wait without peer (close `1008`) |
+| Heartbeat | Ping every 30s; missing pong terminates connection |
+| Message size | Max 512 B join text; max 512 KiB binary message (close `1009`), compression disabled |
+| Slow receiver | Disconnects receiver if queued bytes exceed 1 MiB |
+| Rate budgets | Overridable via `PI_LINK_BUDGETS` JSON env var |
+
+---
+
+## Production Reverse Proxy Notes / 生产反代要点
+
+- Run **a single Relay process** per endpoint (rooms live in-memory; do not load-balance across multiple workers).
+- Terminate TLS at your reverse proxy (Caddy / Nginx / Cloudflare Tunnel) and forward to `127.0.0.1:18106`.
+- When running behind a trusted local reverse proxy, set `PI_LINK_PROXY_MODE=1` and overwrite `X-Real-IP` with the verified client IP.
+- Sample systemd unit and Nginx snippets are available in [`Relay/deploy/`](../Relay/deploy/) and detailed operational notes in [`Relay/README.md`](../Relay/README.md).

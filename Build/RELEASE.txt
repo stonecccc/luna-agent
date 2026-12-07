@@ -1,0 +1,19 @@
+Pi Link：本机构建与发布核查
+
+在 pi-link 根目录执行（已用 Xcode 27.2 验证，图标需要支持 Icon Composer 的 Xcode）。
+RTK_DISABLED=1 python3 -B Build/build.py all
+RTK_DISABLED=1 PI_LINK_RUNTIME_DIR="/绝对路径/PiRuntime" python3 -B Build/build.py package
+RTK_DISABLED=1 python3 -B Build/build.py archive-ios
+
+all 分别编译 macOS、iOS 真机 SDK 和模拟器；mac 或 all 设置 PI_LINK_RUNTIME_DIR 时也会打完整本机包。
+package 需指定外部准备好的独立 PiRuntime 目录；缺失、不可执行或隐私检查未通过时不交付。
+已有本机 Mac Release 构建时，可单独执行 Build/package_mac.py（同样需要 PI_LINK_RUNTIME_DIR）。
+新建 Swift 源后先运行 Build/sources.py，或直接使用 Build/build.py。所有构建输入按文件显式加入工程。
+
+默认缓存：~/Library/Caches/PiLinkBuild/，按工作树隔离。
+本机验收包：~/Downloads/PiLink/Pi Link.app；iOS 未签名归档：~/Downloads/PiLink/PiLinkPhone.xcarchive。
+同名产物已存在时，新文件名增加时间戳。Runtime、签名后的 App、归档和缓存都不写入源码树。
+App 外壳为 arm64 + x86_64，内置 Node 与原生依赖按架构准备；单架构 Runtime 不能称为通用安装包。
+本机包复制到 Contents/Resources/PiRuntime，检查预期顶层清单、私有配置文件名、本机主目录、
+私钥内容、软链接和文件类型，校验内部 Mach-O 签名，再以 ad-hoc 签名封装并严格验证。
+本机 ad-hoc 签名不读发布私钥，不是 Developer ID 公证或商店分发签名。

@@ -1,0 +1,58 @@
+name: Bug Report
+description: Report a reproducible bug in Luna Agent (iOS / iPadOS / macOS / watchOS / Relay)
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Please remove any personal tokens, private domains, or logs containing secrets before submitting.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - iOS
+        - iPadOS
+        - macOS
+        - watchOS
+        - Self-Host Relay / Docker
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: App / Commit Version & OS Version
+      placeholder: "e.g., v0.1.0-beta.1, iOS 18.2 / macOS 15.2"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue clearly and concisely.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open ...
+        2. Tap ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs / Screenshots (Sanitized)
+      description: Please mask any personal URLs, API keys, or private identifiers.
+    validations:
+      required: false

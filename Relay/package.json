@@ -1,0 +1,17 @@
+{
+  "name": "pi-link-relay",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Opaque Mac / iOS rendezvous for Pi Link",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node src/main.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "ws": "8.23.0"
+  }
+}

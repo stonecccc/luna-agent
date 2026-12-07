@@ -1,0 +1,302 @@
+import CoreImage
+import SwiftUI
+#if os(macOS)
+import AppKit
+#elseif canImport(UIKit)
+import UIKit
+#endif
+
+// MARK: - 1. macOS 原生文件夹选择器
+
+#if os(macOS)
+@MainActor
+enum LunaMacFolderPicker {
+    static func pickDirectories(title: String, message: String, allowsMultiple: Bool = true) -> [String] {
+        let panel = NSOpenPanel()
+        panel.title = title; panel.message = message; panel.prompt = "就选这里"
+        panel.canChooseFiles = false; panel.canChooseDirectories = true
+        panel.canCreateDirectories = true; panel.allowsMultipleSelection = allowsMultiple
+        panel.resolvesAliases = true; panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
+        return panel.runModal() == .OK ? panel.urls.map { $0.standardizedFileURL.path } : []
+    }
+}
+#endif
+
+// MARK: - 2. 高清配对二维码生成器
+
+enum LunaPairQRCodeGenerator {
+    struct PayloadSummary {
+        let jsonString: String
+        let gatewayURL: String
+        let hasToken: Bool
+        let isLocalLoopback: Bool
+        let knowledgeCount: Int
+        let projectCount: Int
+    }
+
+    private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+
+    @MainActor
+    static func buildPayload(overrideGatewayURL: String? = nil, includeRelay: Bool = true) -> PayloadSummary? {
+        let cfgStore = AppConfigStore.shared
+        let maus = LunaMausBotStore.shared
+        let rawURL = [overrideGatewayURL, maus.baseURL, cfgStore.mausBotURL]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""
+        let gatewayURL = LunaAPIConfig.normalizedHTTPURL(rawURL)
+        guard !gatewayURL.isEmpty else { return nil }
+
+        let token = [maus.resolvedToken, cfgStore.mausBotToken].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""
+        var dict: [String: Any] = ["v": 2, "type": "luna-unified-pair", "mausBotURL": gatewayURL]
+        if !token.isEmpty { dict["mausBotToken"] = token }
+        if includeRelay {
+            let relayURL = cfgStore.relayBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            let relayKey = cfgStore.relayAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !relayURL.isEmpty { dict["relayBaseURL"] = relayURL; dict["relayAPIFormat"] = cfgStore.relayAPIFormat }
+            if !relayKey.isEmpty { dict["relayAPIKey"] = relayKey }
+        }
+        let rcURL = cfgStore.remoteConfigURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rcTok = cfgStore.remoteConfigToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        let annURL = cfgStore.config.api.announcementURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !rcURL.isEmpty { dict["remoteConfigURL"] = rcURL }
+        if !rcTok.isEmpty { dict["remoteConfigToken"] = rcTok }
+        if !annURL.isEmpty { dict["announcementURL"] = annURL }
+
+        let kDirs = cfgStore.knowledgeDirs; let pDirs = cfgStore.projectDirs
+        if let first = kDirs.first { dict["vaultRoot"] = first }
+        if !kDirs.isEmpty { dict["knowledgeDirs"] = kDirs }
+        if !pDirs.isEmpty { dict["projectDirs"] = pDirs }
+
+        #if os(macOS)
+        if let host = Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines), !host.isEmpty { dict["host"] = host }
+        #endif
+
+        guard let data = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]),
+              let jsonStr = String(data: data, encoding: .utf8) else { return nil }
+        let lowHost = URL(string: gatewayURL)?.host?.lowercased() ?? ""
+        return PayloadSummary(jsonString: jsonStr, gatewayURL: gatewayURL, hasToken: !token.isEmpty,
+                              isLocalLoopback: ["127.0.0.1", "localhost", "::1"].contains(lowHost),
+                              knowledgeCount: kDirs.count, projectCount: pDirs.count)
+    }
+
+    static func renderCGImage(from content: String, dimension: CGFloat = 512) -> CGImage? {
+        guard let data = content.data(using: .utf8), let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
+        filter.setValue(data, forKey: "inputMessage")
+        filter.setValue("M", forKey: "inputCorrectionLevel")
+        guard let output = filter.outputImage else { return nil }
+        let extent = output.extent.integral
+        guard extent.width > 0, extent.height > 0 else { return nil }
+        let scale = max(1, floor(dimension / max(extent.width, extent.height)))
+        let scaled = output.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        return ciContext.createCGImage(scaled, from: scaled.extent)
+    }
+}
+
+// MARK: - 3. 常用文件夹选择组件
+
+struct LunaWorkspaceDirectoriesEditor: View {
+    var configStore: AppConfigStore = .shared
+    var showSyncAction: Bool = true
+    @State private var syncFeedback: String? = nil
+    @State private var isSyncingRemote = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            directoryBlock(title: "你的知识库在哪？", subtitle: "平时记笔记、存资料的文件夹，选好后助手就能直接帮你查和写。", icon: "books.vertical.fill", tint: LunaColors.accent, paths: configStore.knowledgeDirs, addLabel: "选择知识库文件夹", isKnowledge: true)
+            directoryBlock(title: "你的项目在哪？", subtitle: "平时做事情、放工作项目的文件夹，可多选。", icon: "folder.fill", tint: .indigo, paths: configStore.projectDirs, addLabel: "选择项目文件夹", isKnowledge: false)
+
+            if showSyncAction {
+                #if os(macOS)
+                HStack(spacing: 10) {
+                    Button { Task { await syncPathsToRemoteIfConfigured() } } label: {
+                        HStack(spacing: 6) {
+                            if isSyncingRemote { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.triangle.2.circlepath") }
+                            Text(isSyncingRemote ? "正在同步…" : "同步到手机")
+                        }
+                    }
+                    .buttonStyle(.bordered).disabled(isSyncingRemote)
+                    if let feedback = syncFeedback, !feedback.isEmpty {
+                        Text(feedback).font(.caption).foregroundStyle(LunaColors.secondaryText).lineLimit(2)
+                    }
+                }
+                #else
+                Text("在电脑上选好文件夹后，手机扫码连上就会自动同步到这里。").font(.caption).foregroundStyle(LunaColors.secondaryText)
+                #endif
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func directoryBlock(title: String, subtitle: String, icon: String, tint: Color, paths: [String], addLabel: String, isKnowledge: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: icon).font(.subheadline.weight(.semibold)).foregroundStyle(tint)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText)
+                    Text(subtitle).font(.caption).foregroundStyle(LunaColors.secondaryText).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 4)
+            }
+            if paths.isEmpty {
+                Text("还没选，点下方按钮选一个").font(.caption).foregroundStyle(LunaColors.tertiaryText).padding(.vertical, 4)
+            } else {
+                VStack(spacing: 6) {
+                    ForEach(paths, id: \.self) { path in
+                        HStack(spacing: 8) {
+                            Image(systemName: "folder.fill").font(.caption).foregroundStyle(tint)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(URL(fileURLWithPath: path).lastPathComponent).font(.caption.weight(.semibold)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
+                                Text(path).font(.caption2).foregroundStyle(LunaColors.secondaryText).lineLimit(1).truncationMode(.middle)
+                            }
+                            Spacer(minLength: 4)
+                            #if os(macOS)
+                            Button { removeDir(path, isKnowledge: isKnowledge) } label: {
+                                Image(systemName: "xmark.circle.fill").font(.subheadline).foregroundStyle(LunaColors.tertiaryText)
+                            }
+                            .buttonStyle(.plain).help("移除")
+                            #endif
+                        }
+                        .padding(.horizontal, 10).padding(.vertical, 8)
+                        .background(LunaColors.background, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                }
+            }
+            #if os(macOS)
+            Button { pickDirs(isKnowledge: isKnowledge) } label: {
+                Label(addLabel, systemImage: "folder.badge.plus").font(.caption.weight(.semibold))
+            }
+            .buttonStyle(.bordered)
+            #endif
+        }
+        .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+        .background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    #if os(macOS)
+    private func pickDirs(isKnowledge: Bool) {
+        let picked = LunaMacFolderPicker.pickDirectories(
+            title: isKnowledge ? "你的知识库在哪？" : "你的项目在哪？",
+            message: isKnowledge ? "选好平时记笔记、存资料的文件夹，随时可以再改。" : "选好平时工作的项目文件夹，随时可以再改。"
+        )
+        guard !picked.isEmpty else { return }
+        if isKnowledge {
+            configStore.updateWorkspacePaths(knowledgeDirs: configStore.knowledgeDirs + picked, message: "已保存知识库文件夹")
+            syncFeedback = "已记下 \(configStore.knowledgeDirs.count) 个知识库文件夹"
+        } else {
+            configStore.updateWorkspacePaths(projectDirs: configStore.projectDirs + picked, message: "已保存项目文件夹")
+            syncFeedback = "已记下 \(configStore.projectDirs.count) 个项目文件夹"
+        }
+        Task { await syncPathsToRemoteIfConfigured(silent: true) }
+    }
+    #endif
+
+    private func removeDir(_ path: String, isKnowledge: Bool) {
+        if isKnowledge {
+            configStore.updateWorkspacePaths(knowledgeDirs: configStore.knowledgeDirs.filter { $0 != path }, message: "已移除知识库文件夹")
+        } else {
+            configStore.updateWorkspacePaths(projectDirs: configStore.projectDirs.filter { $0 != path }, message: "已移除项目文件夹")
+        }
+        syncFeedback = "已更新"
+        Task { await syncPathsToRemoteIfConfigured(silent: true) }
+    }
+
+    private func syncPathsToRemoteIfConfigured(silent: Bool = false) async {
+        isSyncingRemote = true; defer { isSyncingRemote = false }
+        let res = await LunaRemoteConfigSyncService.shared.pushCurrentConfig(configStore: configStore, summary: "更新常用文件夹")
+        if res.ok { syncFeedback = "已同步，手机端会自动更新" }
+        else if !silent { syncFeedback = "已保存在电脑上，手机扫码配对时会自动带过去" }
+    }
+}
+
+// MARK: - 4. 设置页二级页面：常用文件夹
+
+struct LunaWorkspaceDirectoriesPage: View {
+    var body: some View {
+        ScrollView {
+            LunaWorkspaceDirectoriesEditor(showSyncAction: true).padding(16).lunaReadableWidth(780)
+        }
+        .background(LunaColors.background)
+        .navigationTitle("常用文件夹")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - 5. 极简高清手机配对二维码弹窗
+
+struct LunaPairQRCodeSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var overrideURL: String = ""
+    @State private var includeRelay: Bool = true
+    @State private var showAdvanced: Bool = false
+    @State private var copiedFeedback: Bool = false
+
+    private var summary: LunaPairQRCodeGenerator.PayloadSummary? {
+        LunaPairQRCodeGenerator.buildPayload(overrideGatewayURL: overrideURL, includeRelay: includeRelay)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    if let summary, let cgImage = LunaPairQRCodeGenerator.renderCGImage(from: summary.jsonString, dimension: 560) {
+                        VStack(spacing: 14) {
+                            Image(uiImage: UIImage(cgImage: cgImage)).interpolation(.none).resizable().scaledToFit()
+                                .frame(width: 248, height: 248).padding(14)
+                                .background(Color.white, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                                .shadow(color: .black.opacity(0.08), radius: 10, y: 4)
+                            Text("打开手机上的 Luna，点「扫码连接电脑」对准这里，扫完就能直接聊天。")
+                                .font(.subheadline).foregroundStyle(LunaColors.primaryText).multilineTextAlignment(.center)
+                            if summary.knowledgeCount > 0 || summary.projectCount > 0 {
+                                Label("扫码会自动带上你选好的 \(summary.knowledgeCount) 个知识库、\(summary.projectCount) 个项目", systemImage: "folder.fill")
+                                    .font(.caption).foregroundStyle(LunaColors.accent)
+                            }
+                        }
+                        .padding(20).frame(maxWidth: .infinity)
+                        .background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+
+                        if summary.isLocalLoopback {
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(LunaColors.warning)
+                                Text("当前地址仅限这台电脑自己访问，手机可能连不上。请点下方「高级选项」换一个手机能访问的地址。")
+                                    .font(.caption).foregroundStyle(LunaColors.warning).fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                            .background(LunaColors.warning.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+
+                        DisclosureGroup("高级选项", isExpanded: $showAdvanced) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("自定义手机访问地址（一般不用填）").font(.caption).foregroundStyle(LunaColors.secondaryText)
+                                TextField("留空默认使用当前地址", text: $overrideURL).textFieldStyle(.roundedBorder).autocorrectionDisabled()
+                                Toggle("一并同步个人助理加速线路", isOn: $includeRelay).font(.caption)
+                                Button {
+                                    UIPasteboard.general.string = summary.jsonString; copiedFeedback = true
+                                    Task { try? await Task.sleep(for: .seconds(2)); copiedFeedback = false }
+                                } label: {
+                                    Label(copiedFeedback ? "已复制" : "复制配对码备用", systemImage: copiedFeedback ? "checkmark" : "doc.on.doc").font(.caption)
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                            .padding(.top, 8)
+                        }
+                        .font(.caption.weight(.medium)).foregroundStyle(LunaColors.secondaryText)
+                        .padding(14).background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    } else {
+                        VStack(spacing: 12) {
+                            Image(systemName: "qrcode").font(.system(size: 44)).foregroundStyle(LunaColors.tertiaryText)
+                            Text("电脑还没连上助手服务").font(.headline)
+                            Text("先在「设置 → 高级选项 → 连接地址与中转站」完成一次连接，这里就会自动生成手机配对二维码。")
+                                .font(.caption).foregroundStyle(LunaColors.secondaryText).multilineTextAlignment(.center)
+                        }
+                        .padding(28)
+                    }
+                }
+                .padding(20)
+            }
+            .background(LunaColors.background)
+            .navigationTitle("手机扫码连接")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+        }
+        .lunaAdaptiveSheetFrame(minWidth: 440, minHeight: 500)
+    }
+}
