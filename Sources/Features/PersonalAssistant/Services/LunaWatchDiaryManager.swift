@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import MediaPlayer
+import Observation
 import Speech
 #if canImport(WatchConnectivity)
 import WatchConnectivity
@@ -57,6 +58,25 @@ struct AppleLocalSpeechEngine: SpeechTranscriptionEngine {
     }
 }
 
+// BEGIN_WATCH_DIARY_STT_SESSION_CORE
+enum LunaWatchDiarySTTSessionPolicy {
+    static let requestTimeoutSeconds: TimeInterval = 120
+    static let resourceTimeoutSeconds: TimeInterval = 150
+
+    static func makeSessionConfiguration() -> URLSessionConfiguration {
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = requestTimeoutSeconds
+        cfg.timeoutIntervalForResource = resourceTimeoutSeconds
+        cfg.waitsForConnectivity = false
+        cfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        cfg.urlCache = nil
+        return cfg
+    }
+
+    static let sharedSession: URLSession = URLSession(configuration: makeSessionConfiguration())
+}
+// END_WATCH_DIARY_STT_SESSION_CORE
+
 struct OpenAICompatibleSTTEngine: SpeechTranscriptionEngine {
     let baseURL: String; let model: String; let apiKey: String
     var engineName: String { "接口转文字（\(model)）" }
@@ -68,7 +88,9 @@ struct OpenAICompatibleSTTEngine: SpeechTranscriptionEngine {
         guard let audioData = try? Data(contentsOf: audioURL), !audioData.isEmpty else { throw WatchDiaryError.audioFileMissing }
         let norm = base.hasSuffix("/") ? String(base.dropLast()) : base, low = norm.lowercased()
         let target = low.hasSuffix("/audio/transcriptions") ? norm : (low.hasSuffix("/v1") ? norm + "/audio/transcriptions" : norm + "/v1/audio/transcriptions")
-        guard let url = URL(string: target) else { throw WatchDiaryError.missingAPIConfig("接口地址格式不正确，请检查是否以 https:// 开头。") }
+        guard let url = URL(string: target), APIClient.isSecureBearerDestination(url) else {
+            throw WatchDiaryError.missingAPIConfig("接口地址需使用 https:// 安全连接（或局域网地址），请检查设置后重试。")
+        }
         let boundary = "LunaWatchDiary-\(UUID().uuidString)"
         let m = model.trimmingCharacters(in: .whitespacesAndNewlines); let chosenModel = m.isEmpty ? "whisper-1" : m
         let mime = audioURL.pathExtension.lowercased() == "wav" ? "audio/wav" : (audioURL.pathExtension.lowercased() == "mp3" ? "audio/mpeg" : "audio/mp4")
@@ -78,12 +100,33 @@ struct OpenAICompatibleSTTEngine: SpeechTranscriptionEngine {
         }
         body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(audioURL.lastPathComponent)\"\r\nContent-Type: \(mime)\r\n\r\n".utf8))
         body.append(audioData); body.append(Data("\r\n--\(boundary)--\r\n".utf8))
-        var req = URLRequest(url: url); req.httpMethod = "POST"; req.timeoutInterval = 120; req.httpBody = body
-        req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        guard let http = resp as? HTTPURLResponse else { throw WatchDiaryError.invalidResponse("转写接口未返回有效响应。") }
-        guard (200..<300).contains(http.statusCode) else { throw WatchDiaryError.invalidResponse("转写接口返回错误（\(http.statusCode)）：\(String(data: data.prefix(240), encoding: .utf8) ?? "状态码 \(http.statusCode)")") }
+        let req = APIClient.makeBearerRequest(
+            url: url,
+            method: "POST",
+            token: key,
+            timeout: LunaWatchDiarySTTSessionPolicy.requestTimeoutSeconds,
+            headers: ["Content-Type": "multipart/form-data; boundary=\(boundary)"],
+            body: body
+        )
+        let data: Data
+        let resp: URLResponse
+        do {
+            (data, resp) = try await LunaWatchDiarySTTSessionPolicy.sharedSession.data(for: req)
+        } catch let urlErr as URLError {
+            if urlErr.code == .timedOut {
+                throw WatchDiaryError.invalidResponse("语音转文字等待超时，录音较长或网络较慢，请稍后重试。")
+            }
+            throw WatchDiaryError.invalidResponse("网络连接不太稳定，语音转文字未能完成，请检查网络后重试。")
+        } catch {
+            throw WatchDiaryError.invalidResponse("语音转文字服务暂时不可用，请检查网络或配置后重试。")
+        }
+        guard let http = resp as? HTTPURLResponse else { throw WatchDiaryError.invalidResponse("语音转文字服务暂时不可用，请检查网络或配置后重试。") }
+        guard (200..<300).contains(http.statusCode) else {
+            if http.statusCode == 401 || http.statusCode == 403 {
+                throw WatchDiaryError.invalidResponse("语音转文字密钥无效或已过期，请在设置里更新后重试。")
+            }
+            throw WatchDiaryError.invalidResponse("语音转文字服务暂时不可用，请检查网络或配置后重试。")
+        }
         if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let text = json["text"] as? String {
             let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
             if cleaned.isEmpty { throw WatchDiaryError.emptyTranscript }; return cleaned
@@ -96,35 +139,43 @@ struct OpenAICompatibleSTTEngine: SpeechTranscriptionEngine {
 // MARK: - iPhone 端手表日记总管
 
 @MainActor
-final class LunaWatchDiaryManager: NSObject, ObservableObject {
+@Observable
+final class LunaWatchDiaryManager: NSObject {
     static let shared = LunaWatchDiaryManager()
-    @Published private(set) var segments: [WatchDiarySegment] = []
-    @Published private(set) var prompts: [WatchDiaryPromptTemplate] = []
-    @Published private(set) var notes: [WatchDiaryGeneratedNote] = []
-    @Published var settings = WatchDiarySettings()
-    @Published private(set) var isWatchSupported = false
-    @Published private(set) var isWatchPaired = false
-    @Published private(set) var isWatchAppInstalled = false
-    @Published private(set) var isWatchReachable = false
-    @Published private(set) var lastReceivedAt: Date?
-    @Published private(set) var lastUpdatedAt: Date?
-    @Published private(set) var lastNoteGeneratedAt: Date?
-    @Published private(set) var playingSegmentId: String?
-    @Published private(set) var isPlayingAudio = false
-    @Published private(set) var playbackCurrentTime: TimeInterval = 0
-    @Published private(set) var playbackDuration: TimeInterval = 0
-    @Published private(set) var playbackRate: Float = 1.0
-    @Published private(set) var isPhoneRecording = false
-    @Published private(set) var phoneRecordingElapsed: TimeInterval = 0
-    @Published private(set) var isGeneratingNote = false
-    @Published private(set) var localAudioStorageBytes: Int64 = 0
-    @Published private(set) var localAudioFileCount: Int = 0
-    @Published var statusBanner: String?
-    @Published var lastError: String?
+    private(set) var segments: [WatchDiarySegment] = []
+    private(set) var prompts: [WatchDiaryPromptTemplate] = []
+    private(set) var notes: [WatchDiaryGeneratedNote] = []
+    var settings = WatchDiarySettings()
+    private(set) var isWatchSupported = false
+    private(set) var isWatchPaired = false
+    private(set) var isWatchAppInstalled = false
+    private(set) var isWatchReachable = false
+    private(set) var lastReceivedAt: Date?
+    private(set) var lastUpdatedAt: Date?
+    private(set) var lastNoteGeneratedAt: Date?
+    private(set) var playingSegmentId: String?
+    private(set) var isPlayingAudio = false
+    private(set) var playbackCurrentTime: TimeInterval = 0
+    private(set) var playbackDuration: TimeInterval = 0
+    private(set) var playbackRate: Float = 1.0
+    private(set) var isPhoneRecording = false
+    private(set) var phoneRecordingElapsed: TimeInterval = 0
+    private(set) var isGeneratingNote = false
+    private(set) var localAudioStorageBytes: Int64 = 0
+    private(set) var localAudioFileCount: Int = 0
+    var statusBanner: String?
+    var lastError: String?
 
-    private var audioPlayer: AVPlayer?, playbackTimeObserver: Any?, playbackEndObserver: NSObjectProtocol?, currentPlayingTitle: String = ""
-    private var remoteCommandsRegistered = false
-    private var phoneRecorder: AVAudioRecorder?, phoneRecordStartedAt: Date?, phoneRecordFileURL: URL?, phoneRecordSegmentId: String?, phoneRecordTimer: Timer?
+    @ObservationIgnored private var audioPlayer: AVPlayer?
+    @ObservationIgnored private var playbackTimeObserver: Any?
+    @ObservationIgnored private var playbackEndObserver: NSObjectProtocol?
+    @ObservationIgnored private var currentPlayingTitle: String = ""
+    @ObservationIgnored private var remoteCommandsRegistered = false
+    @ObservationIgnored private var phoneRecorder: AVAudioRecorder?
+    @ObservationIgnored private var phoneRecordStartedAt: Date?
+    @ObservationIgnored private var phoneRecordFileURL: URL?
+    @ObservationIgnored private var phoneRecordSegmentId: String?
+    @ObservationIgnored private var phoneRecordTimer: Timer?
     private var activeTranscriptionIds: Set<String> = []
     private static let recentWatchAlertsKey = "luna.watch.recentAlerts.v1"
     var onReceiveWatchHealthPayload: ((Data) -> Void)?

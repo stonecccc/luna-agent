@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import UserNotifications
 import WatchConnectivity
 /// 手表端同步自手机的通知记录
@@ -52,13 +53,14 @@ struct WatchAlertItem: Codable, Identifiable, Equatable {
 }
 /// 手表端通知中心：接收手机端同步通知、弹手表本地通知、提供「一键修复 / 探明原因」快捷回复
 @MainActor
-final class WatchNotificationStore: NSObject, ObservableObject {
+@Observable
+final class WatchNotificationStore: NSObject {
     static let shared = WatchNotificationStore()
     nonisolated static let errorCategoryId = "LUNA_ERROR_ACTION"
     nonisolated static let actionFixId = "LUNA_ACTION_FIX"
     nonisolated static let actionInvestigateId = "LUNA_ACTION_INVESTIGATE"
-    @Published private(set) var items: [WatchAlertItem] = []
-    @Published private(set) var statusBanner: String? = nil
+    private(set) var items: [WatchAlertItem] = []
+    private(set) var statusBanner: String? = nil
     var unreadCount: Int {
         items.filter { !$0.isRead }.count
     }

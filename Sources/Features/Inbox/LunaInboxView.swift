@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct LunaInboxView: View {
-    @EnvironmentObject private var store: LunaStore
+    @Environment(LunaStore.self) private var store
     @Environment(\.lunaLayoutClass) private var layoutClass
     private var maus = LunaMausBotStore.shared
     @State private var router = AppRouter.shared

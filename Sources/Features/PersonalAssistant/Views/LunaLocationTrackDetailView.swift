@@ -5,8 +5,8 @@ import SwiftUI
 // MARK: - 地理位置高频行动轨迹地图详情页（MapKit Polyline + 停留点 + 日期切换 + iPad 左右分栏）
 
 struct LunaLocationTrackDetailView: View {
-    @ObservedObject private var context = LunaContextManager.shared
-    @ObservedObject private var trackStore = LunaLocationTrackStore.shared
+    private var context = LunaContextManager.shared
+    private var trackStore = LunaLocationTrackStore.shared
     @Environment(\.lunaLayoutClass) private var layoutClass
     private var assistant = PersonalAssistantStore.shared
 

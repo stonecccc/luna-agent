@@ -5,7 +5,7 @@ import UserNotifications
 
 struct LunaUnifiedNotificationsView: View {
     private var notifStore = LunaUnifiedNotificationsStore.shared
-    @ObservedObject private var localManager = LunaNotificationManager.shared
+    private var localManager = LunaNotificationManager.shared
 
     @State private var quietStartDate: Date = LunaQuietHoursConfig.date(fromHHMM: "23:00", fallbackHour: 23, fallbackMinute: 0)
     @State private var quietEndDate: Date = LunaQuietHoursConfig.date(fromHHMM: "07:30", fallbackHour: 7, fallbackMinute: 30)

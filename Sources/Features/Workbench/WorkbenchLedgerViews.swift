@@ -28,7 +28,7 @@ private struct LunaWBLedgerRow: View {
 }
 
 private struct LunaWBEmptyRefreshSection: View {
-    @EnvironmentObject private var store: LunaStore
+    @Environment(LunaStore.self) private var store
     let icon, title: String; var subtitle: String? = nil; var buttonTitle: String? = nil
     @State private var isRefreshing = false
     var body: some View {
@@ -139,7 +139,7 @@ private struct LunaWBLedgerListView<Item: Identifiable, Editor: View>: View {
 }
 
 struct LunaWBAskAdviceSheet: View {
-    @EnvironmentObject private var store: LunaStore; @Environment(\.dismiss) private var dismiss
+    @Environment(LunaStore.self) private var store; @Environment(\.dismiss) private var dismiss
     let moduleKey, moduleTitle, itemKey, itemTitle, sourcePath, currentContent: String; var generateNewVaultTemplate = false
     @State private var focusNote = ""; @State private var submitting = false
     var body: some View {
@@ -169,7 +169,7 @@ struct LunaWBAskAdviceSheet: View {
 }
 
 struct LunaWBAdviceCenterSheet: View {
-    @EnvironmentObject private var store: LunaStore; @Environment(\.dismiss) private var dismiss
+    @Environment(LunaStore.self) private var store; @Environment(\.dismiss) private var dismiss
     let moduleKey: String?; let title: String
     @State private var replyText: [String: String] = [:]
     private var list: [LunaWBAdviceRecord] { (moduleKey.map { store.advices(forModule: $0) } ?? store.workbenchAdvices).filter { $0.status != .dismissed } }
@@ -242,7 +242,7 @@ struct LunaWBFormScaffold<Content: View>: View {
 }
 
 struct LunaWBModuleToolbar: ViewModifier {
-    @EnvironmentObject private var store: LunaStore
+    @Environment(LunaStore.self) private var store
     let moduleKey, moduleTitle: String; let onAdd, onAskAdvice, onOpenAdvices: () -> Void
     func body(content: Content) -> some View {
         content.toolbar {
@@ -269,7 +269,7 @@ extension View {
 // MARK: - 1. 模型与供应
 
 struct LunaWBModelsAndProvidersView: View {
-    @EnvironmentObject private var store: LunaStore
+    @Environment(LunaStore.self) private var store
     private var tiersStore = LunaSystemModelTiersStore.shared; private var maus = LunaMausBotStore.shared
     @State private var query = ""; @State private var editingChannel: LunaWBProviderChannel?; @State private var addingChannel = false
     @State private var editingRoute: LunaWBModelRoute?; @State private var addingRoute = false; @State private var showAddAPI = false
@@ -379,7 +379,7 @@ struct LunaWBModelsAndProvidersView: View {
 }
 
 struct LunaWBQuickGlossaryAddSheet: View {
-    @EnvironmentObject private var store: LunaStore
+    @Environment(LunaStore.self) private var store
     var body: some View { makeGlossaryEditor(store: store, item: nil) }
 }
 
@@ -414,7 +414,7 @@ private func makeBotEditor(store: LunaStore, item: LunaWBBotRecord?) -> some Vie
 // MARK: - 1.5 助手团队矩阵（在线助手与台账按名称/ID 去重合并为单一列表）
 
 struct LunaWBTeamBotsMatrixView: View {
-    @EnvironmentObject private var store: LunaStore; private var maus = LunaMausBotStore.shared
+    @Environment(LunaStore.self) private var store; private var maus = LunaMausBotStore.shared
     @State private var query = ""
     @State private var quickModelBot: LunaMausBot?
     @State private var editingLiveBot: LunaMausBot?
@@ -513,7 +513,7 @@ struct LunaWBTeamBotsMatrixView: View {
 // MARK: - 2~7. 通用台账列表（设备 / MCP / 项目 / 话术 / 踩坑）
 
 struct LunaWBDevicesView: View {
-    @EnvironmentObject private var store: LunaStore
+    @Environment(LunaStore.self) private var store
     var body: some View {
         LunaWBLedgerListView(
             title: "设备清单", searchPrompt: "搜索设备名称、角色或位置", moduleKey: "devices", adviceTitle: "全部设备清单",
@@ -533,7 +533,7 @@ struct LunaWBDevicesView: View {
 }
 
 struct LunaWBMCPToolsView: View {
-    @EnvironmentObject private var store: LunaStore
+    @Environment(LunaStore.self) private var store
     var body: some View {
         LunaWBLedgerListView(
             title: "外部工具插件", searchPrompt: "搜索插件名称或用途", moduleKey: "mcp", adviceTitle: "全部外部工具插件",
@@ -553,7 +553,7 @@ struct LunaWBMCPToolsView: View {
 }
 
 struct LunaWBProjectsView: View {
-    @EnvironmentObject private var store: LunaStore
+    @Environment(LunaStore.self) private var store
     var body: some View {
         LunaWBLedgerListView(
             title: "项目配置", searchPrompt: "搜索项目", moduleKey: "projects", adviceTitle: "全部项目配置",
@@ -573,7 +573,7 @@ struct LunaWBProjectsView: View {
 }
 
 struct LunaWBPhrasesView: View {
-    @EnvironmentObject private var store: LunaStore
+    @Environment(LunaStore.self) private var store
     var body: some View {
         LunaWBLedgerListView(
             title: "常用话术", searchPrompt: "搜索话术", moduleKey: "phrases", adviceTitle: "全部常用话术",
@@ -593,7 +593,7 @@ struct LunaWBPhrasesView: View {
 }
 
 struct LunaWBGotchasView: View {
-    @EnvironmentObject private var store: LunaStore
+    @Environment(LunaStore.self) private var store
     var body: some View {
         LunaWBLedgerListView(
             title: "踩坑经验", searchPrompt: "搜索踩坑经验", moduleKey: "gotchas", adviceTitle: "全部踩坑经验",
@@ -615,7 +615,7 @@ struct LunaWBGotchasView: View {
 // MARK: - 8. 脑笔记与词典 / 安全红线与机器人
 
 struct LunaWBBrainAndGlossaryView: View {
-    @EnvironmentObject private var store: LunaStore
+    @Environment(LunaStore.self) private var store
     @State private var query = ""; @State private var addingNote = false; @State private var editingNote: LunaWBBrainNote?
     @State private var addingTerm = false; @State private var editingTerm: LunaWBGlossaryTerm?; @State private var showAsk = false; @State private var showAdvices = false
     var body: some View {
@@ -649,7 +649,7 @@ struct LunaWBBrainAndGlossaryView: View {
 }
 
 struct LunaWBSafetyAndBotsView: View {
-    @EnvironmentObject private var store: LunaStore
+    @Environment(LunaStore.self) private var store
     @State private var query = ""; @State private var addingRule = false; @State private var editingRule: LunaWBSafetyRule?
     @State private var addingBot = false; @State private var editingBot: LunaWBBotRecord?; @State private var showAsk = false; @State private var showAdvices = false
     var body: some View {
@@ -685,7 +685,7 @@ struct LunaWBSafetyAndBotsView: View {
 // MARK: - 9. AI 技能库 & Bot 规范
 
 struct LunaWBSkillsView: View {
-    @EnvironmentObject private var store: LunaStore
+    @Environment(LunaStore.self) private var store
     @State private var query = ""; @State private var editing: LunaWBSkill?; @State private var adding = false
     @State private var showAsk = false; @State private var showAdvices = false
     @State private var pendingToggle: (name: String, enabled: Bool, sourcePath: String)? = nil
@@ -734,7 +734,7 @@ struct LunaWBSkillsView: View {
 }
 
 struct LunaWBAgentRulesView: View {
-    @EnvironmentObject private var store: LunaStore
+    @Environment(LunaStore.self) private var store
     @State private var query = ""; @State private var editing: LunaWBAgentRule?; @State private var adding = false
     @State private var showAsk = false; @State private var showAdvices = false
     @State private var pendingToggle: (title: String, enabled: Bool, sourcePath: String)? = nil
@@ -776,7 +776,7 @@ struct LunaWBAgentRulesView: View {
 // MARK: - 10. 自定义板块 / 核心配置文件 / 自动化流程
 
 struct LunaWBCustomSectionView: View {
-    @EnvironmentObject private var store: LunaStore; @Environment(\.dismiss) private var dismiss
+    @Environment(LunaStore.self) private var store; @Environment(\.dismiss) private var dismiss
     let sectionId: String
     @State private var adding = false; @State private var editing: LunaWBCustomEntry?
     private var sectionIndex: Int? { store.workbench.customSections.firstIndex { $0.id == sectionId } }
@@ -809,7 +809,7 @@ struct LunaWBCustomSectionView: View {
 }
 
 struct LunaWBConfigFilesView: View {
-    @EnvironmentObject private var store: LunaStore; @State private var query = ""
+    @Environment(LunaStore.self) private var store; @State private var query = ""
     private var resolvedFiles: [LunaWBConfigFile] {
         if !store.workbench.configFiles.isEmpty { return store.workbench.configFiles }
         var seen = Set<String>(); var derived: [LunaWBConfigFile] = []
@@ -852,7 +852,7 @@ struct LunaWBConfigFilesView: View {
 
 struct LunaWBAutomationsView: View {
     private enum StatusFilter: String, CaseIterable, Identifiable { case all = "全部", running = "运行中", stopped = "已停用"; var id: String { rawValue } }
-    @EnvironmentObject private var store: LunaStore; @State private var query = ""; @State private var statusFilter: StatusFilter = .all
+    @Environment(LunaStore.self) private var store; @State private var query = ""; @State private var statusFilter: StatusFilter = .all
     private var allItems: [LunaWBAutomation] { store.workbench.automations }
     private var runningCount: Int { allItems.filter(\.isRunning).count }
     private var filteredItems: [LunaWBAutomation] {

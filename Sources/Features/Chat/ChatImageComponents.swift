@@ -22,6 +22,20 @@ public struct LunaPendingChatImage: Identifiable {
         return .init(filename: filename ?? "photo_\(Int(Date().timeIntervalSince1970))_\(Int.random(in: 100...999)).jpg", jpegData: data, previewImage: resized)
     }
 
+    /// 后台线程 ImageIO 下采样 + JPEG 编码，确保主线程 0 ms 阻塞。
+    public static func fromDataAsync(_ rawData: Data, filename: String? = nil, maxDimension: CGFloat = 1600) async -> LunaPendingChatImage? {
+        await Task.detached(priority: .userInitiated) {
+            guard let thumb = LunaChatImageMemoryCache.downsampledThumbnail(from: rawData, maxPixelSize: maxDimension) else { return nil }
+            return Self.from(image: thumb, filename: filename)
+        }.value
+    }
+
+    public static func fromImageAsync(_ image: UIImage, filename: String? = nil) async -> LunaPendingChatImage? {
+        await Task.detached(priority: .userInitiated) {
+            Self.from(image: image, filename: filename)
+        }.value
+    }
+
     private static func resizeIfNeeded(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
         let s = image.size, maxSide = max(s.width, s.height)
         guard maxSide > maxDimension, maxSide > 0 else { return image }
@@ -337,12 +351,16 @@ enum LunaMessageAttachmentsExtractor {
 
 final class LunaChatImageMemoryCache: @unchecked Sendable {
     static let shared = LunaChatImageMemoryCache()
-    private let cache: NSCache<NSString, UIImage> = { let c = NSCache<NSString, UIImage>(); c.countLimit = 32; c.totalCostLimit = 18 * 1024 * 1024; return c }()
+    /// 统一聊天气泡与视频工坊的共享内存缓存（合并原 18 MB + 36 MB 两套孤立缓存，上限收敛至 28 MB 并响应内存告警）
+    private let cache: NSCache<NSString, UIImage> = { let c = NSCache<NSString, UIImage>(); c.countLimit = 48; c.totalCostLimit = 28 * 1024 * 1024; return c }()
 
     func image(for key: String) -> UIImage? { cache.object(forKey: key as NSString) }
     func set(_ image: UIImage, for key: String) {
         let cost = image.cgImage.map { max(1, $0.bytesPerRow * $0.height) } ?? max(1, Int(image.size.width * image.size.height * image.scale * image.scale * 4))
         cache.setObject(image, forKey: key as NSString, cost: cost)
+    }
+    func purgeAll() {
+        cache.removeAllObjects()
     }
 
     static func downsampledThumbnail(from data: Data, maxPixelSize: CGFloat = 520) -> UIImage? {

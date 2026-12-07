@@ -195,7 +195,6 @@ function sendJSON(res, status, payload, extraHeaders = {}) {
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
-    Connection: 'close',
     ...extraHeaders,
   });
   res.end(payload === null ? '' : JSON.stringify(payload));
@@ -208,29 +207,77 @@ export function createConfigApi({ dataDir = null, tokens = null } = {}) {
   const storeDir = dataDir ? path.resolve(dataDir) : null;
   if (storeDir) fs.mkdirSync(storeDir, { recursive: true, mode: 0o700 });
 
-  const memProfiles = new Map();
-  let memAnnouncements = [];
+  // Memory-first caches keyed by file mtime:size signature
+  const memProfiles = new Map(); // profileId -> { sig, state, dirty }
+  const profileWriteQueues = new Map(); // profileId -> Promise tail
+  let announcementsWriteQueue = Promise.resolve();
+  let memAnnouncementsCache = { sig: null, items: [], loaded: false, dirty: false };
+  let tokenMapCache = { sig: null, map: null };
+  let writeSeq = 0;
+
+  async function withProfileLock(profileId, fn) {
+    const prev = profileWriteQueues.get(profileId) || Promise.resolve();
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const tail = prev.then(() => gate);
+    profileWriteQueues.set(profileId, tail);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (profileWriteQueues.get(profileId) === tail) {
+        profileWriteQueues.delete(profileId);
+      }
+    }
+  }
+
+  async function withAnnouncementsLock(fn) {
+    const prev = announcementsWriteQueue;
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    announcementsWriteQueue = prev.then(() => gate);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+
+  function statSig(file) {
+    if (!file) return null;
+    try {
+      const st = fs.statSync(file);
+      return `${st.mtimeMs}:${st.size}`;
+    } catch {
+      return null;
+    }
+  }
 
   function loadTokenMap() {
+    const file = storeDir ? path.join(storeDir, 'tokens.json') : null;
+    const sig = statSig(file) ?? 'none';
+    if (tokenMapCache.map && tokenMapCache.sig === sig) {
+      return tokenMapCache.map;
+    }
     const map = {};
     if (tokens && isPlainObject(tokens)) {
       for (const [k, v] of Object.entries(tokens)) {
         if (typeof v === 'string' && v.trim()) map[k] = v.trim();
       }
     }
-    if (storeDir) {
-      const file = path.join(storeDir, 'tokens.json');
-      if (fs.existsSync(file)) {
-        try {
-          const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-          if (isPlainObject(parsed)) {
-            for (const [k, v] of Object.entries(parsed)) {
-              if (typeof v === 'string' && v.trim()) map[k] = v.trim();
-            }
+    if (file && sig !== 'none') {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+        if (isPlainObject(parsed)) {
+          for (const [k, v] of Object.entries(parsed)) {
+            if (typeof v === 'string' && v.trim()) map[k] = v.trim();
           }
-        } catch { /* ignore malformed disk token file */ }
-      }
+        }
+      } catch { /* ignore malformed disk token file */ }
     }
+    tokenMapCache = { sig, map };
     return map;
   }
 
@@ -248,44 +295,121 @@ export function createConfigApi({ dataDir = null, tokens = null } = {}) {
   function profilePath(profileId) { return storeDir ? path.join(storeDir, `profile-${profileId}.json`) : null; }
   function announcementsPath() { return storeDir ? path.join(storeDir, 'announcements.json') : null; }
 
+  // Warm up existing disk profiles & announcements into memory at startup
+  if (storeDir) {
+    try {
+      loadTokenMap();
+      const annFile = announcementsPath();
+      const annSig = statSig(annFile);
+      if (annSig) {
+        const arr = JSON.parse(fs.readFileSync(annFile, 'utf8'));
+        if (Array.isArray(arr)) {
+          memAnnouncementsCache = { sig: annSig, items: arr, loaded: true };
+        }
+      }
+      for (const name of fs.readdirSync(storeDir)) {
+        const m = /^profile-([a-zA-Z0-9_-]{1,48})\.json$/.exec(name);
+        if (!m) continue;
+        const pid = m[1];
+        const f = path.join(storeDir, name);
+        const sig = statSig(f);
+        if (sig) {
+          try {
+            const st = JSON.parse(fs.readFileSync(f, 'utf8'));
+            memProfiles.set(pid, { sig, state: st });
+          } catch { /* ignore malformed profile on boot */ }
+        }
+      }
+    } catch { /* ignore warmup errors */ }
+  }
+
   function loadState(profileId) {
     const file = profilePath(profileId);
-    if (file && fs.existsSync(file)) {
-      try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* fall through */ }
+    const cached = memProfiles.get(profileId);
+    if (cached && cached.dirty) {
+      return structuredClone(cached.state);
     }
-    if (memProfiles.has(profileId)) return structuredClone(memProfiles.get(profileId));
+    if (!file) {
+      if (cached) return structuredClone(cached.state);
+      return { configVersion: 0, updatedBy: 'system', updatedAt: new Date().toISOString(), summary: '初始空白配置', config: defaultConfig(profileId), history: [] };
+    }
+    const sig = statSig(file);
+    if (cached && cached.sig === sig) {
+      return structuredClone(cached.state);
+    }
+    if (sig) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+        memProfiles.set(profileId, { sig, state: parsed, dirty: false });
+        return structuredClone(parsed);
+      } catch { /* fall through */ }
+    }
+    if (cached) return structuredClone(cached.state);
     return { configVersion: 0, updatedBy: 'system', updatedAt: new Date().toISOString(), summary: '初始空白配置', config: defaultConfig(profileId), history: [] };
   }
 
-  function saveState(profileId, state) {
-    memProfiles.set(profileId, structuredClone(state));
+  async function saveState(profileId, state) {
+    const cloned = structuredClone(state);
     const file = profilePath(profileId);
+    const prevEntry = memProfiles.get(profileId);
+    memProfiles.set(profileId, { sig: prevEntry?.sig ?? null, state: cloned, dirty: Boolean(file) });
     if (file) {
-      const tmp = `${file}.tmp.${process.pid}.${Date.now()}`;
-      fs.writeFileSync(tmp, JSON.stringify(state, null, 2), { mode: 0o600 });
-      fs.renameSync(tmp, file);
+      writeSeq += 1;
+      const tmp = `${file}.tmp.${process.pid}.${Date.now()}.${writeSeq}`;
+      try {
+        await fs.promises.writeFile(tmp, JSON.stringify(cloned, null, 2), { mode: 0o600 });
+        await fs.promises.rename(tmp, file);
+        memProfiles.set(profileId, { sig: statSig(file), state: cloned, dirty: false });
+      } catch (err) {
+        if (prevEntry) memProfiles.set(profileId, prevEntry);
+        else memProfiles.delete(profileId);
+        try { await fs.promises.unlink(tmp); } catch { /* ignore */ }
+        throw err;
+      }
     }
   }
 
   function loadAnnouncements() {
+    if (memAnnouncementsCache.dirty) {
+      return structuredClone(memAnnouncementsCache.items);
+    }
     const file = announcementsPath();
-    if (file && fs.existsSync(file)) {
+    if (!file) {
+      return structuredClone(memAnnouncementsCache.items);
+    }
+    const sig = statSig(file);
+    if (memAnnouncementsCache.loaded && memAnnouncementsCache.sig === sig) {
+      return structuredClone(memAnnouncementsCache.items);
+    }
+    if (sig) {
       try {
         const arr = JSON.parse(fs.readFileSync(file, 'utf8'));
-        if (Array.isArray(arr)) return arr;
+        if (Array.isArray(arr)) {
+          memAnnouncementsCache = { sig, items: arr, loaded: true, dirty: false };
+          return structuredClone(arr);
+        }
       } catch { /* fall through */ }
     }
-    return structuredClone(memAnnouncements);
+    return structuredClone(memAnnouncementsCache.items);
   }
 
-  function saveAnnouncements(items) {
-    const bounded = items.slice(0, MAX_ANNOUNCEMENTS);
-    memAnnouncements = structuredClone(bounded);
+  async function saveAnnouncements(items) {
+    const bounded = structuredClone(items.slice(0, MAX_ANNOUNCEMENTS));
     const file = announcementsPath();
+    const prevCache = memAnnouncementsCache;
+    memAnnouncementsCache = { sig: prevCache.sig, items: bounded, loaded: true, dirty: Boolean(file) };
     if (file) {
-      const tmp = `${file}.tmp.${process.pid}.${Date.now()}`;
-      fs.writeFileSync(tmp, JSON.stringify(bounded, null, 2), { mode: 0o600 });
-      fs.renameSync(tmp, file);
+      writeSeq += 1;
+      const tmp = `${file}.tmp.${process.pid}.${Date.now()}.${writeSeq}`;
+      try {
+        await fs.promises.writeFile(tmp, JSON.stringify(bounded, null, 2), { mode: 0o600 });
+        await fs.promises.rename(tmp, file);
+        memAnnouncementsCache = { sig: statSig(file), items: bounded, loaded: true, dirty: false };
+      } catch (err) {
+        memAnnouncementsCache = prevCache;
+        try { await fs.promises.unlink(tmp); } catch { /* ignore */ }
+        throw err;
+      }
     }
   }
 
@@ -336,9 +460,11 @@ export function createConfigApi({ dataDir = null, tokens = null } = {}) {
         try { body = await readJsonBody(req); } catch (err) { sendJSON(res, err.status || 400, { ok: false, error: err.message }); return true; }
         const checked = validateAnnouncement(body);
         if (checked.error) { sendJSON(res, 400, { ok: false, error: checked.error }); return true; }
-        const items = loadAnnouncements().filter(x => x.id !== checked.value.id);
-        items.unshift(checked.value);
-        saveAnnouncements(items);
+        await withAnnouncementsLock(async () => {
+          const items = loadAnnouncements().filter(x => x.id !== checked.value.id);
+          items.unshift(checked.value);
+          await saveAnnouncements(items);
+        });
         sendJSON(res, 201, { ok: true, announcement: checked.value });
         return true;
       }
@@ -388,36 +514,39 @@ export function createConfigApi({ dataDir = null, tokens = null } = {}) {
       const checked = validateConfigPatch(cleaned, { full: isFull });
       if (checked.error) { sendJSON(res, 400, { ok: false, error: checked.error }); return true; }
 
-      const state = loadState(profileId);
-      const snapshot = {
-        version: state.configVersion,
-        updatedBy: state.updatedBy,
-        updatedAt: state.updatedAt,
-        summary: state.summary,
-        config: structuredClone(state.config),
-      };
-      const base = isFull ? defaultConfig(profileId) : structuredClone(state.config);
-      const next = {
-        ...base,
-        ...checked.value,
-        profileId,
-        updatedAt: new Date().toISOString(),
-        api: { ...base.api, ...(checked.value.api || {}) },
-        customPaths: { ...base.customPaths, ...(checked.value.customPaths || {}) },
-      };
-      if (checked.value.offices !== undefined) next.offices = checked.value.offices;
-      if (checked.value.employees !== undefined) next.employees = checked.value.employees;
+      const nextState = await withProfileLock(profileId, async () => {
+        const state = loadState(profileId);
+        const snapshot = {
+          version: state.configVersion,
+          updatedBy: state.updatedBy,
+          updatedAt: state.updatedAt,
+          summary: state.summary,
+          config: structuredClone(state.config),
+        };
+        const base = isFull ? defaultConfig(profileId) : structuredClone(state.config);
+        const next = {
+          ...base,
+          ...checked.value,
+          profileId,
+          updatedAt: new Date().toISOString(),
+          api: { ...base.api, ...(checked.value.api || {}) },
+          customPaths: { ...base.customPaths, ...(checked.value.customPaths || {}) },
+        };
+        if (checked.value.offices !== undefined) next.offices = checked.value.offices;
+        if (checked.value.employees !== undefined) next.employees = checked.value.employees;
 
-      const history = [snapshot, ...(state.history || [])].slice(0, MAX_HISTORY);
-      const nextState = {
-        configVersion: state.configVersion + 1,
-        updatedBy,
-        updatedAt: next.updatedAt,
-        summary,
-        config: next,
-        history,
-      };
-      saveState(profileId, nextState);
+        const history = [snapshot, ...(state.history || [])].slice(0, MAX_HISTORY);
+        const updatedState = {
+          configVersion: state.configVersion + 1,
+          updatedBy,
+          updatedAt: next.updatedAt,
+          summary,
+          config: next,
+          history,
+        };
+        await saveState(profileId, updatedState);
+        return updatedState;
+      });
       sendJSON(res, 200, {
         ok: true,
         profileId,
@@ -446,32 +575,40 @@ export function createConfigApi({ dataDir = null, tokens = null } = {}) {
     if (pathname === '/api/luna-config/rollback' && req.method === 'POST') {
       let body;
       try { body = await readJsonBody(req); } catch (err) { sendJSON(res, err.status || 400, { ok: false, error: err.message }); return true; }
-      const state = loadState(profileId);
-      const history = state.history || [];
-      if (history.length === 0) { sendJSON(res, 409, { ok: false, error: 'no previous version to rollback' }); return true; }
-      const targetVersion = body.targetVersion;
-      const target = Number.isInteger(targetVersion) ? history.find(h => h.version === targetVersion) : history[0];
-      if (!target) { sendJSON(res, 404, { ok: false, error: `version ${targetVersion} not found in history` }); return true; }
+      const rollbackRes = await withProfileLock(profileId, async () => {
+        const state = loadState(profileId);
+        const history = state.history || [];
+        if (history.length === 0) return { errorStatus: 409, error: 'no previous version to rollback' };
+        const targetVersion = body.targetVersion;
+        const target = Number.isInteger(targetVersion) ? history.find(h => h.version === targetVersion) : history[0];
+        if (!target) return { errorStatus: 404, error: `version ${targetVersion} not found in history` };
 
-      const updatedBy = typeof body.updatedBy === 'string' && body.updatedBy.trim() ? body.updatedBy.trim().slice(0, 64) : 'api';
-      const now = new Date().toISOString();
-      const restored = structuredClone(target.config);
-      restored.updatedAt = now;
-      const prevSnap = { version: state.configVersion, updatedBy: state.updatedBy, updatedAt: state.updatedAt, summary: state.summary, config: structuredClone(state.config) };
-      const nextState = {
-        configVersion: state.configVersion + 1,
-        updatedBy,
-        updatedAt: now,
-        summary: `回滚到版本 v${target.version}`,
-        config: restored,
-        history: [prevSnap, ...history].slice(0, MAX_HISTORY),
-      };
-      saveState(profileId, nextState);
+        const updatedBy = typeof body.updatedBy === 'string' && body.updatedBy.trim() ? body.updatedBy.trim().slice(0, 64) : 'api';
+        const now = new Date().toISOString();
+        const restored = structuredClone(target.config);
+        restored.updatedAt = now;
+        const prevSnap = { version: state.configVersion, updatedBy: state.updatedBy, updatedAt: state.updatedAt, summary: state.summary, config: structuredClone(state.config) };
+        const updatedState = {
+          configVersion: state.configVersion + 1,
+          updatedBy,
+          updatedAt: now,
+          summary: `回滚到版本 v${target.version}`,
+          config: restored,
+          history: [prevSnap, ...history].slice(0, MAX_HISTORY),
+        };
+        await saveState(profileId, updatedState);
+        return { nextState: updatedState, targetVersion: target.version };
+      });
+      if (rollbackRes.errorStatus) {
+        sendJSON(res, rollbackRes.errorStatus, { ok: false, error: rollbackRes.error });
+        return true;
+      }
+      const { nextState, targetVersion: rolledBackTo } = rollbackRes;
       sendJSON(res, 200, {
         ok: true,
         profileId,
         configVersion: nextState.configVersion,
-        rolledBackTo: target.version,
+        rolledBackTo,
         updatedBy: nextState.updatedBy,
         updatedAt: nextState.updatedAt,
         summary: nextState.summary,

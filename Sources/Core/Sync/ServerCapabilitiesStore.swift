@@ -71,6 +71,110 @@ public struct LunaServerAuthCapabilities: Codable, Sendable, Equatable {
     public let providers: [String]?
 }
 
+/// Gemini Live 实时语音音频格式描述
+public struct LunaGeminiLiveAudioFormat: Codable, Sendable, Equatable {
+    public let encoding: String?
+    public let sampleRate: Int?
+    public let channels: Int?
+
+    public init(encoding: String? = nil, sampleRate: Int? = nil, channels: Int? = nil) {
+        self.encoding = encoding
+        self.sampleRate = sampleRate
+        self.channels = channels
+    }
+}
+
+/// Gemini Live 实时语音能力声明（兼容布尔值或完整配置对象，旧服务端缺省时为 nil）
+public struct LunaGeminiLiveCapability: Codable, Sendable, Equatable {
+    public let enabled: Bool
+    public let wsPath: String?
+    public let statusPath: String?
+    public let defaultModel: String?
+    public let audioInputFormat: LunaGeminiLiveAudioFormat?
+    public let audioOutputFormat: LunaGeminiLiveAudioFormat?
+    public let idleSleepSeconds: Int?
+    public let heartbeatIntervalSeconds: Int?
+    public let toolsEnabled: Bool?
+    public let transcriptionEnabled: Bool?
+
+    public init(
+        enabled: Bool,
+        wsPath: String? = nil,
+        statusPath: String? = nil,
+        defaultModel: String? = nil,
+        audioInputFormat: LunaGeminiLiveAudioFormat? = nil,
+        audioOutputFormat: LunaGeminiLiveAudioFormat? = nil,
+        idleSleepSeconds: Int? = nil,
+        heartbeatIntervalSeconds: Int? = nil,
+        toolsEnabled: Bool? = nil,
+        transcriptionEnabled: Bool? = nil
+    ) {
+        self.enabled = enabled
+        self.wsPath = wsPath
+        self.statusPath = statusPath
+        self.defaultModel = defaultModel
+        self.audioInputFormat = audioInputFormat
+        self.audioOutputFormat = audioOutputFormat
+        self.idleSleepSeconds = idleSleepSeconds
+        self.heartbeatIntervalSeconds = heartbeatIntervalSeconds
+        self.toolsEnabled = toolsEnabled
+        self.transcriptionEnabled = transcriptionEnabled
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case enabled, wsPath, statusPath, defaultModel
+        case audioInputFormat, audioOutputFormat
+        case idleSleepSeconds, heartbeatIntervalSeconds
+        case toolsEnabled, transcriptionEnabled
+    }
+
+    public init(from decoder: Decoder) throws {
+        if let single = try? decoder.singleValueContainer(),
+           let boolVal = try? single.decode(Bool.self) {
+            self.enabled = boolVal
+            self.wsPath = nil
+            self.statusPath = nil
+            self.defaultModel = nil
+            self.audioInputFormat = nil
+            self.audioOutputFormat = nil
+            self.idleSleepSeconds = nil
+            self.heartbeatIntervalSeconds = nil
+            self.toolsEnabled = nil
+            self.transcriptionEnabled = nil
+            return
+        }
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? false
+        self.wsPath = try? c.decodeIfPresent(String.self, forKey: .wsPath)
+        self.statusPath = try? c.decodeIfPresent(String.self, forKey: .statusPath)
+        self.defaultModel = try? c.decodeIfPresent(String.self, forKey: .defaultModel)
+        self.audioInputFormat = try? c.decodeIfPresent(LunaGeminiLiveAudioFormat.self, forKey: .audioInputFormat)
+        self.audioOutputFormat = try? c.decodeIfPresent(LunaGeminiLiveAudioFormat.self, forKey: .audioOutputFormat)
+        self.idleSleepSeconds = try? c.decodeIfPresent(Int.self, forKey: .idleSleepSeconds)
+        self.heartbeatIntervalSeconds = try? c.decodeIfPresent(Int.self, forKey: .heartbeatIntervalSeconds)
+        self.toolsEnabled = try? c.decodeIfPresent(Bool.self, forKey: .toolsEnabled)
+        self.transcriptionEnabled = try? c.decodeIfPresent(Bool.self, forKey: .transcriptionEnabled)
+    }
+
+    public var resolvedWSPath: String {
+        let trimmed = (wsPath ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "/api/ext/gemini-live/ws" : trimmed
+    }
+
+    public var resolvedDefaultModel: String {
+        let trimmed = (defaultModel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "gemini-4-live" : trimmed
+    }
+
+    public var resolvedIdleSleepSeconds: Int {
+        max(15, idleSleepSeconds ?? 90)
+    }
+
+    public var resolvedHeartbeatIntervalSeconds: Int {
+        max(5, heartbeatIntervalSeconds ?? 20)
+    }
+}
+
 public struct LunaServerFeatureFlags: Codable, Sendable, Equatable {
     public let coreChat: LunaCapabilityToggle?
     public let board: LunaCapabilityToggle?
@@ -95,6 +199,7 @@ public struct LunaServerFeatureFlags: Codable, Sendable, Equatable {
     public let unifiedNotifications: LunaCapabilityToggle?
     public let clientLogs: LunaCapabilityToggle?
     public let videoStudio: LunaCapabilityToggle?
+    public let geminiLive: LunaGeminiLiveCapability?
 }
 
 public struct LunaWorkbenchSectionsConfig: Codable, Sendable, Equatable {
@@ -272,6 +377,18 @@ public final class ServerCapabilitiesStore {
         return vs.enabled && (vs.scriptEdit == true)
     }
 
+    /// 服务端是否开启 Gemini Live 实时语音通话（旧服务端缺省时自动隐藏入口，优雅降级）
+    public var supportsGeminiLive: Bool {
+        guard isCompanionServer else { return false }
+        return payload?.capabilities?.geminiLive?.enabled == true
+    }
+
+    /// 当前有效的 Gemini Live 能力配置（未启用时返回 nil）
+    public var geminiLiveCapability: LunaGeminiLiveCapability? {
+        guard supportsGeminiLive else { return nil }
+        return payload?.capabilities?.geminiLive
+    }
+
     /// 服务端显式声明启用的聊天工作台模式（nil 表示服务端未声明，走客户端默认消费级策略）
     public var serverEnabledChatWorkspaceModes: Set<String>? {
         guard LunaMausBotStore.shared.isConfigured,
@@ -364,7 +481,7 @@ public final class ServerCapabilitiesStore {
         guard let url = URL(string: "\(baseURL)/api/capabilities") else { return }
         let req = APIClient.makeBearerRequest(url: url, method: "GET", token: token, timeout: 8)
         do {
-            let (data, resp) = try await URLSession.shared.data(for: req)
+            let (data, resp) = try await APIClient.shared.data(for: req)
             guard let http = resp as? HTTPURLResponse else { return }
             if http.statusCode == 404 || http.statusCode == 405 || http.statusCode == 501 {
                 // 纯原版 OpenMausBot 或未开启伴生扩展：静默进入干净核心模式，零 404 报错

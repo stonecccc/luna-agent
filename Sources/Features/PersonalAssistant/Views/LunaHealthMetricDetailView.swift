@@ -6,7 +6,7 @@ import SwiftUI
 struct LunaHealthMetricDetailView: View {
     let kind: LunaHealthMetricKind
 
-    @ObservedObject private var health = LunaHealthManager.shared
+    private var health = LunaHealthManager.shared
     @State private var selectedRange: LunaHealthTimeRange = .week
     @State private var referenceDate: Date = Calendar.current.startOfDay(for: Date())
     @State private var showDatePickerSheet = false

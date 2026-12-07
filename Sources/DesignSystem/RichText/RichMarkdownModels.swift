@@ -31,6 +31,24 @@ public enum LunaRichBlock: Identifiable {
     public var isFullWidthVisual: Bool {
         switch self { case .chart, .htmlView, .mermaid, .table: return true; default: return false }
     }
+
+    public func withIdOffset(_ offset: Int) -> LunaRichBlock {
+        guard offset != 0 else { return self }
+        switch self {
+        case .heading(let id, let level, let text): return .heading(id: id + offset, level: level, text: text)
+        case .table(let id, let headers, let alignments, let rows): return .table(id: id + offset, headers: headers, alignments: alignments, rows: rows)
+        case .callout(let id, let kind, let title, let text): return .callout(id: id + offset, kind: kind, title: title, text: text)
+        case .bullet(let id, let level, let marker, let text): return .bullet(id: id + offset, level: level, marker: marker, text: text)
+        case .checklist(let id, let level, let checked, let text): return .checklist(id: id + offset, level: level, checked: checked, text: text)
+        case .quote(let id, let text): return .quote(id: id + offset, text: text)
+        case .divider(let id): return .divider(id: id + offset)
+        case .chart(let id, let rawJSON, let spec, let isStreaming): return .chart(id: id + offset, rawJSON: rawJSON, spec: spec, isStreaming: isStreaming)
+        case .htmlView(let id, let html, let title, let isStreaming): return .htmlView(id: id + offset, html: html, title: title, isStreaming: isStreaming)
+        case .mermaid(let id, let code, let isStreaming): return .mermaid(id: id + offset, code: code, isStreaming: isStreaming)
+        case .code(let id, let language, let code, let isStreaming): return .code(id: id + offset, language: language, code: code, isStreaming: isStreaming)
+        case .paragraph(let id, let text): return .paragraph(id: id + offset, text: text)
+        }
+    }
 }
 
 public enum LunaMarkdownSegment: Identifiable {
@@ -149,12 +167,126 @@ final class RichMarkdownBlockCache: @unchecked Sendable {
     private let cache: NSCache<NSString, Box> = { let c = NSCache<NSString, Box>(); c.countLimit = 300; c.totalCostLimit = 6 * 1024 * 1024; return c }()
     private let streamLock = NSLock()
     private var lastStreamText = "", lastStreamBlocks: [LunaRichBlock] = []
+    private var lastStablePrefix = "", lastStableBlocks: [LunaRichBlock] = []
+
+    func purgeAll() {
+        cache.removeAllObjects()
+        streamLock.lock()
+        lastStreamText = ""; lastStreamBlocks = []
+        lastStablePrefix = ""; lastStableBlocks = []
+        streamLock.unlock()
+    }
+
+    private static func hasDoubleNewlineUTF8(_ text: String) -> Bool {
+        var prevNL = false
+        for b in text.utf8 {
+            if b == 0x0A {
+                if prevNL { return true }
+                prevNL = true
+            } else if b != 0x0D {
+                prevNL = false
+            }
+        }
+        return false
+    }
+
+    /// 定位最后一个「不在围栏代码块（``` / ~~~）内」的 `\n\n` 稳定分段边界，用于流式增量解析。
+    static func splitStableStreamingPrefix(_ text: String) -> (prefix: String, tail: String)? {
+        guard text.utf8.count >= 64, hasDoubleNewlineUTF8(text) else { return nil }
+        var inFence = false
+        var fenceChar: Character = "`"
+        var lastSafeSplitIndex: String.Index? = nil
+        var lineStart = text.startIndex
+
+        while lineStart < text.endIndex {
+            let lineEnd = text[lineStart...].firstIndex(of: "\n") ?? text.endIndex
+            let line = text[lineStart..<lineEnd]
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                let ch = trimmed.first ?? "`"
+                if !inFence {
+                    inFence = true
+                    fenceChar = ch
+                } else if ch == fenceChar {
+                    inFence = false
+                }
+            } else if !inFence, trimmed.isEmpty, lineStart > text.startIndex {
+                let nextStart = lineEnd < text.endIndex ? text.index(after: lineEnd) : text.endIndex
+                if nextStart < text.endIndex {
+                    lastSafeSplitIndex = nextStart
+                }
+            }
+            if lineEnd == text.endIndex { break }
+            lineStart = text.index(after: lineEnd)
+        }
+
+        guard let splitIdx = lastSafeSplitIndex, splitIdx > text.startIndex, splitIdx < text.endIndex else { return nil }
+        return (String(text[..<splitIdx]), String(text[splitIdx...]))
+    }
+
+    private static func hasUTF8Prefix(_ text: String, prefix: String) -> String.Index? {
+        let pCount = prefix.utf8.count
+        guard pCount > 0, text.utf8.count >= pCount else { return nil }
+        guard text.utf8.starts(with: prefix.utf8) else { return nil }
+        return text.utf8.index(text.utf8.startIndex, offsetBy: pCount)
+    }
 
     func blocks(for text: String, isStreaming: Bool, parser: (String, Bool) -> [LunaRichBlock]) -> [LunaRichBlock] {
         if isStreaming {
             streamLock.lock()
-            if text == lastStreamText && !lastStreamBlocks.isEmpty { let hit = lastStreamBlocks; streamLock.unlock(); return hit }
+            if text == lastStreamText && !lastStreamBlocks.isEmpty {
+                let hit = lastStreamBlocks
+                streamLock.unlock()
+                return hit
+            }
+            let cachedStablePrefix = lastStablePrefix
+            let cachedStableBlocks = lastStableBlocks
             streamLock.unlock()
+
+            // O(tail) UTF-8 memcmp 增量快路径：绝不从头扫描整篇文档，只处理末尾新增段落
+            if !cachedStablePrefix.isEmpty, let splitIdx = Self.hasUTF8Prefix(text, prefix: cachedStablePrefix) {
+                let remaining = String(text[splitIdx...])
+                var stablePrefix = cachedStablePrefix
+                var stableBlocks = cachedStableBlocks
+                let activeTail: String
+                if let (addedPrefix, newTail) = Self.splitStableStreamingPrefix(remaining) {
+                    let addBaseId = (stableBlocks.last?.id ?? -1) + 1
+                    let addedBlocks = parser(addedPrefix, false).map { $0.withIdOffset(addBaseId) }
+                    stablePrefix += addedPrefix
+                    stableBlocks.append(contentsOf: addedBlocks)
+                    activeTail = newTail
+                } else {
+                    activeTail = remaining
+                }
+                let tailBaseId = (stableBlocks.last?.id ?? -1) + 1
+                let tailBlocks = activeTail.isEmpty ? [] : parser(activeTail, true).map { $0.withIdOffset(tailBaseId) }
+                let combined = stableBlocks + tailBlocks
+                streamLock.lock()
+                lastStablePrefix = stablePrefix; lastStableBlocks = stableBlocks
+                lastStreamText = text; lastStreamBlocks = combined
+                streamLock.unlock()
+                return combined
+            }
+
+            if let (prefix, tail) = Self.splitStableStreamingPrefix(text) {
+                let prefixBlocks: [LunaRichBlock]
+                if let hit = cache.object(forKey: prefix as NSString) {
+                    prefixBlocks = hit.blocks
+                } else {
+                    let parsedPrefix = parser(prefix, false)
+                    cache.setObject(Box(parsedPrefix), forKey: prefix as NSString, cost: max(64, prefix.utf8.count))
+                    prefixBlocks = parsedPrefix
+                }
+                let baseId = (prefixBlocks.last?.id ?? -1) + 1
+                let tailBlocks = parser(tail, true).map { $0.withIdOffset(baseId) }
+                let combined = prefixBlocks + tailBlocks
+                streamLock.lock()
+                lastStablePrefix = prefix; lastStableBlocks = prefixBlocks
+                lastStreamText = text; lastStreamBlocks = combined
+                streamLock.unlock()
+                return combined
+            }
+
             let parsed = parser(text, true)
             streamLock.lock(); lastStreamText = text; lastStreamBlocks = parsed; streamLock.unlock()
             return parsed
@@ -171,6 +303,10 @@ final class InlineMarkdownCache: @unchecked Sendable {
     static let shared = InlineMarkdownCache()
     private final class Box: NSObject { let value: AttributedString; init(_ v: AttributedString) { value = v } }
     private let cache: NSCache<NSString, Box> = { let c = NSCache<NSString, Box>(); c.countLimit = 600; c.totalCostLimit = 8 * 1024 * 1024; return c }()
+
+    func purgeAll() {
+        cache.removeAllObjects()
+    }
 
     private static let statusKeywordTints: [(tokens: [String], color: Color)] = [
         (["已办成：", "已办成:", "已完成：", "已完成:", "已验证：", "已验证:", "已修复：", "已修复:", "已上线：", "已上线:"], LunaColors.success),

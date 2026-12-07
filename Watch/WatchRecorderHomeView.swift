@@ -27,8 +27,8 @@ private enum WatchLunaPalette {
 /// 第 1 页：无界纯黑 OLED + 双层精密同心环 + 7 段声波脉冲核心 + 底部同步胶囊
 /// 第 2 页：同步自手机的通知中心（报错支持「一键修复」「探明原因」快捷回复）
 struct WatchRecorderHomeView: View {
-    @ObservedObject var recorder: WatchDiaryRecorder
-    @ObservedObject var notifications: WatchNotificationStore
+    var recorder: WatchDiaryRecorder
+    var notifications: WatchNotificationStore
     @State private var selectedPage: Int = 0
     @State private var pulseRing: Bool = false
 
@@ -246,7 +246,7 @@ private struct WatchRecordingWaveBars: View {
 
 // MARK: - 手表端同步通知页（深空舱面时间轴 + 报错一键修复 / 探明原因）
 private struct WatchNotificationsPageView: View {
-    @ObservedObject var notifications: WatchNotificationStore
+    var notifications: WatchNotificationStore
 
     var body: some View {
         NavigationStack {

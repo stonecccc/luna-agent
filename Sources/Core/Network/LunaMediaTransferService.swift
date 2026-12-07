@@ -191,6 +191,10 @@ public actor LunaTusUploader {
         guard (200...299).contains(http.statusCode) else { throw TusError.serverRejected(statusCode: http.statusCode, message: String(data: respData.prefix(200), encoding: .utf8) ?? "") }
         guard let rawLoc = http.value(forHTTPHeaderField: "Location")?.trimmingCharacters(in: .whitespacesAndNewlines), !rawLoc.isEmpty else { throw TusError.invalidServerResponse }
         let resolved = (rawLoc.hasPrefix("http://") || rawLoc.hasPrefix("https://")) ? rawLoc : trimmedBase + (rawLoc.hasPrefix("/") ? rawLoc : "/\(rawLoc)")
+        guard let resolvedURL = URL(string: resolved),
+              LunaMediaCacheService.isSameOrigin(url: resolvedURL, gatewayBaseURL: trimmedBase) else {
+            throw TusError.invalidServerResponse
+        }
         return (resolved, max(0, Int64(http.value(forHTTPHeaderField: "Upload-Offset") ?? "0") ?? 0))
     }
 

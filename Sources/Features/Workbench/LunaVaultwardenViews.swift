@@ -71,7 +71,7 @@ struct LunaVaultwardenEntryCard: View {
 struct LunaVaultwardenDetailView: View {
     private enum HubTab: String, CaseIterable, Identifiable { case vault = "密钥库", relay = "中转授权", server = "服务器"; var id: String { rawValue } }
 
-    @EnvironmentObject private var store: LunaStore
+    @Environment(LunaStore.self) private var store
     private var vault = LunaVaultwardenStore.shared; private var maus = LunaMausBotStore.shared; private var configStore = AppConfigStore.shared
 
     @State private var selectedTab: HubTab = .vault; @State private var inlineNotice: (text: String, tone: LunaTone)? = nil

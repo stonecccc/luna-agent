@@ -100,6 +100,7 @@ struct LunaCollabMissionView: View {
         .sheet(item: $store.activeImagePreview) { req in
             CollabImageArtifactPreviewSheet(
                 request: req,
+                gatewayBaseURL: maus.baseURL,
                 token: maus.resolvedToken,
                 onDismiss: { store.activeImagePreview = nil }
             )

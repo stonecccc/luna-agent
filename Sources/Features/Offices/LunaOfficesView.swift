@@ -86,7 +86,7 @@ private struct OfficeFormSheet: View {
 // MARK: - 工作台直出「我的设备」平铺区块（原办公室与设备中间层已拆平）
 
 struct LunaWorkbenchDevicesSection: View {
-    @EnvironmentObject private var store: LunaStore
+    @Environment(LunaStore.self) private var store
     @Environment(\.lunaLayoutClass) private var layoutClass
     private var maus = LunaMausBotStore.shared
     private var groupBoard = LunaGroupBoardStore.shared
@@ -242,7 +242,7 @@ struct LunaWorkbenchDevicesSection: View {
 // MARK: - Single Office Detail View
 
 private struct LunaSingleOfficeDetailView: View {
-    @EnvironmentObject private var store: LunaStore; @Environment(\.dismiss) private var dismiss
+    @Environment(LunaStore.self) private var store; @Environment(\.dismiss) private var dismiss
     private var maus = LunaMausBotStore.shared
     let officeId: String; var fallbackOffice: LunaOffice? = nil; let onEditOffice: (LunaOffice) -> Void; let onOpenSettings: () -> Void
     private var office: LunaOffice? { (store.office(for: officeId) ?? fallbackOffice).map { store.applyOfficeOverrides(to: $0) } }
@@ -346,7 +346,7 @@ private struct LunaSingleOfficeDetailView: View {
 // MARK: - Add & Edit Office Sheets
 
 struct LunaAddOfficeSheet: View {
-    @EnvironmentObject private var store: LunaStore
+    @Environment(LunaStore.self) private var store
     @State private var name = ""; @State private var deviceLabel = ""; @State private var appearance: OfficeAppearanceKind = .macbook
     var body: some View {
         OfficeFormSheet(navTitle: "添加设备", nameSection: "设备名称", namePlaceholder: "例如：书房 Mac / 便携笔记本", appearanceSection: "设备外观", submitLabel: "添加", showDeviceLabel: true, name: $name, deviceLabel: $deviceLabel, appearance: $appearance) {
@@ -356,7 +356,7 @@ struct LunaAddOfficeSheet: View {
 }
 
 struct LunaEditOfficeSheet: View {
-    @EnvironmentObject private var store: LunaStore
+    @Environment(LunaStore.self) private var store
     let office: LunaOffice
     @State private var name = ""; @State private var deviceLabel = ""; @State private var appearance: OfficeAppearanceKind = .macMini
     var body: some View {

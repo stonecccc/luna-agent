@@ -70,7 +70,7 @@ private struct LayerStatTile: View {
 }
 
 struct LunaResultsView: View {
-    @EnvironmentObject private var store: LunaStore
+    @Environment(LunaStore.self) private var store
     private var maus = LunaMausBotStore.shared
     private var caps = ServerCapabilitiesStore.shared
     @State private var isSyncingSnapshot = false; @State private var showAvatarSkinPicker = false
@@ -251,7 +251,7 @@ struct LunaResultsView: View {
 // MARK: - Luna 总框架二级目录
 
 private struct LunaFrameworkHubView: View {
-    @EnvironmentObject private var store: LunaStore
+    @Environment(LunaStore.self) private var store
     private var maus = LunaMausBotStore.shared
     private var caps = ServerCapabilitiesStore.shared
 

@@ -1,0 +1,101 @@
+#!/usr/bin/env swift
+import Foundation
+
+// 回归单测（P1-2）：语音日记转文字必须使用独立长超时 URLSession（总时长上限 >= 130 秒），
+// 不受 APIClient.shared 的 45 秒会话上限截断，并严格保留 HTTPS/局域网 Bearer 安全校验。
+// 运行方式：swift Scripts/test_watch_diary_stt_timeout.swift
+
+let fm = FileManager.default
+let scriptURL = URL(fileURLWithPath: #filePath)
+let rootURL = scriptURL.deletingLastPathComponent().deletingLastPathComponent()
+
+func readSource(_ relativePath: String) -> String {
+    let url = rootURL.appendingPathComponent(relativePath)
+    guard let content = try? String(contentsOf: url, encoding: .utf8) else {
+        fputs("❌ 无法读取源码: \(url.path)\n", stderr)
+        exit(1)
+    }
+    return content
+}
+
+let diarySource = readSource("Sources/Features/PersonalAssistant/Services/LunaWatchDiaryManager.swift")
+let beginMark = "// BEGIN_WATCH_DIARY_STT_SESSION_CORE"
+let endMark = "// END_WATCH_DIARY_STT_SESSION_CORE"
+guard let s = diarySource.range(of: beginMark),
+      let e = diarySource.range(of: endMark),
+      s.upperBound < e.lowerBound else {
+    fputs("❌ 未找到标记 \(beginMark) ... \(endMark)\n", stderr)
+    exit(1)
+}
+let sessionCore = String(diarySource[s.upperBound..<e.lowerBound])
+
+// 源码级门禁：确保 OpenAICompatibleSTTEngine 走独立长超时会话而非 APIClient.shared.data，且保留安全校验
+guard let engineStart = diarySource.range(of: "struct OpenAICompatibleSTTEngine"),
+      let engineEnd = diarySource.range(of: "// MARK: - iPhone 端手表日记总管") else {
+    fputs("❌ 未找到 OpenAICompatibleSTTEngine 源码片段\n", stderr)
+    exit(1)
+}
+let engineSource = String(diarySource[engineStart.lowerBound..<engineEnd.lowerBound])
+
+var staticPassed = 0
+var staticFailed = 0
+func checkStatic(_ name: String, _ cond: Bool) {
+    if cond {
+        print("✅ PASS [\(name)]")
+        staticPassed += 1
+    } else {
+        fputs("❌ FAIL [\(name)]\n", stderr)
+        staticFailed += 1
+    }
+}
+
+checkStatic("01-转写请求不再走45秒上限的APIClient.shared.data", !engineSource.contains("APIClient.shared.data(for:"))
+checkStatic("02-转写请求显式走独立长超时会话LunaWatchDiarySTTSessionPolicy.sharedSession", engineSource.contains("LunaWatchDiarySTTSessionPolicy.sharedSession.data(for:"))
+checkStatic("03-严格保留HTTPS或局域网安全目标校验isSecureBearerDestination", engineSource.contains("APIClient.isSecureBearerDestination("))
+checkStatic("04-严格保留Bearer安全构造器makeBearerRequest", engineSource.contains("APIClient.makeBearerRequest("))
+
+let harness = """
+import Foundation
+
+\(sessionCore)
+
+var passed = 0
+var failed = 0
+
+func assertTrue(_ name: String, _ cond: Bool) {
+    if cond {
+        print("✅ PASS [\\(name)]")
+        passed += 1
+    } else {
+        fputs("❌ FAIL [\\(name)]\\n", stderr)
+        failed += 1
+    }
+}
+
+let cfg = LunaWatchDiarySTTSessionPolicy.sharedSession.configuration
+assertTrue("05-转写独立URLSession总时长上限timeoutIntervalForResource >= 130秒", cfg.timeoutIntervalForResource >= 130)
+assertTrue("06-转写独立URLSession单次请求超时timeoutIntervalForRequest >= 120秒", cfg.timeoutIntervalForRequest >= 120)
+assertTrue("07-转写请求超时常量requestTimeoutSeconds >= 120秒", LunaWatchDiarySTTSessionPolicy.requestTimeoutSeconds >= 120)
+assertTrue("08-转写会话禁用缓存防敏感录音响应落盘", cfg.urlCache == nil)
+
+print("\\n运行时断言: \\(passed) 通过, \\(failed) 失败")
+exit(failed == 0 ? 0 : 1)
+"""
+
+let tmpDir = fm.temporaryDirectory.appendingPathComponent("luna-stt-timeout-test-\(UUID().uuidString)")
+try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+defer { try? fm.removeItem(at: tmpDir) }
+
+let testFile = tmpDir.appendingPathComponent("main.swift")
+try harness.write(to: testFile, atomically: true, encoding: .utf8)
+
+let proc = Process()
+proc.executableURL = URL(fileURLWithPath: "/usr/bin/swift")
+proc.arguments = [testFile.path]
+try proc.run()
+proc.waitUntilExit()
+
+if staticFailed != 0 || proc.terminationStatus != 0 {
+    exit(1)
+}
+exit(0)

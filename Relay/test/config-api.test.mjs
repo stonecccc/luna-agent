@@ -173,3 +173,67 @@ test('announcements API supports publish with auth and ETag polling', async () =
     await srv.close();
   }
 });
+
+test('P1-3 regression: concurrent PATCH updates to different fields lose zero updates across 30 rounds', async () => {
+  const srv = await startTestServer();
+  try {
+    const authHeaders = {
+      Authorization: 'Bearer test-secret-token-01',
+      'Content-Type': 'application/json',
+    };
+    const rounds = 30;
+    for (let i = 1; i <= rounds; i += 1) {
+      const nick = `用户_${i}`;
+      const boardUrl = `https://board-${i}.example.com`;
+      const profileName = `环境_${i}`;
+      const multicaUrl = `https://multica-${i}.example.com`;
+
+      const [r1, r2] = await Promise.all([
+        fetch(`${srv.base}/api/luna-config`, {
+          method: 'PATCH',
+          headers: authHeaders,
+          body: JSON.stringify({
+            updatedBy: `writer-a-${i}`,
+            config: {
+              userNickname: nick,
+              api: { groupBoardURL: boardUrl },
+            },
+          }),
+        }),
+        fetch(`${srv.base}/api/luna-config`, {
+          method: 'PATCH',
+          headers: authHeaders,
+          body: JSON.stringify({
+            updatedBy: `writer-b-${i}`,
+            config: {
+              profileName,
+              api: { multicaServerURL: multicaUrl },
+            },
+          }),
+        }),
+      ]);
+
+      assert.equal(r1.status, 200);
+      assert.equal(r2.status, 200);
+
+      const getRes = await fetch(`${srv.base}/api/luna-config`, { headers: authHeaders });
+      assert.equal(getRes.status, 200);
+      const state = await getRes.json();
+      assert.equal(state.configVersion, i * 2, `round ${i} configVersion mismatch`);
+      assert.equal(state.config.userNickname, nick, `round ${i} lost userNickname`);
+      assert.equal(state.config.api.groupBoardURL, boardUrl, `round ${i} lost groupBoardURL`);
+      assert.equal(state.config.profileName, profileName, `round ${i} lost profileName`);
+      assert.equal(state.config.api.multicaServerURL, multicaUrl, `round ${i} lost multicaServerURL`);
+    }
+
+    // Verify persisted disk file matches final state
+    const diskState = JSON.parse(fs.readFileSync(path.join(srv.dir, 'profile-default.json'), 'utf8'));
+    assert.equal(diskState.configVersion, rounds * 2);
+    assert.equal(diskState.config.userNickname, `用户_${rounds}`);
+    assert.equal(diskState.config.profileName, `环境_${rounds}`);
+    assert.equal(diskState.config.api.groupBoardURL, `https://board-${rounds}.example.com`);
+    assert.equal(diskState.config.api.multicaServerURL, `https://multica-${rounds}.example.com`);
+  } finally {
+    await srv.close();
+  }
+});

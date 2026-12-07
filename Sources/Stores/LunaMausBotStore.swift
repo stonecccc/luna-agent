@@ -41,12 +41,124 @@ public struct LunaPendingUploadBatch: Identifiable {
     }
 }
 
+// MARK: - 独立隔离的尾流式气泡状态（流式期间仅触发尾部单行重绘，零历史列表重算）
+
+@MainActor
+@Observable
+public final class LunaActiveStreamBubbleState {
+    public private(set) var id: String = ""
+    public private(set) var text: String = ""
+    public private(set) var turnId: String? = nil
+    public private(set) var atMs: Double = 0
+    public private(set) var lastUpdatedAtMs: Double = 0
+    public private(set) var isActive: Bool = false
+    public private(set) var hasVisibleStreamingText: Bool = false
+    @ObservationIgnored public var needsParagraphBreak: Bool = false
+
+    public init() {}
+
+    public func snapshot() -> LunaStreamMessageSnapshot? {
+        guard isActive else { return nil }
+        return LunaStreamMessageSnapshot(
+            id: id,
+            isUser: false,
+            isWidget: false,
+            text: text,
+            turnId: turnId,
+            turnTerminal: false,
+            atMs: atMs
+        )
+    }
+
+    public func isStale(
+        nowMs: Double = Date().timeIntervalSince1970 * 1000.0,
+        idleTimeoutMs: Double = LunaStreamBubbleCoordinator.defaultIdleSealTimeoutMs
+    ) -> Bool {
+        guard isActive else { return false }
+        let refMs = lastUpdatedAtMs > 0 ? lastUpdatedAtMs : atMs
+        guard refMs > 0 else { return false }
+        return (nowMs - refMs) >= idleTimeoutMs
+    }
+
+    public func append(delta: String, turnId incomingTurnId: String?, threadId: String, allowPureEnglish: Bool) {
+        guard !delta.isEmpty else { return }
+        let nowMs = Date().timeIntervalSince1970 * 1000.0
+        let lastSnap = snapshot()
+        let needsBreak = needsParagraphBreak
+        needsParagraphBreak = false
+        let decision = LunaStreamBubbleCoordinator.decideDeltaAction(
+            lastMessage: lastSnap,
+            incomingDelta: delta,
+            incomingTurnId: incomingTurnId,
+            needsParagraphBreak: needsBreak
+        )
+        switch decision {
+        case .appendToLast(let mergedText, let resolvedTurn):
+            self.text = mergedText
+            if let resolvedTurn { self.turnId = resolvedTurn }
+            self.lastUpdatedAtMs = nowMs
+            self.isActive = true
+        case .createNewBubble(let initialText, let resolvedTurn):
+            self.id = "stream-\(threadId)-\(UUID().uuidString)"
+            self.atMs = nowMs
+            self.lastUpdatedAtMs = nowMs
+            self.text = initialText
+            self.turnId = resolvedTurn
+            self.isActive = true
+        }
+        let clean = LunaWorkNoiseFilter.cleanAssistantDisplayText(text, isStreaming: true, allowPureEnglish: allowPureEnglish)
+        self.hasVisibleStreamingText = !clean.isEmpty
+    }
+
+    public func sealAsMessage() -> LunaMausMessage? {
+        guard isActive else { return nil }
+        let snapText = text
+        let snapId = id
+        let snapAt = atMs
+        let snapTurn = turnId
+        reset()
+        guard !snapText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return LunaMausMessage(
+            id: snapId,
+            at: snapAt,
+            role: "assistant",
+            kind: "text",
+            text: snapText,
+            turnId: snapTurn,
+            turnTerminal: true,
+            turnSucceeded: nil,
+            digest: nil
+        )
+    }
+
+    public func reset() {
+        id = ""
+        text = ""
+        turnId = nil
+        atMs = 0
+        lastUpdatedAtMs = 0
+        isActive = false
+        hasVisibleStreamingText = false
+        needsParagraphBreak = false
+    }
+}
+
+public struct LunaChatLayoutSnapshot {
+    public let displayedMessages: [LunaMausMessage]
+    public let earlierHiddenCount: Int
+    public let displayRows: [LunaInlineWidgetRow]
+    public let allowEnglishByMessageId: [String: Bool]
+    public let lastUserWasPureEnglish: Bool
+    public let latestAssistantId: String?
+}
+
 // MARK: - 单线程隔离状态（每个 threadId 独立 @Observable）
 
 @MainActor
 @Observable
 public final class LunaMausThreadState {
     public let threadId: String
+    public let activeStreamBubble = LunaActiveStreamBubbleState()
     public var messages: [LunaMausMessage] = []
     public var boardSummary: LunaMausBoardSummary? = nil
     public var job: LunaMausJobSnapshot? = nil
@@ -70,8 +182,52 @@ public final class LunaMausThreadState {
     public var fallbackConfirmLatch = LunaQuickConfirmFallbackLatch()
     @ObservationIgnored public var failedRetryPayload: (text: String, images: [LunaPendingChatImage], files: [LunaPendingChatFile])? = nil
     public private(set) var revision = 0
+    @ObservationIgnored private var cachedLayoutRevision = -1
+    @ObservationIgnored private var cachedLayoutWindowSize = -1
+    @ObservationIgnored private var cachedLayoutSnapshot: LunaChatLayoutSnapshot? = nil
 
     public init(threadId: String) { self.threadId = threadId }
+
+    /// 按 (revision, windowSize) 缓存聊天派生布局与语言判定，避免 body 重绘重复扫描。
+    public func resolvedChatLayoutSnapshot(windowSize: Int) -> LunaChatLayoutSnapshot {
+        let rev = revision
+        if cachedLayoutRevision == rev, cachedLayoutWindowSize == windowSize, let cached = cachedLayoutSnapshot {
+            return cached
+        }
+        let all = chatDisplayMessages
+        let displayed = all.count > windowSize ? Array(all.suffix(windowSize)) : all
+        let earlier = max(0, all.count - displayed.count)
+        let rows = LunaInlineWidgetLayout.arrange(displayed)
+        var englishMap: [String: Bool] = [:]
+        englishMap.reserveCapacity(displayed.count)
+        var curPureEnglish = false
+        for msg in displayed {
+            if msg.isUser {
+                let c = LunaWorkNoiseFilter.scriptCounts(msg.displayText)
+                curPureEnglish = c.asciiLetters > 0 && c.cjk == 0
+            } else {
+                englishMap[msg.id] = curPureEnglish
+            }
+        }
+        let lastUserPureEnglish: Bool = {
+            guard let u = all.last(where: \.isUser) else { return false }
+            let c = LunaWorkNoiseFilter.scriptCounts(u.displayText)
+            return c.asciiLetters > 0 && c.cjk == 0
+        }()
+        let latestAssistantId = displayed.last(where: { !$0.isUser && !$0.isWidget })?.id
+        let snapshot = LunaChatLayoutSnapshot(
+            displayedMessages: displayed,
+            earlierHiddenCount: earlier,
+            displayRows: rows,
+            allowEnglishByMessageId: englishMap,
+            lastUserWasPureEnglish: lastUserPureEnglish,
+            latestAssistantId: latestAssistantId
+        )
+        cachedLayoutRevision = rev
+        cachedLayoutWindowSize = windowSize
+        cachedLayoutSnapshot = snapshot
+        return snapshot
+    }
     func postAutoCompactNotice(_ text: String) { autoCompactNotice = text; autoCompactNoticeToken &+= 1 }
 
     public var isExpectingImagePreview: Bool {
@@ -313,6 +469,7 @@ public final class LunaMausBotStore {
     public var isLoadingBots = false; public var isConnected = false; public var isSSEConnected = false; public var isReconnecting = false
     public var lastLatencyMs: Int? = nil; public var consecutiveFailures = 0; public var lastError: String?; public var lastSyncAt: Date?
     public private(set) var workingSubBotsCount = 0; public private(set) var botsVersion = 0; public private(set) var boardVersion = 0
+    public private(set) var pendingWidgetsVersion = 0
     public internal(set) var catalogRevision = 0
 
     public var contextAutoCompactMode: LunaContextAutoCompactMode = .eco
@@ -320,6 +477,7 @@ public final class LunaMausBotStore {
 
     @ObservationIgnored var threadStates: [String: LunaMausThreadState] = [:]
     @ObservationIgnored var _messagesByThread: [String: [LunaMausMessage]] = [:]
+    @ObservationIgnored var pendingWidgetsByThread: [String: [LunaMausMessage]] = [:]
     @ObservationIgnored var _boardSummaryByThread: [String: LunaMausBoardSummary] = [:]
     @ObservationIgnored var _jobByThread: [String: LunaMausJobSnapshot] = [:]
     @ObservationIgnored var _loadingThreadIds: Set<String> = []; @ObservationIgnored var _sendingThreadIds: Set<String> = []
@@ -339,6 +497,7 @@ public final class LunaMausBotStore {
     @ObservationIgnored var activeThreadIdForSSE: String?; @ObservationIgnored public internal(set) var lastActiveThreadId: String?
     @ObservationIgnored var lastBotsRefreshAt: Date = .distantPast
     @ObservationIgnored var pendingDeltaBuffer: [String: LunaPendingStreamDelta] = [:]; @ObservationIgnored var deltaFlushTask: Task<Void, Never>?
+    @ObservationIgnored var streamIdleSealTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var streamNeedsSeparatorThreads: Set<String> = []
     @ObservationIgnored var hydratedDiskThreadIds: Set<String> = []; @ObservationIgnored var inflightDiskHydrationIds: Set<String> = []
     @ObservationIgnored var cachedMausBotToken = ""; @ObservationIgnored var messageFetchGeneration: [String: Int] = [:]
@@ -365,15 +524,29 @@ public final class LunaMausBotStore {
         threadStates[key] = s; return s
     }
 
+    public func pendingWidgets(for threadId: String) -> [LunaMausMessage] {
+        _ = pendingWidgetsVersion
+        return pendingWidgetsByThread[threadId] ?? []
+    }
+
     func resetAllThreadStates() {
-        _messagesByThread.removeAll(); _boardSummaryByThread.removeAll(); _jobByThread.removeAll(); _loadingThreadIds.removeAll(); _sendingThreadIds.removeAll()
-        for s in threadStates.values { s.setMessages([]); s.setBoardSummary(nil); s.setJob(nil); s.clearLiveActivity(); s.isLoading = false; s.isSending = false }
+        for task in streamIdleSealTasks.values { task.cancel() }
+        streamIdleSealTasks.removeAll()
+        _messagesByThread.removeAll(); pendingWidgetsByThread.removeAll(); pendingWidgetsVersion &+= 1
+        _boardSummaryByThread.removeAll(); _jobByThread.removeAll(); _loadingThreadIds.removeAll(); _sendingThreadIds.removeAll()
+        for s in threadStates.values { s.activeStreamBubble.reset(); s.setMessages([]); s.setBoardSummary(nil); s.setJob(nil); s.clearLiveActivity(); s.isLoading = false; s.isSending = false }
     }
 
     func setThreadMessages(_ msgs: [LunaMausMessage], for threadId: String, allowEmpty: Bool = false) {
         if !allowEmpty, msgs.isEmpty, let existing = _messagesByThread[threadId], !existing.isEmpty { return }
-        let oldHasPending = !LunaLatestRoundInteractionResolver.activePendingWidgets(in: _messagesByThread[threadId] ?? []).isEmpty
-        let newHasPending = !LunaLatestRoundInteractionResolver.activePendingWidgets(in: msgs).isEmpty
+        let oldPending = pendingWidgetsByThread[threadId] ?? []
+        let newPending = LunaLatestRoundInteractionResolver.activePendingWidgets(in: msgs)
+        let oldHasPending = !oldPending.isEmpty
+        let newHasPending = !newPending.isEmpty
+        if oldPending != newPending {
+            if newPending.isEmpty { pendingWidgetsByThread.removeValue(forKey: threadId) } else { pendingWidgetsByThread[threadId] = newPending }
+            pendingWidgetsVersion &+= 1
+        }
         _messagesByThread[threadId] = msgs; threadStates[threadId]?.setMessages(msgs)
         if oldHasPending != newHasPending { invalidateBoardCache() }
     }
@@ -500,10 +673,14 @@ public final class LunaMausBotStore {
     func unmarkThreadLocallyClosed(_ threadId: String) { guard !threadId.isEmpty, locallyClosedThreadIds.remove(threadId) != nil else { return }; defaults.set(Array(locallyClosedThreadIds), forKey: locallyClosedThreadsKey) }
 
     public var resolvedToken: String {
+        if !cachedMausBotToken.isEmpty { return cachedMausBotToken }
         for cand in [LunaKeychain.loadMausBotToken(), AppConfigStore.shared.config.api.mausBotToken] {
-            if let s = cand?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { if cachedMausBotToken != s { cachedMausBotToken = s }; return s }
+            if let s = cand?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+                cachedMausBotToken = s
+                return s
+            }
         }
-        return cachedMausBotToken
+        return ""
     }
     public var hasStoredToken: Bool { !resolvedToken.isEmpty }
     public var isConfigured: Bool {
@@ -557,7 +734,10 @@ public final class LunaMausBotStore {
     public func applyConfig(baseURL rawURL: String, token rawToken: String?) {
         let cleanURL = LunaAPIConfig.migrateLegacyCloudServerURL(rawURL)
         if !cleanURL.isEmpty { baseURL = cleanURL; defaults.set(cleanURL, forKey: baseURLKey) }
-        if let tok = rawToken?.trimmingCharacters(in: .whitespacesAndNewlines), !tok.isEmpty { LunaKeychain.saveMausBotToken(tok) }
+        if let tok = rawToken?.trimmingCharacters(in: .whitespacesAndNewlines), !tok.isEmpty {
+            cachedMausBotToken = tok
+            LunaKeychain.saveMausBotToken(tok)
+        }
         lastError = nil
         if isConfigured { Task { await refreshBots(); await refreshInstances(); await refreshServerConfig(); startEventStreamIfNeeded() } }
     }

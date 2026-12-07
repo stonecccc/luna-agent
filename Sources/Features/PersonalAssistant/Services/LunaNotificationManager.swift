@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import SwiftUI
 import UserNotifications
 #if canImport(UIKit)
@@ -47,7 +48,8 @@ public struct LunaTaskCompletionBannerItem: Identifiable, Equatable, Sendable {
 }
 
 @MainActor
-final class LunaNotificationManager: NSObject, ObservableObject, @unchecked Sendable {
+@Observable
+final class LunaNotificationManager: NSObject, @unchecked Sendable {
     static let shared = LunaNotificationManager()
 
     nonisolated static let userInfoKindKey = "lunaAlertKind"
@@ -61,8 +63,8 @@ final class LunaNotificationManager: NSObject, ObservableObject, @unchecked Send
     nonisolated static let actionFixIdentifier = "LUNA_ACTION_FIX"
     nonisolated static let actionInvestigateIdentifier = "LUNA_ACTION_INVESTIGATE"
 
-    @Published var authorizationStatus: UNAuthorizationStatus = .notDetermined
-    @Published var activeCompletionBanner: LunaTaskCompletionBannerItem? = nil
+    var authorizationStatus: UNAuthorizationStatus = .notDetermined
+    var activeCompletionBanner: LunaTaskCompletionBannerItem? = nil
 
     var onErrorQuickAction: ((_ action: String, _ kind: String, _ targetId: String, _ title: String, _ body: String) async -> String)?
     var onOpenTaskNotification: ((_ botId: String, _ threadId: String, _ isPrimary: Bool) -> Void)?
@@ -258,7 +260,7 @@ extension LunaNotificationManager: UNUserNotificationCenterDelegate {
 // MARK: - 前台任务完成/待拍板顶部轻提示条
 
 struct LunaTaskCompletionBannerView: View {
-    @ObservedObject var manager: LunaNotificationManager
+    var manager: LunaNotificationManager
     let onTap: (LunaTaskCompletionBannerItem) -> Void
 
     var body: some View {

@@ -1399,19 +1399,8 @@ public enum LunaScriptInlineDiffEngine {
 
 // MARK: - 4. 鉴权媒体加载视图（报错说人话 + 原位一键重试）
 
-private final class LunaVideoCanvasImageCache {
-    static let shared = LunaVideoCanvasImageCache()
-    private let cache: NSCache<NSString, UIImage> = {
-        let c = NSCache<NSString, UIImage>()
-        c.countLimit = 48
-        c.totalCostLimit = 36 * 1024 * 1024
-        return c
-    }()
-    func image(for key: String) -> UIImage? { cache.object(forKey: key as NSString) }
-    func set(_ image: UIImage, for key: String) {
-        let cost = image.cgImage.map { max(1, $0.bytesPerRow * $0.height) } ?? 1024
-        cache.setObject(image, forKey: key as NSString, cost: cost)
-    }
+private enum LunaVideoCanvasImageCache {
+    static let shared = LunaChatImageMemoryCache.shared
 }
 
 struct LunaVideoAssetImageView: View {

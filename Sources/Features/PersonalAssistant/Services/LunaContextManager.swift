@@ -4,6 +4,7 @@ import CoreMotion
 #endif
 import EventKit
 import Foundation
+import Observation
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
@@ -67,25 +68,30 @@ struct LunaContextSnapshot: Codable, Equatable {
 // MARK: - 全场景情境感知管理器
 
 @MainActor
-final class LunaContextManager: NSObject, ObservableObject {
+@Observable
+final class LunaContextManager: NSObject {
     static let shared = LunaContextManager()
-    @Published private(set) var snapshot = LunaContextSnapshot()
-    @Published private(set) var locationAuthStatus: CLAuthorizationStatus = .notDetermined
-    @Published private(set) var calendarAuthorized = false
-    @Published private(set) var remindersAuthorized = false
-    @Published private(set) var isRefreshing = false
-    @Published private(set) var isLocationRequesting = false
-    @Published private(set) var lastStatusNote: String? = nil
-    @Published private(set) var isHighFrequencyTrackingEnabled = true
-    @Published private(set) var isContinuousTrackingActive = false
+    private(set) var snapshot = LunaContextSnapshot()
+    private(set) var locationAuthStatus: CLAuthorizationStatus = .notDetermined
+    private(set) var calendarAuthorized = false
+    private(set) var remindersAuthorized = false
+    private(set) var isRefreshing = false
+    private(set) var isLocationRequesting = false
+    private(set) var lastStatusNote: String? = nil
+    private(set) var isHighFrequencyTrackingEnabled = true
+    private(set) var isContinuousTrackingActive = false
 
     private let locationManager = CLLocationManager(), geocoder = CLGeocoder(), eventStore = EKEventStore()
     #if os(iOS)
     private let motionManager = CMMotionActivityManager()
     #endif
     private let defaults = UserDefaults.standard, cacheKey = "luna.context.snapshot.v1", highFreqTrackingKey = "luna.location.highFreqTracking.v1"
-    private var isUsingUpdatingFallback = false, didTryUpdatingFallback = false, isGeocodingInFlight = false
-    private var locationTimeoutTask: Task<Void, Never>? = nil, lastGeocodedLocation: CLLocation? = nil, lastGeocodedAt: Date? = nil
+    @ObservationIgnored private var isUsingUpdatingFallback = false
+    @ObservationIgnored private var didTryUpdatingFallback = false
+    @ObservationIgnored private var isGeocodingInFlight = false
+    @ObservationIgnored private var locationTimeoutTask: Task<Void, Never>? = nil
+    @ObservationIgnored private var lastGeocodedLocation: CLLocation? = nil
+    @ObservationIgnored private var lastGeocodedAt: Date? = nil
 
     private override init() {
         super.init()

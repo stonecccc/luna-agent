@@ -63,7 +63,7 @@ extension LunaMausBotStore {
     public func refreshInstances() async {
         reloadConfigFromPersistence(); guard isConfigured else { return }
         do {
-            let res = try await APIClient.shared.getDataWithCache(baseURL: baseURL, token: resolvedToken, path: "/api/instances", timeout: 18, coalesce: true)
+            let res = try await APIClient.shared.getDataWithCache(baseURL: baseURL, token: resolvedToken, path: "/api/instances", timeout: 18, coalesce: true, freshTTL: 30)
             if res.notModified && !instances.isEmpty { return }
             let parsed = await Task.detached(priority: .userInitiated) { Self.parseInstances(from: res.data) }.value
             if !parsed.isEmpty && parsed != instances { instances = parsed }
@@ -73,7 +73,7 @@ extension LunaMausBotStore {
     public func refreshServerConfig() async {
         reloadConfigFromPersistence(); guard isConfigured else { return }
         do {
-            let res = try await APIClient.shared.getDataWithCache(baseURL: baseURL, token: resolvedToken, path: "/api/config", timeout: 18, coalesce: true)
+            let res = try await APIClient.shared.getDataWithCache(baseURL: baseURL, token: resolvedToken, path: "/api/config", timeout: 18, coalesce: true, freshTTL: 30)
             if res.notModified && serverAPIConfig != .empty { return }
             let (cfg, mode) = await Task.detached(priority: .userInitiated) { (Self.parseServerAPIConfig(from: res.data), Self.parseContextMode(from: res.data)) }.value
             if let cfg, cfg != serverAPIConfig { serverAPIConfig = cfg }

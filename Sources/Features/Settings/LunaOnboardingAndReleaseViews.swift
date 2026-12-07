@@ -282,7 +282,7 @@ struct LunaUnpairedHeroCard: View {
 // MARK: - 3. 新用户极简开箱引导（Mac 自动亮码 · iOS 首屏即扫码直连）
 
 struct LunaOnboardingView: View {
-    @ObservedObject var store: LunaStore
+    var store: LunaStore
     var configStore: AppConfigStore
     let onOpenQRScanner: (() -> Void)?
     let onFinish: () -> Void

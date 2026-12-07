@@ -66,7 +66,7 @@ curl -fsSL https://raw.githubusercontent.com/stonecccc/luna-agent/main/Scripts/i
 
 | 核心板块 | 解决什么问题 | 关键能力 |
 |---|---|---|
-| **个人助理** | 告别多端切换，一个入口管日常 | 一句话交代、Apple Health 每日健康打分与趋势解读、交互式一键确认卡片、按场景浮现专属界面 |
+| **个人助理** | 告别多端切换，一个入口管日常 | 一句话交代、Gemini Live 实时语音通话与异步派活、Apple Health 每日健康打分与趋势解读、交互式一键确认卡片、按场景浮现专属界面 |
 | **多机器人协作团队** | 复杂任务并行提效、不互相干扰 | 总管分诊 + 多专职 Agent 协同、独立干净上下文、简单任务直出 / 复杂任务自动拆解并行 |
 | **看板管理** | 多线推进一目了然、拍板零遗漏 | 全局任务看板与协作态势沙盘、待确认项醒目聚合、详情页内置交互卡片一键拍板、完成后自动收口归档 |
 
@@ -77,6 +77,7 @@ curl -fsSL https://raw.githubusercontent.com/stonecccc/luna-agent/main/Scripts/i
 </p>
 
 - **唯一默认总入口「一句话交代」**：日常问答、待办跟进与个人健康管理一站式直达，不用在多个应用与对话间来回切换。
+- **Gemini Live 实时语音通话**：聊天页一键开启低延迟全双工语音对话，支持自然插话打断与实时转写，通话中即可直接将复杂事项异步派发给后台智能体团队并行处理。
 - **Apple Health 每日健康打分与趋势解读**：原生接入苹果健康指标，自动提炼今日健康评分与直观易懂的趋势建议。
 - **交互式确认卡片**：重要选择与确认项支持一键点选，免去手机端反复打字，单手即可快速回应。
 - **场景自适应专属工作界面**：根据当前对话场景自动浮现对应的专属视图，专注当下任务、用完即隐。
@@ -107,7 +108,7 @@ curl -fsSL https://raw.githubusercontent.com/stonecccc/luna-agent/main/Scripts/i
 
 ## English — 2-Step 60-Second Quick Start
 
-**Luna Agent** is a native SwiftUI client suite for **iOS, iPadOS, macOS, and watchOS** built for orchestrating multiple AI agents, live task boards, interactive confirmation cards, and daily Apple Health insights.
+**Luna Agent** is a native SwiftUI client suite for **iOS, iPadOS, macOS, and watchOS** built for orchestrating multiple AI agents, real-time Gemini Live voice calls, live task boards, interactive confirmation cards, and daily Apple Health insights.
 
 1. **Set up your Mac in 1 command (zero Docker, non-destructive to existing setups):**
    ```bash

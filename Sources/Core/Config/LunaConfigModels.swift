@@ -329,7 +329,7 @@ public struct LunaEndpointProbeResult: Identifiable, Hashable, Sendable {
 public enum LunaConnectivityTester {
     public static func probeAll(api: LunaAPIConfig) async -> [LunaEndpointProbeResult] {
         let targets: [(Int, String, String, LunaChannelRoute, String, String)] = [
-            (0, "mausbot", "电脑直连状态", .mausBot, api.mausBotURL.isEmpty ? "" : api.mausBotURL + "/api/bots?messages=0", api.mausBotToken),
+            (0, "mausbot", "电脑直连状态", .mausBot, api.mausBotURL.isEmpty ? "" : api.mausBotURL + "/api/bots?messages=0&compact=1", api.mausBotToken),
             (1, "model-relay", "快速对话线路", .modelRelay, api.relayBaseURL, ""),
             (2, "remote-config", "配置同步服务", .remoteConfig, api.remoteConfigURL.isEmpty ? "" : api.remoteConfigURL + "/api/health", "")
         ]
@@ -348,9 +348,12 @@ public enum LunaConnectivityTester {
         guard let url = URL(string: urlString) else {
             return LunaEndpointProbeResult(id: id, title: title, urlString: urlString, statusSummary: "连接地址填写有误，请检查后重试", route: route, reachable: false, latencyMs: nil)
         }
+        if !bearerToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !APIClient.isSecureBearerDestination(url) {
+            return LunaEndpointProbeResult(id: id, title: title, urlString: urlString, statusSummary: "请使用 https:// 安全连接或局域网地址", route: route, reachable: false, latencyMs: nil)
+        }
         let start = Date()
         do {
-            let (_, resp) = try await URLSession.shared.data(for: APIClient.makeBearerRequest(url: url, method: "GET", token: bearerToken, timeout: 8))
+            let (_, resp) = try await APIClient.shared.data(for: APIClient.makeBearerRequest(url: url, method: "GET", token: bearerToken, timeout: 8))
             let ms = Int(Date().timeIntervalSince(start) * 1000)
             if let http = resp as? HTTPURLResponse {
                 if http.statusCode == 401 || http.statusCode == 403 {
@@ -397,20 +400,24 @@ public enum LunaDirectLLMClient {
         let norm = APIClient.trimBaseURL(rawBaseURL)
         let suffix = fmt == .openai ? "/chat/completions" : "/messages"
         let target = norm.lowercased().hasSuffix(suffix) ? norm : (norm.lowercased().hasSuffix("/v1") ? norm + suffix : norm + "/v1" + suffix)
-        guard let url = URL(string: target) else { throw LunaDirectLLMError.invalidURL }
+        guard let url = URL(string: target), APIClient.isSecureBearerDestination(url) else { throw LunaDirectLLMError.invalidURL }
 
-        var req = URLRequest(url: url, timeoutInterval: timeout); req.httpMethod = "POST"; req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let body: [String: Any]
+        var extraHeaders: [String: String] = ["Content-Type": "application/json"]
+        let bearerToken: String
         if fmt == .openai {
-            req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+            bearerToken = apiKey
             body = ["model": model, "temperature": temperature, "messages": [["role": "system", "content": systemPrompt], ["role": "user", "content": userPrompt]]]
         } else {
-            req.setValue(apiKey, forHTTPHeaderField: "x-api-key"); req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+            bearerToken = ""
+            extraHeaders["x-api-key"] = apiKey
+            extraHeaders["anthropic-version"] = "2023-06-01"
             body = ["model": model, "max_tokens": maxTokens, "temperature": temperature, "system": systemPrompt, "messages": [["role": "user", "content": userPrompt]]]
         }
-        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let bodyData = try JSONSerialization.data(withJSONObject: body)
+        let req = APIClient.makeBearerRequest(url: url, method: "POST", token: bearerToken, timeout: timeout, headers: extraHeaders, body: bodyData)
 
-        let (data, response) = try await URLSession.shared.data(for: req)
+        let (data, response) = try await APIClient.shared.data(for: req)
         guard let http = response as? HTTPURLResponse else { throw LunaDirectLLMError.emptyResponse }
         guard (200..<300).contains(http.statusCode) else { throw LunaDirectLLMError.httpError(http.statusCode, String(data: data.prefix(200), encoding: .utf8) ?? "") }
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw LunaDirectLLMError.emptyResponse }
