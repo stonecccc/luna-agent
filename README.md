@@ -138,7 +138,7 @@ flowchart LR
   end
 
   subgraph Host["Host / Self-Hosted Backend"]
-    GW["OpenMausBot Core<br/>Multi-Agent Engine"]
+    GW["Luna Agent Engine<br/>Multi-Agent Core"]
     DB["Optional Board Stack<br/>PostgreSQL 17"]
   end
 
@@ -170,7 +170,7 @@ docker compose up -d
 
 ### 3. Xcode 16+ 源码编译（iOS / macOS / watchOS）
 
-1. 用 Xcode 16+ 打开 `PiLink.xcodeproj`。
+1. 用 Xcode 16+ 打开仓库根目录的 `.xcodeproj` 工程文件。
 2. 在各 Target 的 **Signing & Capabilities** 选择你自己的 Apple Developer Team，按需修改 Bundle Identifier（默认占位 `app.lunaagent.client.*`）。
 3. 选择目标设备编译运行，首次打开后直接扫码或展开底部「高级连接」填写配置即可。
 

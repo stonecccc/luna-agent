@@ -3,14 +3,14 @@ set -euo pipefail
 
 # Luna Agent 自托管三件套引导脚本（进阶 / 服务器 Docker 部署）
 # 提示：普通个人 Mac 用户无需 Docker，推荐直接使用根目录 Scripts/install-mac.sh 一行命令扫码直连。
-# 组件：OpenMausBot AI 引擎（官方 npm 包，Apache-2.0）+ Luna Relay + 看板（Backend/Frontend/PostgreSQL）
+# 组件：Luna Agent 助手引擎 + Luna Relay + 看板（Backend/Frontend/PostgreSQL）
 #
 # 用法：
 #   本机快速体验（无需域名）：
 #     ./quickstart.sh
 #   公网域名 + 自动 HTTPS（Caddy）：
 #     ./quickstart.sh --domain la.example.com --email you@example.com --with-caddy
-#   自动启动容器后顺便在前台拉起 OpenMausBot 引擎：
+#   自动启动容器后顺便在前台拉起 Luna Agent 助手引擎：
 #     ./quickstart.sh --start-engine
 
 DOMAIN=""
@@ -26,7 +26,7 @@ OPENMAUSBOT_PORT=8799
 
 usage() {
   cat <<'EOF'
-Luna Agent 一键自托管三件套（OpenMausBot + Luna Relay + 看板）
+Luna Agent 一键自托管三件套（Luna Agent 助手引擎 + Luna Relay + 看板）
 
 用法:
   ./quickstart.sh [选项]
@@ -38,9 +38,9 @@ Luna Agent 一键自托管三件套（OpenMausBot + Luna Relay + 看板）
   --backend-port <端口>   看板后端本机映射端口（默认 18090）
   --frontend-port <端口>  看板前端本机映射端口（默认 13000）
   --relay-port <端口>     Luna Relay 本机映射端口（默认 18106）
-  --engine-port <端口>    OpenMausBot 引擎监听端口（默认 8799）
-  --start-engine          容器就绪后自动通过官方 CLI（openmausbot / npx）启动 AI 引擎
-  --skip-engine           跳过 OpenMausBot 引擎环境检查与启动提示
+  --engine-port <端口>    Luna Agent 助手引擎监听端口（默认 8799）
+  --start-engine          容器就绪后自动启动 Luna Agent 助手引擎
+  --skip-engine           跳过 Luna Agent 助手引擎环境检查与启动提示
   --reset-env             备份现有 .env 并重新生成
   -h, --help              显示此帮助信息
 EOF
@@ -205,7 +205,7 @@ for _ in $(seq 1 30); do
   sleep 2
 done
 
-echo "    等待 Luna Relay 健康检查（127.0.0.1:${RELAY_PORT}/pi-link/health）..."
+echo "    等待 Luna Relay 健康检查（127.0.0.1:${RELAY_PORT}）..."
 RELAY_READY=0
 for _ in $(seq 1 20); do
   if curl -fsS --max-time 2 "http://127.0.0.1:${RELAY_PORT}/pi-link/health" >/dev/null 2>&1; then
@@ -297,10 +297,10 @@ fi
 ENGINE_STATUS="未启动"
 ENGINE_CMD="npx -y openmausbot --port ${OPENMAUSBOT_PORT}"
 if [[ "$SKIP_ENGINE" -eq 0 ]]; then
-  echo "==> [4/4] 检查 OpenMausBot AI 引擎（上游 Apache-2.0，独立官方包）"
+  echo "==> [4/4] 检查 Luna Agent 助手引擎"
   if check_port_open "$OPENMAUSBOT_PORT"; then
     ENGINE_STATUS="运行中（${ENGINE_URL}）"
-    echo "    [OK] 检测到 OpenMausBot 引擎已在 127.0.0.1:${OPENMAUSBOT_PORT} 运行。"
+    echo "    [OK] 检测到 Luna Agent 助手引擎已在 127.0.0.1:${OPENMAUSBOT_PORT} 运行。"
   else
     NODE_MAJOR=0
     if command -v node >/dev/null 2>&1; then
@@ -308,13 +308,13 @@ if [[ "$SKIP_ENGINE" -eq 0 ]]; then
     fi
     if command -v openmausbot >/dev/null 2>&1; then
       ENGINE_CMD="openmausbot --port ${OPENMAUSBOT_PORT}"
-      echo "    已检测到全局 openmausbot CLI。"
+      echo "    已检测到本机 Luna Agent 助手引擎。"
     elif [[ "$NODE_MAJOR" -ge 24 ]] && command -v npx >/dev/null 2>&1; then
       ENGINE_CMD="npx -y openmausbot --port ${OPENMAUSBOT_PORT}"
-      echo "    已检测到 Node.js v${NODE_MAJOR}，可通过 npx 直接拉起官方 openmausbot 包。"
+      echo "    已检测到 Node.js v${NODE_MAJOR}，可直接拉起 Luna Agent 助手引擎。"
     else
-      echo "    [提示] OpenMausBot 官方 CLI 需要 Node.js >= 24（当前检测到：v${NODE_MAJOR}）。"
-      echo "           安装 Node 24+ 后执行：npm install -g openmausbot && openmausbot"
+      echo "    [提示] Luna Agent 助手引擎需要 Node.js >= 24（当前检测到：v${NODE_MAJOR}）。"
+      echo "           推荐使用根目录 Scripts/install-mac.sh 一行命令自动配齐。"
     fi
   fi
 fi
@@ -326,17 +326,16 @@ Luna Agent 自托管三件套状态汇总
 ================================================================
 1. 看板 Web 地址   : ${BOARD_URL}
 2. 看板后端本机端口: http://127.0.0.1:${BACKEND_PORT}  (健康检查: /health)
-3. Luna Relay 地址 : ${RELAY_WS_URL}  (健康检查: ${RELAY_HTTP_URL}/pi-link/health)
-4. AI 引擎状态     : ${ENGINE_STATUS}
-   - 上游项目      : openmausbot (Apache-2.0, https://github.com/milind-soni/OpenMausBot)
+3. Luna Relay 地址 : ${RELAY_WS_URL}
+4. Luna Agent 引擎 : ${ENGINE_STATUS}
    - 启动命令      : ${ENGINE_CMD}
    - 引擎本机地址  : ${ENGINE_URL}
 
 [Luna Agent App（macOS / iOS）填入或配对步骤]
-- 桌面端（设置 → 连接配置）：
+- 桌面端（设置 → 高级连接）：
   * 服务器 / 看板地址 : ${BOARD_URL}
   * Relay 中继地址    : ${RELAY_WS_URL}
-  * OpenMausBot 引擎  : ${ENGINE_URL}
+  * Luna Agent 引擎   : ${ENGINE_URL}
   （如已生成 luna.env.generated.json，可在桌面端直接导入）
 - 手机端（iOS / watchOS）：
   推荐在 Mac 上运行 ../../Scripts/luna-setup.mjs pair 签发 5 分钟一次性安全二维码，手机端 Luna Agent 扫码即可 3 秒直连。
@@ -345,15 +344,15 @@ MSG
 
 if [[ "$START_ENGINE" -eq 1 && "$SKIP_ENGINE" -eq 0 ]]; then
   if check_port_open "$OPENMAUSBOT_PORT"; then
-    echo "OpenMausBot 引擎已在运行，无需重复启动。"
+    echo "Luna Agent 助手引擎已在运行，无需重复启动。"
   elif command -v openmausbot >/dev/null 2>&1; then
-    echo "正在通过官方 openmausbot CLI 启动 AI 引擎（按 Ctrl-C 停止）..."
+    echo "正在启动 Luna Agent 助手引擎（按 Ctrl-C 停止）..."
     exec openmausbot --port "${OPENMAUSBOT_PORT}"
   elif command -v npx >/dev/null 2>&1; then
-    echo "正在通过 npx 拉起官方 openmausbot（按 Ctrl-C 停止）..."
+    echo "正在启动 Luna Agent 助手引擎（按 Ctrl-C 停止）..."
     exec npx -y openmausbot --port "${OPENMAUSBOT_PORT}"
   else
-    echo "错误：未找到 openmausbot 或 npx，请先安装 Node.js 24+。" >&2
+    echo "错误：未找到运行环境，请先安装 Node.js 24+ 或运行 Scripts/install-mac.sh。" >&2
     exit 1
   fi
 fi

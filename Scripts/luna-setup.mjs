@@ -937,7 +937,7 @@ export async function runDoctorChecks({
   } else if (hasExplicitlyDisabledAgent) {
     results.push({ id: 'service', status: 'warn', title: '开机自启已被手动停用', detail: '保持停用状态，未自动改动' });
   } else {
-    results.push({ id: 'service', status: 'warn', title: '尚未开启开机自动运行', detail: '重启电脑后需手动启动；可运行 openmausbot service install 开启' });
+    results.push({ id: 'service', status: 'warn', title: '尚未开启开机自动运行', detail: '重启电脑后需手动启动；重新运行 luna setup 可自动开启开机保持在线' });
   }
 
   // 5. 配对接口可用性

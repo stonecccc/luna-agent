@@ -1,15 +1,15 @@
 # Luna Agent 一键自托管部署指南（3 分钟跑通三件套）
 
-本目录提供一套**开箱即用、零外部云依赖**的私有化部署方案，一条命令即可将 **OpenMausBot AI 引擎 + Luna Relay 中继 + 看板（Backend / Frontend / PostgreSQL）** 三件套全部拉起。
+本目录提供一套**开箱即用、零外部云依赖**的私有化部署方案，一条命令即可将 **Luna Agent 助手引擎 + Luna Relay 中继 + 看板（Backend / Frontend / PostgreSQL）** 三件套全部拉起。
 
-> **上游依赖与协议声明：** OpenMausBot（`openmausbot`，[Apache-2.0](https://github.com/milind-soni/OpenMausBot)）作为标准外部依赖，通过官方 npm 包 / CLI 安装运行。本仓库**不复制任何上游源码**，方便随时跟随官方升级。
+> **提示：** 个人 Mac 用户无需 Docker，推荐直接使用根目录 `Scripts/install-mac.sh` 一行命令安装并扫码直连。
 
 ## 架构一览
 
 | 组件 | 作用 | 部署方式 | 默认本机端口 |
 | --- | --- | --- | --- |
-| **OpenMausBot 引擎** | 多智能体对话、工具调用与自动化执行 | 官方 npm 包（`npx openmausbot` / 全局 CLI） | `8799` |
-| **Luna Relay** | Mac 与 iPhone 配对中继（TLS/WSS 传输加密，`/pi-link/v1`）与可选配置同步 | Docker Compose（构建自 `../../Relay`） | `18106` |
+| **Luna Agent 助手引擎** | 多智能体对话、工具调用与自动化执行 | 隔离运行时（兼容 `npx openmausbot`） | `8799` |
+| **Luna Relay** | Mac 与 iPhone 配对中继（TLS/WSS 传输加密）与可选配置同步 | Docker Compose（构建自 `../../Relay`） | `18106` |
 | **看板后端 + 前端 + PostgreSQL** | 任务协作、WebSocket、图片与附件本地存储（`/uploads/*`） | Docker Compose | `18090` / `13000` |
 | **Caddy（可选）** | 公网自动签发 Let's Encrypt HTTPS 证书并统一反代 | Docker Compose（`--profile caddy`） | `80` / `443` |
 
@@ -17,7 +17,7 @@
 
 ## 1. 3 分钟一条命令跑通三件套
 
-先准备 Docker（含 Compose v2）与 Node.js 24+（供 OpenMausBot 官方 CLI 使用），进入 `deploy/selfhost/` 目录执行：
+先准备 Docker（含 Compose v2）与 Node.js 24+，进入 `deploy/selfhost/` 目录执行：
 
 ### 方式 A：本机体验（无需域名，最快跑通）
 
@@ -31,9 +31,9 @@ chmod +x quickstart.sh
 1. 检查 Docker 与 Node.js 环境；
 2. 自动生成 `.env`（含随机密钥，权限 `600`）；
 3. 构建并启动 **PostgreSQL + 看板前后端 + Luna Relay** 并等待健康检查通过；
-4. 检查本机 OpenMausBot 引擎状态并输出连接地址。
+4. 检查本机 Luna Agent 助手引擎状态并输出连接地址。
 
-若本机尚未启动 OpenMausBot，按屏幕提示再执行一行（或直接加 `--start-engine` 参数）：
+若本机尚未启动 Luna Agent 助手引擎，按屏幕提示再执行一行（或直接加 `--start-engine` 参数）：
 
 ```bash
 npx -y openmausbot --port 8799
@@ -69,7 +69,7 @@ chmod +x quickstart.sh
 | --- | --- | --- |
 | **看板服务器地址** | `http://127.0.0.1:13000` | `https://la.example.com` |
 | **Luna Relay WebSocket** | `ws://127.0.0.1:18106/pi-link/v1` | `wss://la.example.com/pi-link/v1` |
-| **OpenMausBot 引擎地址** | `http://127.0.0.1:8799` | `http://127.0.0.1:8799`（或你的内网/反代地址） |
+| **Luna Agent 引擎地址** | `http://127.0.0.1:8799` | `http://127.0.0.1:8799`（或你的内网/反代地址） |
 
 1. **桌面端（macOS）**：打开 Luna Agent → 设置 → 连接配置，填入上方地址（或导入 `luna.env.generated.json`）。
 2. **手机端（iOS / watchOS）**：在桌面端打开「手机配对二维码」，用手机端 Luna Agent 扫码即可通过自托管 Relay（TLS/WSS 传输加密）建立配对通道，并自动下发手机专属密钥到本地 Keychain（免邮箱登录）。
