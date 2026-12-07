@@ -131,31 +131,35 @@ struct LunaMessageQuickQuoteButton: View {
             LunaHaptics.selection()
             action()
         } label: {
-            HStack(spacing: 3.5) {
+            HStack(spacing: 4) {
                 Image(systemName: "arrowshape.turn.up.left")
                     .font(.system(size: 10, weight: .semibold))
                 Text(isQuoted ? "已引用" : "引用")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
-            .foregroundStyle(isQuoted ? LunaColors.accent : LunaColors.secondaryText.opacity(0.85))
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3.5)
+            .foregroundStyle(isQuoted ? LunaColors.accent : LunaColors.secondaryText.opacity(0.9))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4.5)
+            .fixedSize(horizontal: true, vertical: true)
             .background(
-                (isQuoted ? LunaColors.accent.opacity(0.12) : LunaColors.surfaceSecondary.opacity(0.65)),
+                (isQuoted ? LunaColors.accent.opacity(0.12) : LunaColors.surfaceSecondary.opacity(0.7)),
                 in: Capsule()
             )
             .overlay(
                 Capsule()
                     .strokeBorder(
-                        isQuoted ? LunaColors.accent.opacity(0.28) : LunaColors.rimTop.opacity(0.45),
+                        isQuoted ? LunaColors.accent.opacity(0.30) : LunaColors.rimTop.opacity(0.5),
                         lineWidth: 0.5
                     )
             )
-            .frame(minWidth: 44, minHeight: 36, alignment: .center)
+            .frame(minWidth: 52, minHeight: 34, alignment: .center)
             .contentShape(Rectangle())
         }
         .buttonStyle(LunaTactileButtonStyle(scale: 0.94))
-        .padding(.vertical, -7)
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.vertical, -5)
         .accessibilityLabel(isQuoted ? "已引用该条消息，点击继续输入" : "引用回复此消息")
         .help("引用回复")
     }

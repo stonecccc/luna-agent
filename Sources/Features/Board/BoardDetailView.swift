@@ -25,6 +25,7 @@ struct LunaMausBoardTaskDetailView: View {
     @State private var showModelEditor = false
     @State private var pendingQuote: LunaChatQuoteDraft? = nil
     @State private var quoteSelectionTarget: LunaQuoteSelectionTarget? = nil
+    @State private var composerFocusRequestToken = 0
 
     init(item: LunaMausUnifiedBoardItem) {
         self.item = item
@@ -69,6 +70,103 @@ struct LunaMausBoardTaskDetailView: View {
     private var deliverableText: String? { Self.extractDeliverableText(summary: boardSummary, card: customCard, task: matchedTask, messages: messages) }
     private var parentMainTarget: LunaBotJumpTarget? { LunaBotLinkResolver.resolveParentMainTarget(currentBot: bot, currentThreadId: threadId, task: matchedTask, card: customCard, in: maus) }
 
+    private var latestInteractionEvaluation: LunaLatestRoundInteractionResolver.Evaluation {
+        let serverClaims = job?.isAwaitingUserConfirmation == true || matchedTask?.isAwaitingUserConfirmation == true
+        let doneCount = planSteps.filter(\.isDone).count
+        return LunaLatestRoundInteractionResolver.evaluate(
+            messages: messages,
+            serverClaimsAwaitingUser: serverClaims,
+            isArchivedOrClosed: matchedTask?.isArchivedOrClosed == true,
+            isBusy: isWorking,
+            doneSteps: doneCount,
+            totalSteps: planSteps.count,
+            isDoneColumn: currentColumn == .done
+        )
+    }
+
+    private var latestRoundWidgetMessages: [LunaMausMessage] {
+        let ids = Set(latestInteractionEvaluation.latestRoundWidgetIds)
+        guard !ids.isEmpty else { return [] }
+        return messages.filter { ids.contains($0.id) }
+    }
+
+    private var activePendingWidgetIdSet: Set<String> {
+        Set(latestInteractionEvaluation.activePendingWidgetIds)
+    }
+
+    private func resolveFallbackConfirmResolution() -> LunaQuickConfirmFallbackResolver.Resolution {
+        let latch = threadState?.fallbackConfirmLatch ?? .init()
+        guard latestRoundWidgetMessages.isEmpty else {
+            return .init(activeMessageId: nil, nextLatch: latch)
+        }
+        let arranged = LunaInlineWidgetLayout.arrange(visibleMessages)
+        let snapshots: [LunaQuickConfirmRowSnapshot] = arranged.map { row in
+            let msg = row.message
+            let isStream = msg.id.hasPrefix("stream-")
+            let hasAttachedWidget = !row.attachedWidgets.isEmpty
+            if msg.isUser || msg.isWidget || msg.isCompaction {
+                return LunaQuickConfirmRowSnapshot(
+                    id: msg.id,
+                    isUser: msg.isUser,
+                    isWidget: msg.isWidget,
+                    isCompaction: msg.isCompaction,
+                    isStreamingPlaceholder: isStream,
+                    hasVisibleContent: msg.hasVisibleContent || hasAttachedWidget,
+                    renderedText: "",
+                    hasImagePreview: false,
+                    hasAttachedWidget: hasAttachedWidget
+                )
+            }
+            let extracted = LunaMessageAttachmentsExtractor.extract(from: msg)
+            let cleaned = LunaWorkNoiseFilter.extractReasoningAndCleanAssistantText(
+                extracted.cleanText,
+                isStreaming: isStream,
+                allowPureEnglish: false
+            )
+            let renderedText = cleaned.0
+            let hasVisible = hasAttachedWidget || !renderedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !extracted.images.isEmpty || !extracted.files.isEmpty
+            return LunaQuickConfirmRowSnapshot(
+                id: msg.id,
+                isUser: false,
+                isWidget: false,
+                isCompaction: false,
+                isStreamingPlaceholder: isStream,
+                hasVisibleContent: hasVisible,
+                renderedText: renderedText,
+                hasImagePreview: !extracted.images.isEmpty,
+                hasAttachedWidget: hasAttachedWidget
+            )
+        }
+        let base = LunaQuickConfirmFallbackResolver.resolve(rows: snapshots, latch: latch)
+        if base.activeMessageId != nil {
+            return base
+        }
+        // 若任务明确处于「等待回复」且服务端未下发交互卡片，为最新已完成助手消息兜底提供一键确认胶囊
+        if progressSnapshot.state == .blocked,
+           let latestAssistant = snapshots.last(where: { !$0.isUser && !$0.isWidget && !$0.isCompaction && !$0.isStreamingPlaceholder && $0.hasVisibleContent }),
+           !base.nextLatch.dismissedMessageIds.contains(latestAssistant.id) {
+            var nextLatch = base.nextLatch
+            nextLatch.latchedMessageId = latestAssistant.id
+            return .init(activeMessageId: latestAssistant.id, nextLatch: nextLatch)
+        }
+        return base
+    }
+
+    private func sendQuickConfirmReply(_ text: String, dismissing messageId: String) {
+        threadState?.dismissFallbackConfirm(messageId: messageId)
+        guard let targetBot = bot else { return }
+        sendErrorNotice = nil
+        scrollRequestToken += 1
+        let tid = threadId
+        Task {
+            let ok = await maus.sendMessage(to: targetBot, threadId: tid, text: text)
+            if !ok {
+                let err = maus.lastError ?? "发送失败，请检查网络连接"
+                sendErrorNotice = err
+            }
+        }
+    }
+
     private var relatedSubBotItems: [LunaMausUnifiedBoardItem] {
         guard let tid = threadId else { return [] }
         return maus.boardItems(includePrimaryBot: false).filter { c in
@@ -83,49 +181,69 @@ struct LunaMausBoardTaskDetailView: View {
         else { drilldownSubItem = target.boardItem ?? LunaBotLinkResolver.boardItem(for: target.bot, threadId: target.threadId, in: maus) }
     }
 
+    private var detailScrollArea: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                detailScrollContent
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .lunaReadableWidth(960)
+            }
+            .background(LunaColors.background)
+            .refreshable { await refreshAll() }
+            .onChange(of: messages.count) { _, _ in
+                let res = resolveFallbackConfirmResolution()
+                threadState?.syncFallbackConfirmLatch(res.nextLatch)
+            }
+            .onChange(of: followUpMessages.count) { _, c in if c > 0 { scrollToBottom(proxy) } }
+            .onChange(of: scrollRequestToken) { _, _ in scrollToBottom(proxy) }
+            .onChange(of: isWorking) { _, busy in
+                workingStartedAt = busy ? (workingStartedAt ?? Date()) : nil
+                if !hasUserToggledThinking { withAnimation(LunaMotion.snappy) { isThinkingSectionExpanded = busy; isShowingAllThinkingHistory = false } }
+                if busy { scrollToBottom(proxy) }
+            }
+            .onAppear { if isWorking && workingStartedAt == nil { workingStartedAt = Date() } }
+        }
+    }
+
+    private func detailComposerBar(for targetBot: LunaMausBot) -> some View {
+        VStack(spacing: 0) {
+            Divider()
+            LunaChatComposerBar(
+                placeholder: "给 \(targetBot.name) 发追问或补充指令…",
+                isBusy: isWorking,
+                isSending: threadState?.isSending == true,
+                focusRequestToken: composerFocusRequestToken,
+                pendingQuote: $pendingQuote,
+                onInterrupt: { Task { await maus.interrupt(bot: targetBot, threadId: threadId) } },
+                onSend: { text, imagesToSend, filesToSend in
+                    threadState?.fallbackConfirmLatch.clearLatchOnUserSend()
+                    sendErrorNotice = nil
+                    scrollRequestToken += 1
+                    let ok = await maus.sendMessage(to: targetBot, threadId: threadId, text: text, images: imagesToSend, files: filesToSend)
+                    if !ok {
+                        if let tid = threadId, maus.threadState(for: tid).pendingUploadBatch != nil { return nil }
+                        let err = maus.lastError ?? "发送失败，请检查网络连接"
+                        sendErrorNotice = err
+                        return err
+                    }
+                    return nil
+                }
+            )
+        }
+        .frame(maxWidth: .infinity)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(LunaColors.background)
+        .layoutPriority(10)
+        .zIndex(20)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             LunaChatProgressBanner(snapshot: progressSnapshot)
             Divider()
             ZStack(alignment: .top) {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 14) {
-                            compactTaskHeader
-                            if taskInstructions.userInstruction != nil || taskInstructions.delegatedInstruction != nil { instructionQuotesCard }
-                            unifiedTriSectionPanel
-                            if !relatedSubBotItems.isEmpty { relatedSubBotsStrip }
-                            if let err = sendErrorNotice, !err.isEmpty { LunaNoticeBanner(title: "发送未成功", message: err, tone: .danger) }
-
-                            if !followUpMessages.isEmpty {
-                                let followUpRows = LunaInlineWidgetLayout.arrange(followUpMessages)
-                                followUpConversationHeader
-                                ForEach(followUpRows) { row in chatBubbleRow(row.message, attachedWidgets: row.attachedWidgets).id(row.message.id) }
-                            } else if messages.isEmpty && threadState?.isLoading == true {
-                                HStack(spacing: 8) { ProgressView().controlSize(.small); Text("正在同步任务内容…").font(.caption).foregroundStyle(LunaColors.secondaryText) }
-                                    .frame(maxWidth: .infinity).padding(.vertical, 16)
-                            }
-                            if isWorking { LunaChatWorkingMonitorCard(botName: bot?.name ?? "助手", snapshot: progressSnapshot).id("board-chat-working") }
-                            if let pendingBatch = threadState?.pendingUploadBatch, let targetBot = bot {
-                                LunaPendingUploadBubbleView(
-                                    batch: pendingBatch,
-                                    onRetry: { let tid = threadId; Task { _ = await maus.retryPendingUpload(to: targetBot, threadId: tid) } },
-                                    onCancel: { if let tid = threadId { maus.cancelPendingUpload(threadId: tid) } }
-                                ).id("board-pending-upload-\(pendingBatch.id)")
-                            }
-                            Color.clear.frame(height: 8).id("board-chat-bottom")
-                        }.padding(.horizontal, 14).padding(.vertical, 12).lunaReadableWidth(960)
-                    }
-                    .background(LunaColors.background).refreshable { await refreshAll() }
-                    .onChange(of: followUpMessages.count) { _, c in if c > 0 { scrollToBottom(proxy) } }
-                    .onChange(of: scrollRequestToken) { _, _ in scrollToBottom(proxy) }
-                    .onChange(of: isWorking) { _, busy in
-                        workingStartedAt = busy ? (workingStartedAt ?? Date()) : nil
-                        if !hasUserToggledThinking { withAnimation(LunaMotion.snappy) { isThinkingSectionExpanded = busy; isShowingAllThinkingHistory = false } }
-                        if busy { scrollToBottom(proxy) }
-                    }
-                    .onAppear { if isWorking && workingStartedAt == nil { workingStartedAt = Date() } }
-                }
+                detailScrollArea
 
                 if let toast = contextToast {
                     LunaContextToastPill(feedback: toast) { withAnimation(.easeOut(duration: 0.18)) { contextToast = nil } }
@@ -136,28 +254,7 @@ struct LunaMausBoardTaskDetailView: View {
             .layoutPriority(0)
 
             if let targetBot = bot {
-                VStack(spacing: 0) {
-                    Divider()
-                    LunaChatComposerBar(
-                        placeholder: "给 \(targetBot.name) 发追问或补充指令…", isBusy: isWorking, isSending: threadState?.isSending == true,
-                        pendingQuote: $pendingQuote,
-                        onInterrupt: { Task { await maus.interrupt(bot: targetBot, threadId: threadId) } },
-                        onSend: { text, imagesToSend, filesToSend in
-                            sendErrorNotice = nil; scrollRequestToken += 1
-                            let ok = await maus.sendMessage(to: targetBot, threadId: threadId, text: text, images: imagesToSend, files: filesToSend)
-                            if !ok {
-                                if let tid = threadId, maus.threadState(for: tid).pendingUploadBatch != nil { return nil }
-                                let err = maus.lastError ?? "发送失败，请检查网络连接"; sendErrorNotice = err; return err
-                            }
-                            return nil
-                        }
-                    )
-                }
-                .frame(maxWidth: .infinity)
-                .fixedSize(horizontal: false, vertical: true)
-                .background(LunaColors.background)
-                .layoutPriority(10)
-                .zIndex(20)
+                detailComposerBar(for: targetBot)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -237,6 +334,79 @@ struct LunaMausBoardTaskDetailView: View {
 
     private func scrollToBottom(_ proxy: ScrollViewProxy) {
         withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(isWorking ? "board-chat-working" : "board-chat-bottom", anchor: .bottom) }
+    }
+
+    private var detailScrollContent: some View {
+        let latestWidgets = latestRoundWidgetMessages
+        let latestWidgetIds = Set(latestWidgets.map(\.id))
+        let activeFallbackId = resolveFallbackConfirmResolution().activeMessageId
+        let followUpRows = LunaInlineWidgetLayout.arrange(followUpMessages)
+        let fallbackRenderedInFollowUps = activeFallbackId != nil && followUpRows.contains(where: { $0.message.id == activeFallbackId })
+
+        return LazyVStack(alignment: .leading, spacing: 14) {
+            compactTaskHeader
+            if taskInstructions.userInstruction != nil || taskInstructions.delegatedInstruction != nil {
+                instructionQuotesCard
+            }
+            if !latestWidgets.isEmpty, let targetBot = bot {
+                latestRoundWidgetsSection(widgets: latestWidgets, targetBot: targetBot)
+            }
+            unifiedTriSectionPanel
+            if let fallbackId = activeFallbackId, !fallbackRenderedInFollowUps, bot != nil {
+                fallbackQuickConfirmSection(messageId: fallbackId)
+            }
+            if !relatedSubBotItems.isEmpty {
+                relatedSubBotsStrip
+            }
+            if let err = sendErrorNotice, !err.isEmpty {
+                LunaNoticeBanner(title: "发送未成功", message: err, tone: .danger)
+            }
+            followUpContentSection(
+                followUpRows: followUpRows,
+                latestWidgetIds: latestWidgetIds,
+                activeFallbackId: activeFallbackId
+            )
+            if isWorking {
+                LunaChatWorkingMonitorCard(botName: bot?.name ?? "助手", snapshot: progressSnapshot)
+                    .id("board-chat-working")
+            }
+            if let pendingBatch = threadState?.pendingUploadBatch, let targetBot = bot {
+                LunaPendingUploadBubbleView(
+                    batch: pendingBatch,
+                    onRetry: { let tid = threadId; Task { _ = await maus.retryPendingUpload(to: targetBot, threadId: tid) } },
+                    onCancel: { if let tid = threadId { maus.cancelPendingUpload(threadId: tid) } }
+                ).id("board-pending-upload-\(pendingBatch.id)")
+            }
+            Color.clear.frame(height: 8).id("board-chat-bottom")
+        }
+    }
+
+    @ViewBuilder
+    private func followUpContentSection(
+        followUpRows: [LunaInlineWidgetRow],
+        latestWidgetIds: Set<String>,
+        activeFallbackId: String?
+    ) -> some View {
+        if !followUpRows.isEmpty {
+            followUpConversationHeader
+            ForEach(followUpRows) { row in
+                let skipStandalone = row.message.isWidget && latestWidgetIds.contains(row.message.id)
+                let remainingWidgets = row.attachedWidgets.filter { !latestWidgetIds.contains($0.id) }
+                if !skipStandalone {
+                    chatBubbleRow(
+                        row.message,
+                        attachedWidgets: remainingWidgets,
+                        showFallbackConfirmBar: activeFallbackId == row.message.id
+                    ).id(row.message.id)
+                }
+            }
+        } else if messages.isEmpty && threadState?.isLoading == true {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("正在同步任务内容…").font(.caption).foregroundStyle(LunaColors.secondaryText)
+            }
+            .frame(maxWidth: .infinity).padding(.vertical, 16)
+        }
     }
 
     // MARK: - 1. 顶部元信息胶囊条 + 运行态横幅
@@ -339,6 +509,66 @@ struct LunaMausBoardTaskDetailView: View {
         }
         .padding(12).background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(LunaColors.separator.opacity(0.55), lineWidth: 0.75))
+    }
+
+    // MARK: - 1.8 最新轮次交互卡片与兜底快捷确认区
+
+    private func latestRoundWidgetsSection(widgets: [LunaMausMessage], targetBot: LunaMausBot) -> some View {
+        let hasPending = !activePendingWidgetIdSet.isEmpty
+        return VStack(alignment: .leading, spacing: 10) {
+            if hasPending {
+                HStack(spacing: 6) {
+                    Image(systemName: "hand.tap.fill")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(LunaColors.warning)
+                    Text("待你确认")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(LunaColors.primaryText)
+                    Spacer()
+                    Text("点选即可回复")
+                        .font(.caption2)
+                        .foregroundStyle(LunaColors.secondaryText)
+                }
+                .padding(.horizontal, 2)
+            }
+            ForEach(widgets) { widgetMsg in
+                LunaWidgetCardView(
+                    message: widgetMsg,
+                    bot: targetBot,
+                    threadId: threadId ?? targetBot.activeThreadId,
+                    isHighlighted: activePendingWidgetIdSet.contains(widgetMsg.id)
+                )
+                .id(LunaInlineWidgetLayout.widgetAnchorId(for: widgetMsg.id))
+            }
+        }
+    }
+
+    private func fallbackQuickConfirmSection(messageId: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "hand.tap.fill")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(LunaColors.accent)
+                Text("快捷回复")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(LunaColors.primaryText)
+                Spacer()
+            }
+            LunaQuickConfirmFallbackBar(
+                isDisabled: threadState?.isSending == true,
+                onApproveContinue: {
+                    sendQuickConfirmReply("没问题，继续", dismissing: messageId)
+                },
+                onDefer: {
+                    sendQuickConfirmReply("暂缓", dismissing: messageId)
+                },
+                onFocusSupplement: {
+                    threadState?.dismissFallbackConfirm(messageId: messageId)
+                    composerFocusRequestToken &+= 1
+                }
+            )
+        }
+        .padding(.horizontal, 2)
     }
 
     // MARK: - 2. 三段式卡片（01 计划 / 02 思考与追踪 / 03 交付成果）
@@ -556,7 +786,7 @@ struct LunaMausBoardTaskDetailView: View {
         }.padding(.top, 2)
     }
 
-    private func chatBubbleRow(_ msg: LunaMausMessage, attachedWidgets: [LunaMausMessage] = []) -> some View {
+    private func chatBubbleRow(_ msg: LunaMausMessage, attachedWidgets: [LunaMausMessage] = [], showFallbackConfirmBar: Bool = false) -> some View {
         let isStreaming = msg.id.hasPrefix("stream-") || (isWorking && !msg.isUser && msg.id == messages.last?.id)
         let extracted = LunaMessageAttachmentsExtractor.extract(from: msg)
         let allowEnglish: Bool = {
@@ -627,6 +857,22 @@ struct LunaMausBoardTaskDetailView: View {
                                     .id(LunaInlineWidgetLayout.widgetAnchorId(for: widgetMsg.id))
                             }
                         }
+                        .padding(.top, 2)
+                    }
+                    if showFallbackConfirmBar, bot != nil {
+                        LunaQuickConfirmFallbackBar(
+                            isDisabled: threadState?.isSending == true,
+                            onApproveContinue: {
+                                sendQuickConfirmReply("没问题，继续", dismissing: msg.id)
+                            },
+                            onDefer: {
+                                sendQuickConfirmReply("暂缓", dismissing: msg.id)
+                            },
+                            onFocusSupplement: {
+                                threadState?.dismissFallbackConfirm(messageId: msg.id)
+                                composerFocusRequestToken &+= 1
+                            }
+                        )
                         .padding(.top, 2)
                     }
                 }

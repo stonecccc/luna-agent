@@ -54,16 +54,24 @@ public enum LunaSessionActivityState: Equatable, Sendable {
         seconds < 60 ? "\(seconds)秒" : String(format: "%d分%02d秒", seconds / 60, seconds % 60)
     }
 
-    public static func resolve(isBusy: Bool, job: LunaMausJobSnapshot?, task: LunaMausTask? = nil, column: LunaMausBoardColumn? = nil) -> LunaSessionActivityState {
+    public static func resolve(
+        isBusy: Bool,
+        job: LunaMausJobSnapshot?,
+        task: LunaMausTask? = nil,
+        column: LunaMausBoardColumn? = nil,
+        isAwaitingUserOverride: Bool? = nil,
+        forceCompletedWhenIdle: Bool = false
+    ) -> LunaSessionActivityState {
         let js = (job?.state ?? "").lowercased(), act = (job?.conversation?.activity ?? "").lowercased(), handoff = (task?.handoffState ?? "").lowercased()
         if js == "failed" || js == "error" || ((job?.counts?.failed ?? 0) > 0 && !isBusy) { return .failed }
         if js == "stuck" || job?.isInterrupted == true || task?.isTaskInterrupted == true { return .stuck }
-        if job?.isAwaitingUserConfirmation == true || task?.isAwaitingUserConfirmation == true { return .blocked }
+        let awaitingUser = isAwaitingUserOverride ?? (job?.isAwaitingUserConfirmation == true || task?.isAwaitingUserConfirmation == true)
+        if awaitingUser { return .blocked }
         if (job?.counts?.waiting ?? 0) > 0 || handoff.contains("wait") || handoff.contains("delegat") { return .waitingDelegate }
         if task?.isTaskQueuedOnly == true && !isBusy && job?.isActive != true { return .queued }
         if isBusy || job?.isActive == true || task?.isTaskWorking == true || (job?.counts?.running ?? 0) > 0 || ["thinking", "running", "working"].contains(act) { return .working }
         if (job?.counts?.queued ?? 0) > 0 || js == "queued" { return .queued }
-        if column == .done { return .completed }
+        if column == .done || forceCompletedWhenIdle { return .completed }
         if column == .inReview { return .waitingReview }
         return column == .inProgress ? .waitingReview : .idle
     }
@@ -87,12 +95,12 @@ public struct LunaChatProgressSnapshot: Equatable {
         state.isInProgressLike || [.queued, .failed, .blocked].contains(state) || totalSteps > 0 || toolCallCount > 0
     }
 
+    @MainActor
     public static func build(
         botName: String, isBusy: Bool, job: LunaMausJobSnapshot?, summary: LunaMausBoardSummary?,
         task: LunaMausTask? = nil, column: LunaMausBoardColumn? = nil, messages: [LunaMausMessage] = [],
         startedAt: Date? = nil, hiddenProcessSummary: String? = nil
     ) -> LunaChatProgressSnapshot {
-        let state = LunaSessionActivityState.resolve(isBusy: isBusy, job: job, task: task, column: column)
         var doneSteps = 0, totalSteps = 0, activePlanTitle: String? = nil
 
         let structuredPlan = summary?.plan ?? task?.plan ?? []
@@ -111,6 +119,28 @@ public struct LunaChatProgressSnapshot: Equatable {
                 }
             }
         }
+
+        let serverClaimsAwaiting = job?.isAwaitingUserConfirmation == true || task?.isAwaitingUserConfirmation == true
+        let interactionEval = LunaLatestRoundInteractionResolver.evaluate(
+            messages: messages,
+            serverClaimsAwaitingUser: serverClaimsAwaiting,
+            isArchivedOrClosed: task?.isArchivedOrClosed == true,
+            isBusy: isBusy,
+            doneSteps: doneSteps,
+            totalSteps: totalSteps,
+            isDoneColumn: column == .done
+        )
+        let forceCompleted = interactionEval.clearedStaleServerAwaiting && (
+            (totalSteps > 0 && doneSteps >= totalSteps) || column == .done
+        )
+        let state = LunaSessionActivityState.resolve(
+            isBusy: isBusy,
+            job: job,
+            task: task,
+            column: column,
+            isAwaitingUserOverride: interactionEval.isAwaitingUserReply,
+            forceCompletedWhenIdle: forceCompleted
+        )
 
         let toolSteps = (summary?.toolSteps ?? task?.toolSteps ?? []).filter { step in
             let s = step.summary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

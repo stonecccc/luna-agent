@@ -246,19 +246,40 @@ public extension LunaMausBotStore {
         if task?.isArchivedOrClosed == true || (!threadId.isEmpty && locallyClosedThreadIds.contains(threadId)) {
             return false
         }
-        if task?.isAwaitingUserConfirmation == true { return true }
-        if !threadId.isEmpty, jobByThread[threadId]?.isAwaitingUserConfirmation == true { return true }
-        if !threadId.isEmpty {
-            let msgs = messagesByThread[threadId] ?? []
-            if msgs.contains(where: { LunaWidgetLocalReceiptStore.shared.isPendingActionable($0) }) {
-                return true
-            }
-        }
-        if let bot, !threadId.isEmpty, threadId == bot.activeThreadId, task == nil {
+        var serverClaimsAwaiting = (task?.isAwaitingUserConfirmation == true)
+            || (!threadId.isEmpty && jobByThread[threadId]?.isAwaitingUserConfirmation == true)
+        if !serverClaimsAwaiting, let bot, !threadId.isEmpty, threadId == bot.activeThreadId, task == nil {
             let act = (bot.activity ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if LunaMausTask.awaitingUserStates.contains(act) { return true }
+            if LunaMausTask.awaitingUserStates.contains(act) { serverClaimsAwaiting = true }
         }
-        return false
+
+        let msgs = threadId.isEmpty ? [] : (messagesByThread[threadId] ?? [])
+        let summary = threadId.isEmpty ? nil : threadState(for: threadId).boardSummary
+        let structuredPlan = summary?.plan ?? task?.plan ?? []
+        let totalSteps: Int
+        let doneSteps: Int
+        if !structuredPlan.isEmpty {
+            totalSteps = structuredPlan.count
+            doneSteps = structuredPlan.filter(\.isDone).count
+        } else {
+            let rawSteps = summary?.planSteps ?? task?.planSteps ?? []
+            totalSteps = rawSteps.count
+            doneSteps = rawSteps.filter { raw in
+                let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                return t.hasPrefix("[x]") || t.hasPrefix("[X]") || t.hasPrefix("✓")
+            }.count
+        }
+        let isDoneCol = !threadId.isEmpty && threadColumns[threadId]?.resolvedColumn == .done
+
+        return LunaLatestRoundInteractionResolver.evaluate(
+            messages: msgs,
+            serverClaimsAwaitingUser: serverClaimsAwaiting,
+            isArchivedOrClosed: false,
+            isBusy: false,
+            doneSteps: doneSteps,
+            totalSteps: totalSteps,
+            isDoneColumn: isDoneCol
+        ).isAwaitingUserReply
     }
 
     func isTaskThreadWorking(_ task: LunaMausTask?, threadId: String, in bot: LunaMausBot?, fallbackActiveWorkTid: String? = nil) -> Bool {

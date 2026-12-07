@@ -28,6 +28,8 @@ public struct LunaMausBotChatView: View {
     @State private var pendingWidgetJumpNeedsWindowExpand = false
     @State private var widgetLocateTask: Task<Void, Never>? = nil
     @State private var suppressAutoScrollUntil: Date = .distantPast
+    @State private var stickyBottomUntil: Date = .distantPast
+    @State private var bottomRecenterTask: Task<Void, Never>? = nil
     @State private var highlightedWidgetId: String? = nil
     @State private var highlightDismissTask: Task<Void, Never>? = nil
     @State private var hiddenPendingBannerSignature: String? = nil
@@ -91,6 +93,9 @@ public struct LunaMausBotChatView: View {
     private var isComposerLocked: Bool { isThreadBusy || threadState.isSending }
     private var workspaceMode: LunaChatWorkspaceMode { cachedWorkspaceMode }
     private var isWorkspaceModeAuto: Bool { cachedWorkspaceIsAuto }
+    private var scrollBottomWatchKey: String {
+        "\(messages.count)|\(messages.last?.id ?? "")|\(threadState.pendingUploadBatch?.id ?? "")"
+    }
     private var workspaceEventKey: String {
         let caps = ServerCapabilitiesStore.shared
         let enabledSig = LunaChatWorkspaceMode.specializedModes.map { workspaceModeStore.isModeEnabled($0) ? "1" : "0" }.joined()
@@ -198,7 +203,7 @@ public struct LunaMausBotChatView: View {
         for cand in candidateThreads {
             guard visitedThreads.insert(cand.tid).inserted else { continue }
             let threadMsgs = maus.messagesByThread[cand.tid] ?? []
-            for msg in threadMsgs where store.isPendingActionable(msg) {
+            for msg in LunaLatestRoundInteractionResolver.activePendingWidgets(in: threadMsgs, receiptStore: store) {
                 otherThreadTargets.append(
                     LunaPendingConfirmationTarget(
                         threadId: cand.tid,
@@ -211,8 +216,7 @@ public struct LunaMausBotChatView: View {
         }
 
         // 2. 当前线程的待确认卡片放后面，使定位条默认优先指向当前线程最新待确认项
-        let currentTargets = messages
-            .filter { store.isPendingActionable($0) }
+        let currentTargets = LunaLatestRoundInteractionResolver.activePendingWidgets(in: messages, receiptStore: store)
             .map {
                 LunaPendingConfirmationTarget(
                     threadId: currentThreadId,
@@ -453,7 +457,6 @@ public struct LunaMausBotChatView: View {
                                         onCancel: { maus.cancelPendingUpload(threadId: currentThreadId) }
                                     )
                                     .padding(.horizontal, 16).id("maus-pending-upload-\(pending.id)")
-                                    .transition(.opacity.combined(with: .move(edge: .bottom)))
                                 }
 
                                 if let live = effectiveLiveActivity {
@@ -465,12 +468,15 @@ public struct LunaMausBotChatView: View {
                                         onDismissError: live.isFailed ? { sendErrorNotice = nil; threadState.clearLiveActivity() } : nil
                                     )
                                     .padding(.horizontal, 16).id("maus-live-activity-bubble")
-                                    .transition(.opacity.combined(with: .move(edge: .bottom)))
                                 }
 
-                                Color.clear.frame(height: 6).id("maus-chat-bottom")
+                                Color.clear.frame(height: 16).id("maus-chat-bottom")
                                     .onAppear { isNearBottom = true; hasUnreadBelow = false }
-                                    .onDisappear { isNearBottom = false }
+                                    .onDisappear {
+                                        if !LunaChatBottomAnchorPolicy.shouldIgnoreBottomDisappear(now: Date(), stickyBottomUntil: stickyBottomUntil) {
+                                            isNearBottom = false
+                                        }
+                                    }
                             }
                             .lunaReadableWidth(860)
                             .padding(.vertical, 14)
@@ -484,11 +490,11 @@ public struct LunaMausBotChatView: View {
                             if isThreadBusy && workingStartedAt == nil { workingStartedAt = Date() }
                             scrollToBottom(proxy, animated: false, throttled: false)
                         }
-                        .onChange(of: messages.count) { oldC, newC in
-                            if newC > oldC { if isNearBottom { scrollToBottom(proxy, animated: false, throttled: true) } else { hasUnreadBelow = true } }
+                        .onChange(of: scrollBottomWatchKey) { oldKey, newKey in
+                            handleScrollBottomWatchKeyChanged(oldKey: oldKey, newKey: newKey, proxy: proxy)
                         }
                         .onChange(of: messages.last?.displayText.count ?? 0) { _, _ in
-                            if isThreadBusy { if isNearBottom { scrollToBottom(proxy, animated: false, throttled: true) } else { hasUnreadBelow = true } }
+                            handleStreamingTextChanged(proxy: proxy)
                         }
                         .onChange(of: currentThreadId) { _, newTid in
                             visibleWindowSize = 60; hasUnreadBelow = false
@@ -550,7 +556,7 @@ public struct LunaMausBotChatView: View {
                             widgetLocateTask?.cancel()
                             suppressAutoScrollUntil = .distantPast
                             isNearBottom = true; hasUnreadBelow = false
-                            scrollToBottom(proxy, animated: true, throttled: false, force: true)
+                            scrollToBottom(proxy, animated: false, throttled: false, force: true, recenterAfterLayout: true)
                         }
                         .onChange(of: widgetJumpToken) { _, _ in
                             guard let widgetId = pendingWidgetJumpId else { return }
@@ -653,8 +659,16 @@ public struct LunaMausBotChatView: View {
                         var finalText = workspaceMode == .videoStudio ? videoParams.decorateMessage(text, executionMode: videoExecutionMode) : text
                         if workspaceMode == .releaseDesk { finalText = LunaReleasePrompts.decorate(finalText, skipTestFlightPush: releaseSkipTestFlightPush) }
                         let tid = currentThreadId, tb = bot
-                        sendErrorNotice = nil; scrollRequestToken += 1
+                        let hasMedia = !imagesToSend.isEmpty || !filesToSend.isEmpty
+                        sendErrorNotice = nil
+                        isNearBottom = true; hasUnreadBelow = false
+                        stickyBottomUntil = Date().addingTimeInterval(hasMedia ? 6.0 : 2.5)
+                        scrollRequestToken += 1
                         let ok = await maus.sendMessage(to: tb, threadId: tid, text: finalText, images: imagesToSend, files: filesToSend)
+                        if ok && hasMedia {
+                            stickyBottomUntil = Date().addingTimeInterval(3.0)
+                            scrollRequestToken += 1
+                        }
                         if !ok {
                             if maus.threadState(for: tid).pendingUploadBatch != nil { return nil }
                             let err = maus.lastError ?? "发送失败，输入内容已自动保留，请检查网络后重试。"
@@ -1240,16 +1254,29 @@ public struct LunaMausBotChatView: View {
                     }
 
                     let canQuickQuote = !isStreamingMsg && !renderedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    HStack(spacing: 8) {
-                        if msg.isUser { Spacer() }
-                        Text(msg.createdDate.formatted(date: .omitted, time: .shortened)).font(.system(size: 11, design: .monospaced)).foregroundStyle(LunaColors.tertiaryText)
+                    HStack(alignment: .center, spacing: 8) {
+                        if msg.isUser { Spacer(minLength: 12) }
+                        Text(msg.createdDate.formatted(date: .omitted, time: .shortened))
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(LunaColors.tertiaryText)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                         if canQuickQuote {
                             LunaMessageQuickQuoteButton(isQuoted: pendingQuote?.messageId == msg.id) {
                                 triggerQuickQuote(id: msg.id, senderLabel: msg.isUser ? "我" : botDisplayName, text: renderedText)
                             }
                         }
-                        if copiedMessageId == msg.id { Text("已复制").font(.caption2).foregroundStyle(LunaColors.accent) }
-                    }.padding(.horizontal, 16).padding(.leading, msg.isUser ? 0 : 14)
+                        if copiedMessageId == msg.id {
+                            Text("已复制")
+                                .font(.caption2)
+                                .foregroundStyle(LunaColors.accent)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: msg.isUser ? .trailing : .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.leading, msg.isUser ? 0 : (isPrimaryBotChat ? 35 : 14))
                 }
             }
         }
@@ -1429,7 +1456,10 @@ public struct LunaMausBotChatView: View {
             showContextToast(.init(message: "助手正在处理中，请稍候或先点停止", isError: false)); return
         }
         let tb = bot, tid = currentThreadId
-        sendErrorNotice = nil; scrollRequestToken += 1
+        sendErrorNotice = nil
+        isNearBottom = true; hasUnreadBelow = false
+        stickyBottomUntil = Date().addingTimeInterval(files.isEmpty ? 2.5 : 6.0)
+        scrollRequestToken += 1
         Task {
             let ok = await maus.sendMessage(to: tb, threadId: tid, text: text, images: [], files: files)
             if !ok, (files.isEmpty || maus.threadState(for: tid).pendingUploadBatch == nil) {
@@ -1441,7 +1471,10 @@ public struct LunaMausBotChatView: View {
     private func retryFailedSend() {
         guard let payload = threadState.failedRetryPayload else { return }
         let tb = bot, tid = currentThreadId
-        sendErrorNotice = nil; scrollRequestToken += 1; LunaHaptics.light()
+        sendErrorNotice = nil
+        isNearBottom = true; hasUnreadBelow = false
+        stickyBottomUntil = Date().addingTimeInterval((payload.images.isEmpty && payload.files.isEmpty) ? 2.5 : 6.0)
+        scrollRequestToken += 1; LunaHaptics.light()
         Task {
             if !(await maus.sendMessage(to: tb, threadId: tid, text: payload.text, images: payload.images, files: payload.files)) {
                 sendErrorNotice = maus.lastError ?? "发送失败，请检查网络后重试。"
@@ -1511,21 +1544,94 @@ public struct LunaMausBotChatView: View {
         }
     }
 
-    private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool, throttled: Bool, force: Bool = false) {
-        if !force && Date() < suppressAutoScrollUntil { return }
+    private func handleScrollBottomWatchKeyChanged(oldKey: String, newKey: String, proxy: ScrollViewProxy) {
+        let oldParts = oldKey.split(separator: "|", omittingEmptySubsequences: false)
+        let newParts = newKey.split(separator: "|", omittingEmptySubsequences: false)
+        let oldCount = oldParts.indices.contains(0) ? (Int(oldParts[0]) ?? 0) : 0
+        let newCount = newParts.indices.contains(0) ? (Int(newParts[0]) ?? 0) : 0
+        let oldLastId = oldParts.indices.contains(1) ? String(oldParts[1]) : ""
+        let newLastId = newParts.indices.contains(1) ? String(newParts[1]) : ""
+        let oldPending = oldParts.indices.contains(2) ? String(oldParts[2]) : ""
+        let newPending = newParts.indices.contains(2) ? String(newParts[2]) : ""
+
+        let pendingChanged = oldPending != newPending
+        let countIncreased = newCount > oldCount
+        let lastIdChanged = oldLastId != newLastId && !newLastId.isEmpty
+        guard pendingChanged || countIncreased || lastIdChanged else { return }
+
         let now = Date()
+        if LunaChatBottomAnchorPolicy.shouldAutoScrollToBottom(
+            isNearBottom: isNearBottom,
+            now: now,
+            stickyBottomUntil: stickyBottomUntil,
+            suppressAutoScrollUntil: suppressAutoScrollUntil,
+            force: false
+        ) {
+            let isSticky = now < stickyBottomUntil
+            let shouldForce = pendingChanged || isSticky
+            scrollToBottom(
+                proxy,
+                animated: false,
+                throttled: !shouldForce,
+                force: shouldForce,
+                recenterAfterLayout: pendingChanged || lastIdChanged || isSticky
+            )
+        } else if countIncreased && LunaChatBottomAnchorPolicy.shouldMarkUnreadBelow(
+            isNearBottom: isNearBottom,
+            now: now,
+            stickyBottomUntil: stickyBottomUntil
+        ) {
+            hasUnreadBelow = true
+        }
+    }
+
+    private func handleStreamingTextChanged(proxy: ScrollViewProxy) {
+        guard isThreadBusy else { return }
+        let now = Date()
+        if LunaChatBottomAnchorPolicy.shouldAutoScrollToBottom(
+            isNearBottom: isNearBottom,
+            now: now,
+            stickyBottomUntil: stickyBottomUntil,
+            suppressAutoScrollUntil: suppressAutoScrollUntil,
+            force: false
+        ) {
+            scrollToBottom(proxy, animated: false, throttled: true)
+        } else if LunaChatBottomAnchorPolicy.shouldMarkUnreadBelow(
+            isNearBottom: isNearBottom,
+            now: now,
+            stickyBottomUntil: stickyBottomUntil
+        ) {
+            hasUnreadBelow = true
+        }
+    }
+
+    private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool, throttled: Bool, force: Bool = false, recenterAfterLayout: Bool = false) {
+        let now = Date()
+        if !force && now < suppressAutoScrollUntil { return }
         if throttled && now.timeIntervalSince(lastAutoScrollAt) < 0.30 { return }
         lastAutoScrollAt = now
-        // 延迟到当前帧布局测量完成后再滚动，彻底避免 LazyVStack 在卡片高度收起时丢锚点引发整屏闪黑
-        Task { @MainActor in
+        if recenterAfterLayout { bottomRecenterTask?.cancel() }
+        // 延迟到当前帧布局测量完成后再滚动，彻底避免 LazyVStack 在图片/上传卡片高度变化时丢锚点引发整屏闪黑
+        let task = Task { @MainActor in
             await Task.yield()
+            guard !Task.isCancelled else { return }
             if !force && Date() < suppressAutoScrollUntil { return }
             if animated {
                 withAnimation(.easeOut(duration: 0.18)) { proxy.scrollTo("maus-chat-bottom", anchor: .bottom) }
             } else {
                 proxy.scrollTo("maus-chat-bottom", anchor: .bottom)
             }
+            if recenterAfterLayout {
+                try? await Task.sleep(for: .milliseconds(140))
+                guard !Task.isCancelled else { return }
+                let nowCheck = Date()
+                if !force && nowCheck < suppressAutoScrollUntil { return }
+                if isNearBottom || nowCheck < stickyBottomUntil {
+                    proxy.scrollTo("maus-chat-bottom", anchor: .bottom)
+                }
+            }
         }
+        if recenterAfterLayout { bottomRecenterTask = task }
     }
 }
 
