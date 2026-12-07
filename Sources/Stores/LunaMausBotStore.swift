@@ -973,6 +973,9 @@ public final class LunaMausBotStore {
             lastTerminal = (prev, livePhase, livePhase.isTerminal ? nil : job?.reason, threadStates[tid]?.liveActivity?.steps.count ?? 0)
         }
         trackedActiveTasks = running
+        if running.isEmpty {
+            LunaEndpointRouter.shared.flushDeferredRouteEvaluationIfIdle()
+        }
         LunaNotificationCenterStore.shared.scheduleRebuildFromLiveStores()
         if let term = lastTerminal, running.isEmpty {
             if term.phase.isTerminal {

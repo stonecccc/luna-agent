@@ -43,8 +43,12 @@ actor APIClient {
         if case let ClientError.httpStatus(code, _) = error {
             if code == 401 || code == 403 { return "连接口令已经失效，扫一下电脑的新二维码就能立刻恢复。" }
             if code == 404 { return "电脑端需要更新一下，请升级后再试。" }
+            if code == 429 { return "请求太频繁了，稍等几秒再试。" }
             if code >= 500 { return "刚刚和电脑断了一下线，正在帮你重新接回来。" }
             return fallback
+        }
+        if case ClientError.rateLimitedBackoff = error {
+            return "电脑端刚刚有点忙，正在自动稍候重试。"
         }
         if case ClientError.invalidURL = error {
             return "连接地址填写有误，请核对后再试。"
@@ -62,12 +66,14 @@ actor APIClient {
         case invalidURL(String)
         case httpStatus(Int, String)
         case invalidResponse
+        case rateLimitedBackoff(TimeInterval)
 
         var errorDescription: String? {
             switch self {
             case .invalidURL(let s): return "无效请求地址：\(s)"
             case .httpStatus(let code, let detail): return detail.isEmpty ? "HTTP \(code)" : "HTTP \(code)：\(detail)"
             case .invalidResponse: return "服务端返回无效响应"
+            case .rateLimitedBackoff: return "电脑端刚刚有点忙，请稍候重试"
             }
         }
     }
@@ -86,6 +92,7 @@ actor APIClient {
     private let session: URLSession
     private let sseSession: URLSession
     private var inFlightGET: [String: Task<CachedResponse, Error>] = [:]
+    private var backoffGate = LunaRequestBackoffGate(baseDelaySeconds: 1.0, maxDelaySeconds: 30.0)
     private var knownKeys: Set<String> = []
     private let memoryCache: NSCache<NSString, MemoryCacheEntry> = {
         let c = NSCache<NSString, MemoryCacheEntry>()
@@ -102,20 +109,25 @@ actor APIClient {
         cfg.httpMaximumConnectionsPerHost = 6
         cfg.waitsForConnectivity = false
         cfg.urlCache = nil
-        self.session = URLSession(configuration: cfg)
+        self.session = URLSession(configuration: cfg, delegate: LunaDirectTLSURLSessionDelegate.shared, delegateQueue: nil)
 
         let sseCfg = URLSessionConfiguration.default
         sseCfg.timeoutIntervalForRequest = 50
         sseCfg.timeoutIntervalForResource = 3600
         sseCfg.waitsForConnectivity = false
         sseCfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        self.sseSession = URLSession(configuration: sseCfg)
+        self.sseSession = URLSession(configuration: sseCfg, delegate: LunaDirectTLSURLSessionDelegate.shared, delegateQueue: nil)
 
         let fm = FileManager.default
         let appSup = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? fm.temporaryDirectory
         let dir = appSup.appendingPathComponent("LunaAgent/HTTPCache", isDirectory: true)
         self.cacheDirectoryURL = dir
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+
+    /// 切网或手动重连时重置所有路径的退避冷却状态
+    func resetAllBackoff() {
+        backoffGate.resetAll()
     }
 
     nonisolated static func trimBaseURL(_ raw: String) -> String {
@@ -203,33 +215,64 @@ actor APIClient {
     ) async throws -> CachedResponse {
         let trimmedBase = Self.trimBaseURL(baseURL)
         let key = "\(trimmedBase)|\(path)"
+        let backoffKey = LunaRequestBackoffGate.normalizedKey(baseURL: trimmedBase, path: path)
         if freshTTL > 0, let mem = memoryCache.object(forKey: key as NSString),
            Date().timeIntervalSince(mem.storedAt) < freshTTL {
             return CachedResponse(data: mem.data, notModified: true, etag: mem.etag.isEmpty ? nil : mem.etag)
         }
         if coalesce, let existing = inFlightGET[key] { return try await existing.value }
 
+        // P1-5 防重试风暴门控：服务端 429/5xx 退避冷却期内，静默轮询优先回退本地缓存或快速短路
+        if coalesce, let remain = backoffGate.remainingCooldownSeconds(forKey: backoffKey) {
+            if useETagCache, let cached = await loadCachedEntry(forKey: key) {
+                return CachedResponse(data: cached.data, notModified: true, etag: cached.etag.isEmpty ? nil : cached.etag)
+            }
+            throw ClientError.rateLimitedBackoff(remain)
+        }
+
         var req = try makeRequest(baseURL: trimmedBase, token: token, path: path, method: "GET", timeout: timeout)
         let cachedEntry = useETagCache ? await loadCachedEntry(forKey: key) : nil
         if let etag = cachedEntry?.etag, !etag.isEmpty { req.setValue(etag, forHTTPHeaderField: "If-None-Match") }
 
         let session = self.session
-        let task = Task<CachedResponse, Error> {
+        let task = Task<(response: CachedResponse, retryAfter: String?, statusCode: Int?), Error> {
             let (data, resp) = try await session.data(for: req)
             guard let http = resp as? HTTPURLResponse else { throw ClientError.invalidResponse }
             if http.statusCode == 304, let cached = cachedEntry {
-                return CachedResponse(data: cached.data, notModified: true, etag: cached.etag)
+                return (CachedResponse(data: cached.data, notModified: true, etag: cached.etag), nil, 304)
             }
             guard (200...299).contains(http.statusCode) else {
+                let retryAfter = http.value(forHTTPHeaderField: "Retry-After")
+                if LunaRequestBackoffGate.shouldBackoff(statusCode: http.statusCode) {
+                    throw BackoffTriggerError(statusCode: http.statusCode, detail: String(data: data.prefix(240), encoding: .utf8) ?? "", retryAfter: retryAfter)
+                }
                 throw ClientError.httpStatus(http.statusCode, String(data: data.prefix(240), encoding: .utf8) ?? "")
             }
             let etag = http.value(forHTTPHeaderField: "ETag")?.trimmingCharacters(in: .whitespacesAndNewlines)
-            return CachedResponse(data: data, notModified: false, etag: (etag?.isEmpty == false ? etag : nil))
+            return (CachedResponse(data: data, notModified: false, etag: (etag?.isEmpty == false ? etag : nil)), nil, http.statusCode)
         }
 
-        if coalesce { inFlightGET[key] = task }
+        let publicTask = Task<CachedResponse, Error> { [weak self] in
+            do {
+                let response = try await task.value.response
+                await self?.recordBackoffSuccess(forKey: backoffKey)
+                return response
+            } catch let trigger as BackoffTriggerError {
+                let jitter = Double.random(in: -0.15...0.15)
+                await self?.recordBackoffFailure(forKey: backoffKey, retryAfterHeader: trigger.retryAfter, jitterRatio: jitter)
+                throw ClientError.httpStatus(trigger.statusCode, trigger.detail)
+            } catch {
+                if let urlErr = error as? URLError, urlErr.code != .cancelled {
+                    let jitter = Double.random(in: -0.15...0.15)
+                    await self?.recordBackoffFailure(forKey: backoffKey, retryAfterHeader: nil, jitterRatio: jitter)
+                }
+                throw error
+            }
+        }
+
+        if coalesce { inFlightGET[key] = publicTask }
         defer { if coalesce { inFlightGET.removeValue(forKey: key) } }
-        let result = try await task.value
+        let result = try await publicTask.value
         if result.notModified, let cached = cachedEntry {
             memoryCache.setObject(MemoryCacheEntry(etag: cached.etag, data: cached.data), forKey: key as NSString, cost: cached.data.count)
         } else if useETagCache {
@@ -241,6 +284,20 @@ actor APIClient {
             }
         }
         return result
+    }
+
+    private func recordBackoffSuccess(forKey key: String) {
+        backoffGate.recordSuccess(forKey: key)
+    }
+
+    private func recordBackoffFailure(forKey key: String, retryAfterHeader: String?, jitterRatio: Double) {
+        backoffGate.recordFailure(forKey: key, retryAfterHeader: retryAfterHeader, jitterRatio: jitterRatio)
+    }
+
+    private struct BackoffTriggerError: Error {
+        let statusCode: Int
+        let detail: String
+        let retryAfter: String?
     }
 
     func getData(

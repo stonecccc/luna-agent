@@ -246,7 +246,7 @@ extension LunaMausBotStore {
     private func uploadBinaryAttachmentLegacy(pathAndQuery: String, data bodyData: Data, contentType: String, fallbackName: String, kind: String, timeout: TimeInterval) async throws -> LunaUploadedAttachment {
         let base = APIClient.trimBaseURL(baseURL)
         guard !base.isEmpty, let url = URL(string: base + pathAndQuery) else { throw APIClient.ClientError.invalidURL(pathAndQuery) }
-        let (data, resp) = try await URLSession.shared.data(for: APIClient.makeBearerRequest(url: url, method: "POST", token: resolvedToken, timeout: timeout, headers: ["Content-Type": contentType], body: bodyData))
+        let (data, resp) = try await APIClient.shared.data(for: APIClient.makeBearerRequest(url: url, method: "POST", token: resolvedToken, timeout: timeout, headers: ["Content-Type": contentType], body: bodyData))
         guard let http = resp as? HTTPURLResponse else { throw APIClient.ClientError.invalidResponse }
         guard (200...299).contains(http.statusCode) else { throw APIClient.ClientError.httpStatus(http.statusCode, String(data: data.prefix(200), encoding: .utf8) ?? "") }
         let parsed = await Task.detached(priority: .userInitiated) { () -> (String, String, String?, String?, String?)? in
@@ -593,7 +593,8 @@ extension LunaMausBotStore {
             lastError = nil
             var idlePolls = 0
             for pollIdx in 0..<36 {
-                try? await Task.sleep(for: .milliseconds(pollIdx == 0 ? 700 : (pollIdx < 6 ? 1000 : 1300)))
+                let pollIntervalMs: Int = pollIdx == 0 ? 800 : (pollIdx < 5 ? 1200 : (pollIdx < 12 ? 1800 : 2500))
+                try? await Task.sleep(for: .milliseconds(pollIntervalMs))
                 await refreshThreadAfterAction(cTid)
                 let afterTask = bots.first(where: { $0.id == cBot })?.tasks?.first(where: { $0.threadId == cTid })
                 let afterMsgs = _messagesByThread[cTid] ?? []

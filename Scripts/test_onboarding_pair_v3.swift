@@ -26,7 +26,9 @@ guard let startRange = source.range(of: beginMarker),
 let coreCode = String(source[startRange.upperBound..<endRange.lowerBound])
 
 let harnessCode = """
+import CryptoKit
 import Foundation
+import Security
 
 \(coreCode)
 

@@ -63,7 +63,7 @@ public actor LunaTusUploader {
     private var loadedFromDefaults = false
     private let session: URLSession = {
         let cfg = URLSessionConfiguration.default; cfg.timeoutIntervalForRequest = 45; cfg.timeoutIntervalForResource = 600; cfg.waitsForConnectivity = false
-        return URLSession(configuration: cfg)
+        return URLSession(configuration: cfg, delegate: LunaDirectTLSURLSessionDelegate.shared, delegateQueue: nil)
     }()
 
     private func loadSessionsIfNeeded() {
@@ -255,7 +255,7 @@ public actor LunaMediaCacheService {
         cfg.timeoutIntervalForResource = 600
         cfg.httpMaximumConnectionsPerHost = 6
         cfg.waitsForConnectivity = false
-        return URLSession(configuration: cfg)
+        return URLSession(configuration: cfg, delegate: LunaDirectTLSURLSessionDelegate.shared, delegateQueue: nil)
     }()
     private let revalidateCooldown: TimeInterval = 600
     private var revalidatingKeys = Set<String>()

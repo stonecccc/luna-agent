@@ -31,7 +31,9 @@ guard let startRange = source.range(of: beginMarker),
 let coreCode = String(source[startRange.upperBound..<endRange.lowerBound])
 
 let harnessCode = """
+import CryptoKit
 import Foundation
+import Security
 
 \(coreCode)
 
@@ -376,6 +378,235 @@ struct HappyEyeballsAndBonjourTests {
                LunaPairPayloadParser.resolveDisplayEndpointKind(from: "http://127.0.0.1:8799").channelBadgeText == "家里极速直连")
         expect("P2: sanitizeEndpoint still rejects 127.0.0.1 for pairing",
                LunaPairPayloadParser.sanitizeEndpoint(url: "http://127.0.0.1:8799").wasLoopback)
+
+        // MARK: 12. 契约新 kind 别名解析（lan_direct / relay）
+        expect("Contract: lan_direct parses to .lan", LunaPairEndpointKind.parseRawKind("lan_direct") == .lan)
+        expect("Contract: relay parses to .publicEndpoint", LunaPairEndpointKind.parseRawKind("relay") == .publicEndpoint)
+
+        // MARK: 13. ECDSA P-256 SPKI SHA-256 指纹强校验（与 CryptoKit derRepresentation 逐字节核验）
+        let ephemeralKey = P256.Signing.PrivateKey()
+        let rawX963 = ephemeralKey.publicKey.x963Representation
+        let expectedDerDigest = SHA256.hash(data: ephemeralKey.publicKey.derRepresentation).map { String(format: "%02x", $0) }.joined()
+        let expectedFP = "sha256:\\(expectedDerDigest)"
+        let computedFP = LunaSPKIFingerprintVerifier.computeECP256SPKIFingerprint(rawPublicKeyData: rawX963)
+        expect("SPKI: EC P-256 26-byte header matches CryptoKit derRepresentation SHA-256 byte-for-byte",
+               computedFP == expectedFP, "computed=\\(computedFP ?? "nil") expected=\\(expectedFP)")
+        expect("SPKI: constantTimeFingerprintEquals accepts matching uppercase/lowercase",
+               LunaSPKIFingerprintVerifier.constantTimeFingerprintEquals(computedFP, expectedFP.uppercased()))
+        expect("SPKI: constantTimeFingerprintEquals rejects tampered fingerprint",
+               !LunaSPKIFingerprintVerifier.constantTimeFingerprintEquals(computedFP, "sha256:" + String(repeating: "a", count: 64)))
+        expect("SPKI: rejects invalid key length",
+               LunaSPKIFingerprintVerifier.computeECP256SPKIFingerprint(rawPublicKeyData: Data([0x04, 0x01, 0x02])) == nil)
+
+        // 指纹绑定表：直连端点入表（含 IPv6 字面量去方括号），relay 域名绝不入表
+        let pinStore = LunaDirectTLSPinningStore()
+        let directLanSpec = LunaPairEndpointSpec(kind: .lan, url: "https://10.0.1.25:45123", priority: 10, certFingerprint: expectedFP)
+        let directV6Spec = LunaPairEndpointSpec(kind: .ipv6Direct, url: "https://[2001:db8::42]:45123", priority: 20, certFingerprint: expectedFP)
+        let relayWithFakeFP = LunaPairEndpointSpec(kind: .publicEndpoint, url: "https://relay.example.com", priority: 40, certFingerprint: expectedFP)
+        pinStore.replacePins(from: [directLanSpec, directV6Spec, relayWithFakeFP])
+        expect("PinStore: LAN direct host:port hits expected fingerprint",
+               pinStore.expectedFingerprint(host: "10.0.1.25", port: 45123) == expectedFP)
+        expect("PinStore: IPv6 direct literal normalizes brackets and hits expected fingerprint",
+               pinStore.expectedFingerprint(host: "[2001:db8::42]", port: 45123) == expectedFP
+               && pinStore.expectedFingerprint(host: "2001:db8::42", port: 45123) == expectedFP)
+        expect("PinStore: relay domain NEVER enters pinning store (must use public CA)",
+               pinStore.expectedFingerprint(host: "relay.example.com", port: 443) == nil)
+
+        // MARK: 14. 三级阶梯竞速（T+0ms LAN -> T+200ms IPv6 -> T+500ms Relay）
+        let srvLan = LunaPairEndpointSpec(kind: .lan, url: "https://10.0.1.25:45123", priority: 10, certFingerprint: expectedFP)
+        let srvV6 = LunaPairEndpointSpec(kind: .ipv6Direct, url: "https://[2001:db8::42]:45123", priority: 20, certFingerprint: expectedFP)
+        let srvRelay = LunaPairEndpointSpec(kind: .publicEndpoint, url: "https://relay.example.com", priority: 40)
+
+        // 14A: Wi-Fi 下 LAN 20ms 胜出 -> IPv6(200ms) 和 Relay(500ms) 零发起
+        do {
+            let counter = ProbeCounter()
+            let winner = await LunaHappyEyeballsRacer.raceStaggered(
+                candidates: [srvLan, srvV6, srvRelay],
+                expectedServerId: "luna-1234567890abcdef",
+                isOnCellularOnly: false,
+                tier1DelayMs: 0,
+                tier2DelayMs: 200,
+                tier3DelayMs: 500,
+                timeoutSeconds: 1.0
+            ) { ep, _ in
+                await counter.recordStart(ep.url)
+                if ep.kind == .lan {
+                    try? await Task.sleep(nanoseconds: 20_000_000)
+                    return LunaEndpointProbeOutcome(endpoint: ep, reachable: true, latencyMs: 20, returnedServerId: "luna-1234567890abcdef")
+                }
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                return LunaEndpointProbeOutcome(endpoint: ep, reachable: true, latencyMs: 400, returnedServerId: "luna-1234567890abcdef")
+            }
+            let started = await counter.startedURLs
+            expect("Staggered 14A: LAN wins quickly", winner?.endpoint.url == srvLan.url)
+            expect("Staggered 14A: IPv6 and Relay never started when LAN wins <200ms",
+                   started == [srvLan.url], "started=\\(started)")
+        }
+
+        // 14B: Wi-Fi 下 LAN 15ms 快速失败（拒绝连接）-> 提前唤醒 IPv6，不干等 600ms 阶梯定时器，Relay 零发起
+        do {
+            let counter = ProbeCounter()
+            let start = Date()
+            let winner = await LunaHappyEyeballsRacer.raceStaggered(
+                candidates: [srvLan, srvV6, srvRelay],
+                expectedServerId: "luna-1234567890abcdef",
+                isOnCellularOnly: false,
+                tier1DelayMs: 0,
+                tier2DelayMs: 600,
+                tier3DelayMs: 1200,
+                timeoutSeconds: 1.5
+            ) { ep, _ in
+                await counter.recordStart(ep.url)
+                if ep.kind == .lan {
+                    try? await Task.sleep(nanoseconds: 15_000_000)
+                    return LunaEndpointProbeOutcome(endpoint: ep, reachable: false, latencyMs: 15)
+                }
+                if ep.kind == .ipv6Direct {
+                    try? await Task.sleep(nanoseconds: 25_000_000)
+                    return LunaEndpointProbeOutcome(endpoint: ep, reachable: true, latencyMs: 25, returnedServerId: "luna-1234567890abcdef")
+                }
+                return LunaEndpointProbeOutcome(endpoint: ep, reachable: true, latencyMs: 50, returnedServerId: "luna-1234567890abcdef")
+            }
+            let elapsedMs = Int(Date().timeIntervalSince(start) * 1000)
+            let started = await counter.startedURLs
+            expect("Staggered 14B: IPv6 wakes early after LAN fast-fail", winner?.endpoint.url == srvV6.url && elapsedMs < 450, "elapsed=\\(elapsedMs)")
+            expect("Staggered 14B: Relay never started", !started.contains(srvRelay.url), "started=\\(started)")
+        }
+
+        // 14C: 冒充主机返回错误 serverId 被拒，自动降级合法 Relay
+        do {
+            let winner = await LunaHappyEyeballsRacer.raceStaggered(
+                candidates: [srvLan, srvV6, srvRelay],
+                expectedServerId: "luna-1234567890abcdef",
+                isOnCellularOnly: false,
+                tier1DelayMs: 0,
+                tier2DelayMs: 120,
+                tier3DelayMs: 240,
+                timeoutSeconds: 1.0
+            ) { ep, _ in
+                if ep.kind == .lan {
+                    return LunaEndpointProbeOutcome(endpoint: ep, reachable: true, latencyMs: 5, returnedServerId: "luna-evil-attacker")
+                }
+                if ep.kind == .ipv6Direct {
+                    return LunaEndpointProbeOutcome(endpoint: ep, reachable: false, latencyMs: 10)
+                }
+                return LunaEndpointProbeOutcome(endpoint: ep, reachable: true, latencyMs: 30, returnedServerId: "luna-1234567890abcdef")
+            }
+            expect("Staggered 14C: spoofed serverId rejected and legitimate Relay wins",
+                   winner?.endpoint.url == srvRelay.url)
+        }
+
+        // MARK: 15. 动态跟随随机高位端口 & 关闭 IPv6 清理旧端点
+        do {
+            let oldLan = LunaPairEndpointSpec(kind: .lan, url: "https://10.0.1.25:33111", priority: 10, certFingerprint: expectedFP)
+            let oldV6 = LunaPairEndpointSpec(kind: .ipv6Direct, url: "https://[2001:db8::42]:33111", priority: 20, certFingerprint: expectedFP)
+            let newLan = LunaPairEndpointSpec(kind: .lan, url: "https://10.0.1.25:48927", priority: 10, certFingerprint: expectedFP)
+            let updated = LunaEndpointListMerger.mergeAuthoritativeServerEndpoints(
+                existing: [oldLan, oldV6, srvRelay],
+                serverEndpoints: [newLan, srvRelay],
+                ipv6DirectEnabled: false
+            )
+            expect("DynamicPort: old LAN port replaced and disabled IPv6 pruned while relay preserved",
+                   updated.map(\\.url) == [newLan.url, srvRelay.url], "got \\(updated.map(\\.url))")
+        }
+
+        // MARK: 16. P1-5 客户端防重试风暴退避门控单测
+        do {
+            var gate = LunaRequestBackoffGate(baseDelaySeconds: 1.0, maxDelaySeconds: 30.0)
+            let key = LunaRequestBackoffGate.normalizedKey(baseURL: "https://relay.example.com/", path: "/api/bots")
+            let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+            let d1 = gate.recordFailure(forKey: key, jitterRatio: 0, now: t0)
+            let d2 = gate.recordFailure(forKey: key, jitterRatio: 0, now: t0)
+            let d3 = gate.recordFailure(forKey: key, jitterRatio: 0, now: t0)
+            expect("P1-5: exponential backoff 1s -> 2s -> 4s", d1 == 1.0 && d2 == 2.0 && d3 == 4.0, "got \\(d1),\\(d2),\\(d3)")
+            expect("P1-5: cooldown active within window", gate.remainingCooldownSeconds(forKey: key, now: t0.addingTimeInterval(1.0)) != nil)
+            let dRetryAfter = gate.recordFailure(forKey: key, retryAfterHeader: "12", jitterRatio: 0, now: t0)
+            expect("P1-5: Retry-After header takes precedence", dRetryAfter == 12.0, "got \\(dRetryAfter)")
+            gate.recordSuccess(forKey: key)
+            expect("P1-5: recordSuccess clears cooldown immediately", gate.remainingCooldownSeconds(forKey: key, now: t0) == nil)
+        }
+
+        // MARK: 17. P0-1 回归单测：expectedEnvId != nil && expectedServerId == nil 时，/api/luna/ping 未带 envId 必须回退补齐 .well-known
+        do {
+            let pingOnlyServerId = LunaEndpointProbeOutcome(
+                endpoint: srvLan,
+                reachable: true,
+                latencyMs: 12,
+                returnedEnvId: nil,
+                returnedServerId: "luna-1234567890abcdef",
+                hostName: nil
+            )
+            // 未补查前，isOutcomeAuthorized 必须拒收（防止无 envId 放行）
+            expect("P0-1: ping without envId is NOT authorized alone when expectedEnvId != nil && expectedServerId == nil",
+                   !LunaHappyEyeballsRacer.isOutcomeAuthorized(pingOnlyServerId, expectedEnvId: "env-home-01", expectedServerId: nil))
+            // 触发回退补查判定
+            expect("P0-1: needsEnvironmentFallback triggers when expectedEnvId != nil && expectedServerId == nil && ping lacks envId",
+                   LunaHappyEyeballsRacer.needsEnvironmentFallback(pingOutcome: pingOnlyServerId, expectedEnvId: "env-home-01", expectedServerId: nil))
+            // 当已有 expectedServerId 且 ping 已返回 serverId 时，无需多余回退
+            expect("P0-1: needsEnvironmentFallback skips redundant request when expectedServerId is present and returned",
+                   !LunaHappyEyeballsRacer.needsEnvironmentFallback(pingOutcome: pingOnlyServerId, expectedEnvId: "env-home-01", expectedServerId: "luna-1234567890abcdef"))
+
+            // 模拟回退 /.well-known/openmausbot/environment 补齐 envId 后合并
+            let envFallbackOK = LunaEndpointProbeOutcome(
+                endpoint: srvLan,
+                reachable: true,
+                latencyMs: 18,
+                returnedEnvId: "env-home-01",
+                returnedServerId: nil,
+                hostName: "Studio-Mac"
+            )
+            let mergedOK = LunaHappyEyeballsRacer.mergePingAndEnvironmentOutcome(ping: pingOnlyServerId, environment: envFallbackOK)
+            expect("P0-1: merged outcome keeps ping latency & serverId and fills envId & hostName",
+                   mergedOK.reachable && mergedOK.latencyMs == 12 && mergedOK.returnedEnvId == "env-home-01" && mergedOK.returnedServerId == "luna-1234567890abcdef" && mergedOK.hostName == "Studio-Mac")
+            expect("P0-1: merged outcome passes isOutcomeAuthorized when expectedEnvId != nil && expectedServerId == nil",
+                   LunaHappyEyeballsRacer.isOutcomeAuthorized(mergedOK, expectedEnvId: "env-home-01", expectedServerId: nil))
+
+            // 负向用例：若 .well-known 返回冒充 envId，合并后仍被严格拒收
+            let envFallbackSpoofed = LunaEndpointProbeOutcome(
+                endpoint: srvLan,
+                reachable: true,
+                latencyMs: 18,
+                returnedEnvId: "env-evil-999",
+                returnedServerId: nil,
+                hostName: "Evil-Mac"
+            )
+            let mergedSpoofed = LunaHappyEyeballsRacer.mergePingAndEnvironmentOutcome(ping: pingOnlyServerId, environment: envFallbackSpoofed)
+            expect("P0-1: merged outcome with spoofed envId is still strictly rejected",
+                   !LunaHappyEyeballsRacer.isOutcomeAuthorized(mergedSpoofed, expectedEnvId: "env-home-01", expectedServerId: nil))
+
+            // 端到端 raceStaggered 模拟：expectedEnvId != nil && expectedServerId == nil，ping 无 envId -> 自动补查 .well-known 胜出
+            let fallbackWinner = await LunaHappyEyeballsRacer.raceStaggered(
+                candidates: [srvLan, srvRelay],
+                expectedEnvId: "env-home-01",
+                expectedServerId: nil,
+                isOnCellularOnly: false,
+                tier1DelayMs: 0,
+                tier2DelayMs: 150,
+                tier3DelayMs: 300,
+                timeoutSeconds: 1.0
+            ) { ep, _ in
+                let ping = LunaEndpointProbeOutcome(
+                    endpoint: ep,
+                    reachable: true,
+                    latencyMs: ep.kind == .lan ? 10 : 40,
+                    returnedEnvId: nil,
+                    returnedServerId: "luna-1234567890abcdef"
+                )
+                if LunaHappyEyeballsRacer.needsEnvironmentFallback(pingOutcome: ping, expectedEnvId: "env-home-01", expectedServerId: nil) {
+                    let env = LunaEndpointProbeOutcome(
+                        endpoint: ep,
+                        reachable: true,
+                        latencyMs: 15,
+                        returnedEnvId: "env-home-01",
+                        hostName: "Studio-Mac"
+                    )
+                    return LunaHappyEyeballsRacer.mergePingAndEnvironmentOutcome(ping: ping, environment: env)
+                }
+                return ping
+            }
+            expect("P0-1: raceStaggered succeeds for QR pairing / legacy first-switch when expectedEnvId != nil && expectedServerId == nil",
+                   fallbackWinner?.endpoint.url == srvLan.url && fallbackWinner?.returnedEnvId == "env-home-01")
+        }
 
         print("\\nSummary: \\(passed) passed, \\(failed) failed")
         exit(failed == 0 ? 0 : 1)

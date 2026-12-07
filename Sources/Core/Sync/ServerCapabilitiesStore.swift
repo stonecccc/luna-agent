@@ -221,6 +221,15 @@ public struct LunaServerChatWorkspacesConfig: Codable, Sendable, Equatable {
     public let enabledModes: [String]?
 }
 
+public struct LunaDirectConnectCapability: Codable, Sendable, Equatable {
+    public let serverId: String?
+    public let certFingerprint: String?
+    public let pingPath: String?
+    public let directPort: Int?
+    public let ipv6DirectEnabled: Bool?
+    public let updatedAt: String?
+}
+
 public struct LunaServerCapabilitiesPayload: Codable, Sendable, Equatable {
     public let ok: Bool?
     public let schemaVersion: Int?
@@ -233,6 +242,7 @@ public struct LunaServerCapabilitiesPayload: Codable, Sendable, Equatable {
     public let capabilities: LunaServerFeatureFlags?
     public let workbenchSections: LunaWorkbenchSectionsConfig?
     public let chatWorkspaces: LunaServerChatWorkspacesConfig?
+    public let directConnect: LunaDirectConnectCapability?
     public let endpoints: [LunaEndpointCandidate]?
 }
 
@@ -512,8 +522,11 @@ public final class ServerCapabilitiesStore {
         self.payload = payload
         self.lastFetchedAt = Date()
         saveCache(PersistedCache(baseURL: baseURL, profile: profile, payload: payload, fetchedAt: Date()))
-        if let advertisedEndpoints = payload?.endpoints, !advertisedEndpoints.isEmpty {
-            LunaEndpointRouter.shared.mergeCapabilitiesEndpoints(advertisedEndpoints)
+        if payload?.directConnect != nil || (payload?.endpoints?.isEmpty == false) {
+            LunaEndpointRouter.shared.applyServerDirectConnectCapabilities(
+                directConnect: payload?.directConnect,
+                endpoints: payload?.endpoints ?? []
+            )
         }
     }
 
@@ -547,5 +560,141 @@ public final class ServerCapabilitiesStore {
     private func nonEmpty(_ raw: String?) -> String? {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
         return trimmed
+    }
+}
+
+// MARK: - Mac 端「外出 IPv6 直连」开关状态管理（GET/PUT /api/system/direct-connect）
+
+public struct LunaDirectConnectSettingsResponse: Codable, Sendable, Equatable {
+    public struct Settings: Codable, Sendable, Equatable {
+        public let ipv6DirectEnabled: Bool?
+        public let directPort: Int?
+        public let updatedAt: String?
+    }
+
+    public struct Status: Codable, Sendable, Equatable {
+        public let enabled: Bool?
+        public let serverId: String?
+        public let certFingerprint: String?
+        public let directPort: Int?
+        public let hasGlobalIpv6: Bool?
+        public let pingPath: String?
+    }
+
+    public let ok: Bool?
+    public let settings: Settings?
+    public let status: Status?
+    public let endpoints: [LunaEndpointCandidate]?
+}
+
+@MainActor
+@Observable
+public final class LunaDirectConnectSettingsStore {
+    public static let shared = LunaDirectConnectSettingsStore()
+
+    public private(set) var isSupported: Bool = false
+    public private(set) var ipv6DirectEnabled: Bool = false
+    public private(set) var hasGlobalIpv6: Bool = true
+    public private(set) var isLoading: Bool = false
+    public private(set) var isUpdating: Bool = false
+    public private(set) var errorMessage: String? = nil
+
+    private init() {}
+
+    public func refreshIfNeeded(force: Bool = false) async {
+        let maus = LunaMausBotStore.shared
+        let baseURL = APIClient.trimBaseURL(maus.baseURL)
+        guard maus.isConfigured, !baseURL.isEmpty else {
+            isSupported = false
+            errorMessage = nil
+            return
+        }
+        if isLoading && !force { return }
+        isLoading = true
+        defer { isLoading = false }
+
+        do {
+            let data = try await APIClient.shared.getData(
+                baseURL: baseURL,
+                token: maus.resolvedToken,
+                path: "/api/system/direct-connect",
+                timeout: 8,
+                coalesce: !force
+            )
+            if let decoded = try? LunaJSON.decoder.decode(LunaDirectConnectSettingsResponse.self, from: data) {
+                applyResponse(decoded)
+                errorMessage = nil
+            }
+        } catch let APIClient.ClientError.httpStatus(code, _) where code == 404 || code == 405 || code == 501 {
+            // 旧服务端未提供该接口：静默隐藏开关，零报错
+            isSupported = false
+            errorMessage = nil
+        } catch {
+            // 仅在已知支持的情况下展示温和重试提示，不阻塞设置页
+            if isSupported {
+                errorMessage = "暂时没读到直连开关状态，请稍后点重试。"
+            }
+        }
+    }
+
+    public func setIPv6DirectEnabled(_ nextValue: Bool) async {
+        let maus = LunaMausBotStore.shared
+        let baseURL = APIClient.trimBaseURL(maus.baseURL)
+        guard maus.isConfigured, !baseURL.isEmpty else {
+            errorMessage = "还没连上电脑服务，连好后再切换即可。"
+            return
+        }
+        guard !isUpdating else { return }
+
+        let previousValue = ipv6DirectEnabled
+        ipv6DirectEnabled = nextValue
+        isUpdating = true
+        errorMessage = nil
+        defer { isUpdating = false }
+
+        do {
+            let (data, http) = try await APIClient.shared.send(
+                baseURL: baseURL,
+                token: maus.resolvedToken,
+                path: "/api/system/direct-connect",
+                method: "PUT",
+                jsonBody: ["ipv6DirectEnabled": nextValue],
+                timeout: 10
+            )
+            guard (200...299).contains(http.statusCode),
+                  let decoded = try? LunaJSON.decoder.decode(LunaDirectConnectSettingsResponse.self, from: data) else {
+                ipv6DirectEnabled = previousValue
+                errorMessage = "刚才没保存成功，请点重试再切换一次。"
+                return
+            }
+            applyResponse(decoded)
+            errorMessage = nil
+        } catch {
+            ipv6DirectEnabled = previousValue
+            errorMessage = "网络波动导致切换没生效，请点重试再试一次。"
+        }
+    }
+
+    private func applyResponse(_ decoded: LunaDirectConnectSettingsResponse) {
+        isSupported = true
+        let enabledVal = decoded.settings?.ipv6DirectEnabled ?? false
+        ipv6DirectEnabled = enabledVal
+        hasGlobalIpv6 = decoded.status?.hasGlobalIpv6 ?? true
+
+        // 同步最新直连能力与端点到路由器，立即跟随端口与开关状态
+        let cap = LunaDirectConnectCapability(
+            serverId: decoded.status?.serverId,
+            certFingerprint: decoded.status?.certFingerprint,
+            pingPath: decoded.status?.pingPath,
+            directPort: decoded.settings?.directPort ?? decoded.status?.directPort,
+            ipv6DirectEnabled: enabledVal,
+            updatedAt: decoded.settings?.updatedAt
+        )
+        LunaEndpointRouter.shared.applyServerDirectConnectCapabilities(
+            directConnect: cap,
+            endpoints: decoded.endpoints ?? [],
+            triggerEvaluation: false,
+            reason: "direct-connect-settings-toggle"
+        )
     }
 }
