@@ -32,6 +32,7 @@ enum LunaPairQRCodeGenerator {
         let isLocalLoopback: Bool
         let knowledgeCount: Int
         let projectCount: Int
+        let e2eeFingerprint: String
     }
 
     private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
@@ -61,6 +62,17 @@ enum LunaPairQRCodeGenerator {
         if !rcTok.isEmpty { dict["remoteConfigToken"] = rcTok }
         if !annURL.isEmpty { dict["announcementURL"] = annURL }
 
+        // 轻量级 E2EE（方案 ②）：带出本机长期 X25519 公钥（Raw 32B Base64），向后兼容老版本扫码端
+        let e2eeStore = LunaE2EEIdentityStore.shared
+        let e2eePubKey = e2eeStore.localPublicKeyBase64
+        let e2eeFingerprint = e2eeStore.localFingerprint
+        dict["e2eeVersion"] = Int(LunaE2EEConstants.dataFrameVersion)
+        dict["e2eeMacPubKey"] = e2eePubKey
+        dict["e2eeRoomId"] = e2eeStore.loadOrCreateRelayRoomID()
+        if let e2eeRelayWS = LunaKeychain.loadE2EERelayWSURL()?.trimmingCharacters(in: .whitespacesAndNewlines), !e2eeRelayWS.isEmpty {
+            dict["e2eeRelayURL"] = e2eeRelayWS
+        }
+
         let kDirs = cfgStore.knowledgeDirs; let pDirs = cfgStore.projectDirs
         if let first = kDirs.first { dict["vaultRoot"] = first }
         if !kDirs.isEmpty { dict["knowledgeDirs"] = kDirs }
@@ -75,7 +87,8 @@ enum LunaPairQRCodeGenerator {
         let lowHost = URL(string: gatewayURL)?.host?.lowercased() ?? ""
         return PayloadSummary(jsonString: jsonStr, gatewayURL: gatewayURL, hasToken: !token.isEmpty,
                               isLocalLoopback: ["127.0.0.1", "localhost", "::1"].contains(lowHost),
-                              knowledgeCount: kDirs.count, projectCount: pDirs.count)
+                              knowledgeCount: kDirs.count, projectCount: pDirs.count,
+                              e2eeFingerprint: e2eeFingerprint)
     }
 
     static func renderCGImage(from content: String, dimension: CGFloat = 512) -> CGImage? {
@@ -245,6 +258,8 @@ struct LunaPairQRCodeSheet: View {
                                 .shadow(color: .black.opacity(0.08), radius: 10, y: 4)
                             Text("打开手机上的 Luna，点「扫码连接电脑」对准这里，扫完就能直接聊天。")
                                 .font(.subheadline).foregroundStyle(LunaColors.primaryText).multilineTextAlignment(.center)
+                            Label("端到端加密已开启 · 安全码 \(summary.e2eeFingerprint)", systemImage: "lock.shield.fill")
+                                .font(.caption2.monospaced()).foregroundStyle(LunaColors.success)
                             if summary.knowledgeCount > 0 || summary.projectCount > 0 {
                                 Label("扫码会自动带上你选好的 \(summary.knowledgeCount) 个知识库、\(summary.projectCount) 个项目", systemImage: "folder.fill")
                                     .font(.caption).foregroundStyle(LunaColors.accent)

@@ -11,6 +11,10 @@ enum LunaKeychain {
     private static let vaultwardenServerURLAccount = "vaultwarden-server-url"
     private static let vaultwardenClientIDAccount = "vaultwarden-client-id"
     private static let vaultwardenClientSecretAccount = "vaultwarden-client-secret"
+    private static let e2eeLocalPrivateKeyAccount = "e2ee-local-private-key-v1"
+    private static let e2eePeerPublicKeyAccount = "e2ee-peer-public-key-v1"
+    private static let e2eeRelayRoomIDAccount = "e2ee-relay-room-id-v1"
+    private static let e2eeRelayWSURLAccount = "e2ee-relay-ws-url-v1"
 
     private static let cacheLock = NSLock()
     private static var cache: [String: String?] = [:]
@@ -66,6 +70,30 @@ enum LunaKeychain {
         deleteSecret(account: vaultwardenServerURLAccount)
         deleteSecret(account: vaultwardenClientIDAccount)
         deleteSecret(account: vaultwardenClientSecretAccount)
+    }
+
+    // MARK: - E2EE Identity & Pinned Peer Credentials (Additive, backwards-compatible)
+
+    static func loadE2EELocalPrivateKeyBase64() -> String? { loadSecret(account: e2eeLocalPrivateKeyAccount) }
+    static func saveE2EELocalPrivateKeyBase64(_ base64: String) { saveSecret(base64, account: e2eeLocalPrivateKeyAccount) }
+    static func deleteE2EELocalPrivateKeyBase64() { deleteSecret(account: e2eeLocalPrivateKeyAccount) }
+
+    static func loadE2EEPeerPublicKeyBase64() -> String? { loadSecret(account: e2eePeerPublicKeyAccount) }
+    static func saveE2EEPeerPublicKeyBase64(_ base64: String) { saveSecret(base64, account: e2eePeerPublicKeyAccount) }
+    static func deleteE2EEPeerPublicKeyBase64() { deleteSecret(account: e2eePeerPublicKeyAccount) }
+
+    static func loadE2EERelayRoomID() -> String? { loadSecret(account: e2eeRelayRoomIDAccount) }
+    static func saveE2EERelayRoomID(_ roomID: String) { saveSecret(roomID, account: e2eeRelayRoomIDAccount) }
+    static func deleteE2EERelayRoomID() { deleteSecret(account: e2eeRelayRoomIDAccount) }
+
+    static func loadE2EERelayWSURL() -> String? { loadSecret(account: e2eeRelayWSURLAccount) }
+    static func saveE2EERelayWSURL(_ url: String) { saveSecret(url, account: e2eeRelayWSURLAccount) }
+    static func deleteE2EERelayWSURL() { deleteSecret(account: e2eeRelayWSURLAccount) }
+
+    static func clearE2EEPeerPinning() {
+        deleteSecret(account: e2eePeerPublicKeyAccount)
+        deleteSecret(account: e2eeRelayRoomIDAccount)
+        deleteSecret(account: e2eeRelayWSURLAccount)
     }
 
     private static func baseQuery(account: String) -> [String: Any] {

@@ -1,13 +1,14 @@
 # Device Pairing & Self-Hosted Relay Guide / 设备配对与自托管中继指南
 
-Luna Agent uses a lightweight, stateless self-hosted WebSocket relay (`Relay/`) to bridge macOS and iOS devices across networks. Connections are protected by **TLS/HTTPS/WSS (or Tailscale) transport encryption**, **self-hosted private deployment**, and **local Apple Keychain authentication** (application-layer E2EE is not implemented in the current release).
+Luna Agent uses a lightweight, stateless self-hosted WebSocket relay (`Relay/`) to bridge macOS and iOS devices across networks. Connections are protected by **true end-to-end encryption (E2EE: Apple CryptoKit X25519 + HKDF-SHA256 + AES-256-GCM with QR-pinned identity & perfect forward secrecy, zero-knowledge blind relay forwarding)** layered over **TLS/HTTPS/WSS (or Tailscale) transport encryption** and **local Apple Keychain authentication**.
 
-Luna Agent 通过轻量级无状态自托管 WebSocket 中继服务（`Relay/`）连接 Mac 与 iOS 设备。通信安全依托 **TLS/HTTPS/WSS（或 Tailscale）传输加密 + 自托管私有部署 + 本地 Keychain 鉴权**（当前版本尚未实现密码学意义上的应用层端到端加密 E2EE）。
+Luna Agent 通过轻量级无状态自托管 WebSocket 中继服务（`Relay/`）连接 Mac 与 iOS 设备。通信安全采用 **真实端到端加密（E2EE：Apple 原生 CryptoKit X25519 + HKDF-SHA256 + AES-256-GCM，配对钉死 + 前向保密，Relay 零知盲转发）+ TLS/HTTPS/WSS（或 Tailscale）传输加密 + 本地 Keychain 鉴权**。
 
 ---
 
 ## Security Model / 安全模型
 
+- **Application-layer E2EE (zero-knowledge blind relay)**: Devices pin each other's long-term X25519 public key via pairing QR code (displaying a verification safety code) and negotiate ephemeral X25519 session keys with HKDF-SHA256 + AES-256-GCM per connection (PFS). The relay only forwards opaque ciphertext frames and cannot decrypt payloads.
 - **Zero accounts & zero storage**: The relay requires no user accounts, database, disk queues, or message logs.
 - **Strict room forwarding**: Clients cannot specify target hosts, ports, or arbitrary URLs; the relay never initiates outbound TCP/SOCKS tunnels.
 - **Metadata visibility**: The relay only observes room IDs (64-char lowercase hex), roles (`mac` / `phone`), source IP, payload size, and timestamps. Treat pairing as transport setup, not identity proof.
