@@ -1,4 +1,3 @@
-import Combine
 import Foundation
 import Observation
 #if canImport(UIKit)
@@ -23,20 +22,29 @@ final class PersonalAssistantStore {
     var healthBotIdOverride: String = "" { didSet { UserDefaults.standard.set(healthBotIdOverride, forKey: healthBotIdKey) } }
     var diaryBotIdOverride: String = "" { didSet { UserDefaults.standard.set(diaryBotIdOverride, forKey: diaryBotIdKey) } }
 
-    @ObservationIgnored private var cancellables: Set<AnyCancellable> = []
-
     private init() {
         healthBotIdOverride = UserDefaults.standard.string(forKey: "luna.pa.healthBotId.v1") ?? ""
         diaryBotIdOverride = UserDefaults.standard.string(forKey: "luna.pa.diaryBotId.v1") ?? ""
         overview = Self.makeOverview()
-        Publishers.Merge3(
-            LunaHealthManager.shared.objectWillChange,
-            LunaContextManager.shared.objectWillChange,
-            LunaWatchDiaryManager.shared.objectWillChange
-        )
-        .receive(on: RunLoop.main)
-        .sink { [weak self] _ in self?.syncOverviewFromManagers() }
-        .store(in: &cancellables)
+        startObservingManagers()
+    }
+
+    private func startObservingManagers() {
+        withObservationTracking {
+            _ = LunaHealthManager.shared.snapshot
+            _ = LunaHealthManager.shared.isRefreshing
+            _ = LunaContextManager.shared.snapshot
+            _ = LunaContextManager.shared.isRefreshing
+            _ = LunaWatchDiaryManager.shared.segments.count
+            _ = LunaWatchDiaryManager.shared.notes.count
+            _ = LunaWatchDiaryManager.shared.lastUpdatedAt
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.syncOverviewFromManagers()
+                self.startObservingManagers()
+            }
+        }
     }
 
     // MARK: - 专属 Bot 智能路由

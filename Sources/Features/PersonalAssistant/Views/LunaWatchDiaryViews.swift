@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 
 struct LunaWatchDiaryHomeView: View {
     var embedded: Bool = false
-    @ObservedObject private var manager = LunaWatchDiaryManager.shared
+    private var manager = LunaWatchDiaryManager.shared
     @Bindable private var assistant = PersonalAssistantStore.shared
     @State private var selectedDayKey = ""; @State private var selectedPromptId = ""
     @State private var showSettings = false; @State private var showPromptManager = false; @State private var showAudioImporter = false
@@ -297,7 +297,7 @@ struct LunaWatchDiaryHomeView: View {
 }
 
 struct LunaWatchDiaryTranscriptEditorSheet: View {
-    @Environment(\.dismiss) private var dismiss; @ObservedObject private var manager = LunaWatchDiaryManager.shared
+    @Environment(\.dismiss) private var dismiss; private var manager = LunaWatchDiaryManager.shared
     let segment: WatchDiarySegment; @State private var draftText = ""
     var body: some View {
         Form { Section("修正转写文字") { TextEditor(text: $draftText).frame(minHeight: 200) } }
@@ -310,7 +310,7 @@ struct LunaWatchDiaryTranscriptEditorSheet: View {
 }
 
 struct LunaWatchDiaryPromptManagerView: View {
-    @Environment(\.dismiss) private var dismiss; @ObservedObject private var manager = LunaWatchDiaryManager.shared
+    @Environment(\.dismiss) private var dismiss; private var manager = LunaWatchDiaryManager.shared
     @State private var editingTemplate: WatchDiaryPromptTemplate?; @State private var showNewSheet = false
     var body: some View {
         List {
@@ -341,7 +341,7 @@ struct LunaWatchDiaryPromptManagerView: View {
 }
 
 struct LunaWatchDiaryPromptEditorSheet: View {
-    @Environment(\.dismiss) private var dismiss; @ObservedObject private var manager = LunaWatchDiaryManager.shared
+    @Environment(\.dismiss) private var dismiss; private var manager = LunaWatchDiaryManager.shared
     @State var template: WatchDiaryPromptTemplate; let isNew: Bool
     var body: some View {
         let canSave = !template.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !template.instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -367,7 +367,7 @@ struct LunaWatchDiaryPromptEditorSheet: View {
 
 struct LunaWatchDiarySettingsView: View {
     @Environment(\.dismiss) private var dismiss
-    @ObservedObject private var manager = LunaWatchDiaryManager.shared
+    @Bindable private var manager = LunaWatchDiaryManager.shared
     @Bindable private var assistant = PersonalAssistantStore.shared
     private var tiersStore = LunaSystemModelTiersStore.shared, mausStore = LunaMausBotStore.shared
     @State private var draftAssistantRef = ""; @State private var didSeedAssistantRef = false

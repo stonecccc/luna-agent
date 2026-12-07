@@ -8,8 +8,8 @@ import UIKit
 
 struct LunaHealthScoreSectionView: View {
     @Environment(\.lunaLayoutClass) private var layoutClass
-    @ObservedObject private var health = LunaHealthManager.shared
-    @ObservedObject private var context = LunaContextManager.shared
+    private var health = LunaHealthManager.shared
+    private var context = LunaContextManager.shared
     @Bindable private var assistant = PersonalAssistantStore.shared
     private var medicalUploads = LunaMedicalUploadStore.shared
     private var tiersStore = LunaSystemModelTiersStore.shared

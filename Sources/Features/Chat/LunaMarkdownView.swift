@@ -192,7 +192,8 @@ public struct LunaMarkdownView: View, Equatable {
 
     @ViewBuilder
     private func inlineText(_ raw: String) -> some View {
-        let cleaned = Self.simplifyLocalFileLinks(raw)
+        // parseBlocks 已在块级统一执行过 simplifyLocalFileLinks，仅当外部直接注入含 file:// 的 blocks 时才兜底清洗
+        let cleaned = raw.contains("file://") ? Self.simplifyLocalFileLinks(raw) : raw
         if let attr = InlineMarkdownCache.shared.attributedString(for: cleaned, highlightStatusKeywords: !isUser) { Text(attr) }
         else { Text(InlineMarkdownCache.stripResidualMarkers(cleaned)) }
     }
@@ -235,7 +236,11 @@ public struct LunaMarkdownView: View, Equatable {
     ]
 
     public nonisolated static func parseBlocks(_ raw: String, isStreaming: Bool = false) -> [LunaRichBlock] {
-        let lines = Self.simplifyLocalFileLinks(raw).replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n").components(separatedBy: "\n")
+        var normalized = raw.contains("file://") ? Self.simplifyLocalFileLinks(raw) : raw
+        if normalized.contains("\r") {
+            normalized = normalized.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        }
+        let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         var result: [LunaRichBlock] = [], paraBuf: [String] = []
         var nextId = 0, idx = 0
 

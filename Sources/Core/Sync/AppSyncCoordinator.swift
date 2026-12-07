@@ -20,27 +20,47 @@ public final class AppSyncCoordinator {
     public private(set) var currentWaveLabel: String = ""
     public private(set) var lastFullSyncAt: Date? = nil
     public private(set) var lastTrigger: AppSyncTrigger? = nil
+    public private(set) var lastWave1DurationMs: Int? = nil
+    public private(set) var lastWave1RequestCount: Int = 0
 
     private var inFlightTask: Task<Void, Never>? = nil
+    private var deferredWarmupTask: Task<Void, Never>? = nil
+    private var loadedTabs: Set<LunaTab> = []
     private let foregroundCooldownSeconds: TimeInterval = 15
 
     private init() {}
 
+    /// T2 Tab 懒加载入口：首次切入看板或工作台时按需拉取对应模块数据，避免冷启动抢占首屏连接槽。
+    func ensureTabDataLoaded(tab: LunaTab, store: LunaStore?) {
+        guard loadedTabs.insert(tab).inserted else { return }
+        let caps = ServerCapabilitiesStore.shared
+        switch tab {
+        case .board:
+            Task(priority: .userInitiated) {
+                async let b: Void = caps.supportsGroupBoard ? LunaGroupBoardStore.shared.refreshIfNeeded(force: false) : ()
+                async let a: Void = caps.supportsAutomationMonitor ? LunaAutomationMonitorStore.shared.refreshIfNeeded(force: false) : ()
+                _ = await (b, a)
+            }
+        case .results:
+            Task(priority: .userInitiated) { [weak self] in
+                guard let self else { return }
+                async let w: Void = caps.supportsWorkbenchSnapshot ? self.syncWorkbenchSnapshotQuietly(store: store, force: false) : ()
+                async let u: Void = caps.supportsTokenUsage ? LunaTokenUsageStore.shared.refreshIfNeeded(force: false) : ()
+                async let t: Void = caps.supportsModelTiers ? LunaSystemModelTiersStore.shared.refreshIfNeeded(force: false) : ()
+                async let tr: Void = caps.supportsTriggers ? LunaTriggerStore.shared.refreshIfNeeded(force: false) : ()
+                async let inst: Void = LunaMausBotStore.shared.isConfigured ? LunaMausBotStore.shared.refreshInstances() : ()
+                _ = await (w, u, t, tr, inst)
+            }
+        case .inbox:
+            break
+        }
+    }
+
     func syncAll(trigger: AppSyncTrigger, store: LunaStore? = nil) async {
         if trigger == .foreground, let last = lastFullSyncAt, Date().timeIntervalSince(last) < foregroundCooldownSeconds {
             let maus = LunaMausBotStore.shared
-            let caps = ServerCapabilitiesStore.shared
             maus.ensureGlobalConnection()
             if maus.isConfigured, let tid = maus.currentLiveThreadId, !tid.isEmpty { Task { await maus.loadMessages(threadId: tid) } }
-            if caps.supportsGroupBoard, LunaGroupBoardStore.shared.isConfigured, LunaGroupBoardStore.shared.lastUpdatedAt == nil {
-                Task { await LunaGroupBoardStore.shared.refreshIfNeeded() }
-            }
-            if caps.supportsAutomationMonitor, LunaGroupBoardStore.shared.isConfigured, LunaAutomationMonitorStore.shared.lastUpdatedAt == nil {
-                Task { await LunaAutomationMonitorStore.shared.refreshIfNeeded() }
-            }
-            if caps.supportsTriggers, LunaTriggerStore.shared.isConfigured, LunaTriggerStore.shared.lastUpdatedAt == nil {
-                Task { await LunaTriggerStore.shared.refreshIfNeeded() }
-            }
             return
         }
 
@@ -48,6 +68,7 @@ public final class AppSyncCoordinator {
 
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
+            let wave1Start = Date()
             self.isSyncing = true; self.lastTrigger = trigger
             defer { self.isSyncing = false; self.currentWaveLabel = ""; self.inFlightTask = nil }
 
@@ -57,8 +78,12 @@ public final class AppSyncCoordinator {
             if trigger == .foreground || trigger == .manualReconnect {
                 await LunaEndpointRouter.shared.evaluateBestEndpointIfNeeded(reason: trigger.rawValue, force: trigger == .manualReconnect)
             }
+
+            // T1：首屏必选核心通道（仅 3-4 路并发：bots + activeThread messages/job + capabilities + 后台 SSE）
             self.currentWaveLabel = "同步核心会话与服务能力…"
+            var wave1Reqs = 0
             if trigger == .manualReconnect {
+                wave1Reqs = 3
                 async let reconnect: Void = maus.reconnectNow()
                 async let capRefresh: Void = caps.refreshIfNeeded(force: true)
                 _ = await (reconnect, capRefresh)
@@ -67,34 +92,64 @@ public final class AppSyncCoordinator {
                 if maus.isConfigured {
                     async let capRefresh: Void = caps.refreshIfNeeded(force: trigger.isForced)
                     async let bots: Void = maus.refreshBots()
-                    async let insts: Void = maus.refreshInstances()
                     if let tid = maus.currentLiveThreadId, !tid.isEmpty {
+                        wave1Reqs = 4
                         async let msgs: Void = maus.loadMessages(threadId: tid)
                         async let job: Void = maus.loadJob(threadId: tid)
-                        _ = await (capRefresh, bots, insts, msgs, job)
+                        _ = await (capRefresh, bots, msgs, job)
                     } else {
-                        _ = await (capRefresh, bots, insts)
+                        wave1Reqs = 2
+                        _ = await (capRefresh, bots)
+                        if let tid = maus.currentLiveThreadId, !tid.isEmpty {
+                            wave1Reqs = 4
+                            async let msgs: Void = maus.loadMessages(threadId: tid)
+                            async let job: Void = maus.loadJob(threadId: tid)
+                            _ = await (msgs, job)
+                        }
                     }
                 } else {
                     caps.resetToUnconfigured()
                 }
             }
-
-            self.currentWaveLabel = caps.isCompanionServer ? "同步工作台、设备与扩展服务…" : "同步本地个人助理…"
-            let forceAux = trigger.isForced
-            async let boardTask: Void = caps.supportsGroupBoard ? LunaGroupBoardStore.shared.refreshIfNeeded(force: forceAux) : ()
-            async let autoTask: Void = caps.supportsAutomationMonitor ? LunaAutomationMonitorStore.shared.refreshIfNeeded(force: forceAux) : ()
-            async let assistantTask: Void = self.syncPersonalAssistantQuietly(force: forceAux, syncArchive: caps.supportsAssistantArchive)
-            async let configTask: Void = self.syncRemoteConfigAndAnnouncements(store: store, force: forceAux, syncRemoteConfig: caps.isCompanionServer)
-            async let workbenchTask: Void = caps.supportsWorkbenchSnapshot ? self.syncWorkbenchSnapshotQuietly(store: store, force: forceAux) : ()
-            async let usageTask: Void = caps.supportsTokenUsage ? LunaTokenUsageStore.shared.refreshIfNeeded(force: forceAux) : ()
-            async let tiersTask: Void = caps.supportsModelTiers ? LunaSystemModelTiersStore.shared.refreshIfNeeded(force: forceAux) : ()
-            async let triggersTask: Void = caps.supportsTriggers ? LunaTriggerStore.shared.refreshIfNeeded(force: forceAux) : ()
-            _ = await (boardTask, autoTask, assistantTask, configTask, workbenchTask, usageTask, tiersTask, triggersTask)
+            self.lastWave1RequestCount = wave1Reqs
+            self.lastWave1DurationMs = max(1, Int(Date().timeIntervalSince(wave1Start) * 1000))
             self.lastFullSyncAt = Date()
+
+            // T2：强制刷新（下拉刷新 / 手动重连）立即并行补齐全部辅助模块；冷启动 / 回前台延后 1.5s 以 .utility 错峰预热
+            if trigger.isForced {
+                self.currentWaveLabel = caps.isCompanionServer ? "同步工作台、设备与扩展服务…" : "同步本地个人助理…"
+                await self.runWave2AuxiliarySync(store: store, forceAux: true)
+            } else {
+                self.scheduleDeferredWave2Warmup(store: store)
+            }
         }
         inFlightTask = task
         await task.value
+    }
+
+    private func scheduleDeferredWave2Warmup(store: LunaStore?) {
+        deferredWarmupTask?.cancel()
+        deferredWarmupTask = Task(priority: .utility) { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(1500))
+            guard let self, !Task.isCancelled else { return }
+            await self.runWave2AuxiliarySync(store: store, forceAux: false)
+        }
+    }
+
+    private func runWave2AuxiliarySync(store: LunaStore?, forceAux: Bool) async {
+        let caps = ServerCapabilitiesStore.shared
+        let maus = LunaMausBotStore.shared
+        async let instsTask: Void = maus.isConfigured ? maus.refreshInstances() : ()
+        async let boardTask: Void = caps.supportsGroupBoard ? LunaGroupBoardStore.shared.refreshIfNeeded(force: forceAux) : ()
+        async let autoTask: Void = caps.supportsAutomationMonitor ? LunaAutomationMonitorStore.shared.refreshIfNeeded(force: forceAux) : ()
+        async let assistantTask: Void = self.syncPersonalAssistantQuietly(force: forceAux, syncArchive: caps.supportsAssistantArchive)
+        async let configTask: Void = self.syncRemoteConfigAndAnnouncements(store: store, force: forceAux, syncRemoteConfig: caps.isCompanionServer)
+        async let workbenchTask: Void = caps.supportsWorkbenchSnapshot ? self.syncWorkbenchSnapshotQuietly(store: store, force: forceAux) : ()
+        async let usageTask: Void = caps.supportsTokenUsage ? LunaTokenUsageStore.shared.refreshIfNeeded(force: forceAux) : ()
+        async let tiersTask: Void = caps.supportsModelTiers ? LunaSystemModelTiersStore.shared.refreshIfNeeded(force: forceAux) : ()
+        async let triggersTask: Void = caps.supportsTriggers ? LunaTriggerStore.shared.refreshIfNeeded(force: forceAux) : ()
+        _ = await (instsTask, boardTask, autoTask, assistantTask, configTask, workbenchTask, usageTask, tiersTask, triggersTask)
+        loadedTabs.formUnion([.inbox, .board, .results])
     }
 
     private func syncPersonalAssistantQuietly(force: Bool, syncArchive: Bool) async {

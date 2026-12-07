@@ -1,0 +1,423 @@
+import AVFoundation
+import Foundation
+import Observation
+
+// MARK: - Gemini Live 实时语音会话控制器（WebSocket 双向二进制音频 + 异步工具状态 + 挂断摘要回写）
+
+@MainActor
+@Observable
+public final class LunaGeminiLiveSession {
+    public private(set) var snapshot = LunaGeminiLiveSessionSnapshot()
+    public private(set) var isMuted: Bool = false
+    public private(set) var inputLevel: Float = 0
+    public private(set) var outputLevel: Float = 0
+    public private(set) var callDurationSeconds: Int = 0
+    public private(set) var isEnding: Bool = false
+    public private(set) var didRequestThreadRefresh: Bool = false
+
+    @ObservationIgnored private let threadId: String
+    @ObservationIgnored private let botId: String
+    @ObservationIgnored private let onRefreshChatThread: (@MainActor () async -> Void)?
+
+    @ObservationIgnored private let audioEngine = LunaGeminiLiveAudioEngine()
+    @ObservationIgnored private var wsSession: URLSession?
+    @ObservationIgnored private var wsTask: URLSessionWebSocketTask?
+    @ObservationIgnored private var receiveTask: Task<Void, Never>?
+    @ObservationIgnored private var heartbeatTask: Task<Void, Never>?
+    @ObservationIgnored private var durationTask: Task<Void, Never>?
+    @ObservationIgnored private var summaryWaitContinuation: CheckedContinuation<Void, Never>?
+    @ObservationIgnored private var isClosedIntentionally = false
+
+    public init(
+        threadId: String,
+        botId: String,
+        onRefreshChatThread: (@MainActor () async -> Void)? = nil
+    ) {
+        self.threadId = threadId
+        self.botId = botId
+        self.onRefreshChatThread = onRefreshChatThread
+        configureAudioCallbacks()
+    }
+
+    public var formattedDuration: String {
+        let m = callDurationSeconds / 60
+        let s = callDurationSeconds % 60
+        return String(format: "%02d:%02d", m, s)
+    }
+
+    // MARK: - 生命周期控制
+
+    public func startCall() async {
+        guard !snapshot.phase.isActive else { return }
+        isClosedIntentionally = false
+        isEnding = false
+        isMuted = false
+        inputLevel = 0
+        outputLevel = 0
+        callDurationSeconds = 0
+        didRequestThreadRefresh = false
+
+        snapshot = LunaGeminiLiveSessionSnapshot()
+        snapshot.phase = .connecting
+
+        let granted = await requestMicrophonePermission()
+        guard granted else {
+            snapshot.phase = .failed("还没有开启麦克风权限，请前往系统设置允许访问麦克风后再试。")
+            return
+        }
+
+        let maus = LunaMausBotStore.shared
+        let baseURL = APIClient.trimBaseURL(maus.baseURL)
+        let token = maus.resolvedToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cap = ServerCapabilitiesStore.shared.geminiLiveCapability
+        let wsPath = cap?.resolvedWSPath ?? "/api/ext/gemini-live/ws"
+        let model = cap?.resolvedDefaultModel ?? "gemini-4-live"
+        let heartbeatSec = cap?.resolvedHeartbeatIntervalSeconds ?? 20
+
+        guard let wsURL = LunaGeminiLiveURLBuilder.makeWebSocketURL(
+            baseURL: baseURL,
+            wsPath: wsPath,
+            model: model,
+            voice: "Aoede",
+            threadId: threadId,
+            botId: botId,
+            binaryAudio: true,
+            autoStart: false
+        ) else {
+            snapshot.phase = .failed("还没有连接好你的电脑，请回到设置检查连接后再试。")
+            return
+        }
+
+        guard LunaGeminiLiveURLBuilder.isSecureWebSocketDestination(wsURL),
+              LunaGeminiLiveURLBuilder.isSameOriginWithGateway(wsURL: wsURL, gatewayBaseURL: baseURL) else {
+            snapshot.phase = .failed("当前网络地址不够安全，无法开启语音通话，请改用安全远程通道或同一 Wi-Fi。")
+            return
+        }
+
+        let request = APIClient.makeBearerRequest(
+            url: wsURL,
+            method: "GET",
+            token: token,
+            timeout: 20
+        )
+
+        let cfg = URLSessionConfiguration.default
+        cfg.waitsForConnectivity = false
+        cfg.timeoutIntervalForRequest = 30
+        cfg.timeoutIntervalForResource = 3600
+        let session = URLSession(configuration: cfg)
+        let task = session.webSocketTask(with: request)
+        self.wsSession = session
+        self.wsTask = task
+        task.resume()
+
+        // 建连后立即发送 session.start 首帧
+        if let startText = LunaGeminiLiveOutbound.sessionStartJSON(
+            model: model,
+            voice: "Aoede",
+            threadId: threadId,
+            botId: botId,
+            binaryAudio: true,
+            enableTools: cap?.toolsEnabled ?? true,
+            writeSummary: true,
+            resumptionHandle: snapshot.resumptionHandle
+        ) {
+            do {
+                try await task.send(.string(startText))
+            } catch {
+                teardownTransportAndAudio()
+                snapshot.phase = .failed(LunaGeminiLiveErrorTranslator.friendlyNetworkError(error))
+                return
+            }
+        }
+
+        // 启动原生全双工音频引擎（单 AVAudioEngine + 硬件 AEC）
+        do {
+            try audioEngine.start()
+            audioEngine.setMuted(false)
+        } catch {
+            teardownTransportAndAudio()
+            snapshot.phase = .failed(error.localizedDescription)
+            return
+        }
+
+        startReceiveLoop(task: task)
+        startHeartbeatLoop(intervalSeconds: heartbeatSec)
+        startDurationTimer()
+    }
+
+    public func toggleMute() {
+        guard snapshot.phase.isActive else { return }
+        isMuted.toggle()
+        audioEngine.setMuted(isMuted)
+        if isMuted {
+            inputLevel = 0
+            sendTextFrame(LunaGeminiLiveOutbound.audioStreamEndJSON())
+        }
+    }
+
+    /// 主动挂断：停止采集 → 发 session.end → 短暂等待 summary_saved → 断开并刷新聊天流
+    public func endCall() async {
+        guard !isEnding else { return }
+        isEnding = true
+        isClosedIntentionally = true
+        audioEngine.setMuted(true)
+        audioEngine.flushPlayback()
+        audioEngine.stop()
+        inputLevel = 0
+        outputLevel = 0
+
+        if let task = wsTask, task.state == .running,
+           let endJSON = LunaGeminiLiveOutbound.sessionEndJSON(writeSummary: true) {
+            try? await task.send(.string(endJSON))
+            // 最多等待 1.8 秒让网关完成 summary_saved 回写，不卡住用户返回
+            await waitForSummaryOrTimeout(seconds: 1.8)
+        }
+
+        teardownTransportAndAudio()
+        if snapshot.phase != .sleeping {
+            snapshot.phase = .ended
+        }
+        isEnding = false
+        await triggerThreadRefreshOnce()
+    }
+
+    public func reconnect() async {
+        teardownTransportAndAudio()
+        await startCall()
+    }
+
+    public func cleanupOnDismiss() {
+        isClosedIntentionally = true
+        resumeSummaryWaiterIfNeeded()
+        teardownTransportAndAudio()
+    }
+
+    // MARK: - 内部音频与 WebSocket 管线
+
+    private func configureAudioCallbacks() {
+        audioEngine.onCapturedPCM16k = { [weak self] pcmChunk, level in
+            Task { @MainActor [weak self] in
+                guard let self, !self.isMuted, self.snapshot.phase.isActive else { return }
+                self.inputLevel = level
+                if level > 0.12, self.snapshot.idleWarningMessage != nil {
+                    self.snapshot.idleWarningMessage = nil
+                    self.snapshot.idleRemainingSeconds = nil
+                }
+                self.sendAudioChunk(pcmChunk)
+            }
+        }
+
+        audioEngine.onOutputLevelChanged = { [weak self] level in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.outputLevel = level
+            }
+        }
+
+        audioEngine.onLocalBargeInDetected = { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.snapshot.phase == .speaking {
+                    self.snapshot.phase = .listening
+                }
+                self.outputLevel = 0
+            }
+        }
+
+        audioEngine.onPlaybackDrained = { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.outputLevel = 0
+                if self.snapshot.phase == .speaking {
+                    self.snapshot.phase = .listening
+                }
+            }
+        }
+    }
+
+    private func sendAudioChunk(_ pcm16k: Data) {
+        guard let task = wsTask, task.state == .running else { return }
+        if snapshot.binaryAudio {
+            task.send(.data(pcm16k)) { _ in }
+        } else if let jsonText = LunaGeminiLiveOutbound.audioChunkJSON(pcm16kData: pcm16k) {
+            task.send(.string(jsonText)) { _ in }
+        }
+    }
+
+    private func sendTextFrame(_ text: String) {
+        guard let task = wsTask, task.state == .running else { return }
+        task.send(.string(text)) { _ in }
+    }
+
+    private func startReceiveLoop(task: URLSessionWebSocketTask) {
+        receiveTask?.cancel()
+        receiveTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                do {
+                    let message = try await task.receive()
+                    guard let self else { return }
+                    switch message {
+                    case .data(let pcm24k):
+                        if !pcm24k.isEmpty {
+                            if self.snapshot.phase == .listening || self.snapshot.phase == .connecting {
+                                self.snapshot.phase = .speaking
+                            }
+                            self.snapshot.idleWarningMessage = nil
+                            self.snapshot.idleRemainingSeconds = nil
+                            self.audioEngine.enqueuePCM24k(pcm24k)
+                        }
+                    case .string(let text):
+                        self.handleServerTextMessage(text)
+                    @unknown default:
+                        break
+                    }
+                } catch {
+                    guard let self else { return }
+                    if self.isClosedIntentionally || self.snapshot.phase == .sleeping || self.snapshot.phase == .ended {
+                        self.resumeSummaryWaiterIfNeeded()
+                        return
+                    }
+                    self.teardownTransportAndAudio()
+                    if case .failed = self.snapshot.phase {
+                        // 已有明确服务端错误文案，保留不覆盖
+                    } else {
+                        self.snapshot.phase = .failed(LunaGeminiLiveErrorTranslator.friendlyNetworkError(error))
+                    }
+                    return
+                }
+            }
+        }
+    }
+
+    private func handleServerTextMessage(_ text: String) {
+        guard let event = LunaGeminiLiveServerEvent.parse(text: text) else { return }
+        let effects = LunaGeminiLiveReducer.apply(event: event, to: &snapshot)
+
+        if effects.shouldFlushPlaybackQueue {
+            audioEngine.flushPlayback()
+            outputLevel = 0
+        }
+        if let pcm24k = effects.decodedAudioPCM24k {
+            audioEngine.enqueuePCM24k(pcm24k)
+        }
+        if effects.shouldStopAudioEngine {
+            audioEngine.stop()
+            inputLevel = 0
+            outputLevel = 0
+            heartbeatTask?.cancel()
+            durationTask?.cancel()
+        }
+        if effects.shouldRefreshChatThread {
+            resumeSummaryWaiterIfNeeded()
+            Task { @MainActor [weak self] in
+                await self?.triggerThreadRefreshOnce()
+            }
+        }
+        if case .summarySaved = event {
+            resumeSummaryWaiterIfNeeded()
+        }
+    }
+
+    private func startHeartbeatLoop(intervalSeconds: Int) {
+        heartbeatTask?.cancel()
+        let interval = max(5, intervalSeconds)
+        heartbeatTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(interval))
+                guard !Task.isCancelled, let self, self.snapshot.phase.isActive else { break }
+                if let ping = LunaGeminiLiveOutbound.pingJSON() {
+                    self.sendTextFrame(ping)
+                }
+            }
+        }
+    }
+
+    private func startDurationTimer() {
+        durationTask?.cancel()
+        durationTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let self, self.snapshot.phase.isActive else { break }
+                self.callDurationSeconds += 1
+            }
+        }
+    }
+
+    private func waitForSummaryOrTimeout(seconds: Double) async {
+        if snapshot.summaryInfo != nil { return }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            summaryWaitContinuation = continuation
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(Int(seconds * 1000)))
+                self?.resumeSummaryWaiterIfNeeded()
+            }
+        }
+    }
+
+    private func resumeSummaryWaiterIfNeeded() {
+        if let cont = summaryWaitContinuation {
+            summaryWaitContinuation = nil
+            cont.resume()
+        }
+    }
+
+    private func triggerThreadRefreshOnce() async {
+        guard !didRequestThreadRefresh else { return }
+        didRequestThreadRefresh = true
+        await onRefreshChatThread?()
+    }
+
+    private func teardownTransportAndAudio() {
+        receiveTask?.cancel()
+        receiveTask = nil
+        heartbeatTask?.cancel()
+        heartbeatTask = nil
+        durationTask?.cancel()
+        durationTask = nil
+
+        audioEngine.flushPlayback()
+        audioEngine.stop()
+        inputLevel = 0
+        outputLevel = 0
+
+        wsTask?.cancel(with: .normalClosure, reason: nil)
+        wsTask = nil
+        wsSession?.invalidateAndCancel()
+        wsSession = nil
+    }
+
+    private func requestMicrophonePermission() async -> Bool {
+        #if os(iOS)
+        switch AVAudioApplication.shared.recordPermission {
+        case .granted:
+            return true
+        case .denied:
+            return false
+        case .undetermined:
+            return await withCheckedContinuation { cont in
+                AVAudioApplication.requestRecordPermission { allowed in
+                    cont.resume(returning: allowed)
+                }
+            }
+        @unknown default:
+            return false
+        }
+        #else
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized:
+            return true
+        case .denied, .restricted:
+            return false
+        case .notDetermined:
+            return await withCheckedContinuation { cont in
+                AVCaptureDevice.requestAccess(for: .audio) { allowed in
+                    cont.resume(returning: allowed)
+                }
+            }
+        @unknown default:
+            return false
+        }
+        #endif
+    }
+}

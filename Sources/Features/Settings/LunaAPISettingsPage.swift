@@ -2,7 +2,7 @@ import SwiftUI
 
 /// 极简连接与中转站配置页
 struct LunaAPISettingsPage: View {
-    @EnvironmentObject private var store: LunaStore
+    @Environment(LunaStore.self) private var store
     private var mausBot = LunaMausBotStore.shared
 
     @State private var mausBotURL = ""

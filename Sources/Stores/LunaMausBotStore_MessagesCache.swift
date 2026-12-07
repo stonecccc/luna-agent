@@ -45,7 +45,7 @@ extension LunaMausBotStore {
         }
     }
 
-    public func loadMessages(threadId: String, limit: Int = 200, bypassCoalesce: Bool = false, bypassETagCache: Bool = false) async {
+    public func loadMessages(threadId: String, limit: Int = 200, tail: Int? = 60, bypassCoalesce: Bool = false, bypassETagCache: Bool = false) async {
         guard !threadId.isEmpty else { return }
         if (_messagesByThread[threadId] ?? []).isEmpty { await preloadThreadFromDiskAsync(threadId: threadId) }
         guard isConfigured else { return }
@@ -54,14 +54,21 @@ extension LunaMausBotStore {
         let currentCached = _messagesByThread[threadId] ?? []
         let hadCached = !currentCached.isEmpty
         let hasActiveStreamPlaceholder = currentCached.contains { $0.id.hasPrefix("stream-") }
+            || (threadStates[threadId]?.activeStreamBubble.isActive == true)
         if !hadCached { setThreadLoading(true, for: threadId) }
         defer { setThreadLoading(false, for: threadId) }
         let reqStart = Date()
+        let queryPath: String = {
+            if let tail, tail > 0 {
+                return "/api/threads/\(threadId)/messages?limit=\(limit)&compact=1&tail=\(tail)"
+            }
+            return "/api/threads/\(threadId)/messages?limit=\(limit)&compact=1"
+        }()
         do {
             let res = try await APIClient.shared.getDataWithCache(
                 baseURL: baseURL,
                 token: resolvedToken,
-                path: "/api/threads/\(threadId)/messages?limit=\(limit)",
+                path: queryPath,
                 timeout: 18,
                 coalesce: !bypassCoalesce,
                 useETagCache: !(bypassETagCache || hasActiveStreamPlaceholder)
@@ -106,6 +113,7 @@ extension LunaMausBotStore {
                 return oldAttIds != newAttIds
             }()
             if (messageFetchGeneration[threadId] ?? myGen) != myGen,
+               !hasActiveStreamPlaceholder,
                !hasWidgetDelta,
                !hasAttachmentDelta,
                parsed.visible.count <= existingServer.count,
@@ -180,6 +188,18 @@ extension LunaMausBotStore {
             if LunaStreamBubbleCoordinator.shouldKeepStreamPlaceholder(streamSnapshot, serverMessages: serverSnapshots, nowMs: nowMs) {
                 merged.append(s)
             }
+        }
+        // 重连或拉到最新服务端消息后，按 turnId、正文前缀、时间戳及 120s 兜底超时自动退役独立尾流式气泡，杜绝锁屏/断网幽灵气泡
+        if let bubble = threadStates[threadId]?.activeStreamBubble,
+           let bubbleSnapshot = bubble.snapshot(),
+           LunaStreamBubbleCoordinator.shouldRetireActiveStreamBubble(
+               bubbleSnapshot,
+               lastEventAtMs: bubble.lastUpdatedAtMs,
+               serverMessages: serverSnapshots,
+               nowMs: nowMs
+           ) {
+            bubble.reset()
+            cancelStreamIdleSealTimer(for: threadId)
         }
         return merged
     }

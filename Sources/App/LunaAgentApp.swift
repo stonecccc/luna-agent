@@ -9,13 +9,13 @@ struct PiLinkPhoneApp: App {
     @UIApplicationDelegateAdaptor(LunaAppDelegate.self) private var appDelegate
     #endif
     @Environment(\.scenePhase) private var scenePhase
-    @StateObject private var store = LunaStore()
+    @State private var store = LunaStore()
     @State private var didRunColdStart = false
 
     var body: some Scene {
         WindowGroup {
             LunaRootTabView()
-                .environmentObject(store)
+                .environment(store)
                 .lunaAdaptiveEnvironment()
                 #if os(macOS)
                 .frame(minWidth: 900, minHeight: 600)
@@ -84,7 +84,7 @@ struct PiLinkPhoneApp: App {
 private struct LunaRootTopBannersOverlay: View {
     private var syncService = LunaRemoteConfigSyncService.shared
     private var endpointRouter = LunaEndpointRouter.shared
-    @ObservedObject private var notificationManager = LunaNotificationManager.shared
+    private var notificationManager = LunaNotificationManager.shared
 
     var body: some View {
         VStack(spacing: 6) {
@@ -120,7 +120,7 @@ private struct LunaRootTopBannersOverlay: View {
 // MARK: - 三端统一根导航壳（iPad .regular / macOS 共享侧边栏，iPhone / 分屏自动回退底部 TabBar）
 
 struct LunaRootTabView: View {
-    @EnvironmentObject private var store: LunaStore
+    @Environment(LunaStore.self) private var store
     @Environment(\.lunaLayoutClass) private var layoutClass
     @Bindable private var announcementCenter = LunaAnnouncementCenter.shared
     @Bindable private var onboarding = LunaOnboardingState.shared
@@ -139,11 +139,12 @@ struct LunaRootTabView: View {
     private var shouldShowBottomTabBar: Bool { !layoutClass.isRegular && !isKeyboardVisible && !router.isCustomTabBarHidden }
 
     var body: some View {
+        @Bindable var bindableStore = store
         Group {
             if layoutClass.isRegular {
                 HStack(spacing: 0) {
                     LunaAdaptiveSidebarView(
-                        selectedTab: $store.selectedTab, isCollapsed: $isSidebarCollapsed,
+                        selectedTab: $bindableStore.selectedTab, isCollapsed: $isSidebarCollapsed,
                         boardBadgeCount: maus.workingSubBotsCount, isConnected: maus.isConnected, primaryBotName: maus.primaryBot?.name,
                         onOpenPairAction: {
                             #if os(macOS)
@@ -161,7 +162,7 @@ struct LunaRootTabView: View {
                 VStack(spacing: 0) {
                     rootTabsContent
                     if shouldShowBottomTabBar {
-                        LunaFullWidthTabBar(selectedTab: $store.selectedTab, boardBadgeCount: maus.workingSubBotsCount)
+                        LunaFullWidthTabBar(selectedTab: $bindableStore.selectedTab, boardBadgeCount: maus.workingSubBotsCount)
                             .fixedSize(horizontal: false, vertical: true)
                             .layoutPriority(10)
                     }
@@ -179,8 +180,17 @@ struct LunaRootTabView: View {
             return LunaInAppBrowserPresenter.shared.open(url) ? .handled : .systemAction
         })
         .onAppear { mountedTabs.insert(store.selectedTab) }
-        .onChange(of: store.selectedTab) { _, next in mountedTabs.insert(next) }
+        .onChange(of: store.selectedTab) { _, next in
+            mountedTabs.insert(next)
+            AppSyncCoordinator.shared.ensureTabDataLoaded(tab: next, store: store)
+        }
         #if os(iOS)
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            LunaChatImageMemoryCache.shared.purgeAll()
+            RichMarkdownBlockCache.shared.purgeAll()
+            InlineMarkdownCache.shared.purgeAll()
+            Task { await APIClient.shared.purgeMemoryCache() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
             let height = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect)?.height ?? 0
             if height > 60, !isKeyboardVisible { isKeyboardVisible = true }
@@ -205,7 +215,7 @@ struct LunaRootTabView: View {
         .fullScreenCover(isPresented: $onboarding.isPresented) { LunaOnboardingView(store: store, onOpenQRScanner: nil, onFinish: { onboarding.markCompleted() }) }
         .sheet(isPresented: Binding(get: { router.showMacPairQRSheet }, set: { router.showMacPairQRSheet = $0 })) { LunaPairQRCodeSheet() }
         .sheet(isPresented: Binding(get: { router.showGlobalSettingsSheet }, set: { router.showGlobalSettingsSheet = $0 })) {
-            LunaSettingsView().environmentObject(store).lunaAdaptiveSheetFrame(minWidth: 540, minHeight: 580)
+            LunaSettingsView().environment(store).lunaAdaptiveSheetFrame(minWidth: 540, minHeight: 580)
         }
         .sheet(isPresented: $showRootQRScanner) {
             NavigationStack {

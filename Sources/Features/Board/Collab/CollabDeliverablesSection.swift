@@ -122,6 +122,7 @@ struct CollabDeliverablesSection: View {
 
 struct CollabImageArtifactPreviewSheet: View {
     let request: LunaCollabImagePreviewRequest
+    let gatewayBaseURL: String
     let token: String
     let onDismiss: () -> Void
 
@@ -222,13 +223,15 @@ struct CollabImageArtifactPreviewSheet: View {
         isLoading = true
         loadFailed = false
         defer { isLoading = false }
-        var req = URLRequest(url: request.url)
-        req.timeoutInterval = 20
-        if !token.isEmpty {
-            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        }
+        let req = APIClient.makeSameOriginBearerRequest(
+            url: request.url,
+            gatewayBaseURL: gatewayBaseURL,
+            method: "GET",
+            token: token,
+            timeout: 20
+        )
         do {
-            let (data, resp) = try await URLSession.shared.data(for: req)
+            let (data, resp) = try await APIClient.shared.data(for: req)
             if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                 loadFailed = true
                 return

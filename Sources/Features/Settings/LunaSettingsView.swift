@@ -22,13 +22,13 @@ struct LunaSettingsStatusRow: View {
 }
 
 struct LunaSettingsView: View {
-    @EnvironmentObject private var store: LunaStore
+    @Environment(LunaStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     private var mausBot = LunaMausBotStore.shared, remoteSync = LunaRemoteConfigSyncService.shared
     private var archiveSync = LunaAssistantArchiveSyncService.shared, modelTiers = LunaSystemModelTiersStore.shared
     private var configStore = AppConfigStore.shared, avatarSkinStore = BotAvatarSkinStore.shared
     private var notificationsStore = LunaUnifiedNotificationsStore.shared
-    @ObservedObject private var watchDiary = LunaWatchDiaryManager.shared
+    private var watchDiary = LunaWatchDiaryManager.shared
 
     @State private var showAvatarSkinPicker = false; @State private var showQRScanner = false; @State private var showManualConnectSheet = false; @State private var showPairQRCode = false
     @State private var showAdvancedOptions = false; @State private var isManualSyncing = false

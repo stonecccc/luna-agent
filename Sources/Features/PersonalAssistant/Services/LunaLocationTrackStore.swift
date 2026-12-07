@@ -1,18 +1,20 @@
 import CoreLocation
 import Foundation
+import Observation
 
 // MARK: - 本地按天高精度轨迹持久化存储（保留最近 60 天，单日上限保护防膨胀）
 
 @MainActor
-final class LunaLocationTrackStore: ObservableObject {
+@Observable
+final class LunaLocationTrackStore {
     static let shared = LunaLocationTrackStore()
 
-    @Published private(set) var availableDayKeys: [String] = []
-    @Published private(set) var todayPointCount: Int = 0
-    @Published private(set) var todayDistanceKm: Double = 0
-    @Published private(set) var lastSavedAt: Date? = nil
-    @Published private(set) var isLoadingRemoteDay: Bool = false
-    @Published private(set) var remoteLoadedDayKeys: Set<String> = []
+    private(set) var availableDayKeys: [String] = []
+    private(set) var todayPointCount: Int = 0
+    private(set) var todayDistanceKm: Double = 0
+    private(set) var lastSavedAt: Date? = nil
+    private(set) var isLoadingRemoteDay: Bool = false
+    private(set) var remoteLoadedDayKeys: Set<String> = []
 
     private var cache: [String: LunaDailyLocationTrack] = [:]
     private var remoteCache: [String: LunaDailyLocationTrack] = [:]

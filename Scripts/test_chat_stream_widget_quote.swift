@@ -502,6 +502,109 @@ do {
     assertEqual("36-保留最新版本卡片", rows.first?.attachedWidgets.map(\\.id), ["w-mix-latest"])
 }
 
+// MARK: - 5. P1-1 锁屏/断网重连后独立尾流式气泡自动退役与 120s 兜底封口（防幽灵气泡）
+
+do {
+    let nowMs: Double = 2_000_000
+    let activeBubble = LunaStreamMessageSnapshot(
+        id: "stream-t1-abc",
+        isUser: false,
+        isWidget: false,
+        text: "正在为你整理今日待办，目前已梳理出前半部分内容…",
+        turnId: "turn-reconnect-1",
+        turnTerminal: false,
+        atMs: nowMs - 15_000
+    )
+    // 5.1 断线丢收尾事件，重连后服务端返回同 turnId 正式消息 -> 尾气泡立即退役
+    let persistedByTurn = LunaStreamMessageSnapshot(
+        id: "msg-server-901",
+        isUser: false,
+        isWidget: false,
+        text: "今日待办已全部整理完成，共 5 项。",
+        turnId: "turn-reconnect-1",
+        turnTerminal: true,
+        atMs: nowMs - 8_000
+    )
+    assertTrue(
+        "37-断线重连后同turnId正式消息落库应立即退役独立尾气泡",
+        LunaStreamBubbleCoordinator.shouldRetireActiveStreamBubble(
+            activeBubble,
+            lastEventAtMs: nowMs - 10_000,
+            serverMessages: [persistedByTurn],
+            nowMs: nowMs
+        )
+    )
+
+    // 5.2 断线重连后服务端消息无 turnId，但时间戳不早于尾气泡发起时间 -> 尾气泡立即退役
+    let activeNoTurn = LunaStreamMessageSnapshot(
+        id: "stream-t1-noturn",
+        isUser: false,
+        isWidget: false,
+        text: "半截未收尾内容",
+        turnId: nil,
+        turnTerminal: false,
+        atMs: nowMs - 12_000
+    )
+    let persistedByTimestamp = LunaStreamMessageSnapshot(
+        id: "msg-server-902",
+        isUser: false,
+        isWidget: false,
+        text: "完整回复已保存",
+        turnId: nil,
+        turnTerminal: true,
+        atMs: nowMs - 5_000
+    )
+    assertTrue(
+        "38-无turnId时服务端新消息时间戳匹配应立即退役尾气泡",
+        LunaStreamBubbleCoordinator.shouldRetireActiveStreamBubble(
+            activeNoTurn,
+            lastEventAtMs: nowMs - 9_000,
+            serverMessages: [persistedByTimestamp],
+            nowMs: nowMs
+        )
+    )
+
+    // 5.3 锁屏/断网超 120s 无任何新事件，即使服务端尚未返回新消息 -> 兜底超时自动退役封口
+    assertTrue(
+        "39-超过120秒无新事件到达应兜底超时自动退役防幽灵气泡",
+        LunaStreamBubbleCoordinator.shouldRetireActiveStreamBubble(
+            activeBubble,
+            lastEventAtMs: nowMs - 125_000,
+            serverMessages: [],
+            nowMs: nowMs
+        )
+    )
+
+    // 5.4 正在正常持续输出中的长流式（总时长超120s但2秒前刚收到delta，且服务端无对应落库消息）-> 保留不误杀
+    let longRunningBubble = LunaStreamMessageSnapshot(
+        id: "stream-t1-long",
+        isUser: false,
+        isWidget: false,
+        text: "正在持续输出长报告正文内容…",
+        turnId: "turn-long-running",
+        turnTerminal: false,
+        atMs: nowMs - 140_000
+    )
+    let olderServerMsg = LunaStreamMessageSnapshot(
+        id: "msg-server-old",
+        isUser: false,
+        isWidget: false,
+        text: "上一轮很久以前的回复",
+        turnId: "turn-prev",
+        turnTerminal: true,
+        atMs: nowMs - 300_000
+    )
+    assertTrue(
+        "40-正常持续流式输出且未落库时不应误退役尾气泡",
+        !LunaStreamBubbleCoordinator.shouldRetireActiveStreamBubble(
+            longRunningBubble,
+            lastEventAtMs: nowMs - 2_000,
+            serverMessages: [olderServerMsg],
+            nowMs: nowMs
+        )
+    )
+}
+
 print("\\n总计: \\(passed) 通过, \\(failed) 失败")
 exit(failed == 0 ? 0 : 1)
 """

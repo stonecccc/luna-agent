@@ -1,5 +1,5 @@
-import Combine
 import Foundation
+import Observation
 #if canImport(HealthKit)
 import HealthKit
 #endif
@@ -7,16 +7,17 @@ import HealthKit
 // MARK: - 全量 HealthKit 读取、个人基线引擎、双指标预警与因果小账单
 
 @MainActor
-final class LunaHealthManager: ObservableObject {
+@Observable
+final class LunaHealthManager {
     static let shared = LunaHealthManager()
-    @Published var snapshot = LunaHealthSnapshot()
-    @Published var dailyHistory: [LunaHealthDailyHistoryEntry] = []
-    @Published var isAvailable = HKHealthStore.isHealthDataAvailable()
-    @Published var hasRequestedAuthorization = false
-    @Published var isRefreshing = false
-    @Published var isAnalyzingWithAI = false
-    @Published var aiAnalysisNotice: String? = nil
-    @Published var lastError: String? = nil
+    var snapshot = LunaHealthSnapshot()
+    var dailyHistory: [LunaHealthDailyHistoryEntry] = []
+    var isAvailable = HKHealthStore.isHealthDataAvailable()
+    var hasRequestedAuthorization = false
+    var isRefreshing = false
+    var isAnalyzingWithAI = false
+    var aiAnalysisNotice: String? = nil
+    var lastError: String? = nil
 
     let healthStore = HKHealthStore(), defaults = UserDefaults.standard
     let authRequestedKey = "luna.health.authRequested.v1", manualMoodDayKey = "luna.health.manualMoodDay.v1"

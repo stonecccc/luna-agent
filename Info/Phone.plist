@@ -54,7 +54,7 @@
 	<key>NSFaceIDUsageDescription</key>
 	<string>用于在「密钥与中转」中通过面容 ID 保护密钥查看、编辑以及生成或吊销设备授权链接。</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>用于在「手表语音日记」中录制语音备忘或测试语音转文字。</string>
+	<string>用于实时语音通话、录制语音备忘或语音转文字。</string>
 	<key>NSHealthShareUsageDescription</key>
 	<string>用于读取 Apple Health 与手表同步的心率、心率变异性（HRV）、睡眠、血氧、运动与情绪数据，生成健康打分并供 Luna Agent 分析。</string>
 	<key>NSHealthUpdateUsageDescription</key>

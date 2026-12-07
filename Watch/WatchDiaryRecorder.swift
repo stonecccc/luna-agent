@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import Observation
 import WatchConnectivity
 /// 手表端待回传分段元数据（持久化在本地，断连或重启后自动补传）
 struct WatchPendingSegment: Codable, Identifiable, Equatable {
@@ -31,17 +32,18 @@ enum WatchRecordingPhase: Equatable {
 }
 /// Apple Watch 单一核心职责：全天候分段循环录音 + 自动后台回传 iPhone + 中断恢复 + 传完清理
 @MainActor
-final class WatchDiaryRecorder: NSObject, ObservableObject {
+@Observable
+final class WatchDiaryRecorder: NSObject {
     static let shared = WatchDiaryRecorder()
     /// 单段自动切分时长（默认 5 分钟 = 300 秒，避免巨型单文件导致传输失败或全量丢失）
     let segmentDurationSeconds: TimeInterval = 300
-    @Published private(set) var isAllDayActive: Bool = false
-    @Published private(set) var phase: WatchRecordingPhase = .idle
-    @Published private(set) var currentSegmentElapsed: TimeInterval = 0
-    @Published private(set) var todaySegmentCount: Int = 0
-    @Published private(set) var pendingTransferCount: Int = 0
-    @Published private(set) var isPhoneReachable: Bool = false
-    @Published private(set) var lastNotice: String = ""
+    private(set) var isAllDayActive: Bool = false
+    private(set) var phase: WatchRecordingPhase = .idle
+    private(set) var currentSegmentElapsed: TimeInterval = 0
+    private(set) var todaySegmentCount: Int = 0
+    private(set) var pendingTransferCount: Int = 0
+    private(set) var isPhoneReachable: Bool = false
+    private(set) var lastNotice: String = ""
     private var currentSegmentMode: String = "daily"
     private var recorder: AVAudioRecorder?
     private var currentSegmentId: String?

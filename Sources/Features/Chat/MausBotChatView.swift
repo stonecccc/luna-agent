@@ -50,6 +50,7 @@ public struct LunaMausBotChatView: View {
     @State private var wasDisconnected = false
     @State private var videoParams = LunaVideoCreativeParams()
     @State private var showVideoStudioCanvas = false
+    @State private var showGeminiLiveCall = false
     @State private var financeFilter = LunaFinanceFilterState()
     @State private var meetingRecorder = LunaMeetingAudioRecorder()
     @State private var releaseSkipTestFlightPush = false
@@ -97,7 +98,7 @@ public struct LunaMausBotChatView: View {
     private var workspaceMode: LunaChatWorkspaceMode { cachedWorkspaceMode }
     private var isWorkspaceModeAuto: Bool { cachedWorkspaceIsAuto }
     private var scrollBottomWatchKey: String {
-        "\(messages.count)|\(messages.last?.id ?? "")|\(threadState.pendingUploadBatch?.id ?? "")"
+        "\(messages.count)|\(messages.last?.id ?? "")|\(threadState.activeStreamBubble.isActive ? 1 : 0)|\(threadState.pendingUploadBatch?.id ?? "")"
     }
     private var workspaceEventKey: String {
         let caps = ServerCapabilitiesStore.shared
@@ -132,26 +133,16 @@ public struct LunaMausBotChatView: View {
     }
 
     private var allowEnglishByMessageId: [String: Bool] {
-        var map: [String: Bool] = [:], curPureEnglish = false
-        let slice = displayedMessages
-        map.reserveCapacity(slice.count)
-        for msg in slice {
-            if msg.isUser {
-                let c = LunaWorkNoiseFilter.scriptCounts(msg.displayText)
-                curPureEnglish = c.asciiLetters > 0 && c.cjk == 0
-            } else { map[msg.id] = curPureEnglish }
-        }
-        return map
+        threadState.resolvedChatLayoutSnapshot(windowSize: visibleWindowSize).allowEnglishByMessageId
     }
 
     private var lastUserWasPureEnglish: Bool {
-        guard let u = messages.last(where: \.isUser) else { return false }
-        let c = LunaWorkNoiseFilter.scriptCounts(u.displayText)
-        return c.asciiLetters > 0 && c.cjk == 0
+        threadState.resolvedChatLayoutSnapshot(windowSize: visibleWindowSize).lastUserWasPureEnglish
     }
 
     private var effectiveLiveActivity: LunaLiveTurnActivity? {
         let hasActiveStream: Bool = {
+            if threadState.activeStreamBubble.hasVisibleStreamingText { return true }
             guard let last = messages.last, !last.isUser, last.id.hasPrefix("stream-") else { return false }
             return !LunaWorkNoiseFilter.cleanAssistantDisplayText(last.displayText, isStreaming: true, allowPureEnglish: lastUserWasPureEnglish).isEmpty
         }()
@@ -193,8 +184,9 @@ public struct LunaMausBotChatView: View {
         }
         for cand in candidateThreads {
             guard visitedThreads.insert(cand.tid).inserted else { continue }
-            let threadMsgs = maus.messagesByThread[cand.tid] ?? []
-            for msg in LunaLatestRoundInteractionResolver.activePendingWidgets(in: threadMsgs, receiptStore: store) {
+            let indexedPending = maus.pendingWidgets(for: cand.tid)
+            guard !indexedPending.isEmpty else { continue }
+            for msg in LunaLatestRoundInteractionResolver.activePendingWidgets(in: indexedPending, receiptStore: store) {
                 otherThreadTargets.append(
                     LunaPendingConfirmationTarget(
                         threadId: cand.tid,
@@ -207,7 +199,8 @@ public struct LunaMausBotChatView: View {
         }
 
         // 2. 当前线程的待确认卡片放后面，使定位条默认优先指向当前线程最新待确认项
-        let currentTargets = LunaLatestRoundInteractionResolver.activePendingWidgets(in: messages, receiptStore: store)
+        let currentIndexed = maus.pendingWidgets(for: currentThreadId)
+        let currentTargets = LunaLatestRoundInteractionResolver.activePendingWidgets(in: currentIndexed, receiptStore: store)
             .map {
                 LunaPendingConfirmationTarget(
                     threadId: currentThreadId,
@@ -321,12 +314,13 @@ public struct LunaMausBotChatView: View {
     }
 
     public var body: some View {
-        let englishMap = allowEnglishByMessageId
+        let layout = threadState.resolvedChatLayoutSnapshot(windowSize: visibleWindowSize)
+        let englishMap = layout.allowEnglishByMessageId
         let pendingTargets = pendingConfirmationTargets
         let pendingBannerSignature = pendingTargets.map(\.id).joined(separator: "|")
         let interruptedItems = chatInterruptedItems
         let interruptedSignature = interruptedItems.map(\.id).sorted().joined(separator: "|")
-        let displayRows = LunaInlineWidgetLayout.arrange(displayedMessages)
+        let displayRows = layout.displayRows
         let activeMode = cachedWorkspaceMode
         let fallbackResolution = resolveFallbackConfirm(
             displayRows: displayRows,
@@ -389,11 +383,16 @@ public struct LunaMausBotChatView: View {
                                     LunaNoticeBanner(title: "连接提示", message: err, tone: .warning).padding(.horizontal, 16)
                                 }
 
-                                if earlierHiddenCount > 0 {
+                                if layout.earlierHiddenCount > 0 {
                                     HStack {
                                         Spacer()
-                                        Button { LunaHaptics.light(); visibleWindowSize += 60 } label: {
-                                            Label("加载更早 \(min(earlierHiddenCount, 60)) 条历史（共 \(earlierHiddenCount) 条）", systemImage: "clock.arrow.circlepath")
+                                        Button {
+                                            LunaHaptics.light()
+                                            visibleWindowSize += 60
+                                            let tid = currentThreadId
+                                            Task { await maus.loadMessages(threadId: tid, limit: 200, tail: nil) }
+                                        } label: {
+                                            Label("加载更早 \(min(layout.earlierHiddenCount, 60)) 条历史（共 \(layout.earlierHiddenCount) 条）", systemImage: "clock.arrow.circlepath")
                                                 .font(.caption2.weight(.medium)).foregroundStyle(LunaColors.secondaryText)
                                                 .padding(.horizontal, 12).padding(.vertical, 6).background(LunaColors.secondaryBackground, in: Capsule())
                                         }.buttonStyle(.plain)
@@ -401,7 +400,7 @@ public struct LunaMausBotChatView: View {
                                     }.padding(.horizontal, 16).padding(.bottom, 2)
                                 }
 
-                                if messages.isEmpty {
+                                if messages.isEmpty && !threadState.activeStreamBubble.isActive {
                                     if threadState.isLoading {
                                         HStack(spacing: 10) {
                                             ProgressView()
@@ -411,7 +410,7 @@ public struct LunaMausBotChatView: View {
                                         workspaceEmptyCard.padding(.horizontal, 16)
                                     }
                                 } else {
-                                    let latestAssistantId = displayedMessages.last(where: { !$0.isUser && !$0.isWidget })?.id
+                                    let latestAssistantId = layout.latestAssistantId
                                     let activeFallbackConfirmMessageId = fallbackResolution.activeMessageId
                                     ForEach(displayRows) { row in
                                         messageRow(
@@ -425,6 +424,18 @@ public struct LunaMausBotChatView: View {
                                         )
                                         .geometryGroup()
                                         .id(row.message.id)
+                                    }
+
+                                    // 物理隔离的尾流式气泡：流式期间仅本子视图重绘，历史行零重绘；超时未封口时自动隐藏防幽灵气泡
+                                    if threadState.activeStreamBubble.isActive && !threadState.activeStreamBubble.isStale() {
+                                        LunaActiveStreamingBubbleRow(
+                                            bubble: threadState.activeStreamBubble,
+                                            bot: bot,
+                                            threadId: currentThreadId,
+                                            isPrimaryBotChat: isPrimaryBotChat,
+                                            allowPureEnglish: layout.lastUserWasPureEnglish
+                                        )
+                                        .id("maus-active-stream-bubble")
                                     }
                                 }
 
@@ -659,6 +670,7 @@ public struct LunaMausBotChatView: View {
                     isBusy: isThreadBusy, isSending: threadState.isSending, photoPickerRequestToken: composerPhotoPickerToken,
                     focusRequestToken: composerFocusRequestToken,
                     pendingQuote: $pendingQuote,
+                    onStartVoiceCall: ServerCapabilitiesStore.shared.supportsGeminiLive ? { showGeminiLiveCall = true } : nil,
                     onInterrupt: { LunaHaptics.light(); Task { await maus.interrupt(bot: bot, threadId: currentThreadId) } },
                     onSend: { text, imagesToSend, filesToSend in
                         var finalText = text
@@ -762,6 +774,22 @@ public struct LunaMausBotChatView: View {
                 }
             )
         }
+        .fullScreenCover(isPresented: $showGeminiLiveCall) {
+            LunaGeminiLiveCallView(
+                botDisplayName: botDisplayName,
+                threadId: currentThreadId,
+                botId: bot.id,
+                onRefreshChatThread: {
+                    let tid = currentThreadId
+                    await maus.loadMessages(threadId: tid, limit: 200, tail: 60, bypassCoalesce: true, bypassETagCache: true)
+                    isNearBottom = true
+                    hasUnreadBelow = false
+                    stickyBottomUntil = Date().addingTimeInterval(2.5)
+                    scrollRequestToken += 1
+                },
+                onDismiss: { showGeminiLiveCall = false }
+            )
+        }
         #else
         .sheet(isPresented: $showVideoStudioCanvas) {
             LunaVideoStudioCanvasView(
@@ -777,6 +805,23 @@ public struct LunaMausBotChatView: View {
                 }
             )
             .frame(minWidth: 820, minHeight: 620)
+        }
+        .sheet(isPresented: $showGeminiLiveCall) {
+            LunaGeminiLiveCallView(
+                botDisplayName: botDisplayName,
+                threadId: currentThreadId,
+                botId: bot.id,
+                onRefreshChatThread: {
+                    let tid = currentThreadId
+                    await maus.loadMessages(threadId: tid, limit: 200, tail: 60, bypassCoalesce: true, bypassETagCache: true)
+                    isNearBottom = true
+                    hasUnreadBelow = false
+                    stickyBottomUntil = Date().addingTimeInterval(2.5)
+                    scrollRequestToken += 1
+                },
+                onDismiss: { showGeminiLiveCall = false }
+            )
+            .frame(minWidth: 440, minHeight: 620)
         }
         #endif
         .task(id: currentThreadId) {
@@ -1892,7 +1937,7 @@ public struct LunaMausBotChatView: View {
 
 /// Isolated subview so board/workbench state updates only redraw the top in-flight strip, not the entire chat transcript.
 private struct LunaGlobalInFlightTaskBarSlot: View {
-    @EnvironmentObject private var store: LunaStore
+    @Environment(LunaStore.self) private var store
     private var maus = LunaMausBotStore.shared
     let bot: LunaMausBot, currentThreadId: String, currentThreadTitle: String, botDisplayName: String
     let isThreadBusy: Bool, workingStartedAt: Date?, progressSnapshot: LunaChatProgressSnapshot
@@ -1946,5 +1991,73 @@ private struct LunaGlobalInFlightTaskBarSlot: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: show)
+    }
+}
+
+// MARK: - 独立隔离的尾流式气泡视图（@Observable 属性级追踪，流式增量仅重绘本视图）
+
+private struct LunaActiveStreamingBubbleRow: View {
+    let bubble: LunaActiveStreamBubbleState
+    let bot: LunaMausBot
+    let threadId: String
+    let isPrimaryBotChat: Bool
+    let allowPureEnglish: Bool
+
+    var body: some View {
+        let raw = bubble.text
+        let cleaned = LunaWorkNoiseFilter.extractReasoningAndCleanAssistantText(
+            raw,
+            isStreaming: true,
+            allowPureEnglish: allowPureEnglish
+        ).0
+        if !cleaned.isEmpty {
+            let segments = LunaMarkdownView.parseSegments(cleaned, isStreaming: true)
+            #if os(iOS)
+            let visualPad: CGFloat = 4
+            #else
+            let visualPad: CGFloat = 12
+            #endif
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(segments) { segment in
+                    switch segment {
+                    case .text(_, let textBlocks):
+                        let isFirstTextSegment = segments.first?.id == segment.id
+                        HStack(alignment: .top, spacing: isPrimaryBotChat ? 9 : 12) {
+                            if isPrimaryBotChat {
+                                if isFirstTextSegment {
+                                    LunaLivePrimaryBotAvatar(
+                                        bot: bot,
+                                        threadId: threadId,
+                                        progressSnapshot: nil,
+                                        isSending: false,
+                                        overrideState: .working,
+                                        size: 26,
+                                        animated: true,
+                                        showStatusRing: true
+                                    )
+                                    .padding(.top, 1)
+                                } else {
+                                    Color.clear.frame(width: 26, height: 1)
+                                }
+                            } else {
+                                RoundedRectangle(cornerRadius: 1, style: .continuous)
+                                    .fill(LunaColors.accent)
+                                    .frame(width: 2)
+                                    .padding(.vertical, 2)
+                            }
+                            LunaMarkdownView(blocks: textBlocks, isUser: false, isStreaming: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 2)
+                    case .visual(_, let visualBlock):
+                        LunaMarkdownView(blocks: [visualBlock], isUser: false, isStreaming: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, visualPad)
+                            .padding(.vertical, 2)
+                    }
+                }
+            }
+        }
     }
 }

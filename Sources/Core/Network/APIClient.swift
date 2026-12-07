@@ -75,7 +75,12 @@ actor APIClient {
     private final class MemoryCacheEntry: NSObject {
         let etag: String
         let data: Data
-        init(etag: String, data: Data) { self.etag = etag; self.data = data }
+        let storedAt: Date
+        init(etag: String, data: Data, storedAt: Date = Date()) {
+            self.etag = etag
+            self.data = data
+            self.storedAt = storedAt
+        }
     }
 
     private let session: URLSession
@@ -117,6 +122,21 @@ actor APIClient {
         raw.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     }
 
+    /// 判断目标 URL 是否允许携带 Bearer 凭据（HTTPS/WSS 或本机/局域网/Tailscale 私有网段）。
+    nonisolated static func isSecureBearerDestination(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased() else { return false }
+        if scheme == "https" || scheme == "wss" { return true }
+        guard (scheme == "http" || scheme == "ws"), let host = url.host?.lowercased(), !host.isEmpty else { return false }
+        if host == "localhost" || host == "127.0.0.1" || host == "::1" || host.hasSuffix(".local") { return true }
+        let parts = host.split(separator: ".").compactMap { Int($0) }
+        guard parts.count == 4, parts.allSatisfy({ (0...255).contains($0) }) else { return false }
+        if parts[0] == 10 { return true }
+        if parts[0] == 192 && parts[1] == 168 { return true }
+        if parts[0] == 172 && (16...31).contains(parts[1]) { return true }
+        if parts[0] == 100 && (64...127).contains(parts[1]) { return true }
+        return false
+    }
+
     nonisolated static func makeBearerRequest(
         url: URL, method: String = "GET", token: String = "", timeout: TimeInterval = 18,
         headers: [String: String] = [:], body: Data? = nil
@@ -124,10 +144,40 @@ actor APIClient {
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: timeout)
         req.httpMethod = method
         let cleanToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !cleanToken.isEmpty { req.setValue("Bearer \(cleanToken)", forHTTPHeaderField: "Authorization") }
+        if !cleanToken.isEmpty && isSecureBearerDestination(url) {
+            req.setValue("Bearer \(cleanToken)", forHTTPHeaderField: "Authorization")
+        }
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
         req.httpBody = body
         return req
+    }
+
+    /// 严格同源 + 安全协议校验后的 Bearer 请求构造器，杜绝向第三方域名或非安全明文外网泄露网关 Token。
+    nonisolated static func makeSameOriginBearerRequest(
+        url: URL, gatewayBaseURL: String, method: String = "GET", token: String = "",
+        timeout: TimeInterval = 18, headers: [String: String] = [:], body: Data? = nil
+    ) -> URLRequest {
+        let shouldAttachToken = !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && LunaMediaCacheService.isSameOrigin(url: url, gatewayBaseURL: gatewayBaseURL)
+            && isSecureBearerDestination(url)
+        return makeBearerRequest(
+            url: url,
+            method: method,
+            token: shouldAttachToken ? token : "",
+            timeout: timeout,
+            headers: headers,
+            body: body
+        )
+    }
+
+    /// 供外围模块复用的统一连接池数据请求入口，收口 URLSession.shared 旁路。
+    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        try await session.data(for: request)
+    }
+
+    /// 收到系统内存告警时释放纯内存 HTTP 缓存（保留磁盘 ETag 缓存）。
+    func purgeMemoryCache() {
+        memoryCache.removeAllObjects()
     }
 
     func makeRequest(
@@ -148,14 +198,19 @@ actor APIClient {
 
     func getDataWithCache(
         baseURL: String, token: String, path: String,
-        timeout: TimeInterval = 18, coalesce: Bool = true, useETagCache: Bool = true
+        timeout: TimeInterval = 18, coalesce: Bool = true, useETagCache: Bool = true,
+        freshTTL: TimeInterval = 0
     ) async throws -> CachedResponse {
         let trimmedBase = Self.trimBaseURL(baseURL)
         let key = "\(trimmedBase)|\(path)"
+        if freshTTL > 0, let mem = memoryCache.object(forKey: key as NSString),
+           Date().timeIntervalSince(mem.storedAt) < freshTTL {
+            return CachedResponse(data: mem.data, notModified: true, etag: mem.etag.isEmpty ? nil : mem.etag)
+        }
         if coalesce, let existing = inFlightGET[key] { return try await existing.value }
 
         var req = try makeRequest(baseURL: trimmedBase, token: token, path: path, method: "GET", timeout: timeout)
-        let cachedEntry = useETagCache ? loadCachedEntry(forKey: key) : nil
+        let cachedEntry = useETagCache ? await loadCachedEntry(forKey: key) : nil
         if let etag = cachedEntry?.etag, !etag.isEmpty { req.setValue(etag, forHTTPHeaderField: "If-None-Match") }
 
         let session = self.session
@@ -175,20 +230,31 @@ actor APIClient {
         if coalesce { inFlightGET[key] = task }
         defer { if coalesce { inFlightGET.removeValue(forKey: key) } }
         let result = try await task.value
-        if useETagCache, !result.notModified, let etag = result.etag, !etag.isEmpty {
-            storeCachedEntry(etag: etag, data: result.data, forKey: key)
+        if result.notModified, let cached = cachedEntry {
+            memoryCache.setObject(MemoryCacheEntry(etag: cached.etag, data: cached.data), forKey: key as NSString, cost: cached.data.count)
+        } else if useETagCache {
+            if let etag = result.etag, !etag.isEmpty {
+                storeCachedEntry(etag: etag, data: result.data, forKey: key)
+            } else if freshTTL > 0 {
+                knownKeys.insert(key)
+                memoryCache.setObject(MemoryCacheEntry(etag: "", data: result.data), forKey: key as NSString, cost: result.data.count)
+            }
         }
         return result
     }
 
-    func getData(baseURL: String, token: String, path: String, timeout: TimeInterval = 18, coalesce: Bool = true) async throws -> Data {
-        try await getDataWithCache(baseURL: baseURL, token: token, path: path, timeout: timeout, coalesce: coalesce, useETagCache: true).data
+    func getData(
+        baseURL: String, token: String, path: String,
+        timeout: TimeInterval = 18, coalesce: Bool = true, freshTTL: TimeInterval = 0
+    ) async throws -> Data {
+        try await getDataWithCache(baseURL: baseURL, token: token, path: path, timeout: timeout, coalesce: coalesce, useETagCache: true, freshTTL: freshTTL).data
     }
 
     func getDecoded<T: Decodable & Sendable>(
-        _ type: T.Type, baseURL: String, token: String, path: String, timeout: TimeInterval = 18, coalesce: Bool = true
+        _ type: T.Type, baseURL: String, token: String, path: String,
+        timeout: TimeInterval = 18, coalesce: Bool = true, freshTTL: TimeInterval = 0
     ) async throws -> T {
-        let data = try await getData(baseURL: baseURL, token: token, path: path, timeout: timeout, coalesce: coalesce)
+        let data = try await getData(baseURL: baseURL, token: token, path: path, timeout: timeout, coalesce: coalesce, freshTTL: freshTTL)
         return try Self.decoder.decode(T.self, from: data)
     }
 
@@ -260,11 +326,17 @@ actor APIClient {
         return (cacheDirectoryURL.appendingPathComponent("\(stem).etag"), cacheDirectoryURL.appendingPathComponent("\(stem).bin"))
     }
 
-    private func loadCachedEntry(forKey key: String) -> (etag: String, data: Data)? {
+    private func loadCachedEntry(forKey key: String) async -> (etag: String, data: Data)? {
         if let mem = memoryCache.object(forKey: key as NSString) { return (mem.etag, mem.data) }
         let (etagURL, bodyURL) = diskCacheURLs(forKey: key)
-        guard let etag = try? String(contentsOf: etagURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
-              !etag.isEmpty, let body = try? Data(contentsOf: bodyURL), !body.isEmpty else { return nil }
+        let loaded: (String, Data)? = await Task.detached(priority: .utility) {
+            guard let etag = try? String(contentsOf: etagURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+                  !etag.isEmpty,
+                  let body = try? Data(contentsOf: bodyURL),
+                  !body.isEmpty else { return nil }
+            return (etag, body)
+        }.value
+        guard let (etag, body) = loaded else { return nil }
         knownKeys.insert(key)
         memoryCache.setObject(MemoryCacheEntry(etag: etag, data: body), forKey: key as NSString, cost: body.count)
         return (etag, body)

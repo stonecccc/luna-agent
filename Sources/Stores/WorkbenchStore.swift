@@ -1,22 +1,24 @@
 import Foundation
+import Observation
 import SwiftUI
 
 /// 应用级协调状态（路由、办公室、统一配对与工作台台账，零后台轮询）
 @MainActor
-final class LunaStore: ObservableObject {
+@Observable
+final class LunaStore {
     struct PendingAttachment: Identifiable { let id = UUID(); let filename, mimeType: String; let data: Data; let isImage: Bool }
 
-    @Published var selectedTab: LunaTab = .inbox
-    @Published var selectedOfficeId: String? = nil
-    @Published var offices: [LunaOffice] = []
-    @Published var unifiedAPIConfig: LunaAPIConfig = LunaAPIConfig()
-    @Published var actionNotice: String? = nil
+    var selectedTab: LunaTab = .inbox
+    var selectedOfficeId: String? = nil
+    var offices: [LunaOffice] = []
+    var unifiedAPIConfig: LunaAPIConfig = LunaAPIConfig()
+    var actionNotice: String? = nil
 
-    @Published var workbench: LunaWorkbenchData = .empty
-    @Published var workbenchTests: [String: LunaWBTestRecord] = [:]
-    @Published var workbenchTestingKeys: Set<String> = []
-    @Published var workbenchAdvices: [LunaWBAdviceRecord] = []
-    @Published var workbenchRefreshingAdviceIds: Set<String> = []
+    var workbench: LunaWorkbenchData = .empty
+    var workbenchTests: [String: LunaWBTestRecord] = [:]
+    var workbenchTestingKeys: Set<String> = []
+    var workbenchAdvices: [LunaWBAdviceRecord] = []
+    var workbenchRefreshingAdviceIds: Set<String> = []
 
     private let defaults = UserDefaults.standard
     private let unifiedAPIConfigKey = "luna.unifiedAPIConfig.v1"

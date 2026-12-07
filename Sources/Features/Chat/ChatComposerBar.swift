@@ -126,6 +126,7 @@ struct LunaChatComposerBar: View {
     var textInjection: LunaComposerTextInjection? = nil
     var onDraftTextChanged: ((String) -> Void)? = nil
     var onMentionTriggerTap: (() -> Void)? = nil
+    var onStartVoiceCall: (() -> Void)? = nil
     let onInterrupt: () -> Void
     let onSend: (_ text: String, _ images: [LunaPendingChatImage], _ files: [LunaPendingChatFile]) async -> String?
 
@@ -139,6 +140,7 @@ struct LunaChatComposerBar: View {
         textInjection: LunaComposerTextInjection? = nil,
         onDraftTextChanged: ((String) -> Void)? = nil,
         onMentionTriggerTap: (() -> Void)? = nil,
+        onStartVoiceCall: (() -> Void)? = nil,
         onInterrupt: @escaping () -> Void,
         onSend: @escaping (_ text: String, _ images: [LunaPendingChatImage], _ files: [LunaPendingChatFile]) async -> String?
     ) {
@@ -151,6 +153,7 @@ struct LunaChatComposerBar: View {
         self.textInjection = textInjection
         self.onDraftTextChanged = onDraftTextChanged
         self.onMentionTriggerTap = onMentionTriggerTap
+        self.onStartVoiceCall = onStartVoiceCall
         self.onInterrupt = onInterrupt
         self.onSend = onSend
     }
@@ -236,6 +239,20 @@ struct LunaChatComposerBar: View {
                         Image(systemName: "stop.fill").font(.system(size: 12, weight: .bold)).foregroundStyle(.white)
                             .frame(width: 34, height: 34).background(LunaColors.danger, in: Circle())
                     }.buttonStyle(LunaTactileButtonStyle(scale: 0.92)).help("停止当前回复")
+                } else if !hasDraftContent, let onStartVoiceCall {
+                    Button {
+                        LunaHaptics.light()
+                        onStartVoiceCall()
+                    } label: {
+                        Image(systemName: "waveform")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 34, height: 34)
+                            .background(LunaColors.accent, in: Circle())
+                    }
+                    .buttonStyle(LunaTactileButtonStyle(scale: 0.92))
+                    .accessibilityLabel("实时语音通话")
+                    .help("实时语音通话")
                 } else {
                     Button(action: sendNow) {
                         Image(systemName: (isUploading || isSending) ? "hourglass" : "arrow.up").font(.system(size: 15, weight: .semibold))
