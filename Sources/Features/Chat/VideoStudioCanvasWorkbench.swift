@@ -329,11 +329,69 @@ public struct LunaVideoScriptItem: Codable, Identifiable, Equatable, Sendable {
     public let updatedAt: String?
 
     public var displaySummary: String {
-        let trimmedSummary = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedSummary = Self.stripMarkdownForSummary(summary)
         if !trimmedSummary.isEmpty { return trimmedSummary }
-        let trimmedContent = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedContent = Self.stripMarkdownForSummary(content)
         if trimmedContent.isEmpty { return "暂无文案摘要" }
         return trimmedContent.count > 140 ? String(trimmedContent.prefix(140)) + "…" : trimmedContent
+    }
+
+    /// 将 Markdown 摘要/正文清洗为干净可读的纯文本，供折叠态预览与节点画布卡片展示，避免裸露 `###`/`**`/`>`/反引号源码。
+    public static func stripMarkdownForSummary(_ raw: String) -> String {
+        let normalized = raw
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty else { return "" }
+
+        var cleanedLines: [String] = []
+        for rawLine in normalized.components(separatedBy: "\n") {
+            var line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty { continue }
+            // 跳过围栏与分隔线
+            if line.hasPrefix("```") || line.hasPrefix("~~~") { continue }
+            let compactRule = line.replacingOccurrences(of: " ", with: "")
+            if compactRule.count >= 3, (compactRule.allSatisfy { $0 == "-" } || compactRule.allSatisfy { $0 == "*" } || compactRule.allSatisfy { $0 == "_" }) {
+                continue
+            }
+            // 剥离引用前缀 `>`
+            while line.hasPrefix(">") {
+                line = String(line.dropFirst()).trimmingCharacters(in: .whitespaces)
+            }
+            // 剥离标题前缀 `#`~`######`
+            let hashes = line.prefix { $0 == "#" }
+            if (1...6).contains(hashes.count) {
+                let rest = line.dropFirst(hashes.count)
+                if rest.isEmpty { continue }
+                if hashes.count >= 2 || [" ", "\t", "\u{3000}"].contains(rest.first) {
+                    line = String(rest).trimmingCharacters(in: .whitespaces)
+                }
+            }
+            // 剥离任务列表与无序列表前缀
+            let lower = line.lowercased()
+            if lower.hasPrefix("- [x] ") || lower.hasPrefix("* [x] ") || lower.hasPrefix("- [ ] ") || lower.hasPrefix("* [ ] ") {
+                line = String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces)
+            } else if ["- ", "* ", "+ ", "• "].contains(where: line.hasPrefix) {
+                line = String(line.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+            }
+            // 剥离行内链接 `[label](url)` -> `label`
+            if line.contains("]("),
+               let linkRegex = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\([^)]+\)"#) {
+                let ns = line as NSString
+                line = linkRegex.stringByReplacingMatches(in: line, range: NSRange(location: 0, length: ns.length), withTemplate: "$1")
+            }
+            // 剥离行内强调与代码反引号
+            line = line
+                .replacingOccurrences(of: "**", with: "")
+                .replacingOccurrences(of: "__", with: "")
+                .replacingOccurrences(of: "~~", with: "")
+                .replacingOccurrences(of: "`", with: "")
+                .trimmingCharacters(in: .whitespaces)
+            if !line.isEmpty {
+                cleanedLines.append(line)
+            }
+        }
+        return cleanedLines.joined(separator: "\n")
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -1465,13 +1523,12 @@ struct LunaVideoStudioCanvasView: View {
 
                 if isScriptCardExpanded {
                     if !script.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Text(script.content)
-                            .font(.caption)
-                            .foregroundStyle(LunaColors.primaryText)
-                            .textSelection(.enabled)
+                        LunaMarkdownView(text: script.content, isUser: false)
+                            .equatable()
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(10)
-                            .background(LunaColors.surfaceRecessed.opacity(0.65), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .padding(12)
+                            .background(LunaColors.surfaceRecessed.opacity(0.75), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(LunaColors.separator.opacity(0.6), lineWidth: 0.6))
                         if script.truncated {
                             Text("已展示前 \(script.content.count) 字预览（全文共 \(script.totalLength) 字）")
                                 .font(.caption2)
@@ -1489,7 +1546,7 @@ struct LunaVideoStudioCanvasView: View {
                                     Text(item.speaker?.isEmpty == false ? "\(item.speaker!)：" : "\(item.shotName)：")
                                         .font(.caption2.weight(.semibold))
                                         .foregroundStyle(LunaColors.accent)
-                                    Text(item.dialogue)
+                                    inlineScriptText(item.dialogue)
                                         .font(.caption2)
                                         .foregroundStyle(LunaColors.primaryText)
                                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1572,7 +1629,7 @@ struct LunaVideoStudioCanvasView: View {
                         Text(item.speaker?.isEmpty == false ? "\(item.speaker!)：" : "\(item.shotName)：")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(LunaColors.secondaryText)
-                        Text(item.dialogue)
+                        inlineScriptText(item.dialogue)
                             .font(.caption2)
                             .foregroundStyle(LunaColors.primaryText)
                             .lineLimit(isScriptCardExpanded ? nil : 1)
@@ -2245,6 +2302,14 @@ private struct LunaVideoFrameFocusSheet: View {
 
 // MARK: - 7. 文案 / 剧本原生详情与改文案 Sheet（供分镜墙与 xyflow 文案节点共用，严格壳原画网分离）
 
+private func inlineScriptText(_ raw: String) -> Text {
+    let cleaned = LunaMarkdownView.simplifyLocalFileLinks(raw)
+    if let attr = InlineMarkdownCache.shared.attributedString(for: cleaned, highlightStatusKeywords: false) {
+        return Text(attr)
+    }
+    return Text(InlineMarkdownCache.stripResidualMarkers(cleaned))
+}
+
 private struct LunaVideoScriptDetailSheet: View {
     let projectId: String
     let scripts: [LunaVideoScriptItem]
@@ -2328,12 +2393,10 @@ private struct LunaVideoScriptDetailSheet: View {
                                     .font(.headline.weight(.semibold))
                                     .foregroundStyle(LunaColors.primaryText)
                                 if !script.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                    Text(script.content)
-                                        .font(.subheadline)
-                                        .foregroundStyle(LunaColors.primaryText)
-                                        .textSelection(.enabled)
+                                    LunaMarkdownView(text: script.content, isUser: false)
+                                        .equatable()
                                         .frame(maxWidth: .infinity, alignment: .leading)
-                                        .padding(12)
+                                        .padding(14)
                                         .background(LunaColors.surfaceElevated, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                                         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(LunaColors.separator, lineWidth: 0.6))
                                     if script.truncated {
@@ -2345,6 +2408,7 @@ private struct LunaVideoScriptDetailSheet: View {
                                     Text(script.displaySummary)
                                         .font(.subheadline)
                                         .foregroundStyle(LunaColors.secondaryText)
+                                        .textSelection(.enabled)
                                         .padding(12)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                         .background(LunaColors.surfaceElevated, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -2383,7 +2447,7 @@ private struct LunaVideoScriptDetailSheet: View {
                                                     .font(.caption.weight(.semibold))
                                                     .foregroundStyle(LunaColors.primaryText)
                                             }
-                                            Text(item.dialogue)
+                                            inlineScriptText(item.dialogue)
                                                 .font(.caption)
                                                 .foregroundStyle(LunaColors.primaryText)
                                                 .textSelection(.enabled)

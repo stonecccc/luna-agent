@@ -305,6 +305,10 @@ expect(decodedLegacyScripts?.scriptCount == 0 && decodedLegacyScripts?.scripts.i
 
 expect(updatedCanvas.contains("struct LunaVideoScriptItem") && updatedCanvas.contains("struct LunaVideoScriptDetailSheet"), "数据层与原生文案详情 Sheet 就绪")
 expect(updatedCanvas.contains("private func scriptSection(project:") && updatedCanvas.contains("01 文案 / 剧本") && updatedCanvas.contains("改文案"), "原生分镜墙顶部折叠式文案卡与一键改文案就绪")
+expect(!updatedCanvas.contains("Text(script.content)"), "视频工坊剧本展示区已彻底移除纯文本 Text(script.content) 裸渲染")
+let markdownViewHits = updatedCanvas.components(separatedBy: "LunaMarkdownView(text: script.content, isUser: false)").count - 1
+expect(markdownViewHits >= 2, "视频工坊剧本折叠展开区与全屏详情 Sheet 均复用 LunaMarkdownView 富文本渲染")
+expect(updatedCanvas.contains("stripMarkdownForSummary") && updatedCanvas.contains("inlineScriptText("), "剧本摘要去噪与分镜台词行内富文本渲染就绪")
 expect(updatedBridge.contains("\"type\": \"script\"") && updatedBridge.contains("case \"inspectScript\":") && updatedBridge.contains("case inspectScript("), "xyflow 桥接支持最左侧 script 起点节点与 inspectScript 原生回调")
 expect(xyflowHTML.contains("01 文案 / 剧本") && xyflowHTML.contains("inspectScript") && !xyflowHTML.contains("<video"), "离线 xyflow 单文件包含文案起点节点且严守壳原画网分离")
 
