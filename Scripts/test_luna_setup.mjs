@@ -27,6 +27,9 @@ import {
   checkMacSleepPolicy,
   runDoctorChecks,
   buildMicroPageHTML,
+  isAllowedMicroPageHost,
+  isAllowedMicroPageOrigin,
+  createPairingMicroServer,
   parseCLIArgs,
 } from './luna-setup.mjs';
 
@@ -320,4 +323,193 @@ test('AI 模型首配引导与 Mac 防休眠策略检测', async () => {
   });
   assert.equal(willSleep.status, 'warn');
   assert.ok(willSleep.title.includes('15 分钟'));
+});
+
+function rawHttpRequest({ port, method = 'GET', pathName = '/', headers = {} }) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        host: '127.0.0.1',
+        port,
+        method,
+        path: pathName,
+        headers,
+      },
+      (res) => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          body += chunk;
+        });
+        res.on('end', () => resolve({ statusCode: res.statusCode, body }));
+      }
+    );
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+test('配对微页防 DNS Rebinding：非法 Host 一律 403 拦截，仅放行 127.0.0.1/localhost 当前端口', async () => {
+  let refreshCount = 0;
+  const mockState = {
+    hostName: 'Demo Mac',
+    safetyCode: 'A4F2-88C1',
+    svg: '<svg>qr</svg>',
+    expiresAtMs: Date.now() + 300_000,
+    channelSummary: '同 Wi-Fi 局域网直连',
+  };
+  const server = createPairingMicroServer({
+    getState: () => mockState,
+    getPairedStatus: () => ({ paired: false, deviceLabel: '' }),
+    onRefresh: async () => {
+      refreshCount += 1;
+      return mockState;
+    },
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+
+  try {
+    assert.equal(isAllowedMicroPageHost(`127.0.0.1:${port}`, port), true);
+    assert.equal(isAllowedMicroPageHost(`localhost:${port}`, port), true);
+    assert.equal(isAllowedMicroPageHost('evil.example', port), false);
+    assert.equal(isAllowedMicroPageHost(`evil.example:${port}`, port), false);
+
+    // 真实 HTTP 请求：非法 Host（DNS Rebinding）访问首页与刷新接口必须返回 403
+    const evilGet = await rawHttpRequest({
+      port,
+      method: 'GET',
+      pathName: '/',
+      headers: { Host: 'evil.example' },
+    });
+    assert.equal(evilGet.statusCode, 403);
+    assert.equal(evilGet.body.includes('A4F2-88C1'), false);
+
+    const evilPost = await rawHttpRequest({
+      port,
+      method: 'POST',
+      pathName: '/api/refresh',
+      headers: { Host: `evil.example:${port}` },
+    });
+    assert.equal(evilPost.statusCode, 403);
+    assert.equal(refreshCount, 0);
+
+    // 合法 Host 放行
+    const okLoopback = await rawHttpRequest({
+      port,
+      method: 'GET',
+      pathName: '/',
+      headers: { Host: `127.0.0.1:${port}` },
+    });
+    assert.equal(okLoopback.statusCode, 200);
+    assert.ok(okLoopback.body.includes('A4F2-88C1'));
+
+    const okLocalhost = await rawHttpRequest({
+      port,
+      method: 'GET',
+      pathName: '/api/status',
+      headers: { Host: `localhost:${port}` },
+    });
+    assert.equal(okLocalhost.statusCode, 200);
+  } finally {
+    server.close();
+  }
+});
+
+test('配对微页防跨源 POST：非法 Origin 返回 403，空 Origin 与本机同源 Origin 正常放行', async () => {
+  let refreshCount = 0;
+  const mockState = {
+    hostName: 'Demo Mac',
+    safetyCode: 'B5E3-99D2',
+    svg: '<svg>qr2</svg>',
+    expiresAtMs: Date.now() + 300_000,
+    channelSummary: '同 Wi-Fi 局域网直连',
+  };
+  const server = createPairingMicroServer({
+    getState: () => mockState,
+    getPairedStatus: () => ({ paired: false, deviceLabel: '' }),
+    onRefresh: async () => {
+      refreshCount += 1;
+      return mockState;
+    },
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+
+  try {
+    assert.equal(isAllowedMicroPageOrigin(undefined, port), true);
+    assert.equal(isAllowedMicroPageOrigin('', port), true);
+    assert.equal(isAllowedMicroPageOrigin(`http://127.0.0.1:${port}`, port), true);
+    assert.equal(isAllowedMicroPageOrigin(`http://localhost:${port}`, port), true);
+    assert.equal(isAllowedMicroPageOrigin('https://evil.example', port), false);
+    assert.equal(isAllowedMicroPageOrigin('null', port), false);
+
+    // 真实 HTTP 请求：非法 Origin POST /api/refresh 必须返回 403 且不触发刷新
+    const evilOrigin = await rawHttpRequest({
+      port,
+      method: 'POST',
+      pathName: '/api/refresh',
+      headers: {
+        Host: `127.0.0.1:${port}`,
+        Origin: 'https://evil.example',
+      },
+    });
+    assert.equal(evilOrigin.statusCode, 403);
+    assert.equal(refreshCount, 0);
+
+    // 沙箱 null Origin 也必须拦截
+    const nullOrigin = await rawHttpRequest({
+      port,
+      method: 'POST',
+      pathName: '/api/refresh',
+      headers: {
+        Host: `127.0.0.1:${port}`,
+        Origin: 'null',
+      },
+    });
+    assert.equal(nullOrigin.statusCode, 403);
+    assert.equal(refreshCount, 0);
+
+    // 本机同源 Origin 放行
+    const sameOrigin = await rawHttpRequest({
+      port,
+      method: 'POST',
+      pathName: '/api/refresh',
+      headers: {
+        Host: `127.0.0.1:${port}`,
+        Origin: `http://127.0.0.1:${port}`,
+      },
+    });
+    assert.equal(sameOrigin.statusCode, 200);
+    assert.equal(refreshCount, 1);
+
+    // 无 Origin（本机 curl/CLI）放行
+    const emptyOrigin = await rawHttpRequest({
+      port,
+      method: 'POST',
+      pathName: '/api/refresh',
+      headers: {
+        Host: `localhost:${port}`,
+      },
+    });
+    assert.equal(emptyOrigin.statusCode, 200);
+    assert.equal(refreshCount, 2);
+  } finally {
+    server.close();
+  }
+});
+
+test('--port 正整数范围校验（1-65535）与 install-mac.sh mktemp 模板末尾 XXXXXX 校验', () => {
+  for (const bad of ['0', '65536', '-1', 'abc', '8799.5']) {
+    assert.throws(() => parseCLIArgs(['setup', '--port', bad]), /端口号/);
+  }
+  assert.throws(() => parseCLIArgs(['setup', '--port']), /端口号/);
+  assert.equal(parseCLIArgs(['setup', '--port', '1']).port, 1);
+  assert.equal(parseCLIArgs(['setup', '--port', '65535']).port, 65535);
+
+  const installSh = fs.readFileSync(path.join(REPO_ROOT, 'Scripts/install-mac.sh'), 'utf8');
+  assert.ok(installSh.includes('mktemp "${TMPDIR:-/tmp}/luna-node.tar.gz.XXXXXX"'));
+  assert.equal(installSh.includes('XXXXXX.tar.gz'), false);
 });
