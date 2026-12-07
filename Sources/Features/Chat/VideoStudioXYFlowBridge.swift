@@ -54,7 +54,9 @@ public enum LunaVideoXYFlowGraphBuilder {
             } else {
                 let nid = "script-placeholder"
                 primaryScriptNodeId = nid
-                let firstDialogue = project.segments.flatMap(\.shots).compactMap(\.dialogue).first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                let firstDialogue = project.segments.flatMap(\.shots).compactMap(\.dialogue)
+                    .map { LunaVideoScriptItem.stripMarkdownForSummary($0) }
+                    .first { !$0.isEmpty }
                 let data: [String: Any] = [
                     "scriptId": "",
                     "title": shotDialoguesCount > 0 ? "项目分镜台词" : "等待生成文案",
