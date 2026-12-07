@@ -74,7 +74,10 @@ public struct LunaMarkdownView: View, Equatable {
             }
         }
         .tint(LunaColors.accent)
+        .geometryGroup()
+        #if os(macOS)
         .textSelection(.enabled)
+        #endif
     }
 
     // MARK: - 块级子视图
@@ -177,7 +180,10 @@ public struct LunaMarkdownView: View, Equatable {
             Rectangle().fill(LunaColors.separator).frame(height: 0.5)
             ScrollView(.horizontal, showsIndicators: true) {
                 Text(code).font(.system(size: 12.5, design: .monospaced)).foregroundStyle(LunaColors.primaryText)
-                    .textSelection(.enabled).padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                    #if os(macOS)
+                    .textSelection(.enabled)
+                    #endif
+                    .padding(12).frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .background(LunaColors.surfaceRecessed, in: RoundedRectangle(cornerRadius: 14, style: .continuous))

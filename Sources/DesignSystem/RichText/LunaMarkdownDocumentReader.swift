@@ -9,6 +9,15 @@ import AppKit
 
 // MARK: - 1. Markdown 文档识别与多编码安全解码
 
+/// 控制 Markdown 文档阅读器在何种块数阈值内使用全量 VStack，避免 iOS LazyVStack 动态高度重算引发向上回弹/滑不到底。
+public enum LunaMarkdownScrollLayoutPolicy {
+    public static let eagerStackBlockThreshold = 240
+
+    public static func shouldUseEagerStack(blockCount: Int) -> Bool {
+        blockCount <= eagerStackBlockThreshold
+    }
+}
+
 public enum LunaMarkdownDocumentDetector {
     public static let markdownExtensions: Set<String> = ["md", "markdown", "mdown", "mkd", "mkdn"]
 
@@ -315,10 +324,23 @@ public struct LunaMarkdownDocumentReaderSheet: View {
 
     private func formattedReaderBody(blocks: [LunaRichBlock]) -> some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 11) {
-                ForEach(blocks) { block in
-                    LunaMarkdownView(blocks: [block], isUser: false, isStreaming: false)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+            Group {
+                if LunaMarkdownScrollLayoutPolicy.shouldUseEagerStack(blockCount: blocks.count) {
+                    VStack(alignment: .leading, spacing: 11) {
+                        ForEach(blocks) { block in
+                            LunaMarkdownView(blocks: [block], isUser: false, isStreaming: false)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    .geometryGroup()
+                } else {
+                    LazyVStack(alignment: .leading, spacing: 11) {
+                        ForEach(blocks) { block in
+                            LunaMarkdownView(blocks: [block], isUser: false, isStreaming: false)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .geometryGroup()
+                        }
+                    }
                 }
             }
             .padding(.horizontal, 18)
@@ -326,6 +348,7 @@ public struct LunaMarkdownDocumentReaderSheet: View {
             .padding(.bottom, 36)
             .lunaReadableWidth(760)
         }
+        .scrollDismissesKeyboard(.interactively)
         .scrollIndicators(.visible)
     }
 
@@ -361,7 +384,9 @@ public struct LunaMarkdownDocumentReaderSheet: View {
                     .font(.system(size: 13, design: .monospaced))
                     .lineSpacing(4)
                     .foregroundStyle(LunaColors.primaryText)
+                    #if os(macOS)
                     .textSelection(.enabled)
+                    #endif
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(14)
                     .background(LunaColors.surfaceRecessed, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -374,7 +399,9 @@ public struct LunaMarkdownDocumentReaderSheet: View {
             .padding(.top, 12)
             .padding(.bottom, 36)
             .lunaReadableWidth(780)
+            .geometryGroup()
         }
+        .scrollDismissesKeyboard(.interactively)
         .scrollIndicators(.visible)
     }
 

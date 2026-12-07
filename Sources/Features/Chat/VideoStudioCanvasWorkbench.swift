@@ -112,12 +112,14 @@ public struct LunaVideoProjectStage: Codable, Identifiable, Equatable, Sendable 
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        let rawId = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? UUID().uuidString
-        self.id = rawId
-        self.title = (try? c.decodeIfPresent(String.self, forKey: .title))
+        let decodedTitle = (try? c.decodeIfPresent(String.self, forKey: .title))
             ?? (try? c.decodeIfPresent(String.self, forKey: .name))
-            ?? rawId
-        self.status = (try? c.decodeIfPresent(String.self, forKey: .status)) ?? "pending"
+        let statusVal = (try? c.decodeIfPresent(String.self, forKey: .status)) ?? "pending"
+        let rawId = (try? c.decodeIfPresent(String.self, forKey: .id))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallbackId = (decodedTitle?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : "stage-\($0)" } ?? "stage-\(statusVal)"
+        self.id = (rawId?.isEmpty == false) ? rawId! : fallbackId
+        self.title = decodedTitle ?? self.id
+        self.status = statusVal
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -149,15 +151,18 @@ public struct LunaVideoCastOption: Codable, Identifiable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        let rawId = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? UUID().uuidString
-        self.id = rawId
-        self.label = (try? c.decodeIfPresent(String.self, forKey: .label))
+        let decodedLabel = (try? c.decodeIfPresent(String.self, forKey: .label))
             ?? (try? c.decodeIfPresent(String.self, forKey: .name))
             ?? "候选方案"
-        self.imagePath = (try? c.decodeIfPresent(String.self, forKey: .assetPath))
+        let imgPath = (try? c.decodeIfPresent(String.self, forKey: .assetPath))
             ?? (try? c.decodeIfPresent(String.self, forKey: .imagePath))
-        self.imageUrl = (try? c.decodeIfPresent(String.self, forKey: .url))
+        let imgUrl = (try? c.decodeIfPresent(String.self, forKey: .url))
             ?? (try? c.decodeIfPresent(String.self, forKey: .imageUrl))
+        let rawId = (try? c.decodeIfPresent(String.self, forKey: .id))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.id = (rawId?.isEmpty == false) ? rawId! : "cast-\(decodedLabel)-\(imgUrl ?? imgPath ?? "default")"
+        self.label = decodedLabel
+        self.imagePath = imgPath
+        self.imageUrl = imgUrl
         self.selected = (try? c.decodeIfPresent(Bool.self, forKey: .selected)) ?? false
     }
 
@@ -213,14 +218,16 @@ public struct LunaVideoShotItem: Codable, Identifiable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        let rawId = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? UUID().uuidString
-        self.id = rawId
-        self.displayName = (try? c.decodeIfPresent(String.self, forKey: .displayName))
+        let name = (try? c.decodeIfPresent(String.self, forKey: .displayName))
             ?? (try? c.decodeIfPresent(String.self, forKey: .title))
             ?? (try? c.decodeIfPresent(String.self, forKey: .name))
             ?? "镜头画面"
+        let dlg = try? c.decodeIfPresent(String.self, forKey: .dialogue)
+        let rawId = (try? c.decodeIfPresent(String.self, forKey: .id))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.id = (rawId?.isEmpty == false) ? rawId! : "shot-\(name)-\(dlg?.prefix(24) ?? "")"
+        self.displayName = name
         self.speaker = try? c.decodeIfPresent(String.self, forKey: .speaker)
-        self.dialogue = try? c.decodeIfPresent(String.self, forKey: .dialogue)
+        self.dialogue = dlg
         self.durationSec = try? c.decodeIfPresent(Double.self, forKey: .durationSec)
 
         if let sObj = try? c.decodeIfPresent(LunaVideoMediaAsset.self, forKey: .startFrame) {
@@ -295,12 +302,13 @@ public struct LunaVideoSegmentItem: Codable, Identifiable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        let rawId = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? UUID().uuidString
-        self.id = rawId
-        self.displayName = (try? c.decodeIfPresent(String.self, forKey: .displayName))
+        let name = (try? c.decodeIfPresent(String.self, forKey: .displayName))
             ?? (try? c.decodeIfPresent(String.self, forKey: .title))
             ?? (try? c.decodeIfPresent(String.self, forKey: .name))
             ?? "视频片段"
+        let rawId = (try? c.decodeIfPresent(String.self, forKey: .id))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.id = (rawId?.isEmpty == false) ? rawId! : "seg-\(name)"
+        self.displayName = name
         self.bgmStyle = try? c.decodeIfPresent(String.self, forKey: .bgmStyle)
         self.finalVideoPath = try? c.decodeIfPresent(String.self, forKey: .finalVideoPath)
         self.finalVideoUrl = try? c.decodeIfPresent(String.self, forKey: .finalVideoUrl)
@@ -420,11 +428,14 @@ public struct LunaVideoScriptItem: Codable, Identifiable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        let rawId = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? UUID().uuidString
-        self.id = rawId
-        self.title = (try? c.decodeIfPresent(String.self, forKey: .title))
+        let decodedTitle = (try? c.decodeIfPresent(String.self, forKey: .title))
             ?? (try? c.decodeIfPresent(String.self, forKey: .name))
             ?? "项目文案"
+        let relPath = try? c.decodeIfPresent(String.self, forKey: .relativePath)
+        let rawId = (try? c.decodeIfPresent(String.self, forKey: .id))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallbackAnchor = (relPath?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? decodedTitle
+        self.id = (rawId?.isEmpty == false) ? rawId! : "script-\(fallbackAnchor)"
+        self.title = decodedTitle
         self.summary = (try? c.decodeIfPresent(String.self, forKey: .summary))
             ?? (try? c.decodeIfPresent(String.self, forKey: .excerpt))
             ?? ""
@@ -435,7 +446,7 @@ public struct LunaVideoScriptItem: Codable, Identifiable, Equatable, Sendable {
         self.content = body
         self.truncated = (try? c.decodeIfPresent(Bool.self, forKey: .truncated)) ?? false
         self.totalLength = (try? c.decodeIfPresent(Int.self, forKey: .totalLength)) ?? body.count
-        self.relativePath = try? c.decodeIfPresent(String.self, forKey: .relativePath)
+        self.relativePath = relPath
         self.updatedAt = try? c.decodeIfPresent(String.self, forKey: .updatedAt)
     }
 
@@ -737,14 +748,18 @@ public final class LunaVideoProjectStore {
             isEndpointAvailable = true
             lastLoadError = nil
             lastRefreshedAt = Date()
-            projects = decoded.projects
+            if projects != decoded.projects {
+                projects = decoded.projects
+            }
             let nextSelected: String?
             if let currentId = selectedProjectId, decoded.projects.contains(where: { $0.projectId == currentId }) {
                 nextSelected = currentId
             } else {
                 nextSelected = decoded.activeProject?.projectId ?? decoded.projects.first?.projectId
             }
-            selectedProjectId = nextSelected
+            if selectedProjectId != nextSelected {
+                selectedProjectId = nextSelected
+            }
             if let nextSelected {
                 await loadProjectDetail(projectId: nextSelected, force: force)
             }
@@ -776,7 +791,7 @@ public final class LunaVideoProjectStore {
                 coalesce: !force
             )
             let env = try LunaJSON.decoder.decode(LunaVideoProjectDetailEnvelope.self, from: data)
-            if let detail = env.project {
+            if let detail = env.project, detailsById[projectId] != detail {
                 detailsById[projectId] = detail
             }
         } catch {
@@ -947,6 +962,32 @@ enum LunaVideoCanvasViewMode: String, CaseIterable, Identifiable {
     var symbolName: String { self == .storyboardWall ? "rectangle.grid.1x2.fill" : "point.3.connected.trianglepath.dotted" }
 }
 
+enum LunaVideoStudioComposerPolicy {
+    static func trimmedDraft(_ text: String) -> String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 与主聊天输入栏保持一致：只要有非空内容且不在当前发送中就允许发送，不被外部 isBusy 静默锁死。
+    static func canSendComposer(text: String, isSending: Bool, isBusy: Bool) -> Bool {
+        let _ = isBusy
+        return !trimmedDraft(text).isEmpty && !isSending
+    }
+
+    /// 关卡放行按钮仅防当前并发发送，不被外部 isBusy 静默锁死。
+    static func canTriggerGateAction(isSending: Bool, isBusy: Bool) -> Bool {
+        let _ = isBusy
+        return !isSending
+    }
+
+    static func canSendFrameFix(note: String, referenceImageCount: Int) -> Bool {
+        !trimmedDraft(note).isEmpty || referenceImageCount > 0
+    }
+
+    static func canSendScriptEdit(note: String) -> Bool {
+        !trimmedDraft(note).isEmpty
+    }
+}
+
 struct LunaVideoStudioCanvasView: View {
     let bot: LunaMausBot
     let threadId: String
@@ -965,6 +1006,7 @@ struct LunaVideoStudioCanvasView: View {
     @State private var selectedSegmentId: String? = nil
     @State private var composerText: String = ""
     @State private var isSending = false
+    @FocusState private var isComposerFocused: Bool
     @State private var toastMessage: String? = nil
     @State private var focusedFrameTarget: FocusedFrameTarget? = nil
     @State private var focusedScriptTarget: FocusedScriptTarget? = nil
@@ -1017,6 +1059,14 @@ struct LunaVideoStudioCanvasView: View {
         var secondsLeft: Double
     }
 
+    private var canSendComposer: Bool {
+        LunaVideoStudioComposerPolicy.canSendComposer(text: composerText, isSending: isSending, isBusy: isBusy)
+    }
+
+    private var canTriggerGateAction: Bool {
+        LunaVideoStudioComposerPolicy.canTriggerGateAction(isSending: isSending, isBusy: isBusy)
+    }
+
     private var activeProject: LunaVideoProjectSnapshot? { projectStore.activeProject }
 
     private var currentSegment: LunaVideoSegmentItem? {
@@ -1052,6 +1102,7 @@ struct LunaVideoStudioCanvasView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             bottomOverlayDock
+                .zIndex(10)
         }
         .background(LunaColors.background)
         .task(id: threadId) {
@@ -1141,8 +1192,16 @@ struct LunaVideoStudioCanvasView: View {
                         composerText = "修改文案："
                     }
                     showToast("已填入底部指令条，继续补充修改要求即可")
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(150))
+                        isComposerFocused = true
+                    }
                 }
             )
+            #if os(iOS)
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
+            #endif
         }
         #if os(iOS)
         .fullScreenCover(item: $activeVideoPlayTarget) { target in
@@ -1465,8 +1524,12 @@ struct LunaVideoStudioCanvasView: View {
                         .padding(.horizontal, 24)
                     }
                 }
-                .padding(.vertical, 14)
+                .padding(.top, 14)
+                .padding(.bottom, 32)
+                .geometryGroup()
             }
+            .scrollDismissesKeyboard(.interactively)
+            .scrollIndicators(.visible)
     }
 
     @ViewBuilder
@@ -1509,6 +1572,7 @@ struct LunaVideoStudioCanvasView: View {
                     Button {
                         LunaHaptics.selection()
                         composerText = "修改文案（\(script.title)）："
+                        isComposerFocused = true
                         showToast("已填入底部指令条，直接写怎么改即可")
                     } label: {
                         Label("改文案", systemImage: "pencil")
@@ -1517,6 +1581,7 @@ struct LunaVideoStudioCanvasView: View {
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
                             .background(LunaColors.accentSoft, in: Capsule())
+                            .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
                 }
@@ -1584,6 +1649,18 @@ struct LunaVideoStudioCanvasView: View {
 
                     Button {
                         LunaHaptics.selection()
+                        let copyPayload = script.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? script.displaySummary : script.content
+                        LunaClipboard.copy(copyPayload)
+                        showToast("已复制文案全文")
+                    } label: {
+                        Label("复制", systemImage: "doc.on.doc")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(LunaColors.secondaryText)
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        LunaHaptics.selection()
                         focusedScriptTarget = FocusedScriptTarget(
                             projectId: project.projectId,
                             scripts: project.scripts,
@@ -1612,6 +1689,7 @@ struct LunaVideoStudioCanvasView: View {
                     Button {
                         LunaHaptics.selection()
                         composerText = "修改文案台词："
+                        isComposerFocused = true
                         showToast("已填入底部指令条")
                     } label: {
                         Label("改文案", systemImage: "pencil")
@@ -1620,6 +1698,7 @@ struct LunaVideoStudioCanvasView: View {
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
                             .background(LunaColors.accentSoft, in: Capsule())
+                            .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
                 }
@@ -1663,16 +1742,20 @@ struct LunaVideoStudioCanvasView: View {
                         .foregroundStyle(LunaColors.secondaryText)
                 }
                 Spacer(minLength: 4)
-                Button("写文案") {
+                Button {
                     LunaHaptics.selection()
                     composerText = "帮我写一版短视频文案："
+                    isComposerFocused = true
                     showToast("已填入底部指令条")
+                } label: {
+                    Text("写文案")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(LunaColors.accent)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(LunaColors.accentSoft, in: Capsule())
+                        .contentShape(Capsule())
                 }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(LunaColors.accent)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(LunaColors.accentSoft, in: Capsule())
                 .buttonStyle(.plain)
             }
             .padding(12)
@@ -1955,28 +2038,38 @@ struct LunaVideoStudioCanvasView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.white)
                     Spacer()
-                    Button("立即开始") {
+                    Button {
                         let act = pending
                         cancelHighCostCountdown()
-                        Task {
+                        Task { @MainActor in
+                            isSending = true
+                            defer { isSending = false }
                             let ok = await onSendCommand(act.message, [], act.context)
                             showToast(ok ? "已通知开始执行" : "发送没成功，请稍后重试")
                         }
+                    } label: {
+                        Text("立即开始")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.9))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .contentShape(Capsule())
                     }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.9))
                     .buttonStyle(.plain)
 
-                    Button("取消") {
+                    Button {
                         LunaHaptics.selection()
                         cancelHighCostCountdown()
                         showToast("已取消，未消耗任何额度")
+                    } label: {
+                        Text("取消")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(LunaColors.warning)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(Color.white.opacity(0.16), in: Capsule())
+                            .contentShape(Capsule())
                     }
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(LunaColors.warning)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(Color.white.opacity(0.16), in: Capsule())
                     .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 14)
@@ -1988,13 +2081,16 @@ struct LunaVideoStudioCanvasView: View {
                 let labels = project.gateActionLabels
                 HStack(spacing: 10) {
                     Button {
+                        guard canTriggerGateAction else { return }
                         LunaHaptics.light()
                         let action = LunaVideoActionPayload(projectId: project.projectId, action: .approveGate)
                         let ctx = LunaVideoClientContextBuilder.build(preferences: creativeParams, executionMode: executionMode, action: action)
                         if labels.isHighCost {
                             startHighCostCountdown(label: "开始拍片", message: labels.primary, context: ctx)
                         } else {
-                            Task {
+                            Task { @MainActor in
+                                isSending = true
+                                defer { isSending = false }
                                 let ok = await onSendCommand(labels.primary, [], ctx)
                                 showToast(ok ? "已放行进入下一步" : "发送没成功，请稍后重试")
                             }
@@ -2005,13 +2101,15 @@ struct LunaVideoStudioCanvasView: View {
                             .foregroundStyle(.white)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
-                            .background(LunaColors.accent, in: Capsule())
+                            .background(canTriggerGateAction ? LunaColors.accent : LunaColors.tertiaryText.opacity(0.45), in: Capsule())
+                            .contentShape(Capsule())
                     }
-                    .buttonStyle(.plain)
-                    .disabled(isBusy || isSending)
+                    .buttonStyle(LunaTactileButtonStyle(scale: 0.97))
+                    .disabled(!canTriggerGateAction)
 
                     Button {
                         LunaHaptics.selection()
+                        isComposerFocused = true
                         showToast("点上方任意画面即可单独微调，或在下方直接说")
                     } label: {
                         Text(labels.secondary)
@@ -2021,43 +2119,28 @@ struct LunaVideoStudioCanvasView: View {
                             .padding(.vertical, 10)
                             .background(LunaColors.surfaceElevated, in: Capsule())
                             .overlay(Capsule().strokeBorder(LunaColors.separator, lineWidth: 0.6))
+                            .contentShape(Capsule())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(LunaTactileButtonStyle(scale: 0.97))
                 }
                 .padding(.horizontal, 14)
             }
 
             // 底部极简指令条
-            HStack(spacing: 8) {
+            HStack(alignment: .bottom, spacing: 8) {
                 TextField("给 \(botDisplayName) 补充文案、画面或配乐要求…", text: $composerText, axis: .vertical)
                     .lineLimit(1...3)
                     .font(.subheadline)
+                    .focused($isComposerFocused)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .background(LunaColors.surfaceElevated, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(LunaColors.separator, lineWidth: 0.6))
-
-                Button {
-                    let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !text.isEmpty, !isSending else { return }
-                    LunaHaptics.light()
-                    isSending = true
-                    let ctx = LunaVideoClientContextBuilder.build(
-                        preferences: creativeParams,
-                        executionMode: executionMode,
-                        action: nil
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .strokeBorder(isComposerFocused ? LunaColors.accent.opacity(0.6) : LunaColors.separator, lineWidth: isComposerFocused ? 0.9 : 0.6)
                     )
-                    Task {
-                        let ok = await onSendCommand(text, [], ctx)
-                        isSending = false
-                        if ok {
-                            composerText = ""
-                            showToast("已发送给 \(botDisplayName)")
-                        } else {
-                            showToast("没发出去，请稍后重试")
-                        }
-                    }
-                } label: {
+
+                Button(action: sendComposerDraft) {
                     Group {
                         if isSending {
                             ProgressView().controlSize(.mini).tint(.white)
@@ -2066,18 +2149,47 @@ struct LunaVideoStudioCanvasView: View {
                         }
                     }
                     .foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
-                    .background(composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? LunaColors.tertiaryText.opacity(0.45) : LunaColors.accent, in: Circle())
+                    .frame(width: 36, height: 36)
+                    .background(canSendComposer ? LunaColors.accent : LunaColors.tertiaryText.opacity(0.45), in: Circle())
+                    .contentShape(Circle())
                 }
-                .buttonStyle(.plain)
-                .disabled(composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSending || isBusy)
+                .buttonStyle(LunaTactileButtonStyle(scale: 0.92))
+                .disabled(!canSendComposer)
+                .accessibilityLabel("发送要求")
+                #if os(macOS)
+                .keyboardShortcut(.return, modifiers: .command)
+                #endif
             }
             .padding(.horizontal, 14)
             .padding(.bottom, 10)
             .padding(.top, 4)
         }
         .background(LunaColors.surfacePrimary.opacity(0.96))
+        .contentShape(Rectangle())
         .overlay(alignment: .top) { Divider().overlay(LunaColors.separator) }
+    }
+
+    private func sendComposerDraft() {
+        let text = LunaVideoStudioComposerPolicy.trimmedDraft(composerText)
+        guard !text.isEmpty, !isSending else { return }
+        LunaHaptics.light()
+        isComposerFocused = false
+        isSending = true
+        let ctx = LunaVideoClientContextBuilder.build(
+            preferences: creativeParams,
+            executionMode: executionMode,
+            action: nil
+        )
+        Task { @MainActor in
+            defer { isSending = false }
+            let ok = await onSendCommand(text, [], ctx)
+            if ok {
+                composerText = ""
+                showToast("已发送给 \(botDisplayName)")
+            } else {
+                showToast("没发出去，请稍后重试")
+            }
+        }
     }
 
     private func startHighCostCountdown(label: String, message: String, context: [String: Any]?) {
@@ -2246,20 +2358,24 @@ private struct LunaVideoFrameFocusSheet: View {
                             .padding(.vertical, 8)
                             .background(LunaColors.surfaceElevated, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(LunaColors.separator, lineWidth: 0.6))
-                        Button("发送重修") {
-                            let clean = fixNote.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let canFix = LunaVideoStudioComposerPolicy.canSendFrameFix(note: fixNote, referenceImageCount: referenceImages.count)
+                        Button {
+                            let clean = LunaVideoStudioComposerPolicy.trimmedDraft(fixNote)
                             guard !clean.isEmpty || !referenceImages.isEmpty else { return }
                             LunaHaptics.light()
                             onFixFrame(clean.isEmpty ? "请按所附实拍参考图修正这一帧" : clean, referenceImages)
                             dismiss()
+                        } label: {
+                            Text("发送重修")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 9)
+                                .background(canFix ? LunaColors.accent : LunaColors.tertiaryText.opacity(0.45), in: Capsule())
+                                .contentShape(Capsule())
                         }
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
-                        .background((fixNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && referenceImages.isEmpty) ? LunaColors.tertiaryText.opacity(0.45) : LunaColors.accent, in: Capsule())
-                        .buttonStyle(.plain)
-                        .disabled(fixNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && referenceImages.isEmpty)
+                        .buttonStyle(LunaTactileButtonStyle(scale: 0.96))
+                        .disabled(!canFix)
                     }
                 }
                 .padding(.horizontal, 16)
@@ -2321,6 +2437,7 @@ private struct LunaVideoScriptDetailSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var selectedScriptId: String?
     @State private var editNote: String = ""
+    @State private var didCopyScript = false
 
     init(
         projectId: String,
@@ -2389,9 +2506,29 @@ private struct LunaVideoScriptDetailSheet: View {
                     VStack(alignment: .leading, spacing: 14) {
                         if let script = currentScript {
                             VStack(alignment: .leading, spacing: 8) {
-                                Text(script.title)
-                                    .font(.headline.weight(.semibold))
-                                    .foregroundStyle(LunaColors.primaryText)
+                                HStack(alignment: .center, spacing: 8) {
+                                    Text(script.title)
+                                        .font(.headline.weight(.semibold))
+                                        .foregroundStyle(LunaColors.primaryText)
+                                    Spacer(minLength: 8)
+                                    Button {
+                                        LunaHaptics.selection()
+                                        let payload = script.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? script.displaySummary : script.content
+                                        LunaClipboard.copy(payload)
+                                        didCopyScript = true
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                                            didCopyScript = false
+                                        }
+                                    } label: {
+                                        Label(didCopyScript ? "已复制" : "复制全文", systemImage: didCopyScript ? "checkmark" : "doc.on.doc")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(didCopyScript ? LunaColors.success : LunaColors.accent)
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 5)
+                                            .background(LunaColors.accentSoft, in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
                                 if !script.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                     LunaMarkdownView(text: script.content, isUser: false)
                                         .equatable()
@@ -2408,7 +2545,9 @@ private struct LunaVideoScriptDetailSheet: View {
                                     Text(script.displaySummary)
                                         .font(.subheadline)
                                         .foregroundStyle(LunaColors.secondaryText)
+                                        #if os(macOS)
                                         .textSelection(.enabled)
+                                        #endif
                                         .padding(12)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                         .background(LunaColors.surfaceElevated, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -2450,7 +2589,9 @@ private struct LunaVideoScriptDetailSheet: View {
                                             inlineScriptText(item.dialogue)
                                                 .font(.caption)
                                                 .foregroundStyle(LunaColors.primaryText)
+                                                #if os(macOS)
                                                 .textSelection(.enabled)
+                                                #endif
                                         }
                                     }
                                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -2461,8 +2602,13 @@ private struct LunaVideoScriptDetailSheet: View {
                             }
                         }
                     }
-                    .padding(16)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 16)
+                    .padding(.bottom, 36)
+                    .geometryGroup()
                 }
+                .scrollDismissesKeyboard(.interactively)
+                .scrollIndicators(.visible)
 
                 Divider().overlay(LunaColors.separator)
 
@@ -2489,20 +2635,24 @@ private struct LunaVideoScriptDetailSheet: View {
                             .padding(.vertical, 8)
                             .background(LunaColors.surfaceElevated, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(LunaColors.separator, lineWidth: 0.6))
-                        Button("发送改文案") {
-                            let clean = editNote.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let canEdit = LunaVideoStudioComposerPolicy.canSendScriptEdit(note: editNote)
+                        Button {
+                            let clean = LunaVideoStudioComposerPolicy.trimmedDraft(editNote)
                             guard !clean.isEmpty else { return }
                             LunaHaptics.light()
                             onEditScript(currentScript, clean)
                             dismiss()
+                        } label: {
+                            Text("发送改文案")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 9)
+                                .background(canEdit ? LunaColors.accent : LunaColors.tertiaryText.opacity(0.45), in: Capsule())
+                                .contentShape(Capsule())
                         }
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
-                        .background(editNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? LunaColors.tertiaryText.opacity(0.45) : LunaColors.accent, in: Capsule())
-                        .buttonStyle(.plain)
-                        .disabled(editNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .buttonStyle(LunaTactileButtonStyle(scale: 0.96))
+                        .disabled(!canEdit)
                     }
                 }
                 .padding(.horizontal, 16)
