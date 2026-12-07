@@ -88,7 +88,7 @@ test('端点自动采集排序：en0 局域网优先 → Bonjour → Tailscale �
     port: 8799,
     hostname: 'Studio-Mac.local',
     tailscaleDnsName: 'studio-mac.tailnet.ts.net.',
-    publicUrl: 'https://c-demo.openmausbot.app',
+    publicUrl: 'https://c-demo.luna-agent.example',
     networkInterfaces: {
       lo0: [{ address: '127.0.0.1', family: 'IPv4', internal: true }],
       en1: [{ address: '172.16.8.21', family: 'IPv4', internal: false }],
@@ -104,7 +104,7 @@ test('端点自动采集排序：en0 局域网优先 → Bonjour → Tailscale �
       ['lan', 'http://172.16.8.21:8799'],
       ['bonjour', 'http://studio-mac.local:8799'],
       ['tailnet', 'https://studio-mac.tailnet.ts.net'],
-      ['tunnel', 'https://c-demo.openmausbot.app'],
+      ['tunnel', 'https://c-demo.luna-agent.example'],
     ]
   );
   assert.equal(endpoints.some((e) => e.url.includes('127.0.0.1') || e.url.includes('localhost')), false);
@@ -119,7 +119,7 @@ test('luna-pair-v3 载荷编解码与安全拦截', () => {
     endpoints: [
       { kind: 'lan', url: 'http://127.0.0.1:8799', p: 1 }, // 必须被自动剔除
       { kind: 'lan', url: 'http://10.0.0.42:8799', p: 10 },
-      { kind: 'tunnel', url: 'https://c-demo.openmausbot.app', p: 40 },
+      { kind: 'tunnel', url: 'https://c-demo.luna-agent.example', p: 40 },
     ],
   });
 
@@ -160,11 +160,11 @@ test('日志脱敏与微页零技术黑话检查', () => {
   assert.ok(html.includes('A4F2-88C1'));
   assert.ok(html.includes('/api/status'));
   assert.ok(html.includes('/api/refresh'));
-  assert.equal(html.includes('MausBot'), false);
+  assert.equal(/mausbot|pi-?link/i.test(html), false);
   assert.equal(html.includes('HTTP 401'), false);
 });
 
-test('端到端模拟 OpenMausBot 回环接口：探测、签码、7 项体检与已停用服务保护', async () => {
+test('端到端模拟 Luna Agent 本机引擎回环接口：探测、签码、7 项体检与已停用服务保护', async () => {
   const server = http.createServer((req, res) => {
     const url = new URL(req.url || '/', 'http://127.0.0.1');
     const json = (code, data) => {
@@ -185,7 +185,7 @@ test('端到端模拟 OpenMausBot 回环接口：探测、签码、7 项体检�
       });
     }
     if (req.method === 'GET' && url.pathname === '/api/auth/pairing') {
-      return json(200, { pairings: [], publicUrl: 'https://c-demo.openmausbot.app' });
+      return json(200, { pairings: [], publicUrl: 'https://c-demo.luna-agent.example' });
     }
     if (req.method === 'GET' && url.pathname === '/api/auth/sessions') {
       return json(200, { sessions: [{ id: 'sess-1', label: 'My iPhone' }] });
@@ -259,4 +259,6 @@ test('CLI 参数解析与 quickstart.sh Schema v4 回归校验', () => {
   assert.ok(readme.includes('install-mac.sh'));
   assert.ok(readme.includes('luna doctor --fix'));
   assert.ok(readme.includes('<details>'));
+  // 品牌统一门禁：README.md 不得出现 PiLink / pi-link / MausBot / OpenMausBot
+  assert.equal(/pi-?link|openmausbot|mausbot/i.test(readme), false);
 });
