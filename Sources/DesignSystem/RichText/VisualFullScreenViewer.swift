@@ -277,7 +277,7 @@ struct LunaVisualFullScreenView: View {
         }
     }
 
-    private func copyText(_ value: String) { UIPasteboard.general.string = value }
+    private func copyText(_ value: String) { LunaClipboard.copy(value) }
 }
 
 // MARK: - 原生缩放滚动容器（iOS UIScrollView / macOS NSScrollView，彻底消除缩放与滚动手势冲突）
@@ -352,7 +352,7 @@ private struct LunaNativeZoomScrollContainer<Content: View>: UIViewRepresentable
 
         if let target = requestedZoomTarget {
             let clamped = min(max(target, scrollView.minimumZoomScale), scrollView.maximumZoomScale)
-            DispatchQueue.main.async { self.requestedZoomTarget = nil }
+            Task { @MainActor in self.requestedZoomTarget = nil }
             scrollView.setZoomScale(clamped, animated: true)
         }
     }
@@ -373,7 +373,7 @@ private struct LunaNativeZoomScrollContainer<Content: View>: UIViewRepresentable
             centerContentIfNeeded(in: scrollView)
             let scale = scrollView.zoomScale
             if abs(parent.zoomScale - scale) > 0.01 {
-                DispatchQueue.main.async { self.parent.zoomScale = scale }
+                Task { @MainActor in self.parent.zoomScale = scale }
             }
         }
 
@@ -452,12 +452,12 @@ private struct LunaNativeZoomScrollContainer<Content: View>: NSViewRepresentable
 
         if let target = requestedZoomTarget {
             let clamped = min(max(target, scrollView.minMagnification), scrollView.maxMagnification)
-            DispatchQueue.main.async { self.requestedZoomTarget = nil }
+            Task { @MainActor in self.requestedZoomTarget = nil }
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.18
                 scrollView.animator().magnification = clamped
             }
-            DispatchQueue.main.async { self.zoomScale = clamped }
+            Task { @MainActor in self.zoomScale = clamped }
         }
     }
 

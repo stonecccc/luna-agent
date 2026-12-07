@@ -83,13 +83,26 @@ public struct LunaMausTask: Identifiable, Codable, Hashable {
         let hs = (handoffState ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return Self.interruptedStates.contains(hs)
     }
+    public static let terminalStates: Set<String> = [
+        "idle", "done", "completed", "finished", "error", "failed"
+    ]
+    public static func isWorkingActivity(_ raw: String?) -> Bool {
+        let act = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !act.isEmpty else { return false }
+        return !terminalStates.contains(act) && !awaitingUserStates.contains(act) && !interruptedStates.contains(act)
+    }
+    /// 服务端是否已明确下发线程级状态（busy / activity / handoffState / 归档关闭），
+    /// 若已明确下发且为非活跃态，禁止被 bot.isWorking 旧版兜底逻辑强行覆盖为运行中
+    public var hasExplicitServerStatus: Bool {
+        if isArchivedOrClosed || busy != nil { return true }
+        if let a = activity?.trimmingCharacters(in: .whitespacesAndNewlines), !a.isEmpty { return true }
+        if let h = handoffState?.trimmingCharacters(in: .whitespacesAndNewlines), !h.isEmpty { return true }
+        return false
+    }
     public var isTaskWorking: Bool {
         if isArchivedOrClosed || isAwaitingUserConfirmation || isTaskInterrupted { return false }
         if busy == true { return true }
-        let act = (activity ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if !act.isEmpty && !["idle", "done", "completed", "finished", "error", "failed"].contains(act) {
-            return true
-        }
+        if Self.isWorkingActivity(activity) { return true }
         let hs = (handoffState ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return ["running", "working", "in_progress", "queued"].contains(hs)
     }
@@ -128,9 +141,9 @@ public struct LunaMausTask: Identifiable, Codable, Hashable {
 public enum LunaContextAutoCompactMode: String, CaseIterable, Codable, Hashable, Identifiable {
     case eco = "eco", deep = "deep"
     public var id: String { rawValue }
-    public var title: String { self == .eco ? "省流模式" : "深度记忆" }
-    public var shortLabel: String { self == .eco ? "省流" : "深度" }
-    public var subtitle: String { self == .eco ? "约 45% 自动压缩 · 省 Token" : "约 80% 自动压缩 · 留更多上下文" }
+    public var title: String { self == .eco ? "省着用" : "记更多" }
+    public var shortLabel: String { self == .eco ? "省着用" : "记更多" }
+    public var subtitle: String { self == .eco ? "聊得长时更早整理重点，更省额度" : "保留更多历史细节，长任务更连贯" }
     public var symbolName: String { self == .eco ? "leaf.fill" : "brain.head.profile" }
     public var thresholdFraction: Double { self == .eco ? 0.45 : 0.80 }
     public var thresholdPercent: Int { self == .eco ? 45 : 80 }
@@ -185,7 +198,7 @@ public struct LunaMausBot: Identifiable, Codable, Hashable {
     }
     public var isBusy: Bool {
         busy == true
-            || { let a = (activity ?? "").lowercased(); return !a.isEmpty && a != "idle" }()
+            || LunaMausTask.isWorkingActivity(activity)
             || (tasks ?? []).contains(where: \.isTaskWorking)
     }
     public var isWorking: Bool { isBusy }

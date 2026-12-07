@@ -149,7 +149,7 @@ public actor LunaTusUploader {
                 } catch is CancellationError { throw CancellationError() } catch {
                     lastErr = error
                     if attempt < 2 {
-                        try? await Task.sleep(nanoseconds: attempt == 0 ? 800_000_000 : 2_000_000_000)
+                        try? await Task.sleep(for: attempt == 0 ? .milliseconds(800) : .seconds(2))
                         if let head = try? await headOffset(uploadURLString: activeURL, token: token) {
                             let synced = min(max(0, head.offset), totalBytes)
                             if synced != currentOffset {
@@ -453,6 +453,16 @@ public actor LunaMediaCacheService {
     public func seedThumbnailCache(urlOrPath: String, data: Data, width: Int = 480) {
         guard !urlOrPath.isEmpty, !data.isEmpty else { return }
         try? data.write(to: Self.thumbnailCacheURL(urlOrPath: urlOrPath, width: width), options: .atomic)
+    }
+
+    /// 清理本地媒体缩略图与原图磁盘缓存（不影响用户配置、Keychain 或聊天记录）
+    public func clearAllMediaCache() {
+        for sub in ["thumbs", "originals"] {
+            let dir = Self.ensureDir(sub)
+            try? FileManager.default.removeItem(at: dir)
+            _ = Self.ensureDir(sub)
+        }
+        LunaLog.cache.info("cleared local media cache directories")
     }
 
     private func scheduleBackgroundETagRevalidationIfNeeded(urlOrPath: String, thumbUrl: String?, baseURL: String, token: String, width: Int, thumbFileURL: URL, metaFileURL: URL) {

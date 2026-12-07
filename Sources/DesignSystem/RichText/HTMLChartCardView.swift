@@ -75,7 +75,10 @@ struct LunaHTMLChartCardView: View {
                 Spacer()
                 Button {
                     onCopy(html); copiedCodeId = blockId
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { if copiedCodeId == blockId { copiedCodeId = nil } }
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(1500))
+                        if copiedCodeId == blockId { copiedCodeId = nil }
+                    }
                 } label: {
                     Label(copiedCodeId == blockId ? "已复制" : "复制原文", systemImage: copiedCodeId == blockId ? "checkmark" : "doc.on.doc")
                         .font(.caption2.weight(.medium)).foregroundStyle(copiedCodeId == blockId ? LunaColors.success : LunaColors.secondaryText)
@@ -153,14 +156,15 @@ final class LunaHTMLWebCoordinator: NSObject, WKScriptMessageHandler, WKNavigati
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
-        DispatchQueue.main.async { [weak self] in
-            if type == "height", let h = body["value"] as? Double, h > 40 { self?.onHeight(CGFloat(h) + 12) }
+        let heightValue = body["value"] as? Double
+        Task { @MainActor [weak self] in
+            if type == "height", let h = heightValue, h > 40 { self?.onHeight(CGFloat(h) + 12) }
             else if type == "error" { self?.onError() }
         }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        DispatchQueue.main.async { [weak self] in self?.onError() }
+        Task { @MainActor [weak self] in self?.onError() }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {

@@ -409,9 +409,9 @@ private struct LunaSelectableQuoteTextView: UIViewRepresentable {
         func textViewDidChangeSelection(_ textView: UITextView) {
             let r = textView.selectedRange
             guard r.length > 0, let ns = textView.text as NSString?, r.location + r.length <= ns.length else {
-                if !parent.selectedText.isEmpty { DispatchQueue.main.async { self.parent.selectedText = "" } }; return
+                if !parent.selectedText.isEmpty { Task { @MainActor in self.parent.selectedText = "" } }; return
             }
-            let picked = ns.substring(with: r); if picked != parent.selectedText { DispatchQueue.main.async { self.parent.selectedText = picked } }
+            let picked = ns.substring(with: r); if picked != parent.selectedText { Task { @MainActor in self.parent.selectedText = picked } }
         }
     }
 }
@@ -433,9 +433,9 @@ private struct LunaSelectableQuoteTextView: NSViewRepresentable {
             guard let tv = notification.object as? NSTextView else { return }
             let r = tv.selectedRange(), ns = tv.string as NSString
             guard r.length > 0, r.location + r.length <= ns.length else {
-                if !parent.selectedText.isEmpty { DispatchQueue.main.async { self.parent.selectedText = "" } }; return
+                if !parent.selectedText.isEmpty { Task { @MainActor in self.parent.selectedText = "" } }; return
             }
-            let picked = ns.substring(with: r); if picked != parent.selectedText { DispatchQueue.main.async { self.parent.selectedText = picked } }
+            let picked = ns.substring(with: r); if picked != parent.selectedText { Task { @MainActor in self.parent.selectedText = picked } }
         }
     }
 }

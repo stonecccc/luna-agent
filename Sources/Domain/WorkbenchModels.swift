@@ -471,9 +471,7 @@ struct LunaWBAdviceRecord: Identifiable, Codable, Equatable {
 
 // MARK: - 日期格式化辅助（复用 LunaFormatters）
 enum LunaTokenFormatter {
-    private static let fullLocalFormatter: DateFormatter = {
-        let f = DateFormatter(); f.locale = Locale(identifier: "zh_CN"); f.timeZone = .current; f.dateFormat = "MM月dd日 HH:mm"; return f
-    }()
+    private static var fullLocalFormatter: DateFormatter { LunaFormatters.cnMdHm }
     static func parseISO(_ raw: String) -> Date? { LunaFormatters.parseISO(raw) }
     static func localDateTimeDisplay(from raw: String) -> String {
         guard let d = parseISO(raw) else { return raw.trimmingCharacters(in: .whitespacesAndNewlines) }

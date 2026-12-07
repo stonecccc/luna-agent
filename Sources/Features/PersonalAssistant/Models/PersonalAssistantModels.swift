@@ -148,9 +148,7 @@ public struct PersonalAssistantOverview: Equatable, Sendable {
 }
 
 public enum PersonalAssistantRefreshTimeFormatter {
-    private static let crossDayFormatter: DateFormatter = {
-        let f = DateFormatter(); f.locale = Locale(identifier: "zh_CN"); f.dateFormat = "MM-dd HH:mm"; return f
-    }()
+    private static var crossDayFormatter: DateFormatter { LunaFormatters.mmddHm }
 
     public static func label(for date: Date?, prefix: String = "刷新于 ") -> String {
         guard let date else { return "未刷新" }

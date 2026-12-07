@@ -565,6 +565,7 @@ struct LunaMausBoardTaskDetailView: View {
             }
             LunaQuickConfirmFallbackBar(
                 isDisabled: threadState?.isSending == true,
+                sourceText: deliverableText ?? "",
                 onApproveContinue: {
                     sendQuickConfirmReply("没问题，继续", dismissing: messageId)
                 },
@@ -574,6 +575,9 @@ struct LunaMausBoardTaskDetailView: View {
                 onFocusSupplement: {
                     threadState?.dismissFallbackConfirm(messageId: messageId)
                     composerFocusRequestToken &+= 1
+                },
+                onSendCustomReply: { reply in
+                    sendQuickConfirmReply(reply, dismissing: messageId)
                 }
             )
         }
@@ -649,15 +653,16 @@ struct LunaMausBoardTaskDetailView: View {
             VStack(alignment: .leading, spacing: 10) {
                 sectionHeader("03", "交付成果") {
                     if let res = deliverableText, !res.isEmpty {
-                        Button {
-                            UIPasteboard.general.string = LunaRichMessageView.simplifyLocalFileLinks(res); copiedDeliverable = true
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copiedDeliverable = false }
-                        } label: {
-                            Label(copiedDeliverable ? "已复制" : "复制成果", systemImage: copiedDeliverable ? "checkmark" : "checkmark.seal.fill")
-                                .font(.system(size: 11, weight: .semibold)).foregroundStyle(LunaColors.success)
-                                .padding(.horizontal, 9).padding(.vertical, 4).background(LunaColors.success.opacity(0.14), in: Capsule())
-                                .overlay(Capsule().strokeBorder(LunaColors.success.opacity(0.30), lineWidth: 0.5))
-                        }.buttonStyle(.plain)
+                        LunaCopyActionButton(
+                            "复制成果",
+                            copiedTitle: "已复制",
+                            icon: "checkmark.seal.fill",
+                            tint: LunaColors.success,
+                            background: LunaColors.success.opacity(0.14),
+                            strokeColor: LunaColors.success.opacity(0.30),
+                            font: .system(size: 11, weight: .semibold),
+                            payload: { LunaRichMessageView.simplifyLocalFileLinks(res) }
+                        )
                     }
                 }
                 let media = deliverableMediaAttachments
@@ -952,6 +957,7 @@ struct LunaMausBoardTaskDetailView: View {
                     if showFallbackConfirmBar, bot != nil {
                         LunaQuickConfirmFallbackBar(
                             isDisabled: threadState?.isSending == true,
+                            sourceText: msg.displayText,
                             onApproveContinue: {
                                 sendQuickConfirmReply("没问题，继续", dismissing: msg.id)
                             },
@@ -961,6 +967,9 @@ struct LunaMausBoardTaskDetailView: View {
                             onFocusSupplement: {
                                 threadState?.dismissFallbackConfirm(messageId: msg.id)
                                 composerFocusRequestToken &+= 1
+                            },
+                            onSendCustomReply: { reply in
+                                sendQuickConfirmReply(reply, dismissing: msg.id)
                             }
                         )
                         .padding(.top, 2)

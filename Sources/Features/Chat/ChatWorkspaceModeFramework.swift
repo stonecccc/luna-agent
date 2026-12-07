@@ -570,17 +570,11 @@ struct LunaWorkspaceSwitchEvent: Codable, Equatable, Sendable {
     let appBuild: String
 }
 
-final class LunaWorkspaceSwitchLogger: @unchecked Sendable {
+actor LunaWorkspaceSwitchLogger {
     static let shared = LunaWorkspaceSwitchLogger()
 
-    private let logger = Logger(subsystem: "ai.luna.agent", category: "workspace-switch")
-    private let queue = DispatchQueue(label: "ai.luna.agent.workspace-switch-log", qos: .utility)
     private let maxStoredLines = 500
-    private let isoFormatter: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f
-    }()
+    private var isoFormatter: ISO8601DateFormatter { LunaFormatters.iso8601 }
 
     private lazy var logFileURL: URL? = {
         guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
@@ -591,7 +585,7 @@ final class LunaWorkspaceSwitchLogger: @unchecked Sendable {
         return dir.appendingPathComponent("workspace-switch.jsonl")
     }()
 
-    private var currentPlatform: String {
+    private nonisolated var currentPlatform: String {
         #if os(macOS)
         return "macos"
         #else
@@ -599,17 +593,28 @@ final class LunaWorkspaceSwitchLogger: @unchecked Sendable {
         #endif
     }
 
-    private var currentBuild: String {
+    private nonisolated var currentBuild: String {
         (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "unknown"
     }
 
-    func logAutoSwitch(
+    nonisolated func logAutoSwitch(
         threadId: String,
         fromScene: LunaChatWorkspaceMode,
         toScene: LunaChatWorkspaceMode,
         decision: LunaWorkspaceIntentEngine.DetectionDecision
     ) {
         guard !threadId.isEmpty, fromScene != toScene else { return }
+        Task(priority: .utility) {
+            await self.recordAutoSwitch(threadId: threadId, fromScene: fromScene, toScene: toScene, decision: decision)
+        }
+    }
+
+    private func recordAutoSwitch(
+        threadId: String,
+        fromScene: LunaChatWorkspaceMode,
+        toScene: LunaChatWorkspaceMode,
+        decision: LunaWorkspaceIntentEngine.DetectionDecision
+    ) {
         let event = LunaWorkspaceSwitchEvent(
             event: "scene_auto_switched",
             at: isoFormatter.string(from: Date()),
@@ -628,11 +633,11 @@ final class LunaWorkspaceSwitchLogger: @unchecked Sendable {
             appBuild: currentBuild
         )
         let tagsText = decision.matchedTags.joined(separator: ",")
-        logger.info("scene_auto_switched thread=\(threadId, privacy: .public) from=\(fromScene.rawValue, privacy: .public) to=\(toScene.rawValue, privacy: .public) reason=\(decision.reason, privacy: .public) score=\(decision.score) delta=\(decision.scoreDelta) tags=\(tagsText, privacy: .public)")
+        LunaLog.workspace.info("scene_auto_switched thread=\(threadId, privacy: .public) from=\(fromScene.rawValue, privacy: .public) to=\(toScene.rawValue, privacy: .public) reason=\(decision.reason, privacy: .public) score=\(decision.score) delta=\(decision.scoreDelta) tags=\(tagsText, privacy: .public)")
         persistAndUpload(event)
     }
 
-    func logManualOverride(
+    nonisolated func logManualOverride(
         threadId: String,
         autoScene: LunaChatWorkspaceMode,
         userScene: String,
@@ -641,6 +646,26 @@ final class LunaWorkspaceSwitchLogger: @unchecked Sendable {
         isCorrection: Bool
     ) {
         guard !threadId.isEmpty else { return }
+        Task(priority: .utility) {
+            await self.recordManualOverride(
+                threadId: threadId,
+                autoScene: autoScene,
+                userScene: userScene,
+                elapsedSeconds: elapsedSeconds,
+                lastAutoTags: lastAutoTags,
+                isCorrection: isCorrection
+            )
+        }
+    }
+
+    private func recordManualOverride(
+        threadId: String,
+        autoScene: LunaChatWorkspaceMode,
+        userScene: String,
+        elapsedSeconds: Double?,
+        lastAutoTags: [String],
+        isCorrection: Bool
+    ) {
         let roundedElapsed = elapsedSeconds.map { ($0 * 10).rounded() / 10 }
         let event = LunaWorkspaceSwitchEvent(
             event: "scene_manual_override",
@@ -660,35 +685,31 @@ final class LunaWorkspaceSwitchLogger: @unchecked Sendable {
             appBuild: currentBuild
         )
         let elapsedText = roundedElapsed.map { String(format: "%.1fs", $0) } ?? "n/a"
-        logger.notice("scene_manual_override thread=\(threadId, privacy: .public) auto=\(autoScene.rawValue, privacy: .public) user=\(userScene, privacy: .public) correction=\(isCorrection) elapsed=\(elapsedText, privacy: .public)")
+        LunaLog.workspace.notice("scene_manual_override thread=\(threadId, privacy: .public) auto=\(autoScene.rawValue, privacy: .public) user=\(userScene, privacy: .public) correction=\(isCorrection) elapsed=\(elapsedText, privacy: .public)")
         persistAndUpload(event)
     }
 
     /// 读取本地最近的切换/纠偏记录（用于排查或导出「自动识别搞错清单」）
     func recentEvents(limit: Int = 100, onlyCorrections: Bool = false) -> [LunaWorkspaceSwitchEvent] {
-        queue.sync {
-            guard let url = logFileURL,
-                  let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
-            let decoder = JSONDecoder()
-            let lines = text.split(separator: "\n", omittingEmptySubsequences: true)
-            var out: [LunaWorkspaceSwitchEvent] = []
-            for line in lines.reversed() {
-                guard let data = line.data(using: .utf8),
-                      let ev = try? decoder.decode(LunaWorkspaceSwitchEvent.self, from: data) else { continue }
-                if onlyCorrections && ev.isCorrection != true { continue }
-                out.append(ev)
-                if out.count >= limit { break }
-            }
-            return out
+        guard let url = logFileURL,
+              let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+        let decoder = JSONDecoder()
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: true)
+        var out: [LunaWorkspaceSwitchEvent] = []
+        for line in lines.reversed() {
+            guard let data = line.data(using: .utf8),
+                  let ev = try? decoder.decode(LunaWorkspaceSwitchEvent.self, from: data) else { continue }
+            if onlyCorrections && ev.isCorrection != true { continue }
+            out.append(ev)
+            if out.count >= limit { break }
         }
+        return out
     }
 
     private func persistAndUpload(_ event: LunaWorkspaceSwitchEvent) {
-        queue.async { [weak self] in
-            guard let self, let data = try? JSONEncoder().encode(event) else { return }
-            self.appendLineToDisk(data)
-            self.uploadSilently(eventData: data)
-        }
+        guard let data = try? JSONEncoder().encode(event) else { return }
+        appendLineToDisk(data)
+        uploadSilently(eventData: data)
     }
 
     private func appendLineToDisk(_ jsonLineData: Data) {

@@ -57,8 +57,10 @@ struct LunaWhiteboardScrollCanvas<Content: View>: UIViewRepresentable {
         context.coordinator.scrollView = scrollView
         context.coordinator.lastFitToken = fitRequestToken
 
-        DispatchQueue.main.async {
-            context.coordinator.fitToWorldRect(fitTargetWorldRect, animated: false)
+        let coordinator = context.coordinator
+        let targetRect = fitTargetWorldRect
+        Task { @MainActor in
+            coordinator.fitToWorldRect(targetRect, animated: false)
         }
         return scrollView
     }
@@ -228,8 +230,10 @@ struct LunaWhiteboardScrollCanvas<Content: View>: NSViewRepresentable {
             object: scrollView
         )
 
-        DispatchQueue.main.async {
-            context.coordinator.fitToWorldRect(fitTargetWorldRect, animated: false)
+        let coordinator = context.coordinator
+        let targetRect = fitTargetWorldRect
+        Task { @MainActor in
+            coordinator.fitToWorldRect(targetRect, animated: false)
         }
         return scrollView
     }
@@ -287,7 +291,7 @@ struct LunaWhiteboardScrollCanvas<Content: View>: NSViewRepresentable {
                     ctx.duration = 0.28
                     scrollView.animator().setMagnification(idealScale, centeredAt: centerSurface)
                 } completionHandler: { [weak self] in
-                    DispatchQueue.main.async {
+                    Task { @MainActor [weak self] in
                         if let sv = self?.scrollView { self?.reportViewport(from: sv) }
                     }
                 }

@@ -77,6 +77,11 @@ assertTrue("05-转写独立URLSession总时长上限timeoutIntervalForResource >
 assertTrue("06-转写独立URLSession单次请求超时timeoutIntervalForRequest >= 120秒", cfg.timeoutIntervalForRequest >= 120)
 assertTrue("07-转写请求超时常量requestTimeoutSeconds >= 120秒", LunaWatchDiarySTTSessionPolicy.requestTimeoutSeconds >= 120)
 assertTrue("08-转写会话禁用缓存防敏感录音响应落盘", cfg.urlCache == nil)
+assertTrue("09-裸域名自动补齐 /v1/audio/transcriptions", LunaWatchDiarySTTSessionPolicy.resolveTranscriptionURL(from: "https://relay.example.com")?.absoluteString == "https://relay.example.com/v1/audio/transcriptions")
+assertTrue("10-末尾带 /v1/ 自动归一化不重复拼 v1", LunaWatchDiarySTTSessionPolicy.resolveTranscriptionURL(from: "https://relay.example.com/v1/")?.absoluteString == "https://relay.example.com/v1/audio/transcriptions")
+assertTrue("11-误填 /v1/chat/completions 自动剥离后拼转写接口", LunaWatchDiarySTTSessionPolicy.resolveTranscriptionURL(from: "https://relay.example.com/v1/chat/completions")?.absoluteString == "https://relay.example.com/v1/audio/transcriptions")
+assertTrue("12-误填 /v1/responses 自动剥离后拼转写接口", LunaWatchDiarySTTSessionPolicy.resolveTranscriptionURL(from: "https://relay.example.com/v1/responses")?.absoluteString == "https://relay.example.com/v1/audio/transcriptions")
+assertTrue("13-完整转写地址保持原样", LunaWatchDiarySTTSessionPolicy.resolveTranscriptionURL(from: "https://relay.example.com/v1/audio/transcriptions")?.absoluteString == "https://relay.example.com/v1/audio/transcriptions")
 
 print("\\n运行时断言: \\(passed) 通过, \\(failed) 失败")
 exit(failed == 0 ? 0 : 1)

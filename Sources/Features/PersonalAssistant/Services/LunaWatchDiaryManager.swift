@@ -74,6 +74,30 @@ enum LunaWatchDiarySTTSessionPolicy {
     }
 
     static let sharedSession: URLSession = URLSession(configuration: makeSessionConfiguration())
+
+    /// 将全局中转站地址安全归一化为 OpenAI 兼容的 `/v1/audio/transcriptions` 接口地址
+    /// 自动清理末尾多余斜杠与误填的聊天后缀（`/chat/completions`、`/responses`、`/messages`）
+    static func resolveTranscriptionURL(from rawBaseURL: String) -> URL? {
+        var norm = rawBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        while norm.hasSuffix("/") { norm.removeLast() }
+        guard !norm.isEmpty else { return nil }
+        let removableSuffixes = ["/chat/completions", "/responses", "/messages"]
+        for suffix in removableSuffixes where norm.lowercased().hasSuffix(suffix) {
+            norm = String(norm.dropLast(suffix.count))
+            while norm.hasSuffix("/") { norm.removeLast() }
+            break
+        }
+        let low = norm.lowercased()
+        let target: String
+        if low.hasSuffix("/audio/transcriptions") {
+            target = norm
+        } else if low.hasSuffix("/v1") {
+            target = norm + "/audio/transcriptions"
+        } else {
+            target = norm + "/v1/audio/transcriptions"
+        }
+        return URL(string: target)
+    }
 }
 // END_WATCH_DIARY_STT_SESSION_CORE
 
@@ -83,13 +107,12 @@ struct OpenAICompatibleSTTEngine: SpeechTranscriptionEngine {
 
     func transcribe(audioURL: URL) async throws -> String {
         let base = baseURL.trimmingCharacters(in: .whitespacesAndNewlines), key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !base.isEmpty else { throw WatchDiaryError.missingAPIConfig("请先在「设置」里填写语音转文字接口地址，或一键选用工作台现有通道。") }
-        guard !key.isEmpty else { throw WatchDiaryError.missingAPIConfig("请先在「设置」里填写接口密钥（会安全保存在本机钥匙串中）。") }
+        guard !base.isEmpty else { throw WatchDiaryError.missingAPIConfig("尚未配置模型中转站，请前往「设置 → 连接与中转站」填写，或改用苹果本机离线识别。") }
+        guard !key.isEmpty else { throw WatchDiaryError.missingAPIConfig("尚未配置模型中转站密钥，请前往「设置 → 连接与中转站」填写，或改用苹果本机离线识别。") }
         guard let audioData = try? Data(contentsOf: audioURL), !audioData.isEmpty else { throw WatchDiaryError.audioFileMissing }
-        let norm = base.hasSuffix("/") ? String(base.dropLast()) : base, low = norm.lowercased()
-        let target = low.hasSuffix("/audio/transcriptions") ? norm : (low.hasSuffix("/v1") ? norm + "/audio/transcriptions" : norm + "/v1/audio/transcriptions")
-        guard let url = URL(string: target), APIClient.isSecureBearerDestination(url) else {
-            throw WatchDiaryError.missingAPIConfig("接口地址需使用 https:// 安全连接（或局域网地址），请检查设置后重试。")
+        guard let url = LunaWatchDiarySTTSessionPolicy.resolveTranscriptionURL(from: base),
+              APIClient.isSecureBearerDestination(url) else {
+            throw WatchDiaryError.missingAPIConfig("中转站地址需使用 https:// 安全连接（或局域网地址），请在「设置 → 连接与中转站」检查后重试。")
         }
         let boundary = "LunaWatchDiary-\(UUID().uuidString)"
         let m = model.trimmingCharacters(in: .whitespacesAndNewlines); let chosenModel = m.isEmpty ? "whisper-1" : m
@@ -123,9 +146,12 @@ struct OpenAICompatibleSTTEngine: SpeechTranscriptionEngine {
         guard let http = resp as? HTTPURLResponse else { throw WatchDiaryError.invalidResponse("语音转文字服务暂时不可用，请检查网络或配置后重试。") }
         guard (200..<300).contains(http.statusCode) else {
             if http.statusCode == 401 || http.statusCode == 403 {
-                throw WatchDiaryError.invalidResponse("语音转文字密钥无效或已过期，请在设置里更新后重试。")
+                throw WatchDiaryError.invalidResponse("中转站密钥无效或已过期，请在「设置 → 连接与中转站」更新，或切回苹果本机离线识别。")
             }
-            throw WatchDiaryError.invalidResponse("语音转文字服务暂时不可用，请检查网络或配置后重试。")
+            if http.statusCode == 404 {
+                throw WatchDiaryError.invalidResponse("当前中转站暂未开通语音转文字接口，请检查中转站配置或切回苹果本机离线识别。")
+            }
+            throw WatchDiaryError.invalidResponse("语音转文字服务暂时不可用，请检查网络或中转站配置后重试。")
         }
         if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let text = json["text"] as? String {
             let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -175,7 +201,7 @@ final class LunaWatchDiaryManager: NSObject {
     @ObservationIgnored private var phoneRecordStartedAt: Date?
     @ObservationIgnored private var phoneRecordFileURL: URL?
     @ObservationIgnored private var phoneRecordSegmentId: String?
-    @ObservationIgnored private var phoneRecordTimer: Timer?
+    @ObservationIgnored private var phoneRecordTimerTask: Task<Void, Never>?
     private var activeTranscriptionIds: Set<String> = []
     private static let recentWatchAlertsKey = "luna.watch.recentAlerts.v1"
     var onReceiveWatchHealthPayload: ((Data) -> Void)?
@@ -366,15 +392,19 @@ final class LunaWatchDiaryManager: NSObject {
             phoneRecorder = rec; phoneRecordStartedAt = now; phoneRecordFileURL = url; phoneRecordSegmentId = segId
             phoneRecordingElapsed = 0; isPhoneRecording = true; lastError = nil
             statusBanner = "手机正在录音，说完点「结束录音」自动进入 Luna 个人助理"
-            phoneRecordTimer?.invalidate()
-            phoneRecordTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-                Task { @MainActor [weak self] in if let self, let st = self.phoneRecordStartedAt { self.phoneRecordingElapsed = Date().timeIntervalSince(st) } }
+            phoneRecordTimerTask?.cancel()
+            phoneRecordTimerTask = Task { @MainActor [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(500))
+                    guard let self, !Task.isCancelled, let st = self.phoneRecordStartedAt else { break }
+                    self.phoneRecordingElapsed = Date().timeIntervalSince(st)
+                }
             }
         } catch { lastError = error.localizedDescription }
     }
 
     func stopPhoneTestRecording() {
-        phoneRecordTimer?.invalidate(); phoneRecordTimer = nil
+        phoneRecordTimerTask?.cancel(); phoneRecordTimerTask = nil
         guard let rec = phoneRecorder else { return }
         rec.stop(); phoneRecorder = nil; isPhoneRecording = false
         let startedAt = phoneRecordStartedAt ?? Date(), endedAt = Date(), fileURL = phoneRecordFileURL, segId = phoneRecordSegmentId
@@ -578,6 +608,45 @@ final class LunaWatchDiaryManager: NSObject {
         ]
     }
 
+    /// 语音转文字通道真值快照（UI 展示与实际请求共用唯一解析逻辑，避免界面与调用错位）
+    struct ResolvedSTTChannel: Equatable {
+        let baseURL: String
+        let apiKey: String
+        let endpointPreview: String
+        let usesLegacyOverride: Bool
+        let isReady: Bool
+    }
+
+    func resolvedSTTChannel() -> ResolvedSTTChannel {
+        let api = AppConfigStore.shared.config.api
+        let globalBase = api.relayBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let globalKey = (LunaKeychain.loadRelayAPIKey() ?? api.relayAPIKey).trimmingCharacters(in: .whitespacesAndNewlines)
+        let legacyBase = settings.apiBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let legacyKey = WatchDiaryKeychain.loadSTTAPIKey().trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasLegacyOverride = !legacyBase.isEmpty || !legacyKey.isEmpty
+
+        let chosenBase = legacyBase.isEmpty ? globalBase : legacyBase
+        let chosenKey = legacyKey.isEmpty ? globalKey : legacyKey
+        let resolvedURL = LunaWatchDiarySTTSessionPolicy.resolveTranscriptionURL(from: chosenBase)
+        let isSecure = resolvedURL.map { APIClient.isSecureBearerDestination($0) } ?? false
+        let preview = resolvedURL?.absoluteString ?? chosenBase
+        return ResolvedSTTChannel(
+            baseURL: chosenBase,
+            apiKey: chosenKey,
+            endpointPreview: preview,
+            usesLegacyOverride: hasLegacyOverride,
+            isReady: !chosenBase.isEmpty && !chosenKey.isEmpty && isSecure
+        )
+    }
+
+    /// 清除早期版本遗留的独立语音接口覆盖，统一归口复用全局中转站
+    func resetSTTToUnifiedRelay() {
+        settings.apiBaseURL = ""
+        WatchDiaryKeychain.saveSTTAPIKey("")
+        savePersistedState()
+        LunaHaptics.success()
+    }
+
     func transcribeSegment(id: String) async {
         guard !activeTranscriptionIds.contains(id), let idx = segments.firstIndex(where: { $0.id == id }) else { return }
         let fileURL = existingAudioURL(for: segments[idx])
@@ -588,19 +657,42 @@ final class LunaWatchDiaryManager: NSObject {
         }
         activeTranscriptionIds.insert(id); defer { activeTranscriptionIds.remove(id) }
         segments[idx].status = .transcribing; segments[idx].errorMessage = nil; segments[idx].updatedAt = Date(); savePersistedState()
-        let engine: SpeechTranscriptionEngine = {
-            if settings.transcriptionMode == .local { return AppleLocalSpeechEngine(preferOnDevice: settings.preferOnDeviceSpeech) }
-            let api = AppConfigStore.shared.config.api
-            let url = settings.apiBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? api.relayBaseURL.trimmingCharacters(in: .whitespacesAndNewlines) : settings.apiBaseURL
-            let lk = WatchDiaryKeychain.loadSTTAPIKey().trimmingCharacters(in: .whitespacesAndNewlines)
-            return OpenAICompatibleSTTEngine(baseURL: url, model: settings.apiModel, apiKey: lk.isEmpty ? (LunaKeychain.loadRelayAPIKey() ?? api.relayAPIKey) : lk)
-        }()
+        let localEngine = AppleLocalSpeechEngine(preferOnDevice: settings.preferOnDeviceSpeech)
+        let primaryEngine: SpeechTranscriptionEngine
+        let shouldFallbackToLocal: Bool
+        if settings.transcriptionMode == .api {
+            let channel = resolvedSTTChannel()
+            if channel.isReady {
+                primaryEngine = OpenAICompatibleSTTEngine(baseURL: channel.baseURL, model: settings.apiModel, apiKey: channel.apiKey)
+                shouldFallbackToLocal = true
+            } else {
+                primaryEngine = localEngine
+                shouldFallbackToLocal = false
+            }
+        } else {
+            primaryEngine = localEngine
+            shouldFallbackToLocal = false
+        }
         do {
-            let text = try await engine.transcribe(audioURL: fileURL)
+            let text: String
+            let usedEngineName: String
+            do {
+                text = try await primaryEngine.transcribe(audioURL: fileURL)
+                usedEngineName = primaryEngine.engineName
+            } catch {
+                if shouldFallbackToLocal {
+                    LunaLog.audio.notice("cloud STT unavailable, falling back to Apple local speech: \(error.localizedDescription, privacy: .public)")
+                    text = try await localEngine.transcribe(audioURL: fileURL)
+                    usedEngineName = localEngine.engineName
+                    statusBanner = "电脑端语音接口暂未就绪，已自动改用苹果本机离线识别完成转写"
+                } else {
+                    throw error
+                }
+            }
             if let i = segments.firstIndex(where: { $0.id == id }) {
                 let now = Date()
                 segments[i].transcript = text; segments[i].status = .completed; segments[i].errorMessage = nil
-                segments[i].engineUsed = engine.engineName; segments[i].updatedAt = now; lastUpdatedAt = now; savePersistedState()
+                segments[i].engineUsed = usedEngineName; segments[i].updatedAt = now; lastUpdatedAt = now; savePersistedState()
                 if settings.audioRetentionPolicy == .deleteAfterTranscription {
                     _ = cleanAudioFileIfSafe(segmentId: id, now: now, ignoreActiveCheck: true)
                 }

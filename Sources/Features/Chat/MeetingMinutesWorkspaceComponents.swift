@@ -7,9 +7,7 @@ import UniformTypeIdentifiers
 @MainActor
 @Observable
 final class LunaMeetingAudioRecorder {
-    private static let filenameFormatter: DateFormatter = {
-        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyyMMdd_HHmmss"; return f
-    }()
+    private static var filenameFormatter: DateFormatter { LunaFormatters.fileTimestamp }
 
     private(set) var isRecording = false
     private(set) var elapsedSeconds = 0
@@ -18,7 +16,7 @@ final class LunaMeetingAudioRecorder {
 
     private var recorder: AVAudioRecorder?
     private var currentFileURL: URL?
-    private var timer: Timer?
+    private var meterTask: Task<Void, Never>?
 
     var formattedDuration: String { String(format: "%02d:%02d", elapsedSeconds / 60, elapsedSeconds % 60) }
 
@@ -45,9 +43,13 @@ final class LunaMeetingAudioRecorder {
             rec.isMeteringEnabled = true
             guard rec.record() else { errorMessage = "麦克风暂时被其他应用占用，请关闭后再试一次。"; return }
             recorder = rec; currentFileURL = url; elapsedSeconds = 0; level = 0.12; isRecording = true
-            timer?.invalidate()
-            timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
-                Task { @MainActor [weak self] in self?.tick() }
+            meterTask?.cancel()
+            meterTask = Task { @MainActor [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(250))
+                    guard let self, !Task.isCancelled, self.isRecording else { break }
+                    self.tick()
+                }
             }
             LunaHaptics.light()
         } catch {
@@ -76,7 +78,7 @@ final class LunaMeetingAudioRecorder {
     }
 
     private func stopInternal() {
-        timer?.invalidate(); timer = nil
+        meterTask?.cancel(); meterTask = nil
         recorder?.stop(); recorder = nil
         isRecording = false; elapsedSeconds = 0; level = 0.08
         cleanupSession()

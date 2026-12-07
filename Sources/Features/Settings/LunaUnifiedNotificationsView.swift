@@ -33,7 +33,6 @@ struct LunaUnifiedNotificationsView: View {
             channelsSection
             quietHoursSection
             scenesMatrixSection
-            testSection
         }
         .lunaReadableWidth(780)
         .navigationTitle("通知管理")
@@ -288,32 +287,6 @@ struct LunaUnifiedNotificationsView: View {
                 .disabled(notifStore.isSaving || !notifStore.isConfigured || !notifStore.serverAvailable)
             }
             .padding(.vertical, 2)
-
-            // 看板事件流渠道（与手机、飞书同级）
-            Toggle(isOn: Binding(
-                get: { boardChannel.enabled },
-                set: { next in
-                    Task {
-                        await notifStore.setChannelEnabled(channelKey: "board", enabled: next)
-                    }
-                }
-            )) {
-                HStack(spacing: 10) {
-                    Image(systemName: "rectangle.stack.badge.play.fill")
-                        .foregroundStyle(boardChannel.enabled ? LunaColors.accent : LunaColors.secondaryText)
-                        .frame(width: 24)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(boardChannel.label.isEmpty ? "看板事件流" : boardChannel.label)
-                            .font(.body.weight(.medium))
-                        Text("静默写入看板记录，不打扰手机与飞书")
-                            .font(.caption)
-                            .foregroundStyle(LunaColors.secondaryText)
-                    }
-                }
-            }
-            .tint(LunaColors.success)
-            .disabled(notifStore.isSaving || !notifStore.isConfigured || !notifStore.serverAvailable)
-            .padding(.vertical, 2)
         } header: {
             Text("通知渠道")
         } footer: {
@@ -507,50 +480,6 @@ struct LunaUnifiedNotificationsView: View {
         .buttonStyle(.plain)
         .disabled(disabled)
         .accessibilityLabel("\(title)，当前\(isOn ? "已开启" : "已关闭")")
-    }
-
-    // MARK: - 4. 发一条测试通知
-
-    private var testSection: some View {
-        Section {
-            Button {
-                Task { await notifStore.sendFeishuTestNotification() }
-            } label: {
-                HStack {
-                    Label(
-                        notifStore.isTestingFeishu ? "正在发送飞书测试…" : "发一条飞书测试通知",
-                        systemImage: "paperplane.circle.fill"
-                    )
-                    Spacer()
-                    if notifStore.isTestingFeishu {
-                        ProgressView().controlSize(.small)
-                    }
-                }
-            }
-            .disabled(notifStore.isTestingFeishu || !notifStore.isConfigured || !notifStore.serverAvailable)
-            .accessibilityIdentifier("notifications.testFeishu")
-
-            Button {
-                Task { await notifStore.sendAppPushTestNotification() }
-            } label: {
-                HStack {
-                    Label(
-                        notifStore.isTestingAppPush ? "正在发送手机测试…" : "发一条手机测试通知",
-                        systemImage: "bell.badge.circle.fill"
-                    )
-                    Spacer()
-                    if notifStore.isTestingAppPush {
-                        ProgressView().controlSize(.small)
-                    }
-                }
-            }
-            .disabled(notifStore.isTestingAppPush)
-            .accessibilityIdentifier("notifications.testAppPush")
-        } header: {
-            Text("连通性测试")
-        } footer: {
-            Text("测试消息会自动穿透免打扰时段，用来确认通道是否正常。")
-        }
     }
 
     // MARK: - Helpers

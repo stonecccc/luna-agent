@@ -73,7 +73,7 @@ final class LunaAssistantArchiveSyncService {
     @ObservationIgnored private var remoteLocationCache: [String: LunaDailyLocationTrack] = [:]
     @ObservationIgnored private var remoteHealthCache: [String: LunaHealthDailyHistoryEntry] = [:]
     @ObservationIgnored private var remoteVoiceCache: [String: LunaVoiceDailyArchivePayload] = [:]
-    @ObservationIgnored private let timeFormatter: DateFormatter = { let f = DateFormatter(); f.locale = Locale(identifier: "zh_CN"); f.dateFormat = "MM-dd HH:mm"; return f }()
+    @ObservationIgnored private var timeFormatter: DateFormatter { LunaFormatters.mmddHm }
     @ObservationIgnored private var ledgerFileURL: URL {
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("LunaAssistantArchive", isDirectory: true)
         if !FileManager.default.fileExists(atPath: dir.path) { try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }

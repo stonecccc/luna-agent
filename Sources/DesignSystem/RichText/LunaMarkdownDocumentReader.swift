@@ -362,22 +362,13 @@ public struct LunaMarkdownDocumentReaderSheet: View {
                         .font(.caption.weight(.medium))
                         .foregroundStyle(LunaColors.secondaryText)
                     Spacer()
-                    Button {
-                        LunaHaptics.light()
-                        LunaClipboard.copy(rawText)
-                        copiedRawSource = true
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                            copiedRawSource = false
-                        }
-                    } label: {
-                        Label(copiedRawSource ? "已复制全文" : "复制全文", systemImage: copiedRawSource ? "checkmark" : "doc.on.doc")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(copiedRawSource ? LunaColors.success : LunaColors.accent)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(LunaColors.surfacePrimary, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
+                    LunaCopyActionButton(
+                        "复制全文",
+                        copiedTitle: "已复制全文",
+                        tint: LunaColors.accent,
+                        background: LunaColors.surfacePrimary,
+                        payload: { rawText }
+                    )
                 }
 
                 Text(rawText)
@@ -451,7 +442,8 @@ public struct LunaMarkdownDocumentReaderSheet: View {
                     Button {
                         LunaHaptics.light()
                         onDismiss()
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(200))
                             #if os(macOS)
                             NSWorkspace.shared.open(fallbackWebURL)
                             #else

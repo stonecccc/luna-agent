@@ -229,7 +229,7 @@ public struct LunaContextActionMenu: View {
                 selectedMode: maus.contextAutoCompactMode, isSyncingMode: maus.isSyncingContextMode, isRunning: effectiveRunning,
                 onSelectMode: switchAutoMode,
                 onCompactNow: { showControlSheet = false; runContextAction(label: "压缩中…") { await LunaMausBotStore.shared.compactContext(botId: botId, threadId: threadId) } },
-                onStartFresh: { showControlSheet = false; DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { showStartFreshConfirm = true } }
+                onStartFresh: { showControlSheet = false; Task { @MainActor in try? await Task.sleep(for: .milliseconds(200)); showStartFreshConfirm = true } }
             ).presentationDetents([.height(365), .medium]).presentationDragIndicator(.visible)
         }
         .alert("清空上下文重新开始？", isPresented: $showStartFreshConfirm) {

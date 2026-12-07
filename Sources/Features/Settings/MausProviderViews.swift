@@ -31,7 +31,7 @@ public struct LunaMausBotConfigSheet: View {
                         Label(s, systemImage: testSucceeded ? "checkmark.circle.fill" : "exclamationmark.triangle.fill").font(.caption).foregroundStyle(testSucceeded ? LunaColors.success : LunaColors.danger)
                     }
                 }
-                if let onScanQR { Section { Button { dismiss(); DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { onScanQR() } } label: { Label("扫码连接电脑", systemImage: "qrcode.viewfinder") } } }
+                if let onScanQR { Section { Button { dismiss(); Task { @MainActor in try? await Task.sleep(for: .milliseconds(250)); onScanQR() } } label: { Label("扫码连接电脑", systemImage: "qrcode.viewfinder") } } }
                 if maus.isConfigured {
                     Section { Button(role: .destructive) { maus.clearConfig(); urlText = ""; tokenText = ""; testStatus = "已清除当前连接信息"; testSucceeded = false } label: { Label("清除当前连接", systemImage: "trash") } }
                 }
@@ -159,7 +159,7 @@ public struct LunaQuickModelPickerSheet: View {
                 } footer: { Text("点选模型后立即生效并自动关闭。") }
                 if let onOpenFullEditor {
                     Section {
-                        Button { dismiss(); DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { onOpenFullEditor() } } label: {
+                        Button { dismiss(); Task { @MainActor in try? await Task.sleep(for: .milliseconds(250)); onOpenFullEditor() } } label: {
                             HStack {
                                 Label("编辑助手资料与能力", systemImage: "person.crop.circle.badge.checkmark").font(.subheadline).foregroundStyle(LunaColors.primaryText); Spacer()
                                 Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.secondaryText)

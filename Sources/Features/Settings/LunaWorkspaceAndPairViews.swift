@@ -307,10 +307,9 @@ struct LunaPairQRCodeSheet: View {
                             VStack(alignment: .leading, spacing: 10) {
                                 Text("自定义手机访问地址（一般不用填）").font(.caption).foregroundStyle(LunaColors.secondaryText)
                                 TextField("留空自动使用当前网络直连", text: $overrideURL).textFieldStyle(.roundedBorder).autocorrectionDisabled()
-                                Toggle("一并同步快速对话线路", isOn: $includeRelay).font(.caption)
                                 HStack(spacing: 10) {
                                     Button {
-                                        UIPasteboard.general.string = qrString; copiedFeedback = true
+                                        LunaClipboard.copy(qrString); copiedFeedback = true
                                         Task { try? await Task.sleep(for: .seconds(2)); copiedFeedback = false }
                                     } label: {
                                         Label(copiedFeedback ? "已复制" : "复制配对码备用", systemImage: copiedFeedback ? "checkmark" : "doc.on.doc").font(.caption)

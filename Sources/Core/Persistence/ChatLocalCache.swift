@@ -96,11 +96,39 @@ final class ChatLocalCache: @unchecked Sendable {
     let collabGroupsDirectoryURL: URL
     private let botsFileURL: URL
     private let metaFileURL: URL
-    private let ioQueue = DispatchQueue(label: "ai.luna.chat.localcache.io", qos: .utility)
-    private let debounceInterval: TimeInterval = 0.35
-    private var pendingWorkItems: [String: DispatchWorkItem] = [:]
+    private let writer = DebouncedDiskWriter(debounce: .milliseconds(350))
     private let collabMemoryLock = NSLock()
     private var collabGroupMemoryCache: [String: CollabGroupSnapshot] = [:]
+
+    /// 苹果原生 Swift Concurrency 防抖落盘执行器（替代 DispatchQueue + DispatchWorkItem 轮子）
+    private actor DebouncedDiskWriter {
+        private let debounce: Duration
+        private var pendingTasks: [String: Task<Void, Never>] = [:]
+
+        init(debounce: Duration) { self.debounce = debounce }
+
+        func schedule(key: String, dir: URL, fileURL: URL, buildData: @escaping @Sendable () throws -> Data) {
+            pendingTasks[key]?.cancel()
+            pendingTasks[key] = Task(priority: .utility) {
+                try? await Task.sleep(for: debounce)
+                guard !Task.isCancelled else { return }
+                do {
+                    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                    try buildData().write(to: fileURL, options: .atomic)
+                } catch {
+                    LunaLog.cache.error("local cache write failed key=\(key, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                }
+            }
+        }
+
+        func clearAll(root: URL, threads: URL, collabGroups: URL) {
+            pendingTasks.values.forEach { $0.cancel() }
+            pendingTasks.removeAll()
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.createDirectory(at: threads, withIntermediateDirectories: true)
+            try? FileManager.default.createDirectory(at: collabGroups, withIntermediateDirectories: true)
+        }
+    }
 
     private static var encoder: JSONEncoder {
         let e = JSONEncoder()
@@ -196,17 +224,9 @@ final class ChatLocalCache: @unchecked Sendable {
     }
 
     private func scheduleWrite(key: String, dir: URL, fileURL: URL, buildData: @escaping @Sendable () throws -> Data) {
-        ioQueue.async { [weak self] in
-            guard let self else { return }
-            self.pendingWorkItems[key]?.cancel()
-            let item = DispatchWorkItem {
-                do {
-                    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                    try buildData().write(to: fileURL, options: .atomic)
-                } catch {}
-            }
-            self.pendingWorkItems[key] = item
-            self.ioQueue.asyncAfter(deadline: .now() + self.debounceInterval, execute: item)
+        let writer = self.writer
+        Task(priority: .utility) {
+            await writer.schedule(key: key, dir: dir, fileURL: fileURL, buildData: buildData)
         }
     }
 
@@ -237,13 +257,10 @@ final class ChatLocalCache: @unchecked Sendable {
         collabMemoryLock.lock()
         collabGroupMemoryCache.removeAll()
         collabMemoryLock.unlock()
-        ioQueue.async { [weak self] in
-            guard let self else { return }
-            self.pendingWorkItems.values.forEach { $0.cancel() }
-            self.pendingWorkItems.removeAll()
-            try? FileManager.default.removeItem(at: self.rootDirectoryURL)
-            try? FileManager.default.createDirectory(at: self.threadsDirectoryURL, withIntermediateDirectories: true)
-            try? FileManager.default.createDirectory(at: self.collabGroupsDirectoryURL, withIntermediateDirectories: true)
+        let writer = self.writer
+        let root = rootDirectoryURL, threads = threadsDirectoryURL, collabGroups = collabGroupsDirectoryURL
+        Task(priority: .utility) {
+            await writer.clearAll(root: root, threads: threads, collabGroups: collabGroups)
         }
     }
 

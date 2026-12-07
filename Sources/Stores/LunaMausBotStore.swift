@@ -595,8 +595,14 @@ public final class LunaMausBotStore {
                 running[task.threadId] = make(bot, name, task.threadId, task.title, isP, isP ? "\(name) · 主会话" : "\(name) 后台任务")
             }
             let wTid = isP ? bot.activeThreadId : (resolvedWorkingThreadId(for: bot) ?? bot.activeThreadId)
-            if bot.isWorking && !hasExplicitActiveTask(for: bot) && !wTid.isEmpty && running[wTid] == nil {
-                running[wTid] = make(bot, name, wTid, bot.sortedTasks.first(where: { $0.threadId == wTid })?.title, isP, isP ? "\(name) · 主会话" : "\(name) 后台任务")
+            let wTask = bot.sortedTasks.first(where: { $0.threadId == wTid })
+            if bot.isWorking
+                && !hasExplicitActiveTask(for: bot)
+                && wTask?.hasExplicitServerStatus != true
+                && threadColumns[wTid]?.resolvedColumn != .done
+                && !wTid.isEmpty
+                && running[wTid] == nil {
+                running[wTid] = make(bot, name, wTid, wTask?.title, isP, isP ? "\(name) · 主会话" : "\(name) 后台任务")
             }
         }
         if !hasPrimedTaskTracker {

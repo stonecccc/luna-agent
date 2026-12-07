@@ -122,7 +122,7 @@ public struct LunaTriggerRunStep: Identifiable, Codable, Hashable, Sendable {
 public struct LunaTriggerRun: Identifiable, Codable, Hashable, Sendable {
     public let id, ruleId, status, statusLabel, plainSummary, plainError: String
     public let attempt, maxRetries: Int; public let canRetry: Bool; public let createdAt, startedAt, finishedAt: Int64?; public let steps: [LunaTriggerRunStep]
-    private static let shortDateFormatter: DateFormatter = { let f = DateFormatter(); f.locale = Locale(identifier: "zh_CN"); f.dateFormat = "MM-dd HH:mm"; return f }()
+    private static var shortDateFormatter: DateFormatter { LunaFormatters.mmddHm }
 
     public init(id: String, ruleId: String, status: String, statusLabel: String, attempt: Int, maxRetries: Int, plainSummary: String, plainError: String, canRetry: Bool, createdAt: Int64?, startedAt: Int64?, finishedAt: Int64?, steps: [LunaTriggerRunStep]) {
         self.id = id; self.ruleId = ruleId; self.status = status; self.statusLabel = statusLabel; self.attempt = attempt; self.maxRetries = maxRetries
