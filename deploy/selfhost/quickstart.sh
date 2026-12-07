@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Luna Agent 一键开箱自托管三件套引导脚本
+# Luna Agent 自托管三件套引导脚本（进阶 / 服务器 Docker 部署）
+# 提示：普通个人 Mac 用户无需 Docker，推荐直接使用根目录 Scripts/install-mac.sh 一行命令扫码直连。
 # 组件：OpenMausBot AI 引擎（官方 npm 包，Apache-2.0）+ Luna Relay + 看板（Backend/Frontend/PostgreSQL）
 #
 # 用法：
@@ -234,41 +235,62 @@ if [[ "$BACKEND_READY" -eq 1 && -x "${SCRIPT_DIR}/bootstrap-key.sh" && ! -f "${S
     --server-url "${BOARD_URL}" \
     --json 2>/dev/null || true)"
   if [[ -n "$BOOT_JSON" ]] && command -v python3 >/dev/null 2>&1; then
-    python3 - "$BOOT_JSON" "${SCRIPT_DIR}/luna.env.generated.json" "$RELAY_WS_URL" "$RELAY_HTTP_URL" "$ENGINE_URL" <<'PY'
+    python3 - "$BOOT_JSON" "${SCRIPT_DIR}/luna.env.generated.json" "$RELAY_WS_URL" "$ENGINE_URL" <<'PY'
 import datetime, json, sys
 d = json.loads(sys.argv[1])
-out_path, relay_ws, relay_http, engine_url = sys.argv[2:6]
+out_path, relay_ws, engine_url = sys.argv[2:5]
+now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+# Schema v4（严格对齐 LunaConfigModels.swift）：
+# - api.relayBaseURL 专指直连快模型 LLM 中转站，留空严禁写入 WebSocket Relay 地址
+# - e2eeRelayURL 单独记录自托管盲转发 WebSocket 中继地址，彻底消除字段撞车
 env = {
-    "schemaVersion": 2,
+    "schemaVersion": 4,
     "profileId": "selfhost",
     "profileName": d.get("workspace_name") or "自建环境",
     "userNickname": "",
     "appDisplayName": "Luna Agent",
-    "updatedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "updatedAt": now_iso,
+    "e2eeRelayURL": relay_ws,
     "api": {
-        "multicaServerURL": d.get("server_url", ""),
-        "multicaWorkspaceId": d.get("workspace_id", ""),
-        "multicaWorkspaceName": d.get("workspace_name", ""),
-        "multicaToken": d.get("token", ""),
-        "groupBoardURL": "",
-        "groupBoardToken": "",
-        "relayWebSocketURL": relay_ws,
-        "relayBaseURL": relay_http,
+        "mausBotURL": engine_url,
+        "mausBotToken": "",
+        "relayBaseURL": "",
+        "relayAPIKey": "",
+        "relayAPIFormat": "openai",
         "remoteConfigURL": "",
         "remoteConfigToken": "",
         "announcementURL": "",
-        "mausBotURL": engine_url,
-        "mausBotToken": "",
     },
-    "offices": [{"id": "office-main", "name": "我的办公室", "deviceLabel": "主工作站", "workspaceId": d.get("workspace_id", ""), "appearanceRaw": "studio", "isEnabled": True, "note": ""}],
-    "employees": [{"id": "emp-lead", "officeId": "office-main", "name": "主助手", "roleRaw": "lead", "providerSlug": "codex", "modelId": "", "isEnabled": True, "note": "任务协调与拆解"}],
-    "customPaths": {"vaultRoot": "", "healthArchiveTool": "", "healthArchiveDir": "", "workbenchFile": "", "recordsFile": ""},
+    "offices": [
+        {
+            "id": "office-main",
+            "name": "我的办公室",
+            "deviceLabel": "主工作站",
+            "appearanceRaw": "studio",
+            "isEnabled": True,
+            "note": "",
+        }
+    ],
+    "customPaths": {
+        "vaultRoot": "",
+        "knowledgeDirs": [],
+        "projectDirs": [],
+        "healthArchiveTool": "",
+        "healthArchiveDir": "",
+        "workbenchFile": "",
+        "recordsFile": "",
+    },
+    "agentCatalog": {
+        "customAgents": [],
+        "customModelsByInstance": {},
+        "updatedAt": now_iso,
+    },
 }
 with open(out_path, "w", encoding="utf-8") as f:
     json.dump(env, f, ensure_ascii=False, indent=2)
 PY
     chmod 600 "${SCRIPT_DIR}/luna.env.generated.json"
-    echo "    已生成桌面端可导入的环境文件：deploy/selfhost/luna.env.generated.json（权限 600）"
+    echo "    已生成 Schema v4 环境文件：deploy/selfhost/luna.env.generated.json（权限 600）"
   fi
 fi
 
@@ -317,7 +339,7 @@ Luna Agent 自托管三件套状态汇总
   * OpenMausBot 引擎  : ${ENGINE_URL}
   （如已生成 luna.env.generated.json，可在桌面端直接导入）
 - 手机端（iOS / watchOS）：
-  打开桌面端「手机配对二维码」，使用手机端 Luna Agent 扫码即可通过自托管 Relay（TLS/WSS 传输加密）建立配对通道。
+  推荐在 Mac 上运行 ../../Scripts/luna-setup.mjs pair 签发 5 分钟一次性安全二维码，手机端 Luna Agent 扫码即可 3 秒直连。
 ================================================================
 MSG
 
