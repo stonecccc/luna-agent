@@ -3,6 +3,13 @@ import WebKit
 
 // MARK: - HTML / SVG 可视化图表沙盒卡片 + 跨平台统一沙盒 WebView（HTML 与 Mermaid 共享）
 
+// MARK: - 共享 WebContent 进程池（避免多张图表并发冷启多进程）
+
+@MainActor
+enum LunaSharedWebProcessPool {
+    static let shared = WKProcessPool()
+}
+
 struct LunaHTMLChartCardView: View {
     let html: String, title: String?, blockId: Int
     @Binding var copiedCodeId: Int?
@@ -11,6 +18,7 @@ struct LunaHTMLChartCardView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var showSource = false
+    @State private var isChartMounted = false
     @State private var renderFailed = false
     @State private var contentHeight: CGFloat = 280
 
@@ -28,7 +36,7 @@ struct LunaHTMLChartCardView: View {
                     Spacer(minLength: 4)
                     Button {
                         LunaHaptics.selection()
-                        if showSource { showSource = false; renderFailed = false } else { showSource = true }
+                        if showSource { showSource = false; renderFailed = false; isChartMounted = true } else { showSource = true }
                     } label: {
                         Text(showSource ? "看图表" : "原文").font(.caption2.weight(.medium)).foregroundStyle(LunaColors.secondaryText)
                             .padding(.horizontal, 7).padding(.vertical, 4).background(LunaColors.surfaceElevated.opacity(0.7), in: Capsule())
@@ -43,10 +51,29 @@ struct LunaHTMLChartCardView: View {
 
             if showSource || renderFailed {
                 sourceFallbackView
-            } else {
+            } else if isFullScreen || isChartMounted {
                 LunaHTMLSandboxWebView(html: html, isDark: colorScheme == .dark, isFullScreen: isFullScreen, contentHeight: $contentHeight, renderFailed: $renderFailed)
                     .frame(maxWidth: .infinity, maxHeight: isFullScreen ? .infinity : nil)
                     .frame(height: isFullScreen ? nil : min(max(contentHeight, 200), 520))
+                    .onDisappear { if !isFullScreen { isChartMounted = false } }
+            } else {
+                HStack(spacing: 10) {
+                    Image(systemName: "chart.xyaxis.line").font(.title3).foregroundStyle(LunaColors.accent)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(displayTitle)已就绪").font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
+                        Text("点右侧展开渲染，或全屏大窗查看").font(.caption2).foregroundStyle(LunaColors.secondaryText)
+                    }
+                    Spacer()
+                    Button {
+                        LunaHaptics.light()
+                        renderFailed = false
+                        isChartMounted = true
+                    } label: {
+                        Text("展开看图").font(.caption.weight(.semibold)).foregroundStyle(.white)
+                            .padding(.horizontal, 11).padding(.vertical, 6).background(LunaColors.accent, in: Capsule())
+                    }.buttonStyle(.plain)
+                }
+                .padding(12)
             }
         }
         .background(isFullScreen ? LunaColors.background : LunaColors.surfacePrimary, in: RoundedRectangle(cornerRadius: isFullScreen ? 0 : 12, style: .continuous))
@@ -61,7 +88,7 @@ struct LunaHTMLChartCardView: View {
                     Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(LunaColors.warning)
                     Text("图表暂时无法加载，已切换为原文查看").font(.caption).foregroundStyle(LunaColors.secondaryText)
                     Spacer()
-                    Button("重试") { renderFailed = false; showSource = false }
+                    Button("重试") { renderFailed = false; showSource = false; isChartMounted = true }
                         .font(.caption.weight(.semibold)).foregroundStyle(LunaColors.accent).buttonStyle(.plain)
                 }
                 .padding(.horizontal, 12).padding(.top, 10)
@@ -149,6 +176,8 @@ final class LunaHTMLWebCoordinator: NSObject, WKScriptMessageHandler, WKNavigati
     var onError: () -> Void
     var allowLinkOpen: Bool
     var lastKey = ""
+    var lastHTML = ""
+    private var processRecoveryAttempts = 0
 
     init(allowLinkOpen: Bool = true, onHeight: @escaping (CGFloat) -> Void, onError: @escaping () -> Void) {
         self.allowLinkOpen = allowLinkOpen; self.onHeight = onHeight; self.onError = onError
@@ -158,13 +187,29 @@ final class LunaHTMLWebCoordinator: NSObject, WKScriptMessageHandler, WKNavigati
         guard let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
         let heightValue = body["value"] as? Double
         Task { @MainActor [weak self] in
-            if type == "height", let h = heightValue, h > 40 { self?.onHeight(CGFloat(h) + 12) }
-            else if type == "error" { self?.onError() }
+            if type == "height", let h = heightValue, h > 40 {
+                self?.processRecoveryAttempts = 0
+                self?.onHeight(CGFloat(h) + 12)
+            } else if type == "error" {
+                self?.onError()
+            }
         }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         Task { @MainActor [weak self] in self?.onError() }
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if self.processRecoveryAttempts < 2, !self.lastHTML.isEmpty {
+                self.processRecoveryAttempts += 1
+                webView.loadHTMLString(self.lastHTML, baseURL: nil)
+            } else {
+                self.onError()
+            }
+        }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
@@ -227,6 +272,7 @@ private struct LunaSandboxWebViewRepresentable: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView {
         let cfg = WKWebViewConfiguration()
+        cfg.processPool = LunaSharedWebProcessPool.shared
         cfg.userContentController.add(context.coordinator, name: handlerName)
         cfg.websiteDataStore = .nonPersistent()
         cfg.allowsInlineMediaPlayback = true
@@ -237,12 +283,17 @@ private struct LunaSandboxWebViewRepresentable: UIViewRepresentable {
         wv.scrollView.minimumZoomScale = 1.0; wv.scrollView.maximumZoomScale = isFullScreen ? 4.0 : maxInlineZoom
         wv.scrollView.pinchGestureRecognizer?.isEnabled = isFullScreen || maxInlineZoom > 1.0
         context.coordinator.lastKey = cacheKey
+        context.coordinator.lastHTML = documentHTML
         wv.loadHTMLString(documentHTML, baseURL: nil)
         return wv
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {
-        if context.coordinator.lastKey != cacheKey { context.coordinator.lastKey = cacheKey; uiView.loadHTMLString(documentHTML, baseURL: nil) }
+        if context.coordinator.lastKey != cacheKey {
+            context.coordinator.lastKey = cacheKey
+            context.coordinator.lastHTML = documentHTML
+            uiView.loadHTMLString(documentHTML, baseURL: nil)
+        }
     }
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: LunaHTMLWebCoordinator) {
@@ -263,18 +314,24 @@ private struct LunaSandboxWebViewRepresentable: NSViewRepresentable {
 
     func makeNSView(context: Context) -> WKWebView {
         let cfg = WKWebViewConfiguration()
+        cfg.processPool = LunaSharedWebProcessPool.shared
         cfg.userContentController.add(context.coordinator, name: handlerName)
         cfg.websiteDataStore = .nonPersistent()
         let wv = WKWebView(frame: .zero, configuration: cfg)
         wv.navigationDelegate = context.coordinator
         wv.allowsMagnification = isFullScreen
         context.coordinator.lastKey = cacheKey
+        context.coordinator.lastHTML = documentHTML
         wv.loadHTMLString(documentHTML, baseURL: nil)
         return wv
     }
 
     func updateNSView(_ nsView: WKWebView, context: Context) {
-        if context.coordinator.lastKey != cacheKey { context.coordinator.lastKey = cacheKey; nsView.loadHTMLString(documentHTML, baseURL: nil) }
+        if context.coordinator.lastKey != cacheKey {
+            context.coordinator.lastKey = cacheKey
+            context.coordinator.lastHTML = documentHTML
+            nsView.loadHTMLString(documentHTML, baseURL: nil)
+        }
     }
 
     static func dismantleNSView(_ nsView: WKWebView, coordinator: LunaHTMLWebCoordinator) {

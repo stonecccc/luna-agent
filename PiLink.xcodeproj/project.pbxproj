@@ -71,6 +71,10 @@
 		AAFD0083E56B7D1432CBEE87 /* DesignSystem/RichText/GFMTableView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C67283B6946C2B33B91AAF1 /* DesignSystem/RichText/GFMTableView.swift */; };
 		B554FCD5EE1C56F8F0D70ADC /* DesignSystem/RichText/HTMLChartCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C588AC11AAB36DEF15F8695 /* DesignSystem/RichText/HTMLChartCardView.swift */; };
 		F4055D1471F6790D88D6A958 /* DesignSystem/RichText/HTMLChartCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C588AC11AAB36DEF15F8695 /* DesignSystem/RichText/HTMLChartCardView.swift */; };
+		AAC4C0B749CF53833B8F4FBC /* DesignSystem/RichText/LunaFastCodeHighlighter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9026F5F110174A61F3016728 /* DesignSystem/RichText/LunaFastCodeHighlighter.swift */; };
+		259B30938604449ABDE7005E /* DesignSystem/RichText/LunaFastCodeHighlighter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9026F5F110174A61F3016728 /* DesignSystem/RichText/LunaFastCodeHighlighter.swift */; };
+		B572A60006828FD664BBCFE8 /* DesignSystem/RichText/LunaMarkdownCollectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13533B72A4FC1F0233AC136D /* DesignSystem/RichText/LunaMarkdownCollectionView.swift */; };
+		D2F05129799D65403897B770 /* DesignSystem/RichText/LunaMarkdownCollectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13533B72A4FC1F0233AC136D /* DesignSystem/RichText/LunaMarkdownCollectionView.swift */; };
 		DB305F6984F9B79CFA00520C /* DesignSystem/RichText/LunaMarkdownDocumentReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 85FD7C679333953E23115C21 /* DesignSystem/RichText/LunaMarkdownDocumentReader.swift */; };
 		359044CE53178623E6CB0EAB /* DesignSystem/RichText/LunaMarkdownDocumentReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 85FD7C679333953E23115C21 /* DesignSystem/RichText/LunaMarkdownDocumentReader.swift */; };
 		A407CD6768D4CE4CD6F5369A /* DesignSystem/RichText/LunaRichMessageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE97F5BB24C6FCAD87A7CF8C /* DesignSystem/RichText/LunaRichMessageView.swift */; };
@@ -427,6 +431,8 @@
 		3BA674FDA752596D56EF70D7 /* DesignSystem/Components/LunaCommonComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DesignSystem/Components/LunaCommonComponents.swift"; sourceTree = "<group>"; };
 		3C67283B6946C2B33B91AAF1 /* DesignSystem/RichText/GFMTableView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DesignSystem/RichText/GFMTableView.swift"; sourceTree = "<group>"; };
 		6C588AC11AAB36DEF15F8695 /* DesignSystem/RichText/HTMLChartCardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DesignSystem/RichText/HTMLChartCardView.swift"; sourceTree = "<group>"; };
+		9026F5F110174A61F3016728 /* DesignSystem/RichText/LunaFastCodeHighlighter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DesignSystem/RichText/LunaFastCodeHighlighter.swift"; sourceTree = "<group>"; };
+		13533B72A4FC1F0233AC136D /* DesignSystem/RichText/LunaMarkdownCollectionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DesignSystem/RichText/LunaMarkdownCollectionView.swift"; sourceTree = "<group>"; };
 		85FD7C679333953E23115C21 /* DesignSystem/RichText/LunaMarkdownDocumentReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DesignSystem/RichText/LunaMarkdownDocumentReader.swift"; sourceTree = "<group>"; };
 		EE97F5BB24C6FCAD87A7CF8C /* DesignSystem/RichText/LunaRichMessageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DesignSystem/RichText/LunaRichMessageView.swift"; sourceTree = "<group>"; };
 		A0E130F51761F8CCC4EE3AB0 /* DesignSystem/RichText/MermaidCardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DesignSystem/RichText/MermaidCardView.swift"; sourceTree = "<group>"; };
@@ -717,6 +723,8 @@
 				3BA674FDA752596D56EF70D7 /* DesignSystem/Components/LunaCommonComponents.swift */,
 				3C67283B6946C2B33B91AAF1 /* DesignSystem/RichText/GFMTableView.swift */,
 				6C588AC11AAB36DEF15F8695 /* DesignSystem/RichText/HTMLChartCardView.swift */,
+				9026F5F110174A61F3016728 /* DesignSystem/RichText/LunaFastCodeHighlighter.swift */,
+				13533B72A4FC1F0233AC136D /* DesignSystem/RichText/LunaMarkdownCollectionView.swift */,
 				85FD7C679333953E23115C21 /* DesignSystem/RichText/LunaMarkdownDocumentReader.swift */,
 				EE97F5BB24C6FCAD87A7CF8C /* DesignSystem/RichText/LunaRichMessageView.swift */,
 				A0E130F51761F8CCC4EE3AB0 /* DesignSystem/RichText/MermaidCardView.swift */,
@@ -1112,6 +1120,8 @@
 				297926FE4B3355511D095893 /* DesignSystem/Components/LunaCommonComponents.swift in Sources */,
 				84E77A0E23B2C773E38E0BD0 /* DesignSystem/RichText/GFMTableView.swift in Sources */,
 				B554FCD5EE1C56F8F0D70ADC /* DesignSystem/RichText/HTMLChartCardView.swift in Sources */,
+				AAC4C0B749CF53833B8F4FBC /* DesignSystem/RichText/LunaFastCodeHighlighter.swift in Sources */,
+				B572A60006828FD664BBCFE8 /* DesignSystem/RichText/LunaMarkdownCollectionView.swift in Sources */,
 				DB305F6984F9B79CFA00520C /* DesignSystem/RichText/LunaMarkdownDocumentReader.swift in Sources */,
 				A407CD6768D4CE4CD6F5369A /* DesignSystem/RichText/LunaRichMessageView.swift in Sources */,
 				E72715E83A7D1AE472FDACE0 /* DesignSystem/RichText/MermaidCardView.swift in Sources */,
@@ -1291,6 +1301,8 @@
 				68E0AC5EDB0F22E1B74D08A5 /* DesignSystem/Components/LunaCommonComponents.swift in Sources */,
 				AAFD0083E56B7D1432CBEE87 /* DesignSystem/RichText/GFMTableView.swift in Sources */,
 				F4055D1471F6790D88D6A958 /* DesignSystem/RichText/HTMLChartCardView.swift in Sources */,
+				259B30938604449ABDE7005E /* DesignSystem/RichText/LunaFastCodeHighlighter.swift in Sources */,
+				D2F05129799D65403897B770 /* DesignSystem/RichText/LunaMarkdownCollectionView.swift in Sources */,
 				359044CE53178623E6CB0EAB /* DesignSystem/RichText/LunaMarkdownDocumentReader.swift in Sources */,
 				86F7DD96CF308C3F4F752A3C /* DesignSystem/RichText/LunaRichMessageView.swift in Sources */,
 				C6CCEB6A9A13911644AC3EA9 /* DesignSystem/RichText/MermaidCardView.swift in Sources */,
@@ -1597,7 +1609,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2026120805;
+				CURRENT_PROJECT_VERSION = 2026120806;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -1619,7 +1631,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2026120805;
+				CURRENT_PROJECT_VERSION = 2026120806;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = NO;
