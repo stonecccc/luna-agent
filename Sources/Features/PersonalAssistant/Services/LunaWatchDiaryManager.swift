@@ -107,12 +107,12 @@ struct OpenAICompatibleSTTEngine: SpeechTranscriptionEngine {
 
     func transcribe(audioURL: URL) async throws -> String {
         let base = baseURL.trimmingCharacters(in: .whitespacesAndNewlines), key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !base.isEmpty else { throw WatchDiaryError.missingAPIConfig("尚未配置模型中转站，请前往「设置 → 连接与中转站」填写，或改用苹果本机离线识别。") }
-        guard !key.isEmpty else { throw WatchDiaryError.missingAPIConfig("尚未配置模型中转站密钥，请前往「设置 → 连接与中转站」填写，或改用苹果本机离线识别。") }
+        guard !base.isEmpty else { throw WatchDiaryError.missingAPIConfig("尚未连接语音转文字服务，请先「重新扫码」，或改用苹果本机离线识别。") }
+        guard !key.isEmpty else { throw WatchDiaryError.missingAPIConfig("语音转文字连接凭证缺失，请先「重新扫码」，或改用苹果本机离线识别。") }
         guard let audioData = try? Data(contentsOf: audioURL), !audioData.isEmpty else { throw WatchDiaryError.audioFileMissing }
         guard let url = LunaWatchDiarySTTSessionPolicy.resolveTranscriptionURL(from: base),
               APIClient.isSecureBearerDestination(url) else {
-            throw WatchDiaryError.missingAPIConfig("中转站地址需使用 https:// 安全连接（或局域网地址），请在「设置 → 连接与中转站」检查后重试。")
+            throw WatchDiaryError.missingAPIConfig("连接地址不安全或无效，请先「重新扫码」后再试。")
         }
         let boundary = "LunaWatchDiary-\(UUID().uuidString)"
         let m = model.trimmingCharacters(in: .whitespacesAndNewlines); let chosenModel = m.isEmpty ? "whisper-1" : m
@@ -146,7 +146,7 @@ struct OpenAICompatibleSTTEngine: SpeechTranscriptionEngine {
         guard let http = resp as? HTTPURLResponse else { throw WatchDiaryError.invalidResponse("语音转文字服务暂时不可用，请检查网络或配置后重试。") }
         guard (200..<300).contains(http.statusCode) else {
             if http.statusCode == 401 || http.statusCode == 403 {
-                throw WatchDiaryError.invalidResponse("中转站密钥无效或已过期，请在「设置 → 连接与中转站」更新，或切回苹果本机离线识别。")
+                throw WatchDiaryError.invalidResponse("连接凭证已失效，请先「重新扫码」，或切回苹果本机离线识别。")
             }
             if http.statusCode == 404 {
                 throw WatchDiaryError.invalidResponse("当前中转站暂未开通语音转文字接口，请检查中转站配置或切回苹果本机离线识别。")
@@ -753,7 +753,7 @@ final class LunaWatchDiaryManager: NSObject {
         let baseURL = rawBase.isEmpty ? api.relayBaseURL.trimmingCharacters(in: .whitespacesAndNewlines) : rawBase
         let effectiveKey = [WatchDiaryKeychain.loadSummaryAPIKey(), WatchDiaryKeychain.loadSTTAPIKey(), LunaKeychain.loadRelayAPIKey() ?? api.relayAPIKey]
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""
-        guard !baseURL.isEmpty, !effectiveKey.isEmpty else { lastError = "尚未配置模型中转站地址或密钥，请先在「设置 → 连接与中转站」填写，或直接把文字「发给 \(LunaMausBotStore.shared.primaryBotName) 跟进」。"; return nil }
+        guard !baseURL.isEmpty, !effectiveKey.isEmpty else { lastError = "尚未连接助理服务，请先「重新扫码」，或直接把文字「发给 \(LunaMausBotStore.shared.primaryBotName) 跟进」。"; return nil }
         let chosenModel = LunaPersonalAssistantModelResolver.resolveModelId(localFallback: settings.summaryModel)
         guard !chosenModel.isEmpty else { lastError = "尚未选定助理模型，请先在「设置 → 系统模型设置」中选定主力模型。"; return nil }
         isGeneratingNote = true; lastError = nil; defer { isGeneratingNote = false }

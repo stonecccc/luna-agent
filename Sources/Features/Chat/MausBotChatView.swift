@@ -486,6 +486,16 @@ public struct LunaMausBotChatView: View {
                             .padding(.vertical, 14)
                         }
                         .scrollDismissesKeyboard(.interactively)
+                        .simultaneousGesture(
+                            DragGesture(minimumDistance: 10)
+                                .onChanged { value in
+                                    // 用户手指下拉查看历史时立即解除贴底锁，绝不抢夺手势
+                                    if value.translation.height > 12 {
+                                        if isNearBottom { isNearBottom = false }
+                                        if stickyBottomUntil != .distantPast { stickyBottomUntil = .distantPast }
+                                    }
+                                }
+                        )
                         .refreshable {
                             await maus.refreshBots()
                             await maus.loadMessages(threadId: currentThreadId, bypassCoalesce: true)
@@ -497,6 +507,10 @@ public struct LunaMausBotChatView: View {
                         }
                         .onChange(of: scrollBottomWatchKey) { oldKey, newKey in
                             handleScrollBottomWatchKeyChanged(oldKey: oldKey, newKey: newKey, proxy: proxy)
+                        }
+                        .onChange(of: threadState.activeStreamBubble.displayedCharCount) { _, newCount in
+                            guard newCount > 0 else { return }
+                            handleStreamingTextChanged(proxy: proxy)
                         }
                         .onChange(of: messages.last?.displayText.count ?? 0) { _, _ in
                             handleStreamingTextChanged(proxy: proxy)

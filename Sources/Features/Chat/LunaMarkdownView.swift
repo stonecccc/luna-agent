@@ -4,15 +4,16 @@ import SwiftUI
 
 public struct LunaMarkdownView: View, Equatable {
     public static func == (lhs: LunaMarkdownView, rhs: LunaMarkdownView) -> Bool {
-        lhs.text == rhs.text && lhs.isUser == rhs.isUser && lhs.isStreaming == rhs.isStreaming && lhs.overrideBlocks?.count == rhs.overrideBlocks?.count
+        lhs.text == rhs.text
+            && lhs.isUser == rhs.isUser
+            && lhs.isStreaming == rhs.isStreaming
+            && lhs.overrideBlocks == rhs.overrideBlocks
     }
 
     public let text: String
     public let isUser: Bool
     public var isStreaming: Bool = false
     private let overrideBlocks: [LunaRichBlock]?
-    @State private var copiedCodeId: Int? = nil
-    @State private var expandedQuoteIds: Set<Int> = []
 
     public init(text: String, isUser: Bool, isStreaming: Bool = false) {
         self.text = text; self.isUser = isUser; self.isStreaming = isStreaming; self.overrideBlocks = nil
@@ -30,47 +31,16 @@ public struct LunaMarkdownView: View, Equatable {
     }
 
     public var body: some View {
+        let resolvedBlocks = blocks
+        let lastBlockId = resolvedBlocks.last?.id
         VStack(alignment: .leading, spacing: 9) {
-            ForEach(blocks) { block in
-                switch block {
-                case .heading(_, let level, let content):
-                    headingView(level: level, content: content)
-                case .table(_, let headers, let alignments, let rows):
-                    LunaMarkdownTableView(headers: headers, alignments: alignments, rows: rows, isUser: isUser)
-                case .callout(_, let kind, let title, let content):
-                    calloutView(kind: kind, title: title, content: content)
-                case .bullet(_, let level, let marker, let content):
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(marker).font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.accent)
-                            .frame(minWidth: marker.count > 1 ? 22 : 11, alignment: .leading)
-                        inlineText(content).font(.subheadline).lineSpacing(3.5).foregroundStyle(LunaColors.primaryText).fixedSize(horizontal: false, vertical: true)
-                    }.padding(.leading, CGFloat(min(level, 4)) * 14)
-                case .checklist(_, let level, let checked, let content):
-                    HStack(alignment: .firstTextBaseline, spacing: 7) {
-                        Image(systemName: checked ? "checkmark.circle.fill" : "circle").font(.subheadline)
-                            .foregroundStyle(checked ? LunaColors.success : LunaColors.secondaryText)
-                        inlineText(content).font(.subheadline).strikethrough(checked, color: LunaColors.secondaryText)
-                            .foregroundStyle(checked ? LunaColors.secondaryText : LunaColors.primaryText).fixedSize(horizontal: false, vertical: true)
-                    }.padding(.leading, CGFloat(min(level, 4)) * 14)
-                case .quote(let id, let content):
-                    quoteCardView(id: id, content: content)
-                case .divider:
-                    Divider().overlay(LunaColors.separator).padding(.vertical, 3)
-                case .chart(let id, let rawJSON, let spec, let streaming):
-                    if streaming { LunaSkeletonMediaCard(title: "正在生成数据图表…", icon: "chart.bar.xaxis") }
-                    else if let spec { LunaNativeChartCard(spec: spec) }
-                    else { codeBlockView(id: id, lang: "chart", code: rawJSON, hint: "图表数据格式未完整，已平滑回退为文本展示") }
-                case .htmlView(let id, let html, let title, let streaming):
-                    if streaming { LunaSkeletonMediaCard(title: "正在生成图表视图…", icon: "chart.xyaxis.line") }
-                    else { LunaHTMLChartCardView(html: html, title: title, blockId: id, copiedCodeId: $copiedCodeId, onCopy: LunaClipboard.copy) }
-                case .mermaid(let id, let code, let streaming):
-                    if streaming { LunaSkeletonMediaCard(title: "正在绘制流程图…", icon: "point.3.connected.trianglepath.dotted") }
-                    else { LunaMermaidCardView(code: code, blockId: id, copiedCodeId: $copiedCodeId, onCopy: LunaClipboard.copy) }
-                case .code(let id, let lang, let code, _):
-                    codeBlockView(id: id, lang: lang, code: code, hint: nil)
-                case .paragraph(_, let content):
-                    inlineText(content).font(.system(size: 15)).lineSpacing(4).foregroundStyle(LunaColors.primaryText).fixedSize(horizontal: false, vertical: true)
-                }
+            ForEach(resolvedBlocks) { block in
+                LunaMarkdownBlockRow(
+                    block: block,
+                    isUser: isUser,
+                    isStreamingTail: isStreaming && block.id == lastBlockId
+                )
+                .equatable()
             }
         }
         .tint(LunaColors.accent)
@@ -80,125 +50,258 @@ public struct LunaMarkdownView: View, Equatable {
         #endif
     }
 
-    // MARK: - 块级子视图
+    // MARK: - 独立冻结块子视图（Equatable 精确跳过已封口历史段落重绘）
 
-    private func headingView(level: Int, content: String) -> some View {
-        let font: Font = level == 1 ? .title3.weight(.bold) : (level == 2 ? .headline.weight(.bold) : (level == 3 ? .subheadline.weight(.bold) : .footnote.weight(.bold)))
-        return VStack(alignment: .leading, spacing: 4) {
-            inlineText(content).font(font).foregroundStyle(LunaColors.primaryText).fixedSize(horizontal: false, vertical: true)
-            if level <= 2 && !isUser { Rectangle().fill(LunaColors.separator).frame(height: 0.5) }
+    private struct LunaMarkdownBlockRow: View, Equatable {
+        static func == (lhs: LunaMarkdownBlockRow, rhs: LunaMarkdownBlockRow) -> Bool {
+            lhs.block == rhs.block
+                && lhs.isUser == rhs.isUser
+                && lhs.isStreamingTail == rhs.isStreamingTail
         }
-        .padding(.top, level == 1 ? 8 : (level == 2 ? 6 : 4))
-        .padding(.bottom, level <= 2 ? 2 : 1)
-    }
 
-    private func quoteCardView(id: Int, content: String) -> some View {
-        let isLong = content.count > 160 || content.components(separatedBy: "\n").count > 4
-        let isExpanded = expandedQuoteIds.contains(id)
-        let cardFill = isUser ? LunaColors.background.opacity(0.72) : LunaColors.surfacePrimary
-        let cardBorder = isUser ? LunaColors.separator.opacity(0.8) : LunaColors.rimTop
+        let block: LunaRichBlock
+        let isUser: Bool
+        let isStreamingTail: Bool
+        @State private var copiedCodeId: Int? = nil
+        @State private var isQuoteExpanded: Bool = false
 
-        return HStack(alignment: .top, spacing: 9) {
-            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                .fill(isUser ? LunaColors.accent : LunaColors.accent.opacity(0.82))
-                .frame(width: 3)
-                .padding(.vertical, 1)
+        var body: some View {
+            switch block {
+            case .heading(_, let level, let content):
+                headingView(level: level, content: content)
+            case .table(_, let headers, let alignments, let rows):
+                LunaMarkdownTableView(headers: headers, alignments: alignments, rows: rows, isUser: isUser)
+            case .callout(_, let kind, let title, let content):
+                calloutView(kind: kind, title: title, content: content)
+            case .bullet(_, let level, let marker, let content):
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(marker).font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.accent)
+                        .frame(minWidth: marker.count > 1 ? 22 : 11, alignment: .leading)
+                    inlineText(content).font(.subheadline).lineSpacing(3.5).foregroundStyle(LunaColors.primaryText).fixedSize(horizontal: false, vertical: true)
+                }.padding(.leading, CGFloat(min(level, 4)) * 14)
+            case .checklist(_, let level, let checked, let content):
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    Image(systemName: checked ? "checkmark.circle.fill" : "circle").font(.subheadline)
+                        .foregroundStyle(checked ? LunaColors.success : LunaColors.secondaryText)
+                    inlineText(content).font(.subheadline).strikethrough(checked, color: LunaColors.secondaryText)
+                        .foregroundStyle(checked ? LunaColors.secondaryText : LunaColors.primaryText).fixedSize(horizontal: false, vertical: true)
+                }.padding(.leading, CGFloat(min(level, 4)) * 14)
+            case .quote(let id, let content):
+                quoteCardView(id: id, content: content)
+            case .divider:
+                Divider().overlay(LunaColors.separator).padding(.vertical, 3)
+            case .chart(let id, let rawJSON, let spec, let streaming):
+                if streaming { LunaSkeletonMediaCard(title: "正在生成数据图表…", icon: "chart.bar.xaxis") }
+                else if let spec { LunaNativeChartCard(spec: spec) }
+                else { codeBlockView(id: id, lang: "chart", code: rawJSON, hint: "图表数据格式未完整，已平滑回退为文本展示") }
+            case .htmlView(let id, let html, let title, let streaming):
+                if streaming { LunaSkeletonMediaCard(title: "正在生成图表视图…", icon: "chart.xyaxis.line") }
+                else { LunaHTMLChartCardView(html: html, title: title, blockId: id, copiedCodeId: $copiedCodeId, onCopy: LunaClipboard.copy) }
+            case .mermaid(let id, let code, let streaming):
+                if streaming { LunaSkeletonMediaCard(title: "正在绘制流程图…", icon: "point.3.connected.trianglepath.dotted") }
+                else { LunaMermaidCardView(code: code, blockId: id, copiedCodeId: $copiedCodeId, onCopy: LunaClipboard.copy) }
+            case .code(let id, let lang, let code, _):
+                codeBlockView(id: id, lang: lang, code: code, hint: nil)
+            case .paragraph(_, let content):
+                inlineText(content).font(.system(size: 15)).lineSpacing(4).foregroundStyle(LunaColors.primaryText).fixedSize(horizontal: false, vertical: true)
+            }
+        }
 
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 4) {
-                    Image(systemName: "quote.opening")
-                        .font(.system(size: 8.5, weight: .bold))
-                        .foregroundStyle(LunaColors.accent.opacity(0.85))
-                    Text("引用")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(LunaColors.accent.opacity(0.85))
-                    Spacer(minLength: 4)
-                    if isLong {
-                        Button {
-                            LunaHaptics.selection()
-                            withAnimation(.easeInOut(duration: 0.18)) {
-                                if isExpanded { expandedQuoteIds.remove(id) } else { expandedQuoteIds.insert(id) }
+        private func headingView(level: Int, content: String) -> some View {
+            let font: Font = level == 1 ? .title3.weight(.bold) : (level == 2 ? .headline.weight(.bold) : (level == 3 ? .subheadline.weight(.bold) : .footnote.weight(.bold)))
+            return VStack(alignment: .leading, spacing: 4) {
+                inlineText(content).font(font).foregroundStyle(LunaColors.primaryText).fixedSize(horizontal: false, vertical: true)
+                if level <= 2 && !isUser { Rectangle().fill(LunaColors.separator).frame(height: 0.5) }
+            }
+            .padding(.top, level == 1 ? 8 : (level == 2 ? 6 : 4))
+            .padding(.bottom, level <= 2 ? 2 : 1)
+        }
+
+        private func quoteCardView(id: Int, content: String) -> some View {
+            let isLong = content.count > 160 || content.components(separatedBy: "\n").count > 4
+            let cardFill = isUser ? LunaColors.background.opacity(0.72) : LunaColors.surfacePrimary
+            let cardBorder = isUser ? LunaColors.separator.opacity(0.8) : LunaColors.rimTop
+
+            return HStack(alignment: .top, spacing: 9) {
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(isUser ? LunaColors.accent : LunaColors.accent.opacity(0.82))
+                    .frame(width: 3)
+                    .padding(.vertical, 1)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "quote.opening")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(LunaColors.accent.opacity(0.85))
+                        Text("引用")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(LunaColors.accent.opacity(0.85))
+                        Spacer(minLength: 4)
+                        if isLong {
+                            Button {
+                                LunaHaptics.selection()
+                                withAnimation(.easeInOut(duration: 0.18)) {
+                                    isQuoteExpanded.toggle()
+                                }
+                            } label: {
+                                Text(isQuoteExpanded ? "收起" : "展开全文")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(LunaColors.accent)
                             }
-                        } label: {
-                            Text(isExpanded ? "收起" : "展开全文")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(LunaColors.accent)
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
+                    }
+
+                    inlineText(content)
+                        .font(.footnote)
+                        .lineSpacing(3)
+                        .foregroundStyle(LunaColors.secondaryText)
+                        .lineLimit((isLong && !isQuoteExpanded) ? 4 : nil)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(cardFill, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(cardBorder, lineWidth: 0.6)
+            )
+        }
+
+        private func calloutView(kind: LunaCalloutKind, title: String?, content: String) -> some View {
+            HStack(alignment: .top, spacing: 9) {
+                RoundedRectangle(cornerRadius: 2, style: .continuous).fill(kind.tint).frame(width: 3.5)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 5) {
+                        Image(systemName: kind.icon).font(.caption.weight(.semibold)).foregroundStyle(kind.tint)
+                        Text(title?.isEmpty == false ? title! : kind.label).font(.caption.weight(.bold)).foregroundStyle(kind.tint)
+                    }
+                    inlineText(content).font(.subheadline).foregroundStyle(LunaColors.primaryText).fixedSize(horizontal: false, vertical: true)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 9)
+            .background(isUser ? LunaColors.background.opacity(0.72) : kind.tint.opacity(0.09), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(kind.tint.opacity(0.24), lineWidth: 0.75))
+        }
+
+        private func codeBlockView(id: Int, lang: String, code: String, hint: String?) -> some View {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 6) {
+                    Text(lang.isEmpty ? "代码" : lang).font(.system(size: 11, weight: .medium, design: .monospaced)).foregroundStyle(LunaColors.secondaryText)
+                    if let hint { Text("· \(hint)").font(.caption2).foregroundStyle(LunaColors.warning).lineLimit(1) }
+                    Spacer()
+                    Button {
+                        LunaClipboard.copy(code); copiedCodeId = id
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(1500))
+                            if copiedCodeId == id { copiedCodeId = nil }
+                        }
+                    } label: {
+                        Label(copiedCodeId == id ? "已复制" : "复制", systemImage: copiedCodeId == id ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 11, weight: .medium)).foregroundStyle(copiedCodeId == id ? LunaColors.success : LunaColors.secondaryText)
+                    }.buttonStyle(.plain)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 7).background(LunaColors.surfacePrimary)
+                Rectangle().fill(LunaColors.separator).frame(height: 0.5)
+                ScrollView(.horizontal, showsIndicators: true) {
+                    Text(code).font(.system(size: 12.5, design: .monospaced)).foregroundStyle(LunaColors.primaryText)
+                        #if os(macOS)
+                        .textSelection(.enabled)
+                        #endif
+                        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .background(LunaColors.surfaceRecessed, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(LunaColors.rimTop, lineWidth: 0.5))
+        }
+
+        @ViewBuilder
+        private func inlineText(_ raw: String) -> some View {
+            // parseBlocks 已在块级统一执行过 simplifyLocalFileLinks，仅当外部直接注入含 file:// 的 blocks 时才兜底清洗
+            let cleaned = raw.contains("file://") ? LunaMarkdownView.simplifyLocalFileLinks(raw) : raw
+            let attr = InlineMarkdownCache.shared.attributedString(
+                for: cleaned,
+                highlightStatusKeywords: !isUser,
+                cacheResult: !isStreamingTail,
+                isStreamingTail: isStreamingTail
+            )
+            if isStreamingTail {
+                LunaStreamingTailTextView(
+                    attributed: attr,
+                    fallbackPlain: InlineMarkdownCache.stripResidualMarkers(cleaned),
+                    characterCount: cleaned.count
+                )
+            } else if let attr {
+                Text(attr)
+            } else {
+                Text(InlineMarkdownCache.stripResidualMarkers(cleaned))
+            }
+        }
+    }
+
+    /// 流式末段新字柔和淡入视图（iOS 18 / macOS 15 渐进启用原生 TextRenderer；旧系统无感降级）
+    private struct LunaStreamingTailTextView: View {
+        let attributed: AttributedString?
+        let fallbackPlain: String
+        let characterCount: Int
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @State private var revealProgress: Double = 1.0
+
+        var body: some View {
+            let baseText = attributed.map { Text($0) } ?? Text(fallbackPlain)
+            if #available(iOS 18.0, macOS 15.0, *), !reduceMotion {
+                baseText
+                    .textRenderer(LunaStreamingTailTextRenderer(revealProgress: revealProgress))
+                    .onChange(of: characterCount) { oldCount, newCount in
+                        guard newCount > oldCount else { return }
+                        revealProgress = 0.42
+                        withAnimation(.easeOut(duration: 0.13)) {
+                            revealProgress = 1.0
+                        }
+                    }
+            } else {
+                baseText
+            }
+        }
+    }
+
+    @available(iOS 18.0, macOS 15.0, *)
+    private struct LunaStreamingTailTextRenderer: TextRenderer {
+        var revealProgress: Double
+
+        var animatableData: Double {
+            get { revealProgress }
+            set { revealProgress = newValue }
+        }
+
+        func draw(layout: Text.Layout, in ctx: inout GraphicsContext) {
+            let lineCount = layout.count
+            guard lineCount > 0 else { return }
+            for (lineIndex, line) in layout.enumerated() {
+                if lineIndex < lineCount - 1 {
+                    ctx.draw(line)
+                    continue
+                }
+                let slices = line.flatMap { $0 }
+                let total = slices.count
+                guard total > 0 else { continue }
+                let trailingWindow = min(total, 6)
+                let fadeStart = total - trailingWindow
+                for (sliceIndex, slice) in slices.enumerated() {
+                    if sliceIndex < fadeStart {
+                        ctx.draw(slice)
+                    } else {
+                        let positionFrac = Double(sliceIndex - fadeStart + 1) / Double(trailingWindow)
+                        let alpha = min(1.0, max(0.35, revealProgress + (1.0 - positionFrac) * (1.0 - revealProgress) * 0.65))
+                        var sliceCtx = ctx
+                        sliceCtx.opacity = alpha
+                        sliceCtx.draw(slice)
                     }
                 }
-
-                inlineText(content)
-                    .font(.footnote)
-                    .lineSpacing(3)
-                    .foregroundStyle(LunaColors.secondaryText)
-                    .lineLimit((isLong && !isExpanded) ? 4 : nil)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(cardFill, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .strokeBorder(cardBorder, lineWidth: 0.6)
-        )
-    }
-
-    private func calloutView(kind: LunaCalloutKind, title: String?, content: String) -> some View {
-        HStack(alignment: .top, spacing: 9) {
-            RoundedRectangle(cornerRadius: 2, style: .continuous).fill(kind.tint).frame(width: 3.5)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 5) {
-                    Image(systemName: kind.icon).font(.caption.weight(.semibold)).foregroundStyle(kind.tint)
-                    Text(title?.isEmpty == false ? title! : kind.label).font(.caption.weight(.bold)).foregroundStyle(kind.tint)
-                }
-                inlineText(content).font(.subheadline).foregroundStyle(LunaColors.primaryText).fixedSize(horizontal: false, vertical: true)
-            }.frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.horizontal, 10).padding(.vertical, 9)
-        .background(isUser ? LunaColors.background.opacity(0.72) : kind.tint.opacity(0.09), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(kind.tint.opacity(0.24), lineWidth: 0.75))
-    }
-
-    private func codeBlockView(id: Int, lang: String, code: String, hint: String?) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 6) {
-                Text(lang.isEmpty ? "代码" : lang).font(.system(size: 11, weight: .medium, design: .monospaced)).foregroundStyle(LunaColors.secondaryText)
-                if let hint { Text("· \(hint)").font(.caption2).foregroundStyle(LunaColors.warning).lineLimit(1) }
-                Spacer()
-                Button {
-                    LunaClipboard.copy(code); copiedCodeId = id
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(1500))
-                        if copiedCodeId == id { copiedCodeId = nil }
-                    }
-                } label: {
-                    Label(copiedCodeId == id ? "已复制" : "复制", systemImage: copiedCodeId == id ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 11, weight: .medium)).foregroundStyle(copiedCodeId == id ? LunaColors.success : LunaColors.secondaryText)
-                }.buttonStyle(.plain)
-            }
-            .padding(.horizontal, 12).padding(.vertical, 7).background(LunaColors.surfacePrimary)
-            Rectangle().fill(LunaColors.separator).frame(height: 0.5)
-            ScrollView(.horizontal, showsIndicators: true) {
-                Text(code).font(.system(size: 12.5, design: .monospaced)).foregroundStyle(LunaColors.primaryText)
-                    #if os(macOS)
-                    .textSelection(.enabled)
-                    #endif
-                    .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .background(LunaColors.surfaceRecessed, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(LunaColors.rimTop, lineWidth: 0.5))
-    }
-
-    @ViewBuilder
-    private func inlineText(_ raw: String) -> some View {
-        // parseBlocks 已在块级统一执行过 simplifyLocalFileLinks，仅当外部直接注入含 file:// 的 blocks 时才兜底清洗
-        let cleaned = raw.contains("file://") ? Self.simplifyLocalFileLinks(raw) : raw
-        if let attr = InlineMarkdownCache.shared.attributedString(for: cleaned, highlightStatusKeywords: !isUser) { Text(attr) }
-        else { Text(InlineMarkdownCache.stripResidualMarkers(cleaned)) }
     }
 
     private static let fileLinkRegex = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\(file://[^)]+\)"#)
