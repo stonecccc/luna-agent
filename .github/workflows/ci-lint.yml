@@ -57,3 +57,18 @@ jobs:
 
       - name: Run SwiftLint (baseline)
         run: swiftlint lint --config .swiftlint.yml --quiet
+
+  semgrep-security:
+    name: Semgrep Security Scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Semgrep rule self-tests and security scan
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}:/src" \
+            -w /src \
+            semgrep/semgrep:latest \
+            sh -c 'git config --global --add safe.directory /src && semgrep --test --metrics=off .github/semgrep && semgrep --config .github/semgrep/security-rules.yml --error --metrics=off Sources Phone Watch Relay/src Scripts'

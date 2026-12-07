@@ -1,0 +1,126 @@
+rules:
+  # ---------------------------------------------------------------------------
+  # 1. Cross-Origin Bearer Token & Authorization Guardrails
+  # ---------------------------------------------------------------------------
+  - id: luna-swift-direct-bearer-header
+    languages: [swift]
+    severity: ERROR
+    message: >-
+      Avoid setting the Authorization Bearer header directly on URLRequest outside
+      APIClient.makeBearerRequest. Use APIClient.makeBearerRequest and verify
+      same-origin / isGatewayURL before attaching gateway credentials to prevent
+      cross-origin token leakage.
+    metadata:
+      category: security
+      cwe: "CWE-200: Exposure of Sensitive Information to an Unauthorized Actor"
+      confidence: HIGH
+    paths:
+      exclude:
+        - "Sources/Core/Network/APIClient.swift"
+        - "Sources/Core/Config/LunaConfigModels.swift"
+        - "Sources/Features/PersonalAssistant/Services/LunaWatchDiaryManager.swift"
+        - "Sources/Features/Board/Collab/CollabDeliverablesSection.swift" # Legacy baseline; migrate to APIClient.makeBearerRequest with same-origin check
+    pattern-either:
+      - pattern: '$REQ.setValue("Bearer \($TOKEN)", forHTTPHeaderField: "Authorization")'
+      - pattern: '$REQ.addValue("Bearer \($TOKEN)", forHTTPHeaderField: "Authorization")'
+
+  - id: luna-js-cross-origin-bearer-fetch
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      Do not send an Authorization Bearer token over unencrypted http:// URLs or
+      forward raw request authorization headers to arbitrary external URLs.
+    metadata:
+      category: security
+      cwe: "CWE-319: Cleartext Transmission of Sensitive Information"
+      confidence: HIGH
+    pattern-either:
+      - patterns:
+          - pattern: |
+              fetch($URL, {
+                ...,
+                headers: {
+                  ...,
+                  Authorization: `Bearer ${$TOK}`,
+                  ...
+                },
+                ...
+              })
+          - metavariable-regex:
+              metavariable: $URL
+              regex: "^['\"`]http://(?!(localhost|127\\.0\\.0\\.1))"
+      - pattern: |
+          fetch($URL, {
+            ...,
+            headers: {
+              ...,
+              Authorization: $REQ.headers.authorization,
+              ...
+            },
+            ...
+          })
+
+  # ---------------------------------------------------------------------------
+  # 2. Path Traversal Guardrails (JavaScript / TypeScript & Swift)
+  # ---------------------------------------------------------------------------
+  - id: luna-js-path-traversal-from-request
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      Potential path traversal: user-controlled request data is passed directly
+      into path.join / path.resolve without strict validation and root-directory
+      prefix checks.
+    metadata:
+      category: security
+      cwe: "CWE-22: Improper Limitation of a Pathname to a Restricted Directory"
+      confidence: HIGH
+    pattern-either:
+      - pattern: path.join($BASE, ..., $REQ.url, ...)
+      - pattern: path.join($BASE, ..., $REQ.params.$P, ...)
+      - pattern: path.join($BASE, ..., $REQ.query.$Q, ...)
+      - pattern: path.join($BASE, ..., $URL.pathname, ...)
+      - pattern: path.join($BASE, ..., $URL.searchParams.get(...), ...)
+      - pattern: path.resolve($BASE, ..., $REQ.url, ...)
+      - pattern: path.resolve($BASE, ..., $REQ.params.$P, ...)
+      - pattern: path.resolve($BASE, ..., $REQ.query.$Q, ...)
+      - pattern: path.resolve($BASE, ..., $URL.pathname, ...)
+      - pattern: path.resolve($BASE, ..., $URL.searchParams.get(...), ...)
+
+  - id: luna-swift-path-traversal-dotdot
+    languages: [swift]
+    severity: ERROR
+    message: >-
+      Potential path traversal: avoid passing '..' segments or unvalidated remote
+      URL path components directly into appendingPathComponent without
+      standardizedFileURL prefix verification.
+    metadata:
+      category: security
+      cwe: "CWE-22: Improper Limitation of a Pathname to a Restricted Directory"
+      confidence: HIGH
+    pattern-either:
+      - patterns:
+          - pattern: $BASE.appendingPathComponent($SEG)
+          - metavariable-regex:
+              metavariable: $SEG
+              regex: ".*\\.\\..*"
+      - pattern: $BASE.appendingPathComponent($URL.path)
+      - pattern: $BASE.appendingPathComponent($URL.relativePath)
+
+  # ---------------------------------------------------------------------------
+  # 3. High-Risk Dynamic Execution & TLS Downgrade Guardrails
+  # ---------------------------------------------------------------------------
+  - id: luna-js-dangerous-eval-or-tls-bypass
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      Avoid dynamic code execution (eval / new Function) and insecure TLS
+      certificate bypass (rejectUnauthorized: false).
+    metadata:
+      category: security
+      cwe: "CWE-95: Improper Neutralization of Directives in Dynamically Evaluated Code"
+      confidence: HIGH
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: new Function(...)
+      - pattern: |
+          { ..., rejectUnauthorized: false, ... }
