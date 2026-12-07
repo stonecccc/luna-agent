@@ -23,5 +23,5 @@ We aim to acknowledge reports within 48 hours and provide an initial remediation
 ## Security & Privacy Commitments
 
 - **Zero Secrets in Source:** Never commit API keys, signing certificates (`.p12`, `.mobileprovision`), `.env` files, or private server addresses.
-- **Transport Encryption & Local Keychain Auth:** Client-to-server and relay connections use TLS/HTTPS/WSS (or private Tailscale) transport encryption on self-hosted infrastructure, with access tokens stored in the local Apple Keychain. (Application-layer E2EE is not implemented in the current release.)
+- **True End-to-End Encryption (E2EE) + TLS & Local Keychain Auth:** Peer-to-peer relay sessions are protected by application-layer E2EE built on Apple CryptoKit (`X25519` + `HKDF-SHA256` + `AES-256-GCM` with QR-pinned identity keys and per-session ephemeral perfect forward secrecy, leaving the stateless relay blind), layered over TLS/HTTPS/WSS (or private Tailscale) transport encryption on self-hosted infrastructure, with access tokens and E2EE keys stored in the local Apple Keychain.
 - **Automated Guards:** Every push and pull request is scanned by Gitleaks and `Scripts/check_privacy_guard.py`.

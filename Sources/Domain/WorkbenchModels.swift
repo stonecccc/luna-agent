@@ -143,19 +143,22 @@ struct LunaMulticaPairPayload: Codable {
     let relayWebSocketURL: String?, relayBaseURL: String?, relayAPIKey: String?
     let remoteConfigURL: String?, remoteConfigToken: String?, announcementURL: String?
     let mausBotURL: String?, mausBotToken: String?, macPairInvite: String?
+    let e2eeVersion: Int?, e2eeMacPubKey: String?, e2eeRoomId: String?, e2eeRelayURL: String?
 
     init(
         v: Int? = 1, type: String? = "luna-multica-pair", server: String, ws: String, name: String? = nil, token: String,
         host: String? = nil, groupBoardURL: String? = nil, groupBoardToken: String? = nil,
         relayWebSocketURL: String? = nil, relayBaseURL: String? = nil, relayAPIKey: String? = nil,
         remoteConfigURL: String? = nil, remoteConfigToken: String? = nil, announcementURL: String? = nil,
-        mausBotURL: String? = nil, mausBotToken: String? = nil, macPairInvite: String? = nil
+        mausBotURL: String? = nil, mausBotToken: String? = nil, macPairInvite: String? = nil,
+        e2eeVersion: Int? = nil, e2eeMacPubKey: String? = nil, e2eeRoomId: String? = nil, e2eeRelayURL: String? = nil
     ) {
         self.v = v; self.type = type; self.server = server; self.ws = ws; self.name = name; self.token = token; self.host = host
         self.groupBoardURL = groupBoardURL; self.groupBoardToken = groupBoardToken
         self.relayWebSocketURL = relayWebSocketURL; self.relayBaseURL = relayBaseURL; self.relayAPIKey = relayAPIKey
         self.remoteConfigURL = remoteConfigURL; self.remoteConfigToken = remoteConfigToken; self.announcementURL = announcementURL
         self.mausBotURL = mausBotURL; self.mausBotToken = mausBotToken; self.macPairInvite = macPairInvite
+        self.e2eeVersion = e2eeVersion; self.e2eeMacPubKey = e2eeMacPubKey; self.e2eeRoomId = e2eeRoomId; self.e2eeRelayURL = e2eeRelayURL
     }
 
     func encodedJSONString() -> String? {

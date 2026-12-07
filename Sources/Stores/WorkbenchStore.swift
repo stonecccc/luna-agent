@@ -170,6 +170,12 @@ final class LunaStore: ObservableObject {
             return nil
         }()
         var kDirs: [String] = [], pDirs: [String] = []
+        var e2eePeerPubKey = "", e2eeRoomID = "", e2eeRelayWSURL = ""
+        if let p = LunaMulticaPairPayload.parse(raw: trimmed) {
+            if let v = p.e2eeMacPubKey, !v.isEmpty { e2eePeerPubKey = v }
+            if let v = p.e2eeRoomId, !v.isEmpty { e2eeRoomID = v }
+            if let v = p.e2eeRelayURL ?? p.relayWebSocketURL, !v.isEmpty { e2eeRelayWSURL = v }
+        }
         if let obj = jsonObj {
             let mURL = Self.firstString(in: obj, keys: ["mausBotURL", "baseURL", "baseUrl", "serverURL", "url"])
             let mTok = Self.firstString(in: obj, keys: ["mausBotToken", "token", "bearerToken", "apiKey"])
@@ -179,12 +185,26 @@ final class LunaStore: ObservableObject {
                 (["relayBaseURL"], \LunaAPIConfig.relayBaseURL), (["relayAPIKey"], \.relayAPIKey), (["relayAPIFormat"], \.relayAPIFormat),
                 (["remoteConfigURL", "groupBoardURL"], \.remoteConfigURL), (["remoteConfigToken", "groupBoardToken"], \.remoteConfigToken), (["announcementURL"], \.announcementURL)
             ] { let v = Self.firstString(in: obj, keys: keys); if !v.isEmpty { nextAPI[keyPath: kp] = v } }
+            let qrPub = Self.firstString(in: obj, keys: ["e2eeMacPubKey", "mac_pub_key", "e2eePeerPubKey"])
+            let qrRoom = Self.firstString(in: obj, keys: ["e2eeRoomId", "room_id", "roomId"])
+            let qrRelay = Self.firstString(in: obj, keys: ["e2eeRelayURL", "relay_url", "relayWebSocketURL"])
+            if !qrPub.isEmpty { e2eePeerPubKey = qrPub }
+            if !qrRoom.isEmpty { e2eeRoomID = qrRoom }
+            if !qrRelay.isEmpty { e2eeRelayWSURL = qrRelay }
             if let arr = obj["knowledgeDirs"] as? [String] { kDirs = arr.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty } }
             let vr = Self.firstString(in: obj, keys: ["vaultRoot"]); if !vr.isEmpty && !kDirs.contains(vr) { kDirs.insert(vr, at: 0) }
             if let arr = obj["projectDirs"] as? [String] { pDirs = arr.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty } }
         }
         guard matched else { return (false, "这个二维码没认出来，请对准电脑上显示的配对二维码再扫一次。") }
         nextAPI.normalize(); saveUnifiedAPIConfig(nextAPI)
+        var e2eePinnedFingerprint: String? = nil
+        if !e2eePeerPubKey.isEmpty {
+            e2eePinnedFingerprint = try? LunaE2EEIdentityStore.shared.pinPeer(
+                publicKeyBase64: e2eePeerPubKey,
+                roomID: e2eeRoomID.isEmpty ? nil : e2eeRoomID,
+                relayWSURL: e2eeRelayWSURL.isEmpty ? nil : e2eeRelayWSURL
+            )
+        }
         if !kDirs.isEmpty || !pDirs.isEmpty {
             AppConfigStore.shared.updateWorkspacePaths(knowledgeDirs: kDirs.isEmpty ? nil : kDirs, projectDirs: pDirs.isEmpty ? nil : pDirs, message: "已同步电脑端知识库与项目目录")
         }
@@ -192,6 +212,9 @@ final class LunaStore: ObservableObject {
         if (await LunaMausBotStore.shared.testConnection(baseURL: nextAPI.mausBotURL, token: tok)).ok {
             await AppSyncCoordinator.shared.syncAll(trigger: .manualReconnect, store: self)
             LunaOnboardingState.shared.markCompleted(); selectedTab = .inbox
+            if let fp = e2eePinnedFingerprint {
+                return (true, "连接成功！已启用端到端加密（安全码 \(fp)）。")
+            }
             return (true, "连接成功！现在可以直接和助手聊天了。")
         }
         return (false, "暂时没连上电脑，请确认电脑端已打开且网络通畅后重试。")
