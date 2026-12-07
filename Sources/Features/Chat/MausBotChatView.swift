@@ -10,6 +10,7 @@ public struct LunaMausBotChatView: View {
     var workspaceModeStore = LunaChatWorkspaceModeStore.shared
     var videoStudioStore = LunaVideoStudioModeStore.shared
     var videoProjectStore = LunaVideoProjectStore.shared
+    @Environment(\.scenePhase) var scenePhase
     @State var router = AppRouter.shared
     @State var selectedThreadId: String
     @State var expandedDigestIds: Set<String> = []
@@ -47,6 +48,7 @@ public struct LunaMausBotChatView: View {
     @State var workingStartedAt: Date? = nil
     @State var lastAutoScrollAt: Date = .distantPast
     @State var isNearBottom = true
+    @State var hasUserScrolledUpInThread = false
     @State var hasUnreadBelow = false
     @State var wasDisconnected = false
     @State var videoParams = LunaVideoCreativeParams()
@@ -481,7 +483,11 @@ public struct LunaMausBotChatView: View {
                                 }
 
                                 Color.clear.frame(height: 16).id("maus-chat-bottom")
-                                    .onAppear { isNearBottom = true; hasUnreadBelow = false }
+                                    .onAppear {
+                                        isNearBottom = true
+                                        hasUnreadBelow = false
+                                        hasUserScrolledUpInThread = false
+                                    }
                                     .onDisappear {
                                         if !LunaChatBottomAnchorPolicy.shouldIgnoreBottomDisappear(now: Date(), stickyBottomUntil: stickyBottomUntil) {
                                             isNearBottom = false
@@ -491,14 +497,17 @@ public struct LunaMausBotChatView: View {
                             .lunaReadableWidth(860)
                             .padding(.vertical, 14)
                         }
+                        .defaultScrollAnchor(.bottom)
                         .scrollDismissesKeyboard(.interactively)
                         .simultaneousGesture(
                             DragGesture(minimumDistance: 10)
                                 .onChanged { value in
-                                    // 用户手指下拉查看历史时立即解除贴底锁，绝不抢夺手势
+                                    // 用户手指下拉查看历史时立即解除贴底锁并取消排队校准，绝不抢夺手势
                                     if value.translation.height > 12 {
+                                        hasUserScrolledUpInThread = true
                                         if isNearBottom { isNearBottom = false }
                                         if stickyBottomUntil != .distantPast { stickyBottomUntil = .distantPast }
+                                        bottomRecenterTask?.cancel()
                                     }
                                 }
                         )
@@ -508,8 +517,22 @@ public struct LunaMausBotChatView: View {
                             await maus.loadJob(threadId: currentThreadId)
                         }
                         .onAppear {
+                            maus.preloadThreadFromDiskIfNeeded(threadId: currentThreadId)
                             if isThreadBusy && workingStartedAt == nil { workingStartedAt = Date() }
-                            scrollToBottom(proxy, animated: false, throttled: false)
+                            pinToBottomForSessionEntry(proxy)
+                        }
+                        .onChange(of: scenePhase) { _, newPhase in
+                            guard newPhase == .active else { return }
+                            let now = Date()
+                            guard LunaChatBottomAnchorPolicy.shouldPinToBottomOnForegroundReturn(
+                                isNearBottom: isNearBottom,
+                                hasUserScrolledUp: hasUserScrolledUpInThread,
+                                now: now,
+                                stickyBottomUntil: stickyBottomUntil,
+                                suppressAutoScrollUntil: suppressAutoScrollUntil
+                            ) else { return }
+                            stickyBottomUntil = max(stickyBottomUntil, now.addingTimeInterval(LunaChatBottomAnchorPolicy.initialEntryStickyDuration))
+                            scrollToBottom(proxy, animated: false, throttled: false, force: false, recenterAfterLayout: true)
                         }
                         .onChange(of: scrollBottomWatchKey) { oldKey, newKey in
                             handleScrollBottomWatchKeyChanged(oldKey: oldKey, newKey: newKey, proxy: proxy)
@@ -530,14 +553,16 @@ public struct LunaMausBotChatView: View {
                             workingStartedAt = isThreadBusy ? Date() : nil
                             if pendingWidgetJumpThreadId == newTid, pendingWidgetJumpId != nil {
                                 pendingWidgetJumpThreadId = nil
+                                hasUserScrolledUpInThread = true
                                 isNearBottom = false
+                                stickyBottomUntil = .distantPast
+                                bottomRecenterTask?.cancel()
                                 suppressAutoScrollUntil = Date().addingTimeInterval(3.5)
                                 widgetJumpToken &+= 1
                             } else {
                                 widgetLocateTask?.cancel()
                                 suppressAutoScrollUntil = .distantPast
-                                isNearBottom = true
-                                scrollToBottom(proxy, animated: false, throttled: false, force: true)
+                                pinToBottomForSessionEntry(proxy)
                             }
                         }
                         .onChange(of: isThreadBusy) { wasBusy, busy in
@@ -566,7 +591,9 @@ public struct LunaMausBotChatView: View {
                         .onChange(of: scrollRequestToken) { _, _ in
                             widgetLocateTask?.cancel()
                             suppressAutoScrollUntil = .distantPast
+                            hasUserScrolledUpInThread = false
                             isNearBottom = true; hasUnreadBelow = false
+                            stickyBottomUntil = max(stickyBottomUntil, Date().addingTimeInterval(LunaChatBottomAnchorPolicy.initialEntryStickyDuration))
                             scrollToBottom(proxy, animated: false, throttled: false, force: true, recenterAfterLayout: true)
                         }
                         .onChange(of: widgetJumpToken) { _, _ in
@@ -574,7 +601,10 @@ public struct LunaMausBotChatView: View {
                             let needsExpandDelay = pendingWidgetJumpNeedsWindowExpand
                             pendingWidgetJumpNeedsWindowExpand = false
                             widgetLocateTask?.cancel()
+                            hasUserScrolledUpInThread = true
                             isNearBottom = false
+                            stickyBottomUntil = .distantPast
+                            bottomRecenterTask?.cancel()
                             suppressAutoScrollUntil = Date().addingTimeInterval(3.5)
 
                             widgetLocateTask = Task { @MainActor in
@@ -703,7 +733,7 @@ public struct LunaMausBotChatView: View {
                         let hasMedia = !imagesToSend.isEmpty || !filesToSend.isEmpty
                         sendErrorNotice = nil
                         showNoModelGuideBanner = false
-                        isNearBottom = true; hasUnreadBelow = false
+                        isNearBottom = true; hasUnreadBelow = false; hasUserScrolledUpInThread = false
                         stickyBottomUntil = Date().addingTimeInterval(hasMedia ? 6.0 : 2.5)
                         scrollRequestToken += 1
                         let ok = await maus.sendMessage(to: tb, threadId: tid, text: finalText, images: imagesToSend, files: filesToSend, clientContext: silentContext)
@@ -804,6 +834,7 @@ public struct LunaMausBotChatView: View {
                     let tid = currentThreadId
                     await maus.loadMessages(threadId: tid, limit: 200, tail: 60, bypassCoalesce: true, bypassETagCache: true)
                     isNearBottom = true
+                    hasUserScrolledUpInThread = false
                     hasUnreadBelow = false
                     stickyBottomUntil = Date().addingTimeInterval(2.5)
                     scrollRequestToken += 1
@@ -836,6 +867,7 @@ public struct LunaMausBotChatView: View {
                     let tid = currentThreadId
                     await maus.loadMessages(threadId: tid, limit: 200, tail: 60, bypassCoalesce: true, bypassETagCache: true)
                     isNearBottom = true
+                    hasUserScrolledUpInThread = false
                     hasUnreadBelow = false
                     stickyBottomUntil = Date().addingTimeInterval(2.5)
                     scrollRequestToken += 1
@@ -895,6 +927,19 @@ public struct LunaMausBotChatView: View {
             async let m: Void = maus.loadMessages(threadId: tid)
             async let j: Void = maus.loadJob(threadId: tid)
             _ = await (m, j)
+            guard !Task.isCancelled, currentThreadId == tid else { return }
+            let now = Date()
+            if !messages.isEmpty,
+               !hasUserScrolledUpInThread,
+               LunaChatBottomAnchorPolicy.shouldAutoScrollToBottom(
+                   isNearBottom: isNearBottom,
+                   now: now,
+                   stickyBottomUntil: stickyBottomUntil,
+                   suppressAutoScrollUntil: suppressAutoScrollUntil,
+                   force: false
+               ) {
+                scrollRequestToken &+= 1
+            }
         }
         .onAppear {
             maus.preloadThreadFromDiskIfNeeded(threadId: currentThreadId)
@@ -915,6 +960,7 @@ public struct LunaMausBotChatView: View {
             contextToastDismissTask?.cancel()
             highlightDismissTask?.cancel()
             workspaceRefreshTask?.cancel()
+            bottomRecenterTask?.cancel()
             if meetingRecorder.isRecording { meetingRecorder.cancelRecording() }
             maus.clearActiveThreadForLiveUpdates(ifMatching: currentThreadId)
         }

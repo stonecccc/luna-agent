@@ -194,6 +194,47 @@ public enum LunaChatImageLayoutMetrics {
 }
 
 public enum LunaChatBottomAnchorPolicy {
+    /// 打开会话、切换会话或首次历史消息落屏后的短暂贴底保护期，防止 LazyVStack 撑开把底部锚点挤出视口时误判为用户上滑
+    public static let initialEntryStickyDuration: TimeInterval = 2.2
+
+    public struct WatchKeyDiff: Equatable {
+        public let oldCount: Int
+        public let newCount: Int
+        public let countIncreased: Bool
+        public let lastIdChanged: Bool
+        public let streamStateChanged: Bool
+        public let pendingUploadChanged: Bool
+
+        public var isInitialHistoryHydration: Bool {
+            oldCount == 0 && newCount > 0
+        }
+
+        public var hasScrollRelevantChange: Bool {
+            countIncreased || lastIdChanged || streamStateChanged || pendingUploadChanged
+        }
+    }
+
+    public static func parseWatchKeyDiff(oldKey: String, newKey: String) -> WatchKeyDiff {
+        let oldParts = oldKey.split(separator: "|", omittingEmptySubsequences: false)
+        let newParts = newKey.split(separator: "|", omittingEmptySubsequences: false)
+        let oldCount = oldParts.indices.contains(0) ? (Int(oldParts[0]) ?? 0) : 0
+        let newCount = newParts.indices.contains(0) ? (Int(newParts[0]) ?? 0) : 0
+        let oldLastId = oldParts.indices.contains(1) ? String(oldParts[1]) : ""
+        let newLastId = newParts.indices.contains(1) ? String(newParts[1]) : ""
+        let oldStream = oldParts.indices.contains(2) ? String(oldParts[2]) : ""
+        let newStream = newParts.indices.contains(2) ? String(newParts[2]) : ""
+        let oldUpload = oldParts.indices.contains(3) ? String(oldParts[3]) : ""
+        let newUpload = newParts.indices.contains(3) ? String(newParts[3]) : ""
+        return WatchKeyDiff(
+            oldCount: oldCount,
+            newCount: newCount,
+            countIncreased: newCount > oldCount,
+            lastIdChanged: oldLastId != newLastId && !newLastId.isEmpty,
+            streamStateChanged: oldStream != newStream,
+            pendingUploadChanged: oldUpload != newUpload
+        )
+    }
+
     public static func shouldIgnoreBottomDisappear(now: Date, stickyBottomUntil: Date) -> Bool {
         now < stickyBottomUntil
     }
@@ -207,6 +248,28 @@ public enum LunaChatBottomAnchorPolicy {
     ) -> Bool {
         if force { return true }
         if now < suppressAutoScrollUntil { return false }
+        return isNearBottom || now < stickyBottomUntil
+    }
+
+    public static func shouldPinToBottomOnInitialHydration(
+        isInitialHistoryHydration: Bool,
+        hasUserScrolledUp: Bool,
+        now: Date,
+        suppressAutoScrollUntil: Date
+    ) -> Bool {
+        guard isInitialHistoryHydration, !hasUserScrolledUp else { return false }
+        return now >= suppressAutoScrollUntil
+    }
+
+    public static func shouldPinToBottomOnForegroundReturn(
+        isNearBottom: Bool,
+        hasUserScrolledUp: Bool,
+        now: Date,
+        stickyBottomUntil: Date,
+        suppressAutoScrollUntil: Date
+    ) -> Bool {
+        guard !hasUserScrolledUp else { return false }
+        guard now >= suppressAutoScrollUntil else { return false }
         return isNearBottom || now < stickyBottomUntil
     }
 
