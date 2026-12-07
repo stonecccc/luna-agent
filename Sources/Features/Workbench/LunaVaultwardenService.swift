@@ -228,10 +228,10 @@ final class LunaVaultwardenStore {
         guard maus.isConfigured else { return .failure(Self.makeError("请先连接主控网关")) }
         do {
             var req = try await APIClient.shared.makeRequest(baseURL: maus.baseURL, token: maus.resolvedToken, path: path, method: method, jsonBody: jsonBody, timeout: timeout)
-            var (data, resp) = try await URLSession.shared.data(for: req)
+            var (data, resp) = try await APIClient.shared.data(for: req)
             if let fb = fallback, let http = resp as? HTTPURLResponse, fb.codes.contains(http.statusCode) {
                 req = try await APIClient.shared.makeRequest(baseURL: maus.baseURL, token: maus.resolvedToken, path: fb.path, method: fb.method, jsonBody: fb.body, timeout: timeout)
-                (data, resp) = try await URLSession.shared.data(for: req)
+                (data, resp) = try await APIClient.shared.data(for: req)
             }
             guard let http = resp as? HTTPURLResponse else { return .failure(Self.makeError("网关返回了无效响应")) }
             guard (200...299).contains(http.statusCode) else { return .failure(Self.makeError(Self.friendlyGatewayError(statusCode: http.statusCode, data: data, feature: feature))) }

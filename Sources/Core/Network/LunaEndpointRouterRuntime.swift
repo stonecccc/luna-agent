@@ -68,8 +68,14 @@ public final class LunaEndpointRouter {
     @ObservationIgnored private var bonjourBrowsers: [NWBrowser] = []
     @ObservationIgnored private var bonjourEndpointsByServiceType: [String: [LunaPairEndpointSpec]] = [:]
     @ObservationIgnored private var bonjourStarted = false
+    @ObservationIgnored private var bonjourTimeoutTask: Task<Void, Never>? = nil
+    @ObservationIgnored private var networkDebounceTask: Task<Void, Never>? = nil
     @ObservationIgnored private var directUpgradeTask: Task<Void, Never>? = nil
+    @ObservationIgnored private var pendingRouteEvaluationAfterStream = false
     @ObservationIgnored private var lastRouteEvaluationAt: Date = .distantPast
+    @ObservationIgnored private var serverPingPath: String = "/api/luna/ping"
+    @ObservationIgnored private let networkChangeDebounceNs: UInt64 = 1_500_000_000
+    @ObservationIgnored private let bonjourDiscoveryWindowNs: UInt64 = 2_500_000_000
     @ObservationIgnored private let probeSession: URLSession
 
     private init() {
@@ -78,12 +84,23 @@ public final class LunaEndpointRouter {
         cfg.timeoutIntervalForResource = 2.5
         cfg.waitsForConnectivity = false
         cfg.urlCache = nil
-        self.probeSession = URLSession(configuration: cfg)
+        cfg.httpShouldSetCookies = false
+        cfg.httpCookieAcceptPolicy = .never
+        self.probeSession = URLSession(configuration: cfg, delegate: LunaDirectTLSURLSessionDelegate.shared, delegateQueue: nil)
+        syncTLSPinsFromConfig()
+    }
+
+    /// 同步本地已持久化的直连自签证书指纹到 TLS 强校验绑定表（relay 域名绝不入表）
+    public func syncTLSPinsFromConfig() {
+        let api = AppConfigStore.shared.config.api
+        let specs = seededBaselineSpecs(api: api)
+        LunaDirectTLSPinningStore.shared.replacePins(from: specs)
     }
 
     public func startMonitoringIfNeeded() {
         guard !monitorStarted else { return }
         monitorStarted = true
+        syncTLSPinsFromConfig()
         monitor.pathUpdateHandler = { [weak self] path in
             let satisfied = (path.status == .satisfied)
             let wifi = path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)
@@ -102,15 +119,32 @@ public final class LunaEndpointRouter {
                     self.stopBonjourDiscovery()
                 }
                 if changed {
-                    await self.evaluateBestEndpointIfNeeded(reason: firstPath ? "initial-network-path" : "network-path-change")
+                    if firstPath {
+                        await self.evaluateBestEndpointIfNeeded(reason: "initial-network-path")
+                    } else {
+                        self.scheduleDebouncedNetworkEvaluation(reason: "network-path-change")
+                    }
                 }
             }
         }
         monitor.start(queue: monitorQueue)
     }
 
+    /// 切网 1.5s 防抖，合并 Wi-Fi ↔ 5G 切换瞬间的多次 path 抖动事件，防止重复探测风暴
+    private func scheduleDebouncedNetworkEvaluation(reason: String) {
+        networkDebounceTask?.cancel()
+        let delayNs = networkChangeDebounceNs
+        networkDebounceTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: delayNs)
+            guard let self, !Task.isCancelled else { return }
+            await self.evaluateBestEndpointIfNeeded(reason: reason)
+        }
+    }
+
     public func stopMonitoring() {
         stopBonjourDiscovery()
+        networkDebounceTask?.cancel()
+        networkDebounceTask = nil
         directUpgradeTask?.cancel()
         directUpgradeTask = nil
         hasReceivedInitialPath = false
@@ -159,9 +193,24 @@ public final class LunaEndpointRouter {
             browser.start(queue: bonjourQueue)
             bonjourBrowsers.append(browser)
         }
+
+        // NWBrowser 仅作 2.5s 非阻塞辅助发现窗口，到期后自动收口停止后台常驻监听
+        bonjourTimeoutTask?.cancel()
+        let windowNs = bonjourDiscoveryWindowNs
+        bonjourTimeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: windowNs)
+            guard let self, !Task.isCancelled else { return }
+            for browser in self.bonjourBrowsers {
+                browser.cancel()
+            }
+            self.bonjourBrowsers.removeAll()
+            self.bonjourStarted = false
+        }
     }
 
     public func stopBonjourDiscovery() {
+        bonjourTimeoutTask?.cancel()
+        bonjourTimeoutTask = nil
         guard bonjourStarted || !bonjourBrowsers.isEmpty || !bonjourEndpointsByServiceType.isEmpty else { return }
         for browser in bonjourBrowsers {
             browser.cancel()
@@ -221,14 +270,86 @@ public final class LunaEndpointRouter {
 
     /// 构造基线端点列表：将已保存的 mausBotEndpoints 与老用户当前非空且非回环的 mausBotURL / store.baseURL 种子化合并，确保原远程托底通道永不丢失
     private func seededBaselineSpecs(api: LunaAPIConfig) -> [LunaPairEndpointSpec] {
+        let fallbackFP = LunaSPKIFingerprintVerifier.normalizedValidFingerprint(api.directConnectCertFingerprint)
         let persistedSpecs: [LunaPairEndpointSpec] = api.mausBotEndpoints.compactMap { cand in
             guard let k = LunaPairEndpointKind(rawValue: cand.kind.rawValue) else { return nil }
-            return LunaPairEndpointSpec(kind: k, url: cand.url, priority: cand.priority)
+            let fp: String? = k.isDirectChannel ? (cand.certFingerprint ?? fallbackFP) : nil
+            return LunaPairEndpointSpec(kind: k, url: cand.url, priority: cand.priority, certFingerprint: fp)
         }
         let baselineURLs = [api.mausBotURL, LunaMausBotStore.shared.baseURL]
             .map { APIClient.trimBaseURL($0) }
             .filter { !$0.isEmpty && !LunaAPIConfig.isLoopbackURL($0) }
         return LunaEndpointListMerger.seededSpecs(existing: persistedSpecs, baselineURLs: baselineURLs)
+    }
+
+    /// 接收服务端 `/api/capabilities` 或 `/api/system/direct-connect` 下发的三级直连权威配置（动态跟随随机高位端口与证书指纹）
+    public func applyServerDirectConnectCapabilities(
+        directConnect: LunaDirectConnectCapability?,
+        endpoints incoming: [LunaEndpointCandidate],
+        triggerEvaluation: Bool = true,
+        reason: String = "capabilities-direct-connect"
+    ) {
+        if let pingPath = directConnect?.pingPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+           pingPath.hasPrefix("/") {
+            serverPingPath = pingPath
+        }
+        let api = AppConfigStore.shared.config.api
+        let nextServerId = directConnect?.serverId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let nextCertFP = LunaSPKIFingerprintVerifier.normalizedValidFingerprint(directConnect?.certFingerprint) ?? ""
+
+        let existingSpecs = seededBaselineSpecs(api: api)
+        let incomingSpecs: [LunaPairEndpointSpec] = incoming.compactMap { cand in
+            guard let k = LunaPairEndpointKind(rawValue: cand.kind.rawValue) else { return nil }
+            let resolvedFP: String?
+            if k.isDirectChannel {
+                resolvedFP = LunaSPKIFingerprintVerifier.normalizedValidFingerprint(cand.certFingerprint)
+                    ?? (nextCertFP.isEmpty ? nil : nextCertFP)
+            } else {
+                resolvedFP = nil
+            }
+            return LunaPairEndpointSpec(kind: k, url: cand.url, priority: cand.priority, certFingerprint: resolvedFP)
+        }
+
+        let mergedSpecs: [LunaPairEndpointSpec]
+        if incomingSpecs.isEmpty {
+            mergedSpecs = existingSpecs
+        } else {
+            mergedSpecs = LunaEndpointListMerger.mergeAuthoritativeServerEndpoints(
+                existing: existingSpecs,
+                serverEndpoints: incomingSpecs,
+                ipv6DirectEnabled: directConnect?.ipv6DirectEnabled
+            )
+        }
+        let mergedCandidates: [LunaEndpointCandidate] = mergedSpecs.compactMap { spec in
+            guard let k = LunaEndpointKind(rawValue: spec.kind.rawValue) else { return nil }
+            return LunaEndpointCandidate(kind: k, url: spec.url, priority: spec.priority, certFingerprint: spec.certFingerprint)
+        }
+
+        // 先刷新内存 TLS 指纹强校验表（确保后续探测与业务请求立刻认新端口与指纹）
+        LunaDirectTLSPinningStore.shared.replacePins(from: mergedSpecs)
+
+        let endpointsChanged = (mergedCandidates != api.mausBotEndpoints)
+        let serverIdChanged = !nextServerId.isEmpty && (nextServerId != api.directConnectServerId)
+        let fpChanged = !nextCertFP.isEmpty && (nextCertFP != api.directConnectCertFingerprint)
+        if endpointsChanged || serverIdChanged || fpChanged {
+            AppConfigStore.shared.updateAPI({ cfg in
+                if !mergedCandidates.isEmpty {
+                    cfg.mausBotEndpoints = mergedCandidates
+                }
+                if !nextServerId.isEmpty {
+                    cfg.directConnectServerId = nextServerId
+                }
+                if !nextCertFP.isEmpty {
+                    cfg.directConnectCertFingerprint = nextCertFP
+                }
+            }, message: "已更新直连候选通道")
+        }
+
+        if triggerEvaluation && (endpointsChanged || serverIdChanged || fpChanged) {
+            Task { @MainActor [weak self] in
+                await self?.evaluateBestEndpointIfNeeded(reason: reason)
+            }
+        }
     }
 
     /// 合并 `/api/capabilities` 或 Bonjour 动态发现的候选端点（100% 兼容老用户配置，零覆盖 Keychain）
@@ -242,13 +363,14 @@ public final class LunaEndpointRouter {
         let existingSpecs = seededBaselineSpecs(api: api)
         let incomingSpecs: [LunaPairEndpointSpec] = incoming.compactMap { cand in
             guard let k = LunaPairEndpointKind(rawValue: cand.kind.rawValue) else { return nil }
-            return LunaPairEndpointSpec(kind: k, url: cand.url, priority: cand.priority)
+            return LunaPairEndpointSpec(kind: k, url: cand.url, priority: cand.priority, certFingerprint: cand.certFingerprint)
         }
         let mergedSpecs = LunaEndpointListMerger.merge(existing: existingSpecs, discovered: incomingSpecs)
         let mergedCandidates: [LunaEndpointCandidate] = mergedSpecs.compactMap { spec in
             guard let k = LunaEndpointKind(rawValue: spec.kind.rawValue) else { return nil }
-            return LunaEndpointCandidate(kind: k, url: spec.url, priority: spec.priority)
+            return LunaEndpointCandidate(kind: k, url: spec.url, priority: spec.priority, certFingerprint: spec.certFingerprint)
         }
+        LunaDirectTLSPinningStore.shared.replacePins(from: mergedSpecs)
         guard mergedCandidates != api.mausBotEndpoints else { return }
         AppConfigStore.shared.updateAPI({ $0.mausBotEndpoints = mergedCandidates }, message: "已更新直连候选通道")
         if triggerEvaluation {
@@ -258,23 +380,116 @@ public final class LunaEndpointRouter {
         }
     }
 
-    /// 真 Happy Eyeballs 毫秒级早停竞速（5G 跳过 LAN，Wi-Fi 给直连 250ms 领跑窗，胜出立即 cancelAll）
+    /// 三级阶梯竞速（T+0ms LAN 纯 IP → T+200ms IPv6 → T+500ms Relay，5G 自动跳过 LAN，胜出立即 cancelAll）
     public func raceEndpoints(
         _ candidates: [LunaPairEndpointSpec],
         expectedEnvId: String? = nil,
-        timeoutSeconds: TimeInterval = 1.2
+        expectedServerId: String? = nil,
+        timeoutSeconds: TimeInterval = 1.6
     ) async -> LunaEndpointProbeOutcome? {
         guard !candidates.isEmpty else { return nil }
+        for cand in candidates where cand.kind.isDirectChannel {
+            if let fp = cand.certFingerprint {
+                LunaDirectTLSPinningStore.shared.registerPin(urlString: cand.url, fingerprint: fp)
+            }
+        }
         let session = self.probeSession
-        return await LunaHappyEyeballsRacer.race(
+        let pingPath = self.serverPingPath
+        return await LunaHappyEyeballsRacer.raceStaggered(
             candidates: candidates,
             expectedEnvId: expectedEnvId,
+            expectedServerId: expectedServerId,
             isOnCellularOnly: self.isOnCellularOnly,
-            leadWindowMs: LunaHappyEyeballsRacer.defaultLeadWindowMs,
+            tier1DelayMs: LunaHappyEyeballsRacer.defaultTier1DelayMs,
+            tier2DelayMs: LunaHappyEyeballsRacer.defaultTier2DelayMs,
+            tier3DelayMs: LunaHappyEyeballsRacer.defaultTier3DelayMs,
             timeoutSeconds: timeoutSeconds
         ) { cand, timeout in
-            await Self.probeEnvironment(endpoint: cand, session: session, timeoutSeconds: timeout)
+            await Self.probeEndpoint(
+                endpoint: cand,
+                pingPath: pingPath,
+                expectedEnvId: expectedEnvId,
+                expectedServerId: expectedServerId,
+                session: session,
+                timeoutSeconds: timeout
+            )
         }
+    }
+
+    /// 零凭据链路探测：优先调用无 Token 的 `GET /api/luna/ping`（先经 TLS SPKI 指纹强校验，再核验 serverId），
+    /// 若旧服务端未实现返回 404，或调用方需要校验 `expectedEnvId` 且 `ping` 未带 `envId` 时平滑回退 `/.well-known/openmausbot/environment` 补齐 `envId`。
+    private nonisolated static func probeEndpoint(
+        endpoint: LunaPairEndpointSpec,
+        pingPath: String,
+        expectedEnvId: String? = nil,
+        expectedServerId: String? = nil,
+        session: URLSession,
+        timeoutSeconds: TimeInterval
+    ) async -> LunaEndpointProbeOutcome {
+        let base = APIClient.trimBaseURL(endpoint.url)
+        let normalizedPingPath = pingPath.hasPrefix("/") ? pingPath : "/api/luna/ping"
+        let start = Date()
+
+        if let pingURL = URL(string: base + normalizedPingPath) {
+            var req = URLRequest(url: pingURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: timeoutSeconds)
+            req.httpMethod = "GET"
+            req.httpShouldHandleCookies = false
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            // 严禁在链路探测阶段携带任何 Authorization 或 Cookie 凭据
+            do {
+                let (data, resp) = try await session.data(for: req)
+                let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
+                if let http = resp as? HTTPURLResponse {
+                    if (200...299).contains(http.statusCode),
+                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       (obj["ok"] as? Bool) == true {
+                        let srvId = (obj["serverId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let envId = (obj["envId"] as? String) ?? (obj["id"] as? String)
+                        let hostName = (obj["name"] as? String) ?? (obj["host"] as? String)
+                        let pingOutcome = LunaEndpointProbeOutcome(
+                            endpoint: endpoint,
+                            reachable: true,
+                            latencyMs: ms,
+                            returnedEnvId: envId,
+                            returnedServerId: srvId,
+                            hostName: hostName
+                        )
+                        if LunaHappyEyeballsRacer.needsEnvironmentFallback(
+                            pingOutcome: pingOutcome,
+                            expectedEnvId: expectedEnvId,
+                            expectedServerId: expectedServerId
+                        ) {
+                            let elapsed = Date().timeIntervalSince(start)
+                            let remainingTimeout = max(0.5, timeoutSeconds - elapsed)
+                            let envOutcome = await probeEnvironment(
+                                endpoint: endpoint,
+                                session: session,
+                                timeoutSeconds: remainingTimeout
+                            )
+                            return LunaHappyEyeballsRacer.mergePingAndEnvironmentOutcome(
+                                ping: pingOutcome,
+                                environment: envOutcome
+                            )
+                        }
+                        return pingOutcome
+                    }
+                    // 403 / 429 等明确拦截状态直接判定不可达，绝不回退
+                    if http.statusCode == 403 || http.statusCode == 429 {
+                        return LunaEndpointProbeOutcome(endpoint: endpoint, reachable: false, latencyMs: ms)
+                    }
+                    // 仅当旧服务端返回 404 未实现 /api/luna/ping 时回退 .well-known
+                    if http.statusCode != 404 {
+                        return LunaEndpointProbeOutcome(endpoint: endpoint, reachable: false, latencyMs: ms)
+                    }
+                }
+            } catch {
+                // TLS 指纹校验失败 / 超时 / 拒连：直接返回不可达，绝不降级
+                let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
+                return LunaEndpointProbeOutcome(endpoint: endpoint, reachable: false, latencyMs: ms)
+            }
+        }
+
+        return await probeEnvironment(endpoint: endpoint, session: session, timeoutSeconds: max(0.5, timeoutSeconds - 0.2))
     }
 
     private nonisolated static func probeEnvironment(
@@ -289,6 +504,7 @@ public final class LunaEndpointRouter {
         let start = Date()
         var req = URLRequest(url: envURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: timeoutSeconds)
         req.httpMethod = "GET"
+        req.httpShouldHandleCookies = false
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         do {
             let (data, resp) = try await session.data(for: req)
@@ -309,6 +525,7 @@ public final class LunaEndpointRouter {
             if http.statusCode == 404, let healthURL = URL(string: base + "/api/health") {
                 var hReq = URLRequest(url: healthURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: max(0.5, timeoutSeconds - 0.3))
                 hReq.httpMethod = "GET"
+                hReq.httpShouldHandleCookies = false
                 if let (_, hResp) = try? await session.data(for: hReq), let hHttp = hResp as? HTTPURLResponse, (200...404).contains(hHttp.statusCode) {
                     let hMs = max(1, Int(Date().timeIntervalSince(start) * 1000))
                     return LunaEndpointProbeOutcome(endpoint: endpoint, reachable: true, latencyMs: hMs)
@@ -406,6 +623,22 @@ public final class LunaEndpointRouter {
         }
     }
 
+    /// 判断当前是否正在进行流式对话输出（用于流式期间不打断升级保护）
+    public func isStreamingConversationActive() -> Bool {
+        let maus = LunaMausBotStore.shared
+        if !maus.trackedActiveTasks.isEmpty { return true }
+        return maus.threadStates.values.contains { $0.activeStreamBubble.isActive }
+    }
+
+    /// 流式对话结束后调用：若期间延后过自动升级切流，此时在空闲期无感触发
+    public func flushDeferredRouteEvaluationIfIdle() {
+        guard pendingRouteEvaluationAfterStream, !isStreamingConversationActive() else { return }
+        pendingRouteEvaluationAfterStream = false
+        Task { @MainActor [weak self] in
+            await self?.evaluateBestEndpointIfNeeded(reason: "post-stream-upgrade", force: true)
+        }
+    }
+
     /// Wi-Fi ↔ 5G 切流或断连自愈：共享同一把 Keychain Bearer Token 无感切换端点
     public func evaluateBestEndpointIfNeeded(reason: String, force: Bool = false) async {
         if !force, Date().timeIntervalSince(lastRouteEvaluationAt) < 2.0 { return }
@@ -413,6 +646,7 @@ public final class LunaEndpointRouter {
         let persistedSpecs = seededBaselineSpecs(api: api)
         let allSpecs = LunaEndpointListMerger.merge(existing: persistedSpecs, discovered: discoveredBonjourEndpoints)
         guard !allSpecs.isEmpty else { return }
+        LunaDirectTLSPinningStore.shared.replacePins(from: allSpecs)
         if hasReceivedInitialPath && isOnWiFi && hasNetworkPath {
             startBonjourDiscoveryIfNeeded()
         }
@@ -424,6 +658,13 @@ public final class LunaEndpointRouter {
         }
         if hasOnlyLocal && isOnCellularOnly {
             activeNetworkHint = "当前不在家里的 Wi-Fi，连回后会自动恢复；如需外出随时用，请在电脑端开启「外出访问」。"
+            return
+        }
+
+        // 流式对话中不打断保护：当前连接正常且正在流式输出时，非断连/非强制切流延后到本轮结束后再无感升级
+        let isDisconnectRecovery = reason.contains("error") || reason == "manualReconnect"
+        if !force && !isDisconnectRecovery && LunaMausBotStore.shared.isConnected && isStreamingConversationActive() {
+            pendingRouteEvaluationAfterStream = true
             return
         }
 
@@ -440,24 +681,38 @@ public final class LunaEndpointRouter {
         defer { isSwitchingRoute = false }
 
         let expectedEnv = api.serverEnvironmentId.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let winner = await raceEndpoints(allSpecs, expectedEnvId: expectedEnv.isEmpty ? nil : expectedEnv, timeoutSeconds: 1.2) {
-            if !expectedEnv.isEmpty {
-                let actualEnv = winner.returnedEnvId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                guard !actualEnv.isEmpty, actualEnv == expectedEnv else {
-                    if hasOnlyLocal {
-                        activeNetworkHint = "当前不在家里的 Wi-Fi，连回后会自动恢复。"
-                    }
-                    return
+        let expectedSrv = api.directConnectServerId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let winner = await raceEndpoints(
+            allSpecs,
+            expectedEnvId: expectedEnv.isEmpty ? nil : expectedEnv,
+            expectedServerId: expectedSrv.isEmpty ? nil : expectedSrv,
+            timeoutSeconds: 1.6
+        ) {
+            guard LunaHappyEyeballsRacer.isOutcomeAuthorized(
+                winner,
+                expectedEnvId: expectedEnv.isEmpty ? nil : expectedEnv,
+                expectedServerId: expectedSrv.isEmpty ? nil : expectedSrv
+            ) else {
+                if hasOnlyLocal {
+                    activeNetworkHint = "当前不在家里的 Wi-Fi，连回后会自动恢复。"
                 }
+                return
             }
             let cleanURL = APIClient.trimBaseURL(winner.endpoint.url)
             let resolvedKind = LunaEndpointKind(rawValue: winner.endpoint.kind.rawValue)
             activeEndpointKind = resolvedKind
             activeNetworkHint = nil
+            // 再次检查：若竞速期间刚刚开始流式输出且当前连接依然存活，则不打断当前流式，延后切换
+            if !force && !isDisconnectRecovery && LunaMausBotStore.shared.isConnected && isStreamingConversationActive(),
+               cleanURL != APIClient.trimBaseURL(LunaMausBotStore.shared.baseURL) {
+                pendingRouteEvaluationAfterStream = true
+                return
+            }
+            pendingRouteEvaluationAfterStream = false
             if !cleanURL.isEmpty, cleanURL != APIClient.trimBaseURL(LunaMausBotStore.shared.baseURL) {
                 let persistedCandidates: [LunaEndpointCandidate] = allSpecs.compactMap { spec in
                     guard let k = LunaEndpointKind(rawValue: spec.kind.rawValue) else { return nil }
-                    return LunaEndpointCandidate(kind: k, url: spec.url, priority: spec.priority)
+                    return LunaEndpointCandidate(kind: k, url: spec.url, priority: spec.priority, certFingerprint: spec.certFingerprint)
                 }
                 AppConfigStore.shared.updateAPI({
                     if !persistedCandidates.isEmpty {
@@ -466,6 +721,7 @@ public final class LunaEndpointRouter {
                     $0.mausBotURL = cleanURL
                 }, message: "已自动切换到最优连接通道")
                 LunaMausBotStore.shared.applyConfig(baseURL: cleanURL, token: nil)
+                Task { await APIClient.shared.resetAllBackoff() }
             }
             scheduleDirectUpgradeCheckIfNeeded(currentKind: resolvedKind, allSpecs: allSpecs)
         } else if hasOnlyLocal {
@@ -488,9 +744,11 @@ public final class LunaEndpointRouter {
         directUpgradeTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(300))
             guard let self, !Task.isCancelled else { return }
-            let maus = LunaMausBotStore.shared
-            // 正在流式输出时不打断，顺延下次网络变动或切前台再探测
-            guard maus.trackedActiveTasks.isEmpty else { return }
+            // 正在流式输出时不打断，标记待流式结束后升级
+            guard !self.isStreamingConversationActive() else {
+                self.pendingRouteEvaluationAfterStream = true
+                return
+            }
             await self.evaluateBestEndpointIfNeeded(reason: "idle-direct-upgrade", force: true)
         }
     }

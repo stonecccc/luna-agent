@@ -167,8 +167,12 @@ public enum LunaEndpointKind: String, Codable, Hashable, CaseIterable, Sendable 
             return exact
         }
         switch normalized {
+        case "lan_direct", "lan-direct", "landirect":
+            return .lan
         case "ipv6-direct", "ipv6direct", "ipv6":
             return .ipv6Direct
+        case "relay":
+            return .publicEndpoint
         default:
             return nil
         }
@@ -179,14 +183,17 @@ public struct LunaEndpointCandidate: Codable, Hashable, Sendable {
     public var kind: LunaEndpointKind
     public var url: String
     public var priority: Int
+    public var certFingerprint: String?
 
-    public init(kind: LunaEndpointKind, url: String, priority: Int? = nil) {
+    public init(kind: LunaEndpointKind, url: String, priority: Int? = nil, certFingerprint: String? = nil) {
         self.kind = kind
         self.url = url
         self.priority = priority ?? kind.defaultPriority
+        let trimmedFP = certFingerprint?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        self.certFingerprint = (trimmedFP?.isEmpty == false) ? trimmedFP : nil
     }
 
-    enum CodingKeys: String, CodingKey { case kind, url, priority, p }
+    enum CodingKeys: String, CodingKey { case kind, url, priority, p, certFingerprint }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -196,6 +203,8 @@ public struct LunaEndpointCandidate: Codable, Hashable, Sendable {
         self.priority = (try? c.decodeIfPresent(Int.self, forKey: .priority))
             ?? (try? c.decodeIfPresent(Int.self, forKey: .p))
             ?? self.kind.defaultPriority
+        let rawFP = (try? c.decodeIfPresent(String.self, forKey: .certFingerprint))?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        self.certFingerprint = (rawFP?.isEmpty == false) ? rawFP : nil
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -203,6 +212,9 @@ public struct LunaEndpointCandidate: Codable, Hashable, Sendable {
         try c.encode(kind.rawValue, forKey: .kind)
         try c.encode(url, forKey: .url)
         try c.encode(priority, forKey: .priority)
+        if let fp = certFingerprint, !fp.isEmpty {
+            try c.encode(fp, forKey: .certFingerprint)
+        }
     }
 }
 
@@ -256,6 +268,8 @@ public struct LunaAPIConfig: Codable, Hashable, Sendable {
     public var mausBotEndpoints: [LunaEndpointCandidate]
     public var serverEnvironmentId: String
     public var e2eeRelayURL: String
+    public var directConnectServerId: String
+    public var directConnectCertFingerprint: String
 
     public init(
         deploymentMode: LunaDeploymentMode = .officialRelay,
@@ -269,18 +283,23 @@ public struct LunaAPIConfig: Codable, Hashable, Sendable {
         mausBotToken: String = "",
         mausBotEndpoints: [LunaEndpointCandidate] = [],
         serverEnvironmentId: String = "",
-        e2eeRelayURL: String = ""
+        e2eeRelayURL: String = "",
+        directConnectServerId: String = "",
+        directConnectCertFingerprint: String = ""
     ) {
         self.deploymentMode = deploymentMode
         self.mausBotURL = mausBotURL; self.mausBotToken = mausBotToken; self.relayBaseURL = relayBaseURL; self.relayAPIKey = relayAPIKey
         self.relayAPIFormat = relayAPIFormat; self.remoteConfigURL = remoteConfigURL; self.remoteConfigToken = remoteConfigToken; self.announcementURL = announcementURL
         self.mausBotEndpoints = mausBotEndpoints; self.serverEnvironmentId = serverEnvironmentId; self.e2eeRelayURL = e2eeRelayURL
+        self.directConnectServerId = directConnectServerId
+        self.directConnectCertFingerprint = directConnectCertFingerprint
     }
 
     enum CodingKeys: String, CodingKey {
         case deploymentMode
         case mausBotURL, mausBotToken, relayBaseURL, relayAPIKey, relayAPIFormat, remoteConfigURL, remoteConfigToken, announcementURL
         case mausBotEndpoints, serverEnvironmentId, e2eeRelayURL
+        case directConnectServerId, directConnectCertFingerprint
     }
 
     public init(from decoder: Decoder) throws {
@@ -296,6 +315,8 @@ public struct LunaAPIConfig: Codable, Hashable, Sendable {
         mausBotEndpoints = (try? c.decodeIfPresent([LunaEndpointCandidate].self, forKey: .mausBotEndpoints)) ?? []
         serverEnvironmentId = (try? c.decodeIfPresent(String.self, forKey: .serverEnvironmentId)) ?? ""
         e2eeRelayURL = (try? c.decodeIfPresent(String.self, forKey: .e2eeRelayURL)) ?? ""
+        directConnectServerId = (try? c.decodeIfPresent(String.self, forKey: .directConnectServerId)) ?? ""
+        directConnectCertFingerprint = (try? c.decodeIfPresent(String.self, forKey: .directConnectCertFingerprint)) ?? ""
         if let rawMode = try? c.decodeIfPresent(String.self, forKey: .deploymentMode),
            let parsedMode = LunaDeploymentMode(rawValue: rawMode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) {
             deploymentMode = parsedMode
@@ -312,11 +333,14 @@ public struct LunaAPIConfig: Codable, Hashable, Sendable {
         announcementURL = Self.migrateLegacyCloudServerURL(announcementURL)
         serverEnvironmentId = serverEnvironmentId.trimmingCharacters(in: .whitespacesAndNewlines)
         e2eeRelayURL = e2eeRelayURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        directConnectServerId = directConnectServerId.trimmingCharacters(in: .whitespacesAndNewlines)
+        directConnectCertFingerprint = directConnectCertFingerprint.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         var seenEndpoints: Set<String> = []
         mausBotEndpoints = mausBotEndpoints.compactMap { cand in
             let clean = Self.migrateLegacyCloudServerURL(cand.url)
             guard !clean.isEmpty, Self.isAllowedEndpointURL(clean, kind: cand.kind), seenEndpoints.insert(clean.lowercased()).inserted else { return nil }
-            return LunaEndpointCandidate(kind: cand.kind, url: clean, priority: cand.priority)
+            let safeFP: String? = cand.kind.isDirectChannel ? cand.certFingerprint : nil
+            return LunaEndpointCandidate(kind: cand.kind, url: clean, priority: cand.priority, certFingerprint: safeFP)
         }.sorted { $0.priority < $1.priority }
     }
 

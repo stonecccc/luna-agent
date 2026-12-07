@@ -247,6 +247,7 @@ extension LunaMausBotStore {
     public func reconnectNow() async {
         reloadConfigFromPersistence()
         guard isConfigured else { return }
+        await APIClient.shared.resetAllBackoff()
         stopEventStream()
         sealStaleActiveStreamBubbles()
         consecutiveFailures = 0
@@ -300,6 +301,7 @@ extension LunaMausBotStore {
                     let (bytes, http) = try await APIClient.shared.openSSEStream(baseURL: activeBaseURL, token: activeToken, path: "/api/events")
                     guard !Task.isCancelled else { break }
                     guard (200...299).contains(http.statusCode) else {
+                        let retryAfter = LunaRequestBackoffGate.parseRetryAfterSeconds(http.value(forHTTPHeaderField: "Retry-After"), maxSeconds: 60.0)
                         await MainActor.run { [weak self] in
                             guard let self, self.sseGeneration == myGen else { return }
                             self.isSSEConnected = false; self.consecutiveFailures += 1; self.isReconnecting = self.consecutiveFailures < 2
@@ -307,8 +309,9 @@ extension LunaMausBotStore {
                                 Task { await LunaEndpointRouter.shared.evaluateBestEndpointIfNeeded(reason: "sse-http-error") }
                             }
                         }
-                        try? await Task.sleep(for: .seconds(Int64(backoffSec)))
-                        backoffSec = min(backoffSec * 2, 20)
+                        let jitteredDelay = retryAfter ?? (Double(backoffSec) * Double.random(in: 0.85...1.15))
+                        try? await Task.sleep(for: .milliseconds(Int64(max(1000, jitteredDelay * 1000))))
+                        backoffSec = min(backoffSec * 2, 30)
                         continue
                     }
 
@@ -416,8 +419,9 @@ extension LunaMausBotStore {
                         return true
                     }
                     if !shouldContinue { break }
-                    try? await Task.sleep(for: .seconds(Int64(backoffSec)))
-                    backoffSec = min(backoffSec * 2, 20)
+                    let jitteredDelay = Double(backoffSec) * Double.random(in: 0.85...1.15)
+                    try? await Task.sleep(for: .milliseconds(Int64(max(1000, jitteredDelay * 1000))))
+                    backoffSec = min(backoffSec * 2, 30)
                 }
             }
 
@@ -673,6 +677,7 @@ extension LunaMausBotStore {
         if changed {
             setThreadMessages(list, for: threadId)
         }
+        LunaEndpointRouter.shared.flushDeferredRouteEvaluationIfIdle()
     }
 
     /// 流式期间物理隔离更新尾流式气泡（不碰历史消息数组，零全量过滤、零历史行重绘）

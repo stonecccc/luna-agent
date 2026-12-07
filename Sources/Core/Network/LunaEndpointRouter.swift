@@ -1,6 +1,8 @@
+import CryptoKit
 import Foundation
 import Network
 import Observation
+import Security
 #if canImport(Darwin)
 import Darwin
 #endif
@@ -270,11 +272,14 @@ public struct LunaPairEndpointSpec: Equatable, Hashable, Sendable {
     public let kind: LunaPairEndpointKind
     public let url: String
     public let priority: Int
+    public let certFingerprint: String?
 
-    public init(kind: LunaPairEndpointKind, url: String, priority: Int? = nil) {
+    public init(kind: LunaPairEndpointKind, url: String, priority: Int? = nil, certFingerprint: String? = nil) {
         self.kind = kind
         self.url = url
         self.priority = priority ?? kind.defaultPriority
+        let trimmed = certFingerprint?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        self.certFingerprint = (trimmed?.isEmpty == false) ? trimmed : nil
     }
 }
 
@@ -333,8 +338,12 @@ public enum LunaPairEndpointKind: String, CaseIterable, Hashable, Sendable {
             return exact
         }
         switch normalized {
+        case "lan_direct", "lan-direct", "landirect":
+            return .lan
         case "ipv6-direct", "ipv6direct", "ipv6":
             return .ipv6Direct
+        case "relay":
+            return .publicEndpoint
         default:
             return nil
         }
@@ -426,7 +435,12 @@ public enum LunaPairPayloadParser {
     }
 
     /// 校验扫码直连端点：严禁回环地址入码；公网/远程通道强制 https://；仅私网 IP 与 .local 允许 http://
-    public static func sanitizeEndpoint(url rawURL: String, explicitKind: String? = nil, priority: Int? = nil) -> (spec: LunaPairEndpointSpec?, wasLoopback: Bool) {
+    public static func sanitizeEndpoint(
+        url rawURL: String,
+        explicitKind: String? = nil,
+        priority: Int? = nil,
+        certFingerprint: String? = nil
+    ) -> (spec: LunaPairEndpointSpec?, wasLoopback: Bool) {
         let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !trimmed.isEmpty else { return (nil, false) }
         let normalized: String
@@ -447,7 +461,8 @@ public enum LunaPairPayloadParser {
         } else {
             guard scheme == "https" else { return (nil, false) }
         }
-        return (LunaPairEndpointSpec(kind: kind, url: normalized, priority: priority ?? kind.defaultPriority), false)
+        let safeFP: String? = kind.isDirectChannel ? certFingerprint : nil
+        return (LunaPairEndpointSpec(kind: kind, url: normalized, priority: priority ?? kind.defaultPriority, certFingerprint: safeFP), false)
     }
 
     public static func decodeBase64URL(_ raw: String) -> Data? {
@@ -753,20 +768,238 @@ public enum LunaPairPayloadParser {
     }
 }
 
-// MARK: - 3. 双通道竞速选路纯函数（LAN 600ms 优先 + envId 防连错主机）
+// MARK: - 2.5 ECDSA P-256 SPKI SHA-256 公钥指纹强校验与绑定表（防公共 Wi-Fi / 旁路由冒充）
+
+public enum LunaSPKIFingerprintVerifier {
+    /// ECDSA P-256 (prime256v1) SubjectPublicKeyInfo ASN.1 DER 固定 26 字节头部
+    public static let ecP256SPKIHeader: [UInt8] = [
+        0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2A, 0x86,
+        0x48, 0xCE, 0x3D, 0x02, 0x01, 0x06, 0x08, 0x2A,
+        0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07, 0x03,
+        0x42, 0x00
+    ]
+
+    /// 规范化主机名（去除空白、IPv6 方括号并小写）
+    public static func normalizeHost(_ host: String) -> String {
+        host.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+            .lowercased()
+    }
+
+    /// 校验指纹字符串格式：`sha256:<64位小写hex>`
+    public static func normalizedValidFingerprint(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              trimmed.hasPrefix("sha256:") else { return nil }
+        let hexPart = trimmed.dropFirst(7)
+        guard hexPart.count == 64 else { return nil }
+        for ch in hexPart.utf8 {
+            let isDigit = (ch >= 48 && ch <= 57)
+            let isLowerHex = (ch >= 97 && ch <= 102)
+            if !isDigit && !isLowerHex { return nil }
+        }
+        return trimmed
+    }
+
+    /// 常量时间比对两条规范化后的 SHA-256 指纹，防止时间侧信道
+    public static func constantTimeFingerprintEquals(_ lhs: String?, _ rhs: String?) -> Bool {
+        guard let a = normalizedValidFingerprint(lhs),
+              let b = normalizedValidFingerprint(rhs) else { return false }
+        let aBytes = Array(a.utf8)
+        let bBytes = Array(b.utf8)
+        guard aBytes.count == bBytes.count else { return false }
+        var diff: UInt8 = 0
+        for i in 0..<aBytes.count {
+            diff |= (aBytes[i] ^ bBytes[i])
+        }
+        return diff == 0
+    }
+
+    /// 从 65 字节未压缩 ECDSA P-256 公钥（0x04 || X || Y）计算 `sha256:<64位小写hex>`
+    public static func computeECP256SPKIFingerprint(rawPublicKeyData: Data) -> String? {
+        guard rawPublicKeyData.count == 65, rawPublicKeyData.first == 0x04 else { return nil }
+        var spki = Data(capacity: ecP256SPKIHeader.count + rawPublicKeyData.count)
+        spki.append(contentsOf: ecP256SPKIHeader)
+        spki.append(rawPublicKeyData)
+        let digest = SHA256.hash(data: spki)
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        return "sha256:\(hex)"
+    }
+
+    /// 从 SecTrust 提取叶证书 ECDSA P-256 公钥并计算 SPKI SHA-256 指纹
+    public static func extractLeafECP256SPKIFingerprint(from serverTrust: SecTrust) -> String? {
+        guard let certChain = SecTrustCopyCertificateChain(serverTrust) as? [SecCertificate],
+              let leafCert = certChain.first,
+              let pubKey = SecCertificateCopyKey(leafCert) else {
+            return nil
+        }
+        if let attrs = SecKeyCopyAttributes(pubKey) as? [CFString: Any] {
+            if let keyType = attrs[kSecAttrKeyType] as? String,
+               keyType != (kSecAttrKeyTypeECSECPrimeRandom as String) {
+                return nil
+            }
+            if let keyBits = attrs[kSecAttrKeySizeInBits] as? Int, keyBits != 256 {
+                return nil
+            }
+        }
+        var error: Unmanaged<CFError>?
+        guard let rawKeyData = SecKeyCopyExternalRepresentation(pubKey, &error) as Data? else {
+            return nil
+        }
+        return computeECP256SPKIFingerprint(rawPublicKeyData: rawKeyData)
+    }
+}
+
+/// 线程安全的直连自签证书指纹绑定表（仅绑定带 certFingerprint 的直连端点；relay 正规域名绝不入表）
+public final class LunaDirectTLSPinningStore: @unchecked Sendable {
+    public static let shared = LunaDirectTLSPinningStore()
+
+    private let lock = NSLock()
+    private var pinsByHostPort: [String: String] = [:]
+    private var pinsByHost: [String: String] = [:]
+
+    public init() {}
+
+    /// 根据最新直连端点列表全量刷新指纹绑定表
+    public func replacePins(from specs: [LunaPairEndpointSpec]) {
+        var nextHostPort: [String: String] = [:]
+        var nextHost: [String: String] = [:]
+        for spec in specs {
+            guard spec.kind.isDirectChannel,
+                  let validFP = LunaSPKIFingerprintVerifier.normalizedValidFingerprint(spec.certFingerprint),
+                  let url = URL(string: spec.url),
+                  url.scheme?.lowercased() == "https",
+                  let rawHost = url.host, !rawHost.isEmpty else {
+                continue
+            }
+            let normHost = LunaSPKIFingerprintVerifier.normalizeHost(rawHost)
+            let port = url.port ?? 443
+            nextHostPort["\(normHost):\(port)"] = validFP
+            nextHost[normHost] = validFP
+        }
+        lock.lock()
+        pinsByHostPort = nextHostPort
+        pinsByHost = nextHost
+        lock.unlock()
+    }
+
+    /// 增量注册单条直连端点指纹（供单次探测前即时绑定）
+    public func registerPin(urlString: String, fingerprint: String?) {
+        guard let validFP = LunaSPKIFingerprintVerifier.normalizedValidFingerprint(fingerprint),
+              let url = URL(string: urlString),
+              url.scheme?.lowercased() == "https",
+              let rawHost = url.host, !rawHost.isEmpty else {
+            return
+        }
+        let normHost = LunaSPKIFingerprintVerifier.normalizeHost(rawHost)
+        let port = url.port ?? 443
+        lock.lock()
+        pinsByHostPort["\(normHost):\(port)"] = validFP
+        pinsByHost[normHost] = validFP
+        lock.unlock()
+    }
+
+    /// 查询某 (host, port) 是否绑定了自签直连指纹；返回 nil 表示应走系统公共 CA 默认校验
+    public func expectedFingerprint(host: String, port: Int) -> String? {
+        let normHost = LunaSPKIFingerprintVerifier.normalizeHost(host)
+        guard !normHost.isEmpty else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        if let exact = pinsByHostPort["\(normHost):\(port)"] {
+            return exact
+        }
+        return pinsByHost[normHost]
+    }
+
+    public func clearAll() {
+        lock.lock()
+        pinsByHostPort.removeAll()
+        pinsByHost.removeAll()
+        lock.unlock()
+    }
+}
+
+/// 统一 TLS 公钥指纹校验 URLSessionDelegate：
+/// - 命中已绑定自签直连端点（lan_direct / ipv6_direct）：强校验 ECDSA P-256 SPKI SHA-256 指纹，不匹配立即 .cancelAuthenticationChallenge；
+/// - 未命中（如 relay 域名）：必须调用 .performDefaultHandling 走系统默认公共 CA 校验。
+public final class LunaDirectTLSURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate, @unchecked Sendable {
+    public static let shared = LunaDirectTLSURLSessionDelegate(pinStore: .shared)
+
+    private let pinStore: LunaDirectTLSPinningStore
+
+    public init(pinStore: LunaDirectTLSPinningStore = .shared) {
+        self.pinStore = pinStore
+        super.init()
+    }
+
+    public func urlSession(
+        _ session: URLSession,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        handleChallenge(challenge, completionHandler: completionHandler)
+    }
+
+    public func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        handleChallenge(challenge, completionHandler: completionHandler)
+    }
+
+    private func handleChallenge(
+        _ challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              let serverTrust = challenge.protectionSpace.serverTrust else {
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
+
+        let host = challenge.protectionSpace.host
+        let port = challenge.protectionSpace.port
+        guard let expectedFP = pinStore.expectedFingerprint(host: host, port: port) else {
+            // relay 等正规 HTTPS 域名必须走系统默认公共 CA 校验
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
+
+        guard let actualFP = LunaSPKIFingerprintVerifier.extractLeafECP256SPKIFingerprint(from: serverTrust),
+              LunaSPKIFingerprintVerifier.constantTimeFingerprintEquals(actualFP, expectedFP) else {
+            // 指纹不匹配或证书异常：立即拒绝，绝不降级、绝不发送 Token
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+
+        completionHandler(.useCredential, URLCredential(trust: serverTrust))
+    }
+}
+
+// MARK: - 3. 双通道竞速选路纯函数（LAN 优先 + envId / serverId 防连错主机）
 
 public struct LunaEndpointProbeOutcome: Equatable, Sendable {
     public let endpoint: LunaPairEndpointSpec
     public let reachable: Bool
     public let latencyMs: Int
     public let returnedEnvId: String?
+    public let returnedServerId: String?
     public let hostName: String?
 
-    public init(endpoint: LunaPairEndpointSpec, reachable: Bool, latencyMs: Int, returnedEnvId: String? = nil, hostName: String? = nil) {
+    public init(
+        endpoint: LunaPairEndpointSpec,
+        reachable: Bool,
+        latencyMs: Int,
+        returnedEnvId: String? = nil,
+        returnedServerId: String? = nil,
+        hostName: String? = nil
+    ) {
         self.endpoint = endpoint
         self.reachable = reachable
         self.latencyMs = latencyMs
         self.returnedEnvId = returnedEnvId
+        self.returnedServerId = returnedServerId
         self.hostName = hostName
     }
 }
@@ -775,20 +1008,34 @@ public enum LunaEndpointRaceSelector {
     public static let lanPreferenceWindowMs = 600
 
     /// 从并发探针结果中选出最优通道：
-    /// 1. 若提供 expectedEnvId，端点必须返回完全一致的非空 envId（缺失、空值或不匹配一律剔除，防止公共 Wi-Fi 同网段冒充主机窃取长期口令）；
-    /// 2. 在 600ms 内可达的局域网通道（lan / bonjour）绝对优先；
-    /// 3. 否则选优先级最高且延迟最短的 HTTPS 通道（tailnet > tunnel > public），其次回退任意可达本地通道。
+    /// 1. 若提供 expectedServerId，端点必须返回完全一致的非空 serverId（防公共 Wi-Fi 冒充）；
+    /// 2. 否则若提供 expectedEnvId，端点必须返回完全一致的非空 envId；
+    /// 3. 在 600ms 内可达的局域网通道（lan / bonjour）绝对优先；
+    /// 4. 否则选优先级最高且延迟最短的 HTTPS 通道（ipv6_direct > tailnet > tunnel > public），其次回退任意可达本地通道。
     public static func selectWinner(
         from outcomes: [LunaEndpointProbeOutcome],
         expectedEnvId: String? = nil,
+        expectedServerId: String? = nil,
         lanWindowMs: Int = lanPreferenceWindowMs
     ) -> LunaEndpointProbeOutcome? {
-        let expected = expectedEnvId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let expectedSrv = expectedServerId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let expectedEnv = expectedEnvId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let valid = outcomes.filter { outcome in
             guard outcome.reachable else { return false }
-            if !expected.isEmpty {
-                let actual = outcome.returnedEnvId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                guard !actual.isEmpty, actual == expected else { return false }
+            if !expectedSrv.isEmpty {
+                let actualSrv = outcome.returnedServerId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !actualSrv.isEmpty {
+                    guard actualSrv == expectedSrv else { return false }
+                } else if !expectedEnv.isEmpty {
+                    // 兼容旧版服务端未返回 serverId 但返回了 envId 的情况
+                    let actualEnv = outcome.returnedEnvId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    guard !actualEnv.isEmpty, actualEnv == expectedEnv else { return false }
+                } else {
+                    return false
+                }
+            } else if !expectedEnv.isEmpty {
+                let actualEnv = outcome.returnedEnvId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard !actualEnv.isEmpty, actualEnv == expectedEnv else { return false }
             }
             return true
         }
@@ -808,18 +1055,22 @@ public enum LunaEndpointRaceSelector {
     }
 }
 
-// MARK: - 3.1 真 Happy Eyeballs 分级早停竞速引擎（5G 跳过 LAN + 250ms 领跑窗 + 早停取消）
+// MARK: - 3.1 真 Happy Eyeballs 三级阶梯竞速引擎（T+0ms LAN → T+200ms IPv6 → T+500ms Relay + 早停取消）
 
 public enum LunaHappyEyeballsRacer {
     public static let defaultLeadWindowMs: Int = 250
+    public static let defaultTier1DelayMs: Int = 0
+    public static let defaultTier2DelayMs: Int = 200
+    public static let defaultTier3DelayMs: Int = 500
 
     private enum RaceEvent: Sendable {
         case probe(LunaEndpointProbeOutcome)
         case leadWindowElapsed
+        case wakeTier(Int)
     }
 
     /// 过滤并规范化当前网络环境下的候选端点：
-    /// - 蜂窝 5G（isOnCellularOnly == true）时直接跳过 lan/bonjour，杜绝干等 1.2s 局域网超时；
+    /// - 蜂窝 5G（isOnCellularOnly == true）时直接跳过 lan/bonjour，杜绝干等局域网超时；
     /// - 去重并按 (priority, url) 升序排列。
     public static func filteredCandidates(
         _ candidates: [LunaPairEndpointSpec],
@@ -838,25 +1089,102 @@ public enum LunaHappyEyeballsRacer {
 
     public static func isOutcomeAuthorized(
         _ outcome: LunaEndpointProbeOutcome,
-        expectedEnvId: String?
+        expectedEnvId: String?,
+        expectedServerId: String? = nil
     ) -> Bool {
         guard outcome.reachable else { return false }
-        let expected = expectedEnvId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !expected.isEmpty {
+        let expectedSrv = expectedServerId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let expectedEnv = expectedEnvId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !expectedSrv.isEmpty {
+            let actualSrv = outcome.returnedServerId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !actualSrv.isEmpty {
+                return actualSrv == expectedSrv
+            }
+            if !expectedEnv.isEmpty {
+                let actualEnv = outcome.returnedEnvId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                return !actualEnv.isEmpty && actualEnv == expectedEnv
+            }
+            return false
+        }
+        if !expectedEnv.isEmpty {
             let actual = outcome.returnedEnvId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard !actual.isEmpty, actual == expected else { return false }
+            guard !actual.isEmpty, actual == expectedEnv else { return false }
         }
         return true
     }
 
-    /// 分级早停竞速：
-    /// - Tier 1（lan/bonjour）有效返回立即胜出并 cancelAll；
-    /// - Tier 2（ipv6Direct）在无待决 Tier 1 或领跑窗已过时立即胜出并 cancelAll；
-    /// - Tier 3（tailnet/tunnel/public）在无待决更高层或领跑窗已过时立即胜出并 cancelAll；
-    /// - 领跑窗（默认 250ms）到期时若已有任意有效候选，立即择优胜出并 cancelAll 取消慢/死探针。
+    /// 判断 `/api/luna/ping` 返回 200 后是否仍需回退探测 `/.well-known/openmausbot/environment` 补齐 `envId`：
+    /// 当调用方要求核验 `expectedEnvId` 且 `ping` 未带 `envId`，同时未要求 `expectedServerId`（或 `ping` 也未带 `serverId`）时触发。
+    public static func needsEnvironmentFallback(
+        pingOutcome: LunaEndpointProbeOutcome,
+        expectedEnvId: String?,
+        expectedServerId: String?
+    ) -> Bool {
+        guard pingOutcome.reachable else { return false }
+        let expectedEnv = expectedEnvId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !expectedEnv.isEmpty else { return false }
+        let actualEnv = pingOutcome.returnedEnvId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard actualEnv.isEmpty else { return false }
+        let expectedSrv = expectedServerId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if expectedSrv.isEmpty { return true }
+        let actualSrv = pingOutcome.returnedServerId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return actualSrv.isEmpty
+    }
+
+    /// 合并 `/api/luna/ping` 与回退 `/.well-known/openmausbot/environment` 的探测结果，保留 ping 测得的延迟与 serverId，并补齐 envId/hostName。
+    public static func mergePingAndEnvironmentOutcome(
+        ping: LunaEndpointProbeOutcome,
+        environment: LunaEndpointProbeOutcome
+    ) -> LunaEndpointProbeOutcome {
+        guard environment.reachable else { return ping }
+        let pingEnv = ping.returnedEnvId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let envEnv = environment.returnedEnvId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let mergedEnvId: String? = !pingEnv.isEmpty ? pingEnv : (!envEnv.isEmpty ? envEnv : nil)
+
+        let pingSrv = ping.returnedServerId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let envSrv = environment.returnedServerId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let mergedSrvId: String? = !pingSrv.isEmpty ? pingSrv : (!envSrv.isEmpty ? envSrv : nil)
+
+        let pingHost = ping.hostName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let envHost = environment.hostName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let mergedHost: String? = !pingHost.isEmpty ? pingHost : (!envHost.isEmpty ? envHost : nil)
+
+        return LunaEndpointProbeOutcome(
+            endpoint: ping.endpoint,
+            reachable: true,
+            latencyMs: max(1, ping.latencyMs),
+            returnedEnvId: mergedEnvId,
+            returnedServerId: mergedSrvId,
+            hostName: mergedHost
+        )
+    }
+
+    /// 计算各层阶梯延迟（毫秒）：
+    /// - 存在 Tier 1（Wi-Fi）：Tier 1 = 0ms，Tier 2 = 200ms，Tier 3 = 500ms；
+    /// - 无 Tier 1（如 5G 跳过 LAN）且存在 Tier 2：Tier 2 立即在 0ms 发起，Tier 3 在 300ms（tier3 - tier2）发起；
+    /// - 仅有 Tier 3：Tier 3 立即在 0ms 发起。
+    public static func resolvedStaggerDelays(
+        hasTier1: Bool,
+        hasTier2: Bool,
+        tier1DelayMs: Int = defaultTier1DelayMs,
+        tier2DelayMs: Int = defaultTier2DelayMs,
+        tier3DelayMs: Int = defaultTier3DelayMs
+    ) -> (tier1: Int, tier2: Int, tier3: Int) {
+        if hasTier1 {
+            return (max(0, tier1DelayMs), max(0, tier2DelayMs), max(0, tier3DelayMs))
+        }
+        if hasTier2 {
+            let shiftedTier3 = max(0, tier3DelayMs - tier2DelayMs)
+            return (0, 0, shiftedTier3)
+        }
+        return (0, 0, 0)
+    }
+
+    /// 经典并发领跑窗竞速（兼容既有测试与扫码场景）
     public static func race(
         candidates: [LunaPairEndpointSpec],
         expectedEnvId: String? = nil,
+        expectedServerId: String? = nil,
         isOnCellularOnly: Bool = false,
         leadWindowMs: Int = defaultLeadWindowMs,
         timeoutSeconds: TimeInterval = 1.2,
@@ -898,6 +1226,7 @@ public enum LunaHappyEyeballsRacer {
                 LunaEndpointRaceSelector.selectWinner(
                     from: validOutcomes,
                     expectedEnvId: expectedEnvId,
+                    expectedServerId: expectedServerId,
                     lanWindowMs: max(LunaEndpointRaceSelector.lanPreferenceWindowMs, Int(timeoutSeconds * 1000))
                 )
             }
@@ -911,6 +1240,9 @@ public enum LunaHappyEyeballsRacer {
                         return winner
                     }
 
+                case .wakeTier:
+                    break
+
                 case .probe(let outcome):
                     remainingProbes -= 1
                     switch outcome.endpoint.kind.raceTier {
@@ -919,7 +1251,7 @@ public enum LunaHappyEyeballsRacer {
                     default: break
                     }
 
-                    if isOutcomeAuthorized(outcome, expectedEnvId: expectedEnvId) {
+                    if isOutcomeAuthorized(outcome, expectedEnvId: expectedEnvId, expectedServerId: expectedServerId) {
                         validOutcomes.append(outcome)
                         let tier = outcome.endpoint.kind.raceTier
                         let canWinImmediately: Bool
@@ -936,7 +1268,6 @@ public enum LunaHappyEyeballsRacer {
                             return winner
                         }
                     } else if !validOutcomes.isEmpty {
-                        // 高优先级探针失败后，若当前已无待决更高层且手里已有合法备选，立刻早停返回，不等 250ms
                         let bestSoFar = pickBestValid()
                         if let best = bestSoFar {
                             let bestTier = best.endpoint.kind.raceTier
@@ -955,6 +1286,130 @@ public enum LunaHappyEyeballsRacer {
                 }
             }
             return pickBestValid()
+        }
+    }
+
+    /// 三级阶梯竞速（T+0ms LAN 纯 IP → T+200ms IPv6 → T+500ms Relay）：
+    /// - 任一层有效胜出立即 `group.cancelAll()`，未启动的低层级零流量、零握手；
+    /// - 任一高层级全部快速失败（如拒绝连接/指纹不匹配）时，立即提前唤醒下一层级，不干等定时器。
+    public static func raceStaggered(
+        candidates: [LunaPairEndpointSpec],
+        expectedEnvId: String? = nil,
+        expectedServerId: String? = nil,
+        isOnCellularOnly: Bool = false,
+        tier1DelayMs: Int = defaultTier1DelayMs,
+        tier2DelayMs: Int = defaultTier2DelayMs,
+        tier3DelayMs: Int = defaultTier3DelayMs,
+        timeoutSeconds: TimeInterval = 1.6,
+        probe: @escaping @Sendable (LunaPairEndpointSpec, TimeInterval) async -> LunaEndpointProbeOutcome
+    ) async -> LunaEndpointProbeOutcome? {
+        let active = filteredCandidates(candidates, isOnCellularOnly: isOnCellularOnly)
+        guard !active.isEmpty else { return nil }
+
+        let tier1Specs = active.filter { $0.kind.raceTier == 1 }
+        let tier2Specs = active.filter { $0.kind.raceTier == 2 }
+        let tier3Specs = active.filter { $0.kind.raceTier >= 3 }
+        let delays = resolvedStaggerDelays(
+            hasTier1: !tier1Specs.isEmpty,
+            hasTier2: !tier2Specs.isEmpty,
+            tier1DelayMs: tier1DelayMs,
+            tier2DelayMs: tier2DelayMs,
+            tier3DelayMs: tier3DelayMs
+        )
+
+        return await withTaskGroup(of: RaceEvent.self, returning: LunaEndpointProbeOutcome?.self) { group in
+            var startedTier2 = false
+            var startedTier3 = false
+            var pendingTier1 = tier1Specs.count
+            var pendingTier2 = tier2Specs.count
+            var remainingTotal = active.count
+
+            func launchTier(_ specs: [LunaPairEndpointSpec]) {
+                for cand in specs {
+                    group.addTask {
+                        let outcome = await probe(cand, timeoutSeconds)
+                        return .probe(outcome)
+                    }
+                }
+            }
+
+            // T+0ms 启动首层
+            if !tier1Specs.isEmpty {
+                launchTier(tier1Specs)
+            }
+            if !tier2Specs.isEmpty {
+                if delays.tier2 == 0 {
+                    startedTier2 = true
+                    launchTier(tier2Specs)
+                } else {
+                    let ns = UInt64(delays.tier2) * 1_000_000
+                    group.addTask {
+                        try? await Task.sleep(nanoseconds: ns)
+                        return .wakeTier(2)
+                    }
+                }
+            } else {
+                startedTier2 = true
+            }
+
+            if !tier3Specs.isEmpty {
+                if delays.tier3 == 0 {
+                    startedTier3 = true
+                    launchTier(tier3Specs)
+                } else {
+                    let ns = UInt64(delays.tier3) * 1_000_000
+                    group.addTask {
+                        try? await Task.sleep(nanoseconds: ns)
+                        return .wakeTier(3)
+                    }
+                }
+            } else {
+                startedTier3 = true
+            }
+
+            while let event = await group.next() {
+                switch event {
+                case .leadWindowElapsed:
+                    break
+
+                case .wakeTier(let tier):
+                    if tier == 2, !startedTier2, !tier2Specs.isEmpty {
+                        startedTier2 = true
+                        launchTier(tier2Specs)
+                    } else if tier == 3, !startedTier3, !tier3Specs.isEmpty {
+                        startedTier3 = true
+                        launchTier(tier3Specs)
+                    }
+
+                case .probe(let outcome):
+                    remainingTotal -= 1
+                    switch outcome.endpoint.kind.raceTier {
+                    case 1: pendingTier1 = max(0, pendingTier1 - 1)
+                    case 2: pendingTier2 = max(0, pendingTier2 - 1)
+                    default: break
+                    }
+
+                    if isOutcomeAuthorized(outcome, expectedEnvId: expectedEnvId, expectedServerId: expectedServerId) {
+                        group.cancelAll()
+                        return outcome
+                    }
+
+                    // 高层级全部失败后，立即提前唤醒下一层级（不干等阶梯定时器）
+                    if pendingTier1 == 0 && !startedTier2 && !tier2Specs.isEmpty {
+                        startedTier2 = true
+                        launchTier(tier2Specs)
+                    } else if pendingTier1 == 0 && pendingTier2 == 0 && !startedTier3 && !tier3Specs.isEmpty {
+                        startedTier3 = true
+                        launchTier(tier3Specs)
+                    }
+
+                    if remainingTotal <= 0 {
+                        group.cancelAll()
+                        return nil
+                    }
+                }
+            }
+            return nil
         }
     }
 }
@@ -1065,7 +1520,7 @@ public enum LunaEndpointListMerger {
         return merge(existing: existing, discovered: seeds)
     }
 
-    /// 合并已有端点与动态发现/能力下发端点：过滤回环与非法协议、按 URL 去重、按优先级排序
+    /// 合并已有端点与动态发现/能力下发端点：过滤回环与非法协议、按 URL 去重、保留最新指纹、按优先级排序
     public static func merge(
         existing: [LunaPairEndpointSpec],
         discovered: [LunaPairEndpointSpec]
@@ -1075,19 +1530,47 @@ public enum LunaEndpointListMerger {
             let res = LunaPairPayloadParser.sanitizeEndpoint(
                 url: item.url,
                 explicitKind: item.kind.rawValue,
-                priority: item.priority
+                priority: item.priority,
+                certFingerprint: item.certFingerprint
             )
             guard let spec = res.spec else { continue }
             let key = spec.url.lowercased()
             if let prev = byURL[key] {
-                if spec.priority < prev.priority {
-                    byURL[key] = spec
-                }
+                let bestPriority = min(spec.priority, prev.priority)
+                let bestFP = spec.certFingerprint ?? prev.certFingerprint
+                byURL[key] = LunaPairEndpointSpec(
+                    kind: spec.priority <= prev.priority ? spec.kind : prev.kind,
+                    url: spec.url,
+                    priority: bestPriority,
+                    certFingerprint: bestFP
+                )
             } else {
                 byURL[key] = spec
             }
         }
         return byURL.values.sorted { ($0.priority, $0.url) < ($1.priority, $1.url) }
+    }
+
+    /// 服务端权威下发 `/api/capabilities` 或 `/api/system/direct-connect` 端点时的动态更新合并：
+    /// - 若服务端下发了直连元数据（端口轮换或关闭 IPv6），替换掉旧的直连端点（lan / ipv6Direct），彻底跟随最新随机高位端口；
+    /// - 严禁丢失既有非直连托底通道（relay / tailnet / tunnel / public）。
+    public static func mergeAuthoritativeServerEndpoints(
+        existing: [LunaPairEndpointSpec],
+        serverEndpoints: [LunaPairEndpointSpec],
+        ipv6DirectEnabled: Bool? = nil
+    ) -> [LunaPairEndpointSpec] {
+        let sanitizedServer = merge(existing: [], discovered: serverEndpoints)
+        guard !sanitizedServer.isEmpty else { return existing }
+        let serverHasDirectLan = sanitizedServer.contains { $0.kind == .lan }
+        let serverHasDirectIPv6 = sanitizedServer.contains { $0.kind == .ipv6Direct }
+        let shouldPruneOldIPv6 = (ipv6DirectEnabled == false) || serverHasDirectIPv6
+
+        let keptExisting = existing.filter { item in
+            if item.kind == .lan && serverHasDirectLan { return false }
+            if item.kind == .ipv6Direct && shouldPruneOldIPv6 { return false }
+            return true
+        }
+        return merge(existing: keptExisting, discovered: sanitizedServer)
     }
 }
 
@@ -1193,6 +1676,102 @@ public enum LunaNewUserChatGuidance {
             return ("电脑可能休眠了，或暂时断开了连接", true)
         }
         return nil
+    }
+}
+
+// MARK: - 3.6 P1-5 客户端防重试风暴与指数退避门控（轮询收敛 + Retry-After + 同路径冷却）
+
+public struct LunaPathBackoffState: Equatable, Sendable {
+    public var consecutiveFailures: Int
+    public var nextAllowedAt: Date
+
+    public init(consecutiveFailures: Int = 0, nextAllowedAt: Date = .distantPast) {
+        self.consecutiveFailures = consecutiveFailures
+        self.nextAllowedAt = nextAllowedAt
+    }
+}
+
+public struct LunaRequestBackoffGate: Sendable {
+    public let baseDelaySeconds: TimeInterval
+    public let maxDelaySeconds: TimeInterval
+    private var statesByKey: [String: LunaPathBackoffState] = [:]
+
+    public init(baseDelaySeconds: TimeInterval = 1.0, maxDelaySeconds: TimeInterval = 30.0) {
+        self.baseDelaySeconds = max(0.2, baseDelaySeconds)
+        self.maxDelaySeconds = max(baseDelaySeconds, maxDelaySeconds)
+    }
+
+    /// 归一化路径键（去除查询串噪声或保留核心路径，统一小写）
+    public static func normalizedKey(baseURL: String, path: String) -> String {
+        let b = baseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+        let p = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        return "\(b)|\(p)"
+    }
+
+    /// 解析 HTTP `Retry-After` 头（支持纯秒数或 HTTP-date，钳制在 1...60 秒）
+    public static func parseRetryAfterSeconds(_ raw: String?, maxSeconds: TimeInterval = 60.0) -> TimeInterval? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        if let secs = TimeInterval(trimmed), secs > 0 {
+            return min(max(1.0, secs), maxSeconds)
+        }
+        return nil
+    }
+
+    /// 判断某类 HTTP 状态码是否属于服务端繁忙/限流/过载，需要触发退避冷却
+    public static func shouldBackoff(statusCode: Int) -> Bool {
+        statusCode == 429 || statusCode == 502 || statusCode == 503 || statusCode == 504 || statusCode >= 500
+    }
+
+    /// 计算第 N 次连续失败的退避时长（指数退避 + 可选 Retry-After 优先 + 确定性/随机抖动）
+    public func computeDelaySeconds(
+        failureCount: Int,
+        retryAfterHeader: String? = nil,
+        jitterRatio: Double = 0.0
+    ) -> TimeInterval {
+        if let serverRetry = Self.parseRetryAfterSeconds(retryAfterHeader, maxSeconds: max(maxDelaySeconds, 60.0)) {
+            return serverRetry
+        }
+        let exp = min(max(0, failureCount - 1), 6)
+        let raw = min(maxDelaySeconds, baseDelaySeconds * pow(2.0, Double(exp)))
+        let clampedJitter = max(-0.15, min(0.15, jitterRatio))
+        return max(0.5, raw * (1.0 + clampedJitter))
+    }
+
+    /// 查询该路径当前是否处于退避冷却期内；返回剩余冷却秒数（nil 表示允许发请求）
+    public func remainingCooldownSeconds(forKey key: String, now: Date = Date()) -> TimeInterval? {
+        guard let st = statesByKey[key] else { return nil }
+        let remain = st.nextAllowedAt.timeIntervalSince(now)
+        return remain > 0 ? remain : nil
+    }
+
+    /// 记录一次可退避失败（429 / 5xx / 传输层故障），更新指数退避窗口并返回本次冷却时长
+    @discardableResult
+    public mutating func recordFailure(
+        forKey key: String,
+        retryAfterHeader: String? = nil,
+        jitterRatio: Double = 0.0,
+        now: Date = Date()
+    ) -> TimeInterval {
+        var st = statesByKey[key] ?? LunaPathBackoffState()
+        st.consecutiveFailures += 1
+        let delay = computeDelaySeconds(
+            failureCount: st.consecutiveFailures,
+            retryAfterHeader: retryAfterHeader,
+            jitterRatio: jitterRatio
+        )
+        st.nextAllowedAt = now.addingTimeInterval(delay)
+        statesByKey[key] = st
+        return delay
+    }
+
+    /// 请求成功（2xx/304）后立即清零该路径退避状态
+    public mutating func recordSuccess(forKey key: String) {
+        statesByKey.removeValue(forKey: key)
+    }
+
+    /// 清空全部路径退避状态（例如手动重连或切网成功）
+    public mutating func resetAll() {
+        statesByKey.removeAll()
     }
 }
 

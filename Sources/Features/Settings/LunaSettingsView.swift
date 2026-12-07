@@ -31,6 +31,9 @@ struct LunaSettingsView: View {
     private var watchDiary = LunaWatchDiaryManager.shared
     private var iCloudSync = LunaICloudSyncService.shared
     private var endpointRouter = LunaEndpointRouter.shared
+    #if os(macOS)
+    private var directConnectSettings = LunaDirectConnectSettingsStore.shared
+    #endif
 
     @State private var showAvatarSkinPicker = false; @State private var showQRScanner = false; @State private var showManualConnectSheet = false; @State private var showPairQRCode = false
     @State private var showAdvancedOptions = false; @State private var isManualSyncing = false
@@ -58,6 +61,69 @@ struct LunaSettingsView: View {
 
                     #if os(macOS)
                     Button { showPairQRCode = true } label: { Label("手机扫码直连", systemImage: "qrcode") }.accessibilityIdentifier("settings.generatePairQR")
+
+                    if isUnifiedPaired && directConnectSettings.isSupported {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Toggle(isOn: Binding(
+                                get: { directConnectSettings.ipv6DirectEnabled },
+                                set: { nextVal in
+                                    LunaHaptics.selection()
+                                    Task { await directConnectSettings.setIPv6DirectEnabled(nextVal) }
+                                }
+                            )) {
+                                Label {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack(spacing: 6) {
+                                            Text("外出 IPv6 直连")
+                                            if directConnectSettings.isUpdating {
+                                                ProgressView().controlSize(.mini)
+                                            } else {
+                                                LunaStatusBadge(
+                                                    text: directConnectSettings.ipv6DirectEnabled ? "已开启" : "默认关闭",
+                                                    tone: directConnectSettings.ipv6DirectEnabled ? .success : .neutral
+                                                )
+                                            }
+                                        }
+                                        Text(directConnectSettings.ipv6DirectEnabled
+                                             ? "外出用流量时优先直连家里电脑，回复更快，已开启自动防骚扰保护。"
+                                             : "默认关闭，不向外部开放直连入口；外出时自动走安全云端通道，在家仍享极速直连。")
+                                            .font(.caption)
+                                            .foregroundStyle(LunaColors.secondaryText)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                } icon: {
+                                    Image(systemName: directConnectSettings.ipv6DirectEnabled ? "bolt.shield.fill" : "shield.fill")
+                                        .foregroundStyle(directConnectSettings.ipv6DirectEnabled ? LunaColors.success : LunaColors.secondaryText)
+                                }
+                            }
+                            .disabled(directConnectSettings.isUpdating)
+                            .accessibilityIdentifier("settings.macIPv6DirectToggle")
+
+                            if !directConnectSettings.hasGlobalIpv6 {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "info.circle").font(.caption).foregroundStyle(LunaColors.warning)
+                                    Text("当前网络未检测到公网 IPv6 地址，开启后需家里宽带支持才会生效。")
+                                        .font(.caption)
+                                        .foregroundStyle(LunaColors.secondaryText)
+                                }
+                                .padding(.leading, 28)
+                            }
+
+                            if let err = directConnectSettings.errorMessage, !err.isEmpty {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(LunaColors.danger)
+                                    Text(err).font(.caption).foregroundStyle(LunaColors.danger)
+                                    Spacer(minLength: 4)
+                                    Button("重试") {
+                                        Task { await directConnectSettings.refreshIfNeeded(force: true) }
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                }
+                                .padding(.leading, 28)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
                     #else
                     if isUnifiedPaired {
                         Button { showPairQRCode = true } label: { Label("配对新设备", systemImage: "qrcode") }.accessibilityIdentifier("settings.showPairQR")
@@ -177,7 +243,12 @@ struct LunaSettingsView: View {
                 if mausBot.isConfigured {
                     async let b: Void = mausBot.bots.isEmpty ? mausBot.refreshBots() : ()
                     async let i: Void = mausBot.instances.isEmpty ? mausBot.refreshInstances() : ()
+                    #if os(macOS)
+                    async let dc: Void = directConnectSettings.refreshIfNeeded()
+                    _ = await (t, n, b, i, dc)
+                    #else
                     _ = await (t, n, b, i)
+                    #endif
                 } else { _ = await (t, n) }
             }
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
@@ -225,7 +296,12 @@ struct LunaSettingsView: View {
         async let t: Void = caps.supportsModelTiers ? modelTiers.refreshIfNeeded(force: true) : ()
         async let n: Void = caps.supportsUnifiedNotifications ? notificationsStore.refreshIfNeeded(force: true) : ()
         async let a: Void = caps.supportsAssistantArchive ? archiveSync.syncAndPruneIfNeeded(force: true) : ()
+        #if os(macOS)
+        async let dc: Void = directConnectSettings.refreshIfNeeded(force: true)
+        _ = await (b, i, t, n, a, dc)
+        #else
         _ = await (b, i, t, n, a)
+        #endif
         if let err = modelTiers.lastError, !err.isEmpty, !mausBot.isConnected {
             syncResultIsError = true; syncResultMessage = "同步未完全成功，请检查网络后点重试。"
         } else { LunaHaptics.success(); syncResultIsError = false; syncResultMessage = "同步完成，助手与模型都已是最新状态。" }

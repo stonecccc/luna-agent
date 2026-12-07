@@ -278,7 +278,9 @@ struct LunaAPISettingsPage: View {
             mausBotToken: mausBotTokenInput.isEmpty ? mausBot.resolvedToken : mausBotTokenInput,
             mausBotEndpoints: existing.mausBotEndpoints,
             serverEnvironmentId: existing.serverEnvironmentId,
-            e2eeRelayURL: existing.e2eeRelayURL
+            e2eeRelayURL: existing.e2eeRelayURL,
+            directConnectServerId: existing.directConnectServerId,
+            directConnectCertFingerprint: existing.directConnectCertFingerprint
         )
         api.normalize()
         return api

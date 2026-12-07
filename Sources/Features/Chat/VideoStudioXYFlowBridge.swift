@@ -631,6 +631,15 @@ struct LunaVideoStudioNativePlayerSheet: View {
         p.play()
     }
 
+    private static let directDownloadSession: URLSession = {
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 90
+        cfg.timeoutIntervalForResource = 600
+        cfg.waitsForConnectivity = false
+        cfg.urlCache = nil
+        return URLSession(configuration: cfg, delegate: LunaDirectTLSURLSessionDelegate.shared, delegateQueue: nil)
+    }()
+
     private func saveVideo() async {
         guard !isSaving else { return }
         guard let url = LunaVideoProjectStore.shared.resolvedAssetURL(projectId: projectId, rawRef: mediaRef) else {
@@ -643,7 +652,7 @@ struct LunaVideoStudioNativePlayerSheet: View {
         let safeToken = LunaMediaCacheService.isSameOrigin(url: url, gatewayBaseURL: maus.baseURL) ? maus.resolvedToken : ""
         let req = APIClient.makeBearerRequest(url: url, method: "GET", token: safeToken, timeout: 90)
         do {
-            let (tmpURL, resp) = try await URLSession.shared.download(for: req)
+            let (tmpURL, resp) = try await Self.directDownloadSession.download(for: req)
             guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
                 saveToast = "视频下载未成功，请检查网络后重试"
                 return
