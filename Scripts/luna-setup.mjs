@@ -669,6 +669,87 @@ function printStep(index, status, text) {
 
 // MARK: - 启动内存态配对微页 + 轮询配对成功
 
+export function isAllowedMicroPageHost(hostHeader, port) {
+  if (!hostHeader || !port) return false;
+  const normalized = String(hostHeader).trim().toLowerCase();
+  return normalized === `127.0.0.1:${port}` || normalized === `localhost:${port}`;
+}
+
+export function isAllowedMicroPageOrigin(originHeader, port) {
+  if (originHeader === undefined || originHeader === '') return true;
+  if (!port) return false;
+  const normalized = String(originHeader).trim().toLowerCase();
+  return normalized === `http://127.0.0.1:${port}` || normalized === `http://localhost:${port}`;
+}
+
+export function createPairingMicroServer({
+  getState,
+  getPairedStatus,
+  onRefresh,
+  modelNotice = null,
+}) {
+  const server = http.createServer(async (req, res) => {
+    const addr = server.address();
+    const boundPort = typeof addr === 'object' && addr ? addr.port : null;
+
+    if (!isAllowedMicroPageHost(req.headers.host, boundPort)) {
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end('Forbidden');
+      return;
+    }
+    if (req.method === 'POST' || req.headers.origin !== undefined) {
+      if (!isAllowedMicroPageOrigin(req.headers.origin, boundPort)) {
+        res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end('Forbidden');
+        return;
+      }
+    }
+
+    const reqUrl = new URL(req.url || '/', `http://127.0.0.1:${boundPort || 80}`);
+    const state = getState();
+    if (req.method === 'GET' && reqUrl.pathname === '/') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(
+        buildMicroPageHTML({
+          hostName: state.hostName,
+          safetyCode: state.safetyCode,
+          initialSvg: state.svg,
+          expiresAtMs: state.expiresAtMs,
+          channelSummary: state.channelSummary,
+          modelNotice,
+        })
+      );
+      return;
+    }
+    if (req.method === 'GET' && reqUrl.pathname === '/api/status') {
+      const status = getPairedStatus();
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ paired: Boolean(status.paired), deviceLabel: status.deviceLabel || '' }));
+      return;
+    }
+    if (req.method === 'POST' && reqUrl.pathname === '/api/refresh') {
+      try {
+        const fresh = await onRefresh();
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(
+          JSON.stringify({
+            svg: fresh.svg,
+            safetyCode: fresh.safetyCode,
+            expiresAtMs: fresh.expiresAtMs,
+          })
+        );
+      } catch (err) {
+        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: err.message }));
+      }
+      return;
+    }
+    res.writeHead(404);
+    res.end('Not found');
+  });
+  return server;
+}
+
 async function runPairFlow(opts) {
   const port = Number(opts.port || DEFAULT_PORT);
   const probe = await probeLocalEngine(port);
@@ -757,46 +838,11 @@ async function runPairFlow(opts) {
     return;
   }
 
-  const server = http.createServer(async (req, res) => {
-    const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
-    if (req.method === 'GET' && reqUrl.pathname === '/') {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-      res.end(
-        buildMicroPageHTML({
-          hostName: currentState.hostName,
-          safetyCode: currentState.safetyCode,
-          initialSvg: currentState.svg,
-          expiresAtMs: currentState.expiresAtMs,
-          channelSummary: currentState.channelSummary,
-          modelNotice,
-        })
-      );
-      return;
-    }
-    if (req.method === 'GET' && reqUrl.pathname === '/api/status') {
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-      res.end(JSON.stringify({ paired: isPaired, deviceLabel: pairedDeviceLabel }));
-      return;
-    }
-    if (req.method === 'POST' && reqUrl.pathname === '/api/refresh') {
-      try {
-        await issueFreshPairing();
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-        res.end(
-          JSON.stringify({
-            svg: currentState.svg,
-            safetyCode: currentState.safetyCode,
-            expiresAtMs: currentState.expiresAtMs,
-          })
-        );
-      } catch (err) {
-        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ error: err.message }));
-      }
-      return;
-    }
-    res.writeHead(404);
-    res.end('Not found');
+  const server = createPairingMicroServer({
+    getState: () => currentState,
+    getPairedStatus: () => ({ paired: isPaired, deviceLabel: pairedDeviceLabel }),
+    onRefresh: issueFreshPairing,
+    modelNotice,
   });
 
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -1290,7 +1336,17 @@ export function parseCLIArgs(argv) {
   }
   for (let i = 0; i < args.length; i += 1) {
     const a = args[i];
-    if (a === '--port' && args[i + 1]) opts.port = Number(args[++i]) || DEFAULT_PORT;
+    if (a === '--port') {
+      const rawPort = args[++i];
+      if (!rawPort || !/^[1-9][0-9]*$/.test(rawPort)) {
+        throw new Error(`端口号无效：${rawPort ?? '(空)'}（请填写 1 到 65535 之间的整数）`);
+      }
+      const parsedPort = Number(rawPort);
+      if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+        throw new Error(`端口号超出范围：${rawPort}（请填写 1 到 65535 之间的整数）`);
+      }
+      opts.port = parsedPort;
+    }
     else if (a === '--fix') opts.fix = true;
     else if (a === '--no-open') opts.noOpen = true;
     else if (a === '--no-service' || a === '--skip-service') opts.noService = true;

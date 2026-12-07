@@ -40,7 +40,14 @@ EOF
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --port) LUNA_PORT="${2:-8799}"; shift 2 ;;
+    --port)
+      if [[ $# -lt 2 ]]; then
+        echo "  ✗  --port 后面请填写 1 到 65535 之间的端口号" >&2
+        exit 1
+      fi
+      LUNA_PORT="$2"
+      shift 2
+      ;;
     --no-open) NO_OPEN=1; shift ;;
     --skip-service|--no-service) SKIP_SERVICE=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
@@ -48,6 +55,11 @@ while [[ $# -gt 0 ]]; do
     *) echo "  ✗  不认识的参数：$1（可用 --help 查看说明）" >&2; exit 1 ;;
   esac
 done
+
+if ! [[ "$LUNA_PORT" =~ ^[1-9][0-9]*$ ]] || (( LUNA_PORT < 1 || LUNA_PORT > 65535 )); then
+  echo "  ✗  端口号无效：${LUNA_PORT}（请填写 1 到 65535 之间的整数）" >&2
+  exit 1
+fi
 
 umask 077
 : > "$LUNA_LOG_FILE" 2>/dev/null || true
@@ -124,7 +136,7 @@ install_isolated_node24() {
   log_silent "Downloading isolated Node ${version_tag} (${node_arch})"
 
   mkdir -p "${LUNA_HOME}/node"
-  tmp_tgz="$(mktemp "${TMPDIR:-/tmp}/luna-node.XXXXXX.tar.gz")"
+  tmp_tgz="$(mktemp "${TMPDIR:-/tmp}/luna-node.tar.gz.XXXXXX")"
   if ! curl -fsSL --max-time 180 "$tarball_url" -o "$tmp_tgz" 2>>"$LUNA_LOG_FILE"; then
     rm -f "$tmp_tgz"
     fail_human "下载电脑端运行环境失败" "请检查网络是否通畅，稍后再重新粘贴这行命令重试。"
