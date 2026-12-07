@@ -8,6 +8,7 @@
 **Native Apple AI Agent Client — 1-Line Mac Setup & 3-Second QR Direct Connect**
 
 <p>
+  <a href="https://github.com/stonecccc/luna-agent/releases/latest"><img src="https://img.shields.io/github/v/release/stonecccc/luna-agent?label=Release&logo=github" alt="Latest Release" /></a>
   <a href="https://testflight.apple.com/join/XZb7qEkk"><img src="https://img.shields.io/badge/TestFlight-Join%20Public%20Beta-0D96F6?logo=apple&logoColor=white" alt="Join TestFlight Public Beta" /></a>
   <a href="https://github.com/stonecccc/luna-agent/actions/workflows/privacy-secret-guard.yml"><img src="https://img.shields.io/github/actions/workflow/status/stonecccc/luna-agent/privacy-secret-guard.yml?branch=main&label=Privacy%20Guard&logo=github" alt="Privacy Guard" /></a>
   <a href="https://github.com/stonecccc/luna-agent/actions/workflows/ci-lint.yml"><img src="https://img.shields.io/github/actions/workflow/status/stonecccc/luna-agent/ci-lint.yml?branch=main&label=CI%20Lint&logo=github" alt="CI Lint" /></a>
@@ -16,7 +17,7 @@
 </p>
 
 <p>
-  <a href="#小白-2-步-60-秒上手"><strong>2 步 60 秒上手</strong></a> · <a href="https://testflight.apple.com/join/XZb7qEkk"><strong>安装手机版（TestFlight）</strong></a> · <a href="#核心特色">核心特色</a> · <a href="#english-quick-start">English</a> · <a href="#开发者与高级部署">高级部署（Docker / Xcode）</a>
+  <a href="#小白-2-步-60-秒上手"><strong>2 步 60 秒上手</strong></a> · <a href="https://testflight.apple.com/join/XZb7qEkk"><strong>安装手机版（TestFlight）</strong></a> · <a href="https://github.com/stonecccc/luna-agent/releases/latest"><strong>Mac 安装包（Releases）</strong></a> · <a href="#核心特色">核心特色</a> · <a href="#english-quick-start">English</a> · <a href="#开发者与高级部署">高级部署（Docker / Xcode）</a>
 </p>
 
 </div>
@@ -45,11 +46,11 @@ curl -fsSL https://raw.githubusercontent.com/stonecccc/luna-agent/main/Scripts/i
 
 ### 第 2 步 · 手机装 Luna，对准屏幕扫一下，3 秒直连
 
-1. 在 iPhone / iPad 安装苹果官方 [TestFlight](https://apps.apple.com/app/testflight/id899247664)，然后点此加入公测：**[安装 Luna Agent 公测版](https://testflight.apple.com/join/XZb7qEkk)**（Mac 预编译安装包也将在 GitHub Releases 同步提供）。
+1. 在 iPhone / iPad 安装苹果官方 [TestFlight](https://apps.apple.com/app/testflight/id899247664)，然后点此加入公测：**[安装 Luna Agent 公测版](https://testflight.apple.com/join/XZb7qEkk)**（Mac 预编译安装包可在 **[GitHub Releases](https://github.com/stonecccc/luna-agent/releases/latest)** 获取）。
 2. 打开手机上的 Luna，首屏直接对准电脑屏幕上的二维码一扫。
 3. **3 秒内自动校验连通并直接进入聊天**——在家同 Wi-Fi 毫秒级直连，外出时自动无缝切到加密通道，无需手动切换。
 
-> **Mac 安装包（`.dmg`）小贴士：** 首次双击打开下载的 Mac 安装包时，如果系统提示“无法验证开发者”，只需右键点一下图标选「打开」（或在「系统设置 → 隐私与安全性」点「仍要打开」）即可正常使用；希望离开电脑时手机也一直在线，建议插电并在「系统设置 → 电池 / 节能」开启“防止自动进入睡眠”。
+> **Mac 安装包（`.dmg`）小贴士：** 首次双击打开从 [GitHub Releases](https://github.com/stonecccc/luna-agent/releases/latest) 下载的 Mac 安装包时，如果系统提示“无法验证开发者”，只需右键点一下图标选「打开」（或在「系统设置 → 隐私与安全性」点「仍要打开」）即可正常使用；希望离开电脑时手机也一直在线，建议插电并在「系统设置 → 电池 / 节能」开启“防止自动进入睡眠”。
 
 > **安全说明：** 每次生成的二维码都使用 **5 分钟一次即焚安全配对码**（不把长期主口令印进二维码），扫码后每台手机都会获得专属独立凭证并保存在苹果本机 Keychain，丢手机可随时在电脑端单独吊销。配对阶段同步完成设备公钥指纹钉扎，日常通信走同 Wi-Fi 局域网直连或 HTTPS / Tailscale 加密通道（独立盲转发业务隧道将随后续版本切换）。
 
@@ -113,7 +114,7 @@ curl -fsSL https://raw.githubusercontent.com/stonecccc/luna-agent/main/Scripts/i
    curl -fsSL https://raw.githubusercontent.com/stonecccc/luna-agent/main/Scripts/install-mac.sh | bash
    ```
    A high-contrast QR code pops up automatically (with terminal QR fallback). Use `luna-pair` anytime to show a fresh 5-minute single-use QR code, or `luna doctor --fix` for automated health checks.
-2. **Install on iPhone / iPad via [Apple TestFlight](https://testflight.apple.com/join/XZb7qEkk)**, open the app, and scan the QR code — connects in ~3 seconds over local Wi-Fi with automatic fallback to encrypted remote channels (Tailscale / HTTPS tunnel).
+2. **Install on iPhone / iPad via [Apple TestFlight](https://testflight.apple.com/join/XZb7qEkk)** (or grab the latest macOS package from [GitHub Releases](https://github.com/stonecccc/luna-agent/releases/latest)), open the app, and scan the QR code — connects in ~3 seconds over local Wi-Fi with automatic fallback to encrypted remote channels (Tailscale / HTTPS tunnel).
 
 ---
 
