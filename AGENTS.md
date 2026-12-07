@@ -5,7 +5,7 @@ Guidance for AI coding assistants working in the **Luna Agent** repository.
 ## Repository Map
 
 - `PiLink.xcodeproj/` — Xcode project covering iOS, iPadOS, macOS, and watchOS targets.
-- `Sources/` — Shared SwiftUI views, stores, networking, E2EE pairing, and platform features.
+- `Sources/` — Shared SwiftUI views, stores, networking, device pairing, and platform features.
 - `Watch/` — Standalone watchOS app sources and resources.
 - `Phone/` — iOS/iPadOS platform entry points.
 - `Info/` — Platform `Info.plist` and entitlements.

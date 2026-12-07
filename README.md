@@ -17,7 +17,7 @@
 </p>
 
 <p>
-  <a href="https://testflight.apple.com/join/XZb7qEkk"><strong>Join TestFlight Beta / 加入公测</strong></a> · <a href="#english">English</a> · <a href="#core-features">Core Features</a> · <a href="#简体中文">简体中文</a> · <a href="#核心特色">核心特色</a> · <a href="docs/self-hosting.md">Self-Hosting</a> · <a href="docs/pairing-and-relay.md">E2EE Relay</a>
+  <a href="https://testflight.apple.com/join/XZb7qEkk"><strong>Join TestFlight Beta / 加入公测</strong></a> · <a href="#english">English</a> · <a href="#core-features">Core Features</a> · <a href="#简体中文">简体中文</a> · <a href="#核心特色">核心特色</a> · <a href="docs/self-hosting.md">Self-Hosting</a> · <a href="docs/pairing-and-relay.md">Pairing &amp; Relay</a>
 </p>
 
 </div>
@@ -36,9 +36,9 @@ flowchart LR
     WATCH["Apple Watch<br/>Voice & Alerts"]
   end
 
-  subgraph Transport["Encrypted Transport"]
-    RELAY["Stateless Relay<br/>WebSocket + X25519 / AES-GCM"]
-    SSE["HTTPS / SSE<br/>Realtime Stream"]
+  subgraph Transport["TLS / Private Transport"]
+    RELAY["Self-Hosted Stateless Relay<br/>WSS / Tailscale Transport"]
+    SSE["HTTPS / SSE<br/>Realtime Stream + Keychain Auth"]
   end
 
   subgraph Host["Self-Hosted Backend"]
@@ -61,7 +61,7 @@ flowchart LR
 
 ## English
 
-**Luna Agent** is a native SwiftUI client suite for **iOS, iPadOS, macOS, and watchOS**, paired with an end-to-end encrypted relay and self-hostable backend stack. Built for orchestrating multiple AI agents, task boards, automation rules, and rich interactive workflows directly from Apple devices.
+**Luna Agent** is a native SwiftUI client suite for **iOS, iPadOS, macOS, and watchOS**, paired with a self-hostable private relay and backend stack secured by TLS/HTTPS/WSS transport encryption and local Keychain authentication. Built for orchestrating multiple AI agents, task boards, automation rules, and rich interactive workflows directly from Apple devices.
 
 <a id="core-features"></a>
 
@@ -93,7 +93,7 @@ flowchart LR
 
 - **Native Apple Ecosystem**: Multi-agent inbox, collaborative task boards, interactive widget cards, rich Markdown/chart rendering, macOS desktop workbench, and standalone Apple Watch voice capture.
 - **Open Agent Gateway**: Connects to self-hosted agent gateways (such as OpenMausBot) with real-time SSE streaming, SWR local caching, and multi-provider model management.
-- **End-to-End Encrypted Pairing**: Stateless WebSocket relay (`Relay/`) with client-side X25519 + AES-GCM encryption and zero server-side message logs.
+- **Private Relay & Transport Security**: Stateless self-hosted WebSocket relay (`Relay/`) with TLS/HTTPS/WSS (or Tailscale) transport encryption, local Apple Keychain credential storage, and zero server-side relay message logs.
 - **One-Command Self-Hosting**: Docker Compose stack (`deploy/selfhost/`) with PostgreSQL 17, Caddy auto-HTTPS, Nginx, or Cloudflare Tunnel templates.
 
 ### Join Public Beta (TestFlight)
@@ -122,7 +122,7 @@ docker compose up -d
 | Document | Description |
 |---|---|
 | [`docs/self-hosting.md`](docs/self-hosting.md) | Docker Compose deployment, reverse proxy, master keys & backups |
-| [`docs/pairing-and-relay.md`](docs/pairing-and-relay.md) | E2EE pairing security model, Relay protocol v1 & rate budgets |
+| [`docs/pairing-and-relay.md`](docs/pairing-and-relay.md) | Pairing & transport security model, Relay protocol v1 & rate budgets |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Local dev workflow, Conventional Commits & PR checklist |
 | [`SECURITY.md`](SECURITY.md) | Vulnerability reporting & zero-privacy guardrails |
 | [`CHANGELOG.md`](CHANGELOG.md) | Release history and notable changes |
@@ -133,7 +133,7 @@ docker compose up -d
 
 ## 简体中文
 
-**Luna Agent** 是一套原生 Apple 全平台（**iOS / iPadOS / macOS / watchOS**）AI 智能体协作客户端与配套中继/自托管套件，支持多 Agent 对话、协作看板、交互式卡片、自动化触发规则、模型供应商管理与端到端加密配对。
+**Luna Agent** 是一套原生 Apple 全平台（**iOS / iPadOS / macOS / watchOS**）AI 智能体协作客户端与配套中继/自托管套件，支持多 Agent 对话、协作看板、交互式卡片、自动化触发规则、模型供应商管理，采用 TLS/HTTPS/WSS 传输加密、自托管私有部署与本地 Keychain 鉴权。
 
 <a id="核心特色"></a>
 
@@ -165,7 +165,7 @@ docker compose up -d
 
 - **原生多端体验**：iPhone / iPad 支持多 Agent 收件箱、协作看板、交互式卡片与富文本图表渲染；macOS 提供桌面工作台与本地桥接；Apple Watch 支持独立语音记录与快捷通知。
 - **开放智能体底座**：支持对接 OpenMausBot 等自托管 Agent 网关，内置 SSE 实时流式推送、本地 SWR 缓存与多模型供应商管理。
-- **端到端加密配对**：`Relay/` 提供无状态 WebSocket 房间转发，客户端采用 X25519 + AES-GCM 端到端加密，服务端不落盘聊天记录。
+- **传输加密与私有中继**：`Relay/` 提供无状态自托管 WebSocket 房间转发（不落盘聊天记录），结合 TLS/HTTPS/WSS（或 Tailscale）传输加密、自托管私有部署与本地 Keychain 鉴权保障通信与凭据安全。
 - **5 分钟自托管**：`deploy/selfhost/` 提供 Docker Compose、Caddy 自动 HTTPS、Nginx 与 Cloudflare Tunnel 部署模板。
 
 ### 加入公测（TestFlight）
@@ -191,7 +191,7 @@ docker compose up -d
 
 详细部署、配对协议与安全说明请查阅：
 - 私有化部署完整指南：[`docs/self-hosting.md`](docs/self-hosting.md)
-- 端到端加密配对与中继协议：[`docs/pairing-and-relay.md`](docs/pairing-and-relay.md)
+- 设备配对与自托管中继协议：[`docs/pairing-and-relay.md`](docs/pairing-and-relay.md)
 - 贡献指南与安全政策：[`CONTRIBUTING.md`](CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md)
 
 ---
