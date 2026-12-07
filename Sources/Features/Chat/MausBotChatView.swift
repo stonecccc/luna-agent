@@ -401,6 +401,7 @@ public struct LunaMausBotChatView: View {
                                         messageRow(
                                             row.message,
                                             attachedWidgets: row.attachedWidgets,
+                                            attachedMediaMessages: row.attachedMediaMessages,
                                             allowPureEnglish: englishMap[row.message.id] ?? false,
                                             activeWorkspaceMode: activeMode,
                                             latestAssistantId: latestAssistantId,
@@ -421,6 +422,17 @@ public struct LunaMausBotChatView: View {
                                         onCancel: { maus.cancelPendingUpload(threadId: currentThreadId) }
                                     )
                                     .padding(.horizontal, 16).id("maus-pending-upload-\(pending.id)")
+                                }
+
+                                if threadState.isExpectingImagePreview || threadState.isExpectingWidgetCard || threadState.pendingMarkdownDocTitle != nil {
+                                    LunaPendingMediaWidgetPlaceholderBar(
+                                        expectingImage: threadState.isExpectingImagePreview,
+                                        expectingWidget: threadState.isExpectingWidgetCard,
+                                        pendingMarkdownDocTitle: threadState.pendingMarkdownDocTitle
+                                    )
+                                    .padding(.horizontal, 16)
+                                    .padding(.leading, isPrimaryBotChat ? 35 : 14)
+                                    .id("maus-pending-media-widget-placeholder")
                                 }
 
                                 if let live = effectiveLiveActivity {
@@ -1064,7 +1076,7 @@ public struct LunaMausBotChatView: View {
         )
     }
 
-    private func messageRow(_ msg: LunaMausMessage, attachedWidgets: [LunaMausMessage], allowPureEnglish: Bool, activeWorkspaceMode: LunaChatWorkspaceMode, latestAssistantId: String?, activeFallbackConfirmMessageId: String?) -> some View {
+    private func messageRow(_ msg: LunaMausMessage, attachedWidgets: [LunaMausMessage], attachedMediaMessages: [LunaMausMessage] = [], allowPureEnglish: Bool, activeWorkspaceMode: LunaChatWorkspaceMode, latestAssistantId: String?, activeFallbackConfirmMessageId: String?) -> some View {
         let baseRecord = msg.isCompaction ? nil : threadState.completedProcessRecord(for: msg, digestsByTurnId: maus.digestsByTurnId)
         let isExpanded = expandedDigestIds.contains(msg.id)
         let isStreamingMsg = LunaStreamBubbleCoordinator.isMessageActivelyStreaming(
@@ -1074,7 +1086,26 @@ public struct LunaMausBotChatView: View {
             isLatestMessage: msg.id == messages.last?.id,
             isCurrentThreadJobActive: currentJob?.isActive == true
         )
-        let extracted = LunaMessageAttachmentsExtractor.extract(from: msg)
+        let baseExtracted = LunaMessageAttachmentsExtractor.extract(from: msg)
+        let extracted: (cleanText: String, images: [LunaChatAttachmentItem], files: [LunaChatAttachmentItem]) = {
+            guard !attachedMediaMessages.isEmpty else { return baseExtracted }
+            var images: [LunaChatAttachmentItem] = []
+            var files: [LunaChatAttachmentItem] = []
+            var seen = Set<String>()
+            func append(_ item: LunaChatAttachmentItem) {
+                let dk = "\(item.isImage ? "img" : "file"):\(item.cacheKey.lowercased())"
+                guard seen.insert(dk).inserted else { return }
+                if item.isImage { images.append(item) } else { files.append(item) }
+            }
+            for mediaMsg in attachedMediaMessages {
+                let mExt = LunaMessageAttachmentsExtractor.extract(from: mediaMsg)
+                mExt.images.forEach(append)
+                mExt.files.forEach(append)
+            }
+            baseExtracted.images.forEach(append)
+            baseExtracted.files.forEach(append)
+            return (baseExtracted.cleanText, images, files)
+        }()
         let cleaned = msg.isUser ? (extracted.cleanText, [String]())
             : LunaWorkNoiseFilter.extractReasoningAndCleanAssistantText(extracted.cleanText, isStreaming: isStreamingMsg, allowPureEnglish: allowPureEnglish)
         let renderedText = cleaned.0
@@ -1094,22 +1125,18 @@ public struct LunaMausBotChatView: View {
             }
             return attachedWidgets
         }()
-        let quoteFallbackText: String = {
-            let trimmed = renderedText.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { return trimmed }
-            if !extracted.images.isEmpty {
-                let names = extracted.images.prefix(2).map(\.name).filter { !$0.isEmpty }.joined(separator: "、")
-                return names.isEmpty ? "[图片]" : "[图片] \(names)"
-            }
-            if !extracted.files.isEmpty {
-                let names = extracted.files.prefix(2).map(\.name).filter { !$0.isEmpty }.joined(separator: "、")
-                return names.isEmpty ? "[文件]" : "[文件] \(names)"
-            }
-            if let widgetSummary = msg.widget?.root?.firstReadableText?.trimmingCharacters(in: .whitespacesAndNewlines), !widgetSummary.isEmpty {
-                return widgetSummary
-            }
-            return ""
-        }()
+        let mdSplitForActions: (markdownDocs: [LunaMarkdownPreviewReference], otherFiles: [LunaChatAttachmentItem]) = msg.isUser
+            ? ([], extracted.files)
+            : LunaMarkdownLinkExtractor.extract(fromText: renderedText, files: extracted.files)
+        let widgetSummaryText = (msg.widget ?? effectiveAttachedWidgets.first?.widget)?.root?.firstReadableText
+        let shareableFullText = LunaMessageShareableContentBuilder.build(
+            renderedText: renderedText,
+            images: extracted.images,
+            markdownDocs: mdSplitForActions.markdownDocs,
+            files: mdSplitForActions.otherFiles,
+            widgetSummary: widgetSummaryText
+        )
+        let quoteFallbackText = shareableFullText.isEmpty ? (msg.isWidget ? "[交互卡片]" : "") : shareableFullText
 
         let hasVisible = msg.isWidget || !effectiveAttachedWidgets.isEmpty || !renderedText.isEmpty || !extracted.images.isEmpty || !extracted.files.isEmpty
         return Group {
@@ -1131,6 +1158,7 @@ public struct LunaMausBotChatView: View {
                             LunaMessageQuickQuoteButton(isQuoted: pendingQuote?.messageId == msg.id) {
                                 triggerQuickQuote(id: msg.id, senderLabel: botDisplayName, text: quoteFallbackText)
                             }
+                            LunaMessageQuickCopyButton(textToCopy: quoteFallbackText)
                         }
                     }
                     .padding(.leading, 10)
@@ -1296,6 +1324,7 @@ public struct LunaMausBotChatView: View {
                             LunaMessageQuickQuoteButton(isQuoted: pendingQuote?.messageId == msg.id) {
                                 triggerQuickQuote(id: msg.id, senderLabel: msg.isUser ? "我" : botDisplayName, text: quoteFallbackText)
                             }
+                            LunaMessageQuickCopyButton(textToCopy: quoteFallbackText)
                         }
                         if copiedMessageId == msg.id {
                             Text("已复制")

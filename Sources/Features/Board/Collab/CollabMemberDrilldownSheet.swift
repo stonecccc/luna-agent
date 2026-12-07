@@ -382,6 +382,22 @@ struct CollabMemberDrilldownSheet: View {
                     LunaInlineMarkdownPreviewStrip(documents: mdSplit.markdownDocs, isStreamingParent: false)
                 }
             }
+            let copyText = LunaMessageShareableContentBuilder.build(
+                renderedText: renderedText,
+                images: extracted.images,
+                markdownDocs: mdSplit.markdownDocs,
+                files: mdSplit.otherFiles,
+                widgetSummary: msg.widget?.root?.firstReadableText
+            )
+            if !copyText.isEmpty {
+                HStack(spacing: 8) {
+                    if msg.isUser { Spacer(minLength: 12) }
+                    Text(msg.createdDate.formatted(date: .omitted, time: .shortened))
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(LunaColors.tertiaryText)
+                    LunaMessageQuickCopyButton(textToCopy: copyText)
+                }
+            }
         }
         .frame(maxWidth: .infinity, alignment: msg.isUser ? .trailing : .leading)
     }

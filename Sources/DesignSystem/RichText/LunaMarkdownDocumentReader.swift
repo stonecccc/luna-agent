@@ -788,8 +788,8 @@ public struct LunaInlineMarkdownPreviewStrip: View {
                     .strokeBorder(LunaColors.separator.opacity(0.75), lineWidth: 0.75)
             )
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .task(id: "\(doc.id)-\(isExpanded)-\(isStreamingParent)") {
-                guard isExpanded, !isStreamingParent else { return }
+            .task(id: "\(doc.id)-\(isExpanded)") {
+                guard isExpanded else { return }
                 await loadPreviewIfNeeded(for: doc, forceRetry: false)
             }
         }

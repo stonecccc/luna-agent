@@ -246,12 +246,17 @@ public actor LunaMediaCacheService {
     private struct CacheMeta: Codable, Sendable { var etag, contentType: String?; var totalBytes: Int64?; var updatedAt: TimeInterval; var lastRevalidatedAt: TimeInterval? }
 
     private let session: URLSession = {
-        let cfg = URLSessionConfiguration.default; cfg.timeoutIntervalForRequest = 45; cfg.timeoutIntervalForResource = 600; cfg.waitsForConnectivity = false
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 45
+        cfg.timeoutIntervalForResource = 600
+        cfg.httpMaximumConnectionsPerHost = 6
+        cfg.waitsForConnectivity = false
         return URLSession(configuration: cfg)
     }()
     private let revalidateCooldown: TimeInterval = 600
     private var revalidatingKeys = Set<String>()
     private var inFlightDownloads: [String: Task<(localURL: URL, totalBytes: Int64), Error>] = [:]
+    private var inFlightThumbTasks: [String: Task<(data: Data, localURL: URL), Error>] = [:]
 
     private nonisolated static func ensureDir(_ sub: String) -> URL {
         let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("LunaAgent/AttachmentCache/\(sub)", isDirectory: true)
@@ -269,13 +274,32 @@ public actor LunaMediaCacheService {
     public nonisolated static func thumbnailCacheURL(urlOrPath: String, width: Int = 480) -> URL { ensureDir("thumbs").appendingPathComponent("\(stableHash("\(urlOrPath)|w=\(width)")).thumb") }
     private nonisolated static func metaURL(for fileURL: URL) -> URL { fileURL.appendingPathExtension("meta.json") }
 
+    /// 严格同源校验（scheme + host + 归一化端口），防止前缀欺骗或第三方媒体 URL 泄露 Bearer Token
+    public nonisolated static func isSameOrigin(url: URL, gatewayBaseURL: String) -> Bool {
+        let trimmedBase = APIClient.trimBaseURL(gatewayBaseURL)
+        guard !trimmedBase.isEmpty, let base = URL(string: trimmedBase) else { return false }
+        guard let uScheme = url.scheme?.lowercased(), let bScheme = base.scheme?.lowercased(), uScheme == bScheme else { return false }
+        guard let uHost = url.host?.lowercased(), let bHost = base.host?.lowercased(), !uHost.isEmpty, uHost == bHost else { return false }
+        func normalizedPort(_ target: URL, scheme: String) -> Int? {
+            if let p = target.port { return p }
+            if scheme == "https" { return 443 }
+            if scheme == "http" { return 80 }
+            return nil
+        }
+        return normalizedPort(url, scheme: uScheme) == normalizedPort(base, scheme: bScheme)
+    }
+
     public nonisolated static func resolveURLString(urlOrPath: String, thumbUrl: String? = nil, baseURL: String, preferThumbnail: Bool, width: Int = 480) -> (urlString: String, isGatewayURL: Bool, isThumbnailQuery: Bool) {
         let base = APIClient.trimBaseURL(baseURL)
         let explicit = thumbUrl?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let raw = (preferThumbnail && !explicit.isEmpty) ? explicit : urlOrPath.trimmingCharacters(in: .whitespacesAndNewlines)
         let isAbs = raw.hasPrefix("http://") || raw.hasPrefix("https://")
         let full = isAbs ? raw : base + (raw.hasPrefix("/") ? raw : "/\(raw)")
-        let isGW = isAbs ? (!base.isEmpty && raw.hasPrefix(base)) : true
+        let isGW: Bool = {
+            guard isAbs else { return true }
+            guard let targetURL = URL(string: full) else { return false }
+            return isSameOrigin(url: targetURL, gatewayBaseURL: base)
+        }()
         guard preferThumbnail, isGW, var comps = URLComponents(string: full) else { return (full, isGW, false) }
         let low = comps.path.lowercased()
         guard low.contains("/api/attachments/") || low.contains("/file") else { return (full, isGW, false) }
@@ -295,6 +319,29 @@ public actor LunaMediaCacheService {
         let origURL = Self.originalCacheURL(urlOrPath: urlOrPath, filename: filename)
         if !forceRefresh, let orig = try? Data(contentsOf: origURL), !orig.isEmpty { return (orig, origURL) }
 
+        let inFlightKey = "\(urlOrPath)|w=\(width)"
+        if !forceRefresh, let existing = inFlightThumbTasks[inFlightKey] {
+            return try await existing.value
+        }
+
+        let task = Task<(data: Data, localURL: URL), Error> {
+            try await self.performThumbnailNetworkFetch(
+                urlOrPath: urlOrPath,
+                thumbUrl: thumbUrl,
+                filename: filename,
+                baseURL: baseURL,
+                token: token,
+                width: width,
+                thumbURL: thumbURL,
+                metaFile: metaFile
+            )
+        }
+        inFlightThumbTasks[inFlightKey] = task
+        defer { inFlightThumbTasks.removeValue(forKey: inFlightKey) }
+        return try await task.value
+    }
+
+    private func performThumbnailNetworkFetch(urlOrPath: String, thumbUrl: String?, filename: String, baseURL: String, token: String, width: Int, thumbURL: URL, metaFile: URL) async throws -> (data: Data, localURL: URL) {
         let resolved = Self.resolveURLString(urlOrPath: urlOrPath, thumbUrl: thumbUrl, baseURL: baseURL, preferThumbnail: true, width: width)
         guard let url = URL(string: resolved.urlString) else { throw APIClient.ClientError.invalidURL(resolved.urlString) }
         let existingMeta = readMeta(at: metaFile)

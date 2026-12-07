@@ -551,11 +551,13 @@ public final class LunaWidgetLocalReceiptStore {
 public struct LunaInlineWidgetRow: Identifiable, Hashable, Sendable {
     public let message: LunaMausMessage
     public let attachedWidgets: [LunaMausMessage]
+    public let attachedMediaMessages: [LunaMausMessage]
     public var id: String { message.id }
 
-    public init(message: LunaMausMessage, attachedWidgets: [LunaMausMessage] = []) {
+    public init(message: LunaMausMessage, attachedWidgets: [LunaMausMessage] = [], attachedMediaMessages: [LunaMausMessage] = []) {
         self.message = message
         self.attachedWidgets = attachedWidgets
+        self.attachedMediaMessages = attachedMediaMessages
     }
 }
 
@@ -564,8 +566,8 @@ public enum LunaInlineWidgetLayout {
         "widget-anchor-\(widgetMessageId)"
     }
 
-    /// 将同一回合或同一段连续机器人回复中的交互卡片，绑定到所属机器人回复原文气泡的正下方。
-    /// 若某个交互卡片在连续机器人回复块内没有可归属的原文消息，则保留原位独立展示，绝不丢失。
+    /// 将同一回合或同一段连续机器人回复中的交互卡片绑定到宿主正文气泡正下方，
+    /// 同时将同回合由 attach_file 产生的独立无正文附件消息归并到同回合正文宿主上方，确保图+文+卡片完整聚合且不丢失。
     public static func arrange(_ messages: [LunaMausMessage]) -> [LunaInlineWidgetRow] {
         arrange(messages[...])
     }
@@ -574,16 +576,25 @@ public enum LunaInlineWidgetLayout {
         let msgs = Array(slice)
         guard !msgs.isEmpty else { return [] }
 
-        func isPureWidgetMessage(_ msg: LunaMausMessage) -> Bool {
-            guard msg.isWidget else { return false }
-            let hasAttachments = !(msg.attachments ?? []).isEmpty
+        func hasAnyAttachment(_ msg: LunaMausMessage) -> Bool {
+            !(msg.attachments ?? []).isEmpty
                 || (msg.text ?? "").contains("<attached-image")
                 || (msg.text ?? "").contains("<attached-file")
-            return msg.displayText.isEmpty && !hasAttachments
         }
 
-        var attachedByHostIndex: [Int: [LunaMausMessage]] = [:]
-        var consumedWidgetIndices = Set<Int>()
+        func isPureWidgetMessage(_ msg: LunaMausMessage) -> Bool {
+            guard msg.isWidget else { return false }
+            return msg.displayText.isEmpty && !hasAnyAttachment(msg)
+        }
+
+        func isPureAttachmentMessage(_ msg: LunaMausMessage) -> Bool {
+            guard !msg.isUser && !msg.isCompaction && !msg.isWidget else { return false }
+            return msg.displayText.isEmpty && hasAnyAttachment(msg)
+        }
+
+        var attachedWidgetsByHostIndex: [Int: [LunaMausMessage]] = [:]
+        var attachedMediaByHostIndex: [Int: [LunaMausMessage]] = [:]
+        var consumedIndices = Set<Int>()
 
         var idx = 0
         while idx < msgs.count {
@@ -599,52 +610,76 @@ public enum LunaInlineWidgetLayout {
             }
             let blockEnd = idx
 
-            // 非纯卡片消息（包括普通正文/附件消息，以及同时携带正文/附件与 widget 的复合消息）均可作为宿主气泡
-            let hostIndices = (blockStart..<blockEnd).filter { !isPureWidgetMessage(msgs[$0]) }
-            guard !hostIndices.isEmpty else { continue }
+            // 优先将有正文的助手消息作为宿主气泡（同轮纯 attach_file 图片归并到正文气泡顶部，确保与“图已附在上方”严丝合缝）
+            let textHostIndices = (blockStart..<blockEnd).filter { !isPureWidgetMessage(msgs[$0]) && !isPureAttachmentMessage(msgs[$0]) }
+
+            for mIdx in blockStart..<blockEnd where isPureAttachmentMessage(msgs[mIdx]) {
+                let mediaMsg = msgs[mIdx]
+                let mediaTurn = mediaMsg.effectiveTurnId ?? ""
+                let targetHost: Int? = {
+                    if !mediaTurn.isEmpty,
+                       let sameTurnHost = textHostIndices.last(where: { (msgs[$0].effectiveTurnId ?? "") == mediaTurn }) {
+                        return sameTurnHost
+                    }
+                    if mediaTurn.isEmpty,
+                       let afterHost = textHostIndices.first(where: { $0 > mIdx }) {
+                        return afterHost
+                    }
+                    return nil
+                }()
+                if let hostIdx = targetHost {
+                    attachedMediaByHostIndex[hostIdx, default: []].append(mediaMsg)
+                    consumedIndices.insert(mIdx)
+                }
+            }
+
+            // 剩余非纯卡片、未被归并的助手消息均可作为交互卡片宿主气泡
+            let widgetHostIndices = (blockStart..<blockEnd).filter { !isPureWidgetMessage(msgs[$0]) && !consumedIndices.contains($0) }
+            guard !widgetHostIndices.isEmpty else { continue }
 
             for wIdx in blockStart..<blockEnd where isPureWidgetMessage(msgs[wIdx]) {
                 let widgetMsg = msgs[wIdx]
-                let widgetTurn = widgetMsg.turnId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let widgetTurn = widgetMsg.effectiveTurnId ?? ""
                 func turnCompatible(_ hostIdx: Int) -> Bool {
-                    let hostTurn = msgs[hostIdx].turnId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let hostTurn = msgs[hostIdx].effectiveTurnId ?? ""
                     return widgetTurn.isEmpty || hostTurn.isEmpty || widgetTurn == hostTurn
                 }
 
                 let targetHostIndex: Int? = {
                     // 1. 优先匹配同 turnId 的最后一条机器人原文消息
                     if !widgetTurn.isEmpty,
-                       let sameTurnHost = hostIndices.last(where: { msgs[$0].turnId?.trimmingCharacters(in: .whitespacesAndNewlines) == widgetTurn }) {
+                       let sameTurnHost = widgetHostIndices.last(where: { (msgs[$0].effectiveTurnId ?? "") == widgetTurn }) {
                         return sameTurnHost
                     }
                     // 2. 其次匹配紧随其后的第一条兼容原文消息（常见：先调 show_widget，再输出本轮正文；不跨越到下一轮）
-                    if let afterHost = hostIndices.first(where: { $0 > wIdx && turnCompatible($0) }) {
+                    if let afterHost = widgetHostIndices.first(where: { $0 > wIdx && turnCompatible($0) }) {
                         return afterHost
                     }
                     // 3. 再次匹配紧挨在前面的最近一条兼容原文消息
-                    if let beforeHost = hostIndices.last(where: { $0 < wIdx && turnCompatible($0) }) {
+                    if let beforeHost = widgetHostIndices.last(where: { $0 < wIdx && turnCompatible($0) }) {
                         return beforeHost
                     }
                     return nil
                 }()
 
                 if let hostIdx = targetHostIndex {
-                    attachedByHostIndex[hostIdx, default: []].append(widgetMsg)
-                    consumedWidgetIndices.insert(wIdx)
+                    attachedWidgetsByHostIndex[hostIdx, default: []].append(widgetMsg)
+                    consumedIndices.insert(wIdx)
                 }
             }
         }
 
         var rows: [LunaInlineWidgetRow] = []
-        rows.reserveCapacity(msgs.count - consumedWidgetIndices.count)
+        rows.reserveCapacity(msgs.count - consumedIndices.count)
         for i in msgs.indices {
-            if consumedWidgetIndices.contains(i) { continue }
-            var attached = attachedByHostIndex[i] ?? []
+            if consumedIndices.contains(i) { continue }
+            var attached = attachedWidgetsByHostIndex[i] ?? []
+            let media = attachedMediaByHostIndex[i] ?? []
             // 复合消息（正文/附件 + 自身携带 widget）：保留正文气泡，同时将其自身 widget 稳妥挂载在正下方
             if msgs[i].isWidget && !isPureWidgetMessage(msgs[i]) && !attached.contains(where: { $0.id == msgs[i].id }) {
                 attached.insert(msgs[i], at: 0)
             }
-            rows.append(LunaInlineWidgetRow(message: msgs[i], attachedWidgets: attached))
+            rows.append(LunaInlineWidgetRow(message: msgs[i], attachedWidgets: attached, attachedMediaMessages: media))
         }
         return rows
     }

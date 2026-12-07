@@ -120,7 +120,94 @@ public struct LunaQuoteSelectionTarget: Identifiable, Equatable {
     }
 }
 
-// MARK: - 气泡底部轻量一键「引用」快捷按钮（极简克制，视觉小巧但热区 >= 44x36pt）
+// MARK: - 气泡底部轻量一键「引用」与「复制」快捷按钮（全消息类型统一覆盖）
+
+enum LunaMessageShareableContentBuilder {
+    static func build(
+        renderedText: String,
+        images: [LunaChatAttachmentItem] = [],
+        markdownDocs: [LunaMarkdownPreviewReference] = [],
+        files: [LunaChatAttachmentItem] = [],
+        widgetSummary: String? = nil
+    ) -> String {
+        var parts: [String] = []
+        let cleanText = renderedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanText.isEmpty { parts.append(cleanText) }
+
+        let mdNames = markdownDocs.map(\.title).filter { !$0.isEmpty }
+        if !mdNames.isEmpty {
+            let line = "[文档] \(mdNames.joined(separator: "、"))"
+            if cleanText.isEmpty || !mdNames.allSatisfy({ cleanText.contains($0) }) {
+                parts.append(line)
+            }
+        }
+        let imgNames = images.map(\.name).filter { !$0.isEmpty }
+        if !imgNames.isEmpty {
+            parts.append("[图片] \(imgNames.joined(separator: "、"))")
+        } else if !images.isEmpty {
+            parts.append("[图片] \(images.count) 张")
+        }
+        let fileNames = files.map(\.name).filter { !$0.isEmpty }
+        if !fileNames.isEmpty {
+            parts.append("[文件] \(fileNames.joined(separator: "、"))")
+        }
+        if let ws = widgetSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !ws.isEmpty {
+            if cleanText.isEmpty || !cleanText.contains(ws) {
+                parts.append("[卡片] \(ws)")
+            }
+        }
+        return parts.joined(separator: "\n")
+    }
+}
+
+struct LunaMessageQuickCopyButton: View {
+    let textToCopy: String
+    var onCopied: (() -> Void)? = nil
+    @State private var showCopied = false
+    @State private var resetTask: Task<Void, Never>? = nil
+
+    var body: some View {
+        Button {
+            LunaClipboard.copy(textToCopy)
+            LunaHaptics.light()
+            onCopied?()
+            resetTask?.cancel()
+            withAnimation(.easeInOut(duration: 0.16)) { showCopied = true }
+            resetTask = Task {
+                try? await Task.sleep(for: .seconds(1.5))
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: 0.18)) { showCopied = false }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: showCopied ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 10, weight: .semibold))
+                Text(showCopied ? "已复制" : "复制")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .foregroundStyle(showCopied ? LunaColors.success : LunaColors.secondaryText.opacity(0.9))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4.5)
+            .fixedSize(horizontal: true, vertical: true)
+            .background(
+                (showCopied ? LunaColors.success.opacity(0.14) : LunaColors.surfaceElevated.opacity(0.85)),
+                in: Capsule()
+            )
+            .overlay(
+                Capsule().strokeBorder(
+                    showCopied ? LunaColors.success.opacity(0.42) : LunaColors.separator.opacity(0.75),
+                    lineWidth: 0.6
+                )
+            )
+            .frame(minHeight: 28)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(LunaTactileButtonStyle(scale: 0.94))
+        .accessibilityLabel("复制整段消息")
+    }
+}
 
 struct LunaMessageQuickQuoteButton: View {
     let isQuoted: Bool

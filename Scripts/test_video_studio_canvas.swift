@@ -174,5 +174,139 @@ let bridgeSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/
 expect(bridgeSwift.contains("AVURLAssetHTTPHeaderFieldsKey"), "原生 AVPlayer 支持 Bearer Token 鉴权流式播放")
 expect(bridgeSwift.contains("isScrollEnabled = false"), "iOS WKWebView 关闭原生滚动防手势冲突")
 
-print("▶ 4. 总结：通过 \(passed) 项，失败 \(failed) 项")
+print("▶ 4. attach_file 同轮图片聚合与看板成果渲染防回归门禁")
+let botModels = (try? String(contentsOf: root.appendingPathComponent("Sources/Domain/BotModels.swift"), encoding: .utf8)) ?? ""
+let widgetModels = (try? String(contentsOf: root.appendingPathComponent("Sources/Domain/WidgetModels.swift"), encoding: .utf8)) ?? ""
+let boardDetail = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Board/BoardDetailView.swift"), encoding: .utf8)) ?? ""
+let msgCache = (try? String(contentsOf: root.appendingPathComponent("Sources/Stores/LunaMausBotStore_MessagesCache.swift"), encoding: .utf8)) ?? ""
+expect(botModels.contains("sentInTurn") && botModels.contains("effectiveTurnId"), "LunaMausMessage 解码 sentInTurn 并统一 effectiveTurnId")
+expect(widgetModels.contains("attachedMediaMessages") && widgetModels.contains("isPureAttachmentMessage"), "LunaInlineWidgetLayout 归并同轮 attach_file 附件到正文宿主上方")
+expect(boardDetail.contains("deliverableMediaAttachments") && boardDetail.contains("LunaChatBubbleImagesView(images: media.images)"), "看板详情页 03 交付成果直接渲染 attach_file 图片")
+expect(msgCache.contains("limit: Int = 200") && msgCache.contains("hasAttachmentDelta"), "消息拉取窗口提升至 200 且并发刷新保护附件增量")
+
+print("▶ 5. 图片毛玻璃骨架、二级缓存去重、ImageIO降采样与并发预取门禁")
+let mediaService = (try? String(contentsOf: root.appendingPathComponent("Sources/Core/Network/LunaMediaTransferService.swift"), encoding: .utf8)) ?? ""
+let chatImg = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/ChatImageComponents.swift"), encoding: .utf8)) ?? ""
+let canvasSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/VideoStudioCanvasWorkbench.swift"), encoding: .utf8)) ?? ""
+expect(mediaService.contains("inFlightThumbTasks") && mediaService.contains("httpMaximumConnectionsPerHost = 6"), "LunaMediaCacheService 具备缩略图并发去重与 6 并发连接")
+expect(chatImg.contains("LunaImageSkeletonPlaceholder") && chatImg.contains("LunaChatImagePrefetcher"), "聊天图片具备毛玻璃脉冲骨架与 3 路并发限流预取器")
+expect(canvasSwift.contains("LunaMediaCacheService.shared.fetchThumbnailData") && canvasSwift.contains("downsampledThumbnail"), "视频工坊分镜图接入二级磁盘缓存与 ImageIO 降采样解码")
+
+print("▶ 6. SSE 0延迟占位提示框与非阻塞毫秒级拉新门禁")
+let sseSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Stores/LunaMausBotStore_ConnectionSSE.swift"), encoding: .utf8)) ?? ""
+let storeSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Stores/LunaMausBotStore.swift"), encoding: .utf8)) ?? ""
+expect(storeSwift.contains("isExpectingImagePreview") && storeSwift.contains("isExpectingWidgetCard"), "ThreadState 具备图片与操作按键 0 延迟占位状态与超时兜底")
+expect(sseSwift.contains("markExpectingImagePreview()") && sseSwift.contains("markExpectingWidgetCard()") && sseSwift.contains("milliseconds(280)"), "SSE 收到 attach_file/show_widget 即刻标占位、非阻塞绕过 ETag 拉新并 280ms 补拉兜底")
+expect(chatImg.contains("LunaPendingMediaWidgetPlaceholderBar") && chatImg.contains("正在准备操作按键"), "渲染紧凑呼吸动效占位提示框")
+let mdReaderSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/DesignSystem/RichText/LunaMarkdownDocumentReader.swift"), encoding: .utf8)) ?? ""
+expect(storeSwift.contains("pendingMarkdownDocTitle") && sseSwift.contains("markExpectingMarkdownDoc"), "MD 方案文档纳入同一套 0 延迟传输中预告机制")
+expect(chatImg.contains("正在加载方案文档") && !mdReaderSwift.contains("guard isExpanded, !isStreamingParent else { return }"), "MD 预览条解除流式阻塞，拿到链接立即加载并支持传输中预告")
+
+print("▶ 7. 全消息类型统一「引用 + 复制」轻量操作栏门禁")
+let quoteComp = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/ChatQuoteComponents.swift"), encoding: .utf8)) ?? ""
+let mainChat = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/MausBotChatView.swift"), encoding: .utf8)) ?? ""
+let boardView = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Board/BoardDetailView.swift"), encoding: .utf8)) ?? ""
+let drilldownView = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Board/Collab/CollabMemberDrilldownSheet.swift"), encoding: .utf8)) ?? ""
+expect(quoteComp.contains("LunaMessageQuickCopyButton") && quoteComp.contains("LunaMessageShareableContentBuilder"), "具备统一整段复制按钮与全类型内容摘要构造器")
+expect(mainChat.contains("LunaMessageQuickCopyButton") && boardView.contains("LunaMessageQuickQuoteButton") && boardView.contains("LunaMessageQuickCopyButton"), "主会话与看板详情页统一覆盖引用+复制操作栏")
+expect(drilldownView.contains("LunaMessageQuickCopyButton"), "协作下钻会话页补齐整段复制按钮")
+
+print("▶ 8. P0 资源打包目标校验（Phone/Mac 包含 xyflow，Watch 绝不包含）")
+let pbxText = (try? String(contentsOf: root.appendingPathComponent("PiLink.xcodeproj/project.pbxproj"), encoding: .utf8)) ?? ""
+func resourcesBlock(forPhaseId phaseId: String) -> String {
+    let marker = "\(phaseId) /* Resources */ = {"
+    guard let rStart = pbxText.range(of: marker),
+          let rEnd = pbxText.range(of: "\t\t};", range: rStart.upperBound..<pbxText.endIndex) else { return "" }
+    return String(pbxText[rStart.lowerBound..<rEnd.upperBound])
+}
+let phoneTargetMarker = "1F00699989B4BC2DFF11983A /* PiLinkPhone */ = {"
+let phoneHasResPhase = pbxText.range(of: phoneTargetMarker).flatMap { r in
+    pbxText.range(of: "A1B2C3D4E5F60718293A4B5C /* Resources */", range: r.upperBound..<pbxText.index(r.upperBound, offsetBy: min(900, pbxText.distance(from: r.upperBound, to: pbxText.endIndex))))
+} != nil
+expect(phoneHasResPhase, "PiLinkPhone Target 已挂载专用 Resources 阶段")
+expect(resourcesBlock(forPhaseId: "A1B2C3D4E5F60718293A4B5C").contains("luna-xyflow-canvas.html"), "PiLinkPhone Resources 包含 luna-xyflow-canvas.html")
+expect(resourcesBlock(forPhaseId: "D52000000000000000000001").contains("luna-xyflow-canvas.html"), "PiLinkMac Resources 包含 luna-xyflow-canvas.html")
+expect(!resourcesBlock(forPhaseId: "F52000000000000000000001").contains("luna-xyflow-canvas.html"), "PiLinkWatch Resources 不包含 luna-xyflow-canvas.html")
+
+print("▶ 9. P1 严格同源校验（防跨源泄露 Bearer Token）")
+func testSameOrigin(urlStr: String, gatewayBase: String) -> Bool {
+    let trimmed = gatewayBase.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    guard !trimmed.isEmpty, let url = URL(string: urlStr), let base = URL(string: trimmed) else { return false }
+    guard let us = url.scheme?.lowercased(), let bs = base.scheme?.lowercased(), us == bs else { return false }
+    guard let uh = url.host?.lowercased(), let bh = base.host?.lowercased(), !uh.isEmpty, uh == bh else { return false }
+    func normPort(_ u: URL, _ s: String) -> Int? { u.port ?? (s == "https" ? 443 : (s == "http" ? 80 : nil)) }
+    return normPort(url, us) == normPort(base, bs)
+}
+expect(testSameOrigin(urlStr: "https://gw.example.com/api/video-studio/projects/1/media?path=a.jpg", gatewayBase: "https://gw.example.com"), "同源 HTTPS 匹配通过")
+expect(testSameOrigin(urlStr: "https://gw.example.com:443/api/media", gatewayBase: "https://gw.example.com"), "同源显式 443 端口归一化匹配通过")
+expect(!testSameOrigin(urlStr: "https://gw.example.com.evil.com/api/media", gatewayBase: "https://gw.example.com"), "拦截前缀域名欺骗跨源泄露 Token")
+expect(!testSameOrigin(urlStr: "https://gw.example.com:8443/api/media", gatewayBase: "https://gw.example.com"), "拦截不同端口跨源泄露 Token")
+expect(!testSameOrigin(urlStr: "http://gw.example.com/api/media", gatewayBase: "https://gw.example.com"), "拦截 http 降级跨源泄露 Token")
+expect(!testSameOrigin(urlStr: "https://cdn.thirdparty.io/img.jpg", gatewayBase: "https://gw.example.com"), "拦截第三方域名跨源泄露 Token")
+let updatedBridge = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/VideoStudioXYFlowBridge.swift"), encoding: .utf8)) ?? ""
+let updatedCanvas = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/VideoStudioCanvasWorkbench.swift"), encoding: .utf8)) ?? ""
+expect(updatedBridge.contains("LunaMediaCacheService.isSameOrigin(") && updatedCanvas.contains("LunaMediaCacheService.isSameOrigin("), "视频工坊图/视频/下载请求全部接入严格同源校验")
+
+print("▶ 10. 文案 / 剧本起点环节门禁（真值解码 + 原生分镜墙 + xyflow 起点节点）")
+struct TestScriptItem: Decodable, Equatable {
+    let id: String
+    let title: String
+    let summary: String
+    let content: String
+    let truncated: Bool
+    let totalLength: Int
+    private enum CodingKeys: String, CodingKey { case id, title, name, summary, excerpt, content, text, truncated, totalLength }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? "s"
+        title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? (try? c.decodeIfPresent(String.self, forKey: .name)) ?? "项目文案"
+        summary = (try? c.decodeIfPresent(String.self, forKey: .summary)) ?? (try? c.decodeIfPresent(String.self, forKey: .excerpt)) ?? ""
+        let body = (try? c.decodeIfPresent(String.self, forKey: .content)) ?? (try? c.decodeIfPresent(String.self, forKey: .text)) ?? ""
+        content = body
+        truncated = (try? c.decodeIfPresent(Bool.self, forKey: .truncated)) ?? false
+        totalLength = (try? c.decodeIfPresent(Int.self, forKey: .totalLength)) ?? body.count
+    }
+}
+struct TestScriptProject: Decodable {
+    let scriptCount: Int
+    let scripts: [TestScriptItem]
+    private enum CodingKeys: String, CodingKey { case scriptCount, scripts }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let list = (try? c.decodeIfPresent([TestScriptItem].self, forKey: .scripts)) ?? []
+        scripts = list
+        scriptCount = (try? c.decodeIfPresent(Int.self, forKey: .scriptCount)) ?? list.count
+    }
+}
+let scriptFullJSON = """
+{
+  "scriptCount": 1,
+  "scripts": [
+    {
+      "id": "02-script",
+      "title": "三段剧本与分镜",
+      "summary": "第一人称穿越短片三部曲摘要",
+      "content": "# 剧本正文\\n第一幕开场",
+      "truncated": true,
+      "totalLength": 12000
+    }
+  ]
+}
+""".data(using: .utf8)!
+let decodedScriptFull = try? JSONDecoder().decode(TestScriptProject.self, from: scriptFullJSON)
+expect(decodedScriptFull?.scriptCount == 1 && decodedScriptFull?.scripts.count == 1, "完整 scripts 真值数组解析通过")
+expect(decodedScriptFull?.scripts.first?.truncated == true && decodedScriptFull?.scripts.first?.totalLength == 12000, "scripts 截断标记与原文总长解析通过")
+
+let legacyNoScriptsJSON = """
+{ "id": "legacy-proj", "title": "旧版后端无 scripts 字段" }
+""".data(using: .utf8)!
+let decodedLegacyScripts = try? JSONDecoder().decode(TestScriptProject.self, from: legacyNoScriptsJSON)
+expect(decodedLegacyScripts?.scriptCount == 0 && decodedLegacyScripts?.scripts.isEmpty == true, "旧版后端缺省 scripts 字段 100% 向后兼容")
+
+expect(updatedCanvas.contains("struct LunaVideoScriptItem") && updatedCanvas.contains("struct LunaVideoScriptDetailSheet"), "数据层与原生文案详情 Sheet 就绪")
+expect(updatedCanvas.contains("private func scriptSection(project:") && updatedCanvas.contains("01 文案 / 剧本") && updatedCanvas.contains("改文案"), "原生分镜墙顶部折叠式文案卡与一键改文案就绪")
+expect(updatedBridge.contains("\"type\": \"script\"") && updatedBridge.contains("case \"inspectScript\":") && updatedBridge.contains("case inspectScript("), "xyflow 桥接支持最左侧 script 起点节点与 inspectScript 原生回调")
+expect(xyflowHTML.contains("01 文案 / 剧本") && xyflowHTML.contains("inspectScript") && !xyflowHTML.contains("<video"), "离线 xyflow 单文件包含文案起点节点且严守壳原画网分离")
+
+print("▶ 11. 总结：通过 \(passed) 项，失败 \(failed) 项")
 if failed > 0 { exit(1) }

@@ -335,6 +335,18 @@ extension LunaMausBotStore {
         }
 
         let toolName = firstNonEmptyString([nested?["toolName"], nested?["tool"], nested?["name"], json["toolName"], json["tool"]])
+        let lowerTool = (toolName ?? "").lowercased()
+        let summaryHint = firstNonEmptyString([nested?["toolSummary"], nested?["summary"], nested?["title"], json["toolSummary"], json["summary"], json["title"]]) ?? ""
+        let isWidgetEvent = rawType.contains("widget") || kind.contains("widget")
+        let isAttachTool = lowerTool.contains("attach")
+        let isWidgetTool = lowerTool.contains("widget") || isWidgetEvent
+        let detectedMdName = Self.firstMarkdownFilename(in: summaryHint) ?? Self.firstMarkdownFilename(in: payload)
+        let isMarkdownDocTool = lowerTool.contains("show_draft") || (isAttachTool && detectedMdName != nil) || ((lowerTool.contains("write") || lowerTool.contains("file")) && detectedMdName != nil)
+        if let tid = threadId, !tid.isEmpty {
+            if isAttachTool && detectedMdName == nil { threadState(for: tid).markExpectingImagePreview() }
+            if isWidgetTool { threadState(for: tid).markExpectingWidgetCard() }
+            if isMarkdownDocTool { threadState(for: tid).markExpectingMarkdownDoc(name: detectedMdName) }
+        }
         var isToolDone = false
         if rawType.contains("tool") || (kind == "runtime" && toolName != nil) {
             let isFailed = rawType.contains("error") || rawType.contains("fail") || (nested?["ok"] as? Bool == false) || (json["ok"] as? Bool == false)
@@ -343,6 +355,14 @@ extension LunaMausBotStore {
                 let summary = firstNonEmptyString([nested?["toolSummary"], nested?["summary"], nested?["title"], json["toolSummary"], json["summary"], json["title"]])
                 let target = firstNonEmptyString([nested?["target"], nested?["botName"], nested?["recipient"], json["target"], json["botName"], json["recipient"]])
                 threadState(for: tid).recordLiveStep(toolName: toolName, summary: summary, target: target, isDone: isToolDone, isFailed: isFailed)
+                if isFailed {
+                    if isAttachTool { threadState(for: tid).pendingImagePlaceholderAt = nil }
+                    if isWidgetTool { threadState(for: tid).pendingWidgetPlaceholderAt = nil }
+                    if isMarkdownDocTool {
+                        threadState(for: tid).pendingMarkdownDocAt = nil
+                        threadState(for: tid).pendingMarkdownDocName = nil
+                    }
+                }
                 // 工具调用穿插在文字输出之间时，标记分段，防止工具返回后的文字直接无换行粘在前面
                 if let last = (_messagesByThread[tid] ?? []).last,
                    last.id.hasPrefix("stream-"),
@@ -362,7 +382,13 @@ extension LunaMausBotStore {
 
         if rawType.contains("delta") || rawType.contains("chunk") || rawType == "token" {
             let delta = firstNonEmptyString([json["delta"], json["text"], json["chunk"], nested?["delta"], nested?["text"], nested?["chunk"]], trim: false) ?? ""
-            if let tid = threadId, !tid.isEmpty, !delta.isEmpty { enqueueStreamDelta(threadId: tid, delta: delta, turnId: turnId); return }
+            if let tid = threadId, !tid.isEmpty, !delta.isEmpty {
+                if let mdName = Self.firstMarkdownFilename(in: delta) {
+                    threadState(for: tid).markExpectingMarkdownDoc(name: mdName)
+                }
+                enqueueStreamDelta(threadId: tid, delta: delta, turnId: turnId)
+                return
+            }
         }
 
         if rawType == "context.summarizing" || rawType == "context.compacted" || kind == "context.summarizing" || kind == "context.compacted" {
@@ -387,20 +413,34 @@ extension LunaMausBotStore {
             return
         }
 
-        let isWidgetEvent = rawType.contains("widget") || kind.contains("widget")
         if !isWidgetEvent && (rawType.contains("board") || rawType.contains("card") || kind.contains("board")) { await refreshBoard(); return }
 
         if LunaStreamBubbleCoordinator.shouldRefreshMessagesForSSE(rawType: rawType, kind: kind, toolName: toolName, isToolDone: isToolDone) {
             if let tid = threadId, !tid.isEmpty {
                 flushPendingDeltasImmediately(for: tid)
                 sealActiveStreamBubbles(for: tid)
-                if tid == activeThreadIdForSSE {
-                    async let m: Void = loadMessages(threadId: tid, bypassCoalesce: true, bypassETagCache: true)
-                    async let j: Void = loadJob(threadId: tid)
-                    _ = await (m, j)
+                let shouldFetchNow = (tid == activeThreadIdForSSE) || (_messagesByThread[tid] != nil)
+                let expectMediaOrWidget = isAttachTool || isWidgetTool || isMarkdownDocTool
+                if shouldFetchNow {
+                    // 非阻塞毫秒级立即拉新（绕过 ETag 304），不卡 SSE 读循环；若服务端尚在落库则 280ms 后静默补拉 1 次
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        async let m: Void = self.loadMessages(threadId: tid, bypassCoalesce: true, bypassETagCache: true)
+                        async let j: Void = self.loadJob(threadId: tid)
+                        _ = await (m, j)
+                        if expectMediaOrWidget {
+                            let st = self.threadState(for: tid)
+                            if st.isExpectingImagePreview || st.isExpectingWidgetCard || st.pendingMarkdownDocTitle != nil {
+                                try? await Task.sleep(for: .milliseconds(280))
+                                await self.loadMessages(threadId: tid, bypassCoalesce: true, bypassETagCache: true)
+                            }
+                        }
+                    }
                 }
             }
-            if Date().timeIntervalSince(lastBotsRefreshAt) >= 2.5 { await refreshBots() }
+            if Date().timeIntervalSince(lastBotsRefreshAt) >= 2.5 {
+                Task { @MainActor [weak self] in await self?.refreshBots() }
+            }
             return
         }
 
@@ -412,6 +452,17 @@ extension LunaMausBotStore {
             if let activeTid = activeThreadIdForSSE { await loadJob(threadId: activeTid) }
             if Date().timeIntervalSince(lastBotsRefreshAt) >= 2.5 { await refreshBots() }
         }
+    }
+
+    private static let markdownFileRegex = try? NSRegularExpression(pattern: #"([A-Za-z0-9_\-\.\u{4E00}-\u{9FFF}·]{1,64}\.md)\b"#, options: [.caseInsensitive])
+
+    private static func firstMarkdownFilename(in text: String) -> String? {
+        guard text.lowercased().contains(".md"), let regex = markdownFileRegex else { return nil }
+        let ns = text as NSString
+        guard let m = regex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)),
+              m.numberOfRanges >= 2 else { return nil }
+        let raw = ns.substring(with: m.range(at: 1))
+        return (raw as NSString).lastPathComponent
     }
 
     private func firstNonEmptyString(_ candidates: [Any?], trim: Bool = true) -> String? {
