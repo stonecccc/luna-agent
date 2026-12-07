@@ -28,7 +28,7 @@ enum LunaChatWorkspaceMode: String, CaseIterable, Identifiable, Equatable {
         switch self {
         case .standard: return "通用聊天对话"
         case .meetingMinutes: return "一键录音、转写音频并整理会议纪要与待办"
-        case .videoStudio: return "剧本、声音、分镜预演与成片全流程协作"
+        case .videoStudio: return "全屏画布分镜审片、定点修帧与成片制作台"
         case .businessFinance: return "按周期、往来对象筛选订单、营收与账务"
         case .opsConsole: return "巡检服务器、告警、算力与网络通道状态"
         case .releaseDesk: return "跟踪编译打包、测试分发与版本上架进度"
@@ -56,7 +56,7 @@ enum LunaChatWorkspaceMode: String, CaseIterable, Identifiable, Equatable {
     }
     var topStripTitle: String? {
         switch self {
-        case .standard: return nil; case .videoStudio: return "流程进度条"; case .businessFinance: return "快捷筛选条"
+        case .standard, .videoStudio: return nil; case .businessFinance: return "快捷筛选条"
         case .meetingMinutes: return "录音状态条"; case .opsConsole: return "巡检状态条"; case .releaseDesk: return "发版状态条"
         }
     }
@@ -71,8 +71,7 @@ enum LunaChatWorkspaceMode: String, CaseIterable, Identifiable, Equatable {
     }
     func composerPlaceholder(botName: String) -> String {
         switch self {
-        case .standard: return "给 \(botName) 发消息…"
-        case .videoStudio: return "描述想拍的画面、剧情或修改意见…"
+        case .standard, .videoStudio: return "给 \(botName) 发消息…"
         case .businessFinance: return "输入客户、商品或想查的账务问题…"
         case .meetingMinutes: return "补充会议背景、粘贴纪要或直接点上方录音…"
         case .opsConsole: return "输入要排查的服务器、GPU、隧道或中转站问题…"

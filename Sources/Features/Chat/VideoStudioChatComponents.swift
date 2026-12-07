@@ -11,25 +11,21 @@ import Photos
 import AppKit
 #endif
 
-// MARK: - 1. 视频工坊双模式与 6 步流程模型
+// MARK: - 1. 视频工坊制作模式与偏好存储（静默透传，绝不拼接明文咒语）
 
 enum LunaVideoExecutionMode: String, CaseIterable, Identifiable, Codable, Equatable {
     case semiAuto = "semi_auto", fullAuto = "full_auto"
     var id: String { rawValue }
     var shortTitle: String { self == .semiAuto ? "半自动" : "全自动" }
     var symbolName: String { self == .semiAuto ? "hand.raised.fill" : "bolt.fill" }
-    var shortDescription: String { self == .semiAuto ? "每完成一步停下发通知，等你确认再继续" : "一路自动跑完全部步骤，直接交付成片" }
-    var promptDirective: String {
-        self == .semiAuto
-            ? "【制作模式：半自动（按「剧本→声音→定妆→预演→出片→成片」流程，每完成一步请停下来汇总成果并通知我确认，经我确认后再进入下一步）】"
-            : "【制作模式：全自动（按「剧本→声音→定妆→预演→出片→成片」一路自动推进完成，中途无需停下等待确认，直接交付最终成片）】"
-    }
+    var shortDescription: String { self == .semiAuto ? "每到关键关卡停下来等你把关，满意再继续" : "全程自动推进，直接交付成片" }
 }
 
 @MainActor
 @Observable
 final class LunaVideoStudioModeStore {
     static let shared = LunaVideoStudioModeStore()
+    // 保持原有 UserDefaults 键名不变，确保老用户升级无损兼容
     private let pipelineCollapsedKey = "luna.videoStudioPipelineCollapsed.v1"
     private let executionModeKey = "luna.videoStudioExecutionMode.v1"
     private(set) var executionModes: [String: String] = [:]
@@ -43,87 +39,57 @@ final class LunaVideoStudioModeStore {
     func executionMode(for botId: String) -> LunaVideoExecutionMode {
         executionModes[botId].flatMap(LunaVideoExecutionMode.init(rawValue:)) ?? .semiAuto
     }
+
     func setExecutionMode(_ mode: LunaVideoExecutionMode, for botId: String) {
-        executionModes[botId] = mode.rawValue; UserDefaults.standard.set(executionModes, forKey: executionModeKey)
+        executionModes[botId] = mode.rawValue
+        UserDefaults.standard.set(executionModes, forKey: executionModeKey)
     }
 }
 
-enum LunaVideoPipelineStage: Int, CaseIterable, Identifiable {
-    case script = 0, voice, casting, preview, render, finalCut
-    var id: Int { rawValue }
-    var title: String { ["剧本", "声音", "定妆", "预演", "出片", "成片"][rawValue] }
-    var fullTitle: String { ["剧本分镜", "配音配乐", "定妆选美", "样片预演", "出片精剪", "成片交付"][rawValue] }
-    var symbolName: String { ["doc.text.fill", "waveform", "person.crop.rectangle.stack", "photo.on.rectangle.angled", "film.stack", "play.rectangle.fill"][rawValue] }
-    var nextStage: LunaVideoPipelineStage? { LunaVideoPipelineStage(rawValue: rawValue + 1) }
+// MARK: - 2. 创作设定选项（折叠进片子设定菜单，经 clientContext 静默透传）
 
-    var quickActionPrompt: String {
-        switch self {
-        case .script: return "请先帮我写完整剧本与分镜脚本，拆出每个镜头的画面、台词和时长。"
-        case .voice: return "请根据已确认的剧本，先做配音试听与配乐方案供我确认。"
-        case .casting: return "请出 4 版人物定妆照让我挑脸（4合1编号1-4），满意后锁定人物形象。"
-        case .preview: return "请按已定剧本和人物定妆照，先出关键镜头的样片/首帧预演供我把关。"
-        case .render: return "预演确认没问题，请开始正式出片渲染与精剪合成。"
-        case .finalCut: return "请完成最终成片导出并把可播放的视频发我验收。"
-        }
-    }
-    var confirmContinuePrompt: String {
-        nextStage.map { "「\(fullTitle)」这一步我确认通过，请继续下一步「\($0.fullTitle)」。" } ?? "最终成片我已确认收货，辛苦了！"
-    }
-    var reviseStepPrompt: String { "先停在「\(fullTitle)」这一步，不急着往下走，我想微调一下这部分内容，请列出当前可调整的重点等我补充意见。" }
-
-    private static let inferRules: [(LunaVideoPipelineStage, [String])] = [
-        (.finalCut, ["成片", "最终视频", "最终成片", "交付成片", "已导出", "成片已出"]),
-        (.render, ["出片", "精剪", "云端渲染", "正式渲染", "生成视频", "gpu", "云端算力", "剪辑合成"]),
-        (.preview, ["预演", "样片", "首帧", "关键帧", "分镜图", "画面确认", "试看"]),
-        (.casting, ["定妆", "选脸", "选美", "锁脸", "挑脸", "四宫格", "4合1", "4 版", "4版"]),
-        (.voice, ["配音", "配乐", "声音", "音色", "旁白", "bgm", "音频试听"]),
-        (.script, ["剧本", "分镜", "脚本", "大纲", "台词"])
-    ]
-
-    static func infer(from messages: [LunaMausMessage]) -> LunaVideoPipelineStage {
-        for msg in messages.suffix(8).reversed() {
-            let ext = LunaMessageAttachmentsExtractor.extract(from: msg)
-            if ext.files.contains(where: \.isVideo) { return .finalCut }
-            let raw = ext.cleanText
-            let text = (raw.count > 800 ? String(raw.prefix(800)) : raw).lowercased()
-            if !text.isEmpty, let hit = inferRules.first(where: { $0.1.contains(where: text.contains) })?.0 { return hit }
-        }
-        return .script
-    }
+enum LunaVideoStyleOption: String, CaseIterable, Identifiable, Codable, Equatable {
+    case liveCinema = "真人电影", guofengFantasy = "国风玄幻", animatedExplainer = "动画讲解", liveFootageEdit = "实拍剪辑"
+    var id: String { rawValue }
 }
 
-// MARK: - 2. 创作参数与双模式切换组件
+enum LunaVideoAspectOption: String, CaseIterable, Identifiable, Codable, Equatable {
+    case portrait9x16 = "9:16 竖屏", landscape16x9 = "16:9 横屏"
+    var id: String { rawValue }
+    var apiValue: String { self == .portrait9x16 ? "9:16" : "16:9" }
+}
 
-enum LunaVideoStyleOption: String, CaseIterable, Identifiable { case liveCinema = "真人电影", guofengFantasy = "国风玄幻", animatedExplainer = "动画讲解", liveFootageEdit = "实拍剪辑"; var id: String { rawValue } }
-enum LunaVideoAspectOption: String, CaseIterable, Identifiable { case landscape16x9 = "16:9 横屏", portrait9x16 = "9:16 竖屏"; var id: String { rawValue } }
-enum LunaVideoDurationOption: String, CaseIterable, Identifiable { case sec30 = "30秒", min1 = "1分钟", min3 = "3分钟", min5 = "5分钟"; var id: String { rawValue } }
+enum LunaVideoDurationOption: String, CaseIterable, Identifiable, Codable, Equatable {
+    case sec30 = "30秒", min1 = "1分钟", min3 = "3分钟", min5 = "5分钟"
+    var id: String { rawValue }
+}
 
 struct LunaVideoCreativeParams: Equatable {
-    var style: LunaVideoStyleOption? = nil, aspect: LunaVideoAspectOption? = nil, duration: LunaVideoDurationOption? = nil
-    var hasAnySelection: Bool { style != nil || aspect != nil || duration != nil }
+    var style: LunaVideoStyleOption? = nil
+    var aspect: LunaVideoAspectOption? = .portrait9x16
+    var duration: LunaVideoDurationOption? = nil
 
-    func decorateMessage(_ rawText: String, executionMode: LunaVideoExecutionMode? = nil) -> String {
-        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-        var extra: [String] = []
-        if let executionMode, !trimmed.contains("【制作模式：") { extra.append(executionMode.promptDirective) }
-        if hasAnySelection, !trimmed.contains("【创作参数：") {
-            let parts = [style.map { "画风：\($0.rawValue)" }, aspect.map { "画幅：\($0.rawValue)" }, duration.map { "时长：\($0.rawValue)" }].compactMap { $0 }
-            extra.append("【创作参数：\(parts.joined(separator: " · "))】")
-        }
-        guard !extra.isEmpty else { return trimmed }
-        return trimmed.isEmpty ? extra.joined(separator: "\n") : "\(trimmed)\n\(extra.joined(separator: "\n"))"
+    /// 生成静默透传给后端的 videoPreferences 字典，不再往聊天正文拼接任何咒语
+    func silentPreferencesDictionary(executionMode: LunaVideoExecutionMode) -> [String: Any] {
+        var prefs: [String: Any] = ["executionMode": executionMode.rawValue]
+        if let style { prefs["style"] = style.rawValue }
+        if let aspect { prefs["aspect"] = aspect.apiValue }
+        if let duration { prefs["duration"] = duration.rawValue }
+        return prefs
     }
 }
 
 struct LunaVideoExecutionModeToggle: View {
-    @Binding var mode: LunaVideoExecutionMode; var compact = true
+    @Binding var mode: LunaVideoExecutionMode
+    var compact = true
     var body: some View {
         HStack(spacing: 2) {
             ForEach(LunaVideoExecutionMode.allCases) { item in
                 let active = mode == item
                 Button {
                     guard mode != item else { return }
-                    LunaHaptics.selection(); withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) { mode = item }
+                    LunaHaptics.selection()
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) { mode = item }
                 } label: {
                     HStack(spacing: 3) {
                         Image(systemName: item.symbolName).font(.system(size: compact ? 9.5 : 11, weight: .semibold))
@@ -139,186 +105,7 @@ struct LunaVideoExecutionModeToggle: View {
     }
 }
 
-struct LunaVideoPipelineProgressBar: View {
-    let currentStage: LunaVideoPipelineStage; @Binding var executionMode: LunaVideoExecutionMode; @Binding var isCollapsed: Bool
-    let isBusy: Bool; let onTapStage: (LunaVideoPipelineStage) -> Void
-
-    var body: some View {
-        LunaWorkspaceCollapsibleBar(isCollapsed: $isCollapsed, collapseAccessibilityLabel: "收起制作进度条") {
-            Image(systemName: executionMode.symbolName).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(executionMode == .semiAuto ? LunaColors.accent : LunaColors.success)
-            Text("\(executionMode.shortTitle) · \(currentStage.title)").font(.caption.weight(.semibold)).foregroundStyle(LunaColors.primaryText)
-            Text("(\(currentStage.rawValue + 1)/\(LunaVideoPipelineStage.allCases.count))").font(.caption2.monospacedDigit()).foregroundStyle(LunaColors.secondaryText)
-        } expanded: {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 5) {
-                    LunaVideoExecutionModeToggle(mode: $executionMode, compact: true)
-                    Rectangle().fill(LunaColors.separator).frame(width: 1, height: 15).padding(.horizontal, 2)
-                    ForEach(LunaVideoPipelineStage.allCases) { stage in
-                        let isCur = stage == currentStage, isDone = stage.rawValue < currentStage.rawValue
-                        Button { LunaHaptics.light(); onTapStage(stage) } label: {
-                            HStack(spacing: 4) {
-                                if isDone { Image(systemName: "checkmark.circle.fill").font(.system(size: 10, weight: .semibold)).foregroundStyle(LunaColors.success) }
-                                else { Circle().fill(isCur ? LunaColors.accent : LunaColors.tertiaryText.opacity(0.5)).frame(width: isCur ? 6 : 5, height: isCur ? 6 : 5) }
-                                Text(stage.title).font(.system(size: 12, weight: isCur ? .semibold : .medium))
-                                    .foregroundStyle(isCur ? LunaColors.accent : (isDone ? LunaColors.primaryText : LunaColors.secondaryText))
-                            }
-                            .padding(.horizontal, 9).padding(.vertical, 5.5)
-                            .background(isCur ? LunaColors.accentSoft : LunaColors.surfaceElevated.opacity(0.65), in: Capsule())
-                            .overlay(Capsule().strokeBorder(isCur ? LunaColors.accent.opacity(0.45) : LunaColors.separator, lineWidth: isCur ? 0.8 : 0.5))
-                        }.buttonStyle(LunaTactileButtonStyle(scale: 0.95)).disabled(isBusy).opacity(isBusy ? 0.6 : 1).help("点击进入「\(stage.fullTitle)」步骤")
-                        if stage.rawValue < LunaVideoPipelineStage.allCases.count - 1 {
-                            Image(systemName: "chevron.right").font(.system(size: 8.5, weight: .semibold)).foregroundStyle(LunaColors.tertiaryText.opacity(0.75))
-                        }
-                    }
-                }.padding(.vertical, 2)
-            }
-        }
-    }
-}
-
-struct LunaVideoSemiAutoGateBar: View {
-    let stage: LunaVideoPipelineStage; let isBusy: Bool; let onConfirmNext, onReviseCurrent, onDismiss: () -> Void
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "bell.badge.fill").font(.system(size: 12, weight: .semibold)).foregroundStyle(LunaColors.accent)
-                Text(stage.nextStage != nil ? "「\(stage.fullTitle)」已完成，等你确认" : "「\(stage.fullTitle)」已就绪，请验收")
-                    .font(.caption.weight(.semibold)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
-                Spacer(minLength: 4)
-                Button { LunaHaptics.selection(); onDismiss() } label: {
-                    Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(LunaColors.tertiaryText)
-                        .frame(width: 22, height: 22).background(LunaColors.surfaceElevated, in: Circle())
-                }.buttonStyle(.plain).accessibilityLabel("暂时收起确认条")
-            }
-            HStack(spacing: 8) {
-                Button { LunaHaptics.light(); onConfirmNext() } label: {
-                    Label(stage.nextStage.map { "确认，进入\($0.title)" } ?? "确认收片", systemImage: stage.nextStage != nil ? "checkmark.circle.fill" : "hand.thumbsup.fill")
-                        .font(.caption.weight(.semibold)).lineLimit(1).foregroundStyle(.white)
-                        .padding(.horizontal, 13).padding(.vertical, 7.5).background(LunaColors.accent, in: Capsule())
-                }.buttonStyle(LunaTactileButtonStyle(scale: 0.96)).disabled(isBusy)
-                Button { LunaHaptics.selection(); onReviseCurrent() } label: {
-                    Label("调整本步", systemImage: "slider.horizontal.3").font(.caption.weight(.medium)).lineLimit(1)
-                        .foregroundStyle(LunaColors.primaryText).padding(.horizontal, 12).padding(.vertical, 7.5)
-                        .background(LunaColors.surfaceElevated, in: Capsule()).overlay(Capsule().strokeBorder(LunaColors.separator, lineWidth: 0.6))
-                }.buttonStyle(LunaTactileButtonStyle(scale: 0.96)).disabled(isBusy)
-                Spacer(minLength: 0)
-            }
-        }
-        .padding(.horizontal, 13).padding(.vertical, 10)
-        .background(LunaColors.accentSoft.opacity(0.55), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(LunaColors.accent.opacity(0.32), lineWidth: 0.8))
-    }
-}
-
-// MARK: - 3. 创作参数栏、定妆一键选脸与空态卡
-
-struct LunaVideoComposerAccessoryBar: View {
-    @Binding var params: LunaVideoCreativeParams; let isBusy: Bool; let onQuickCommand: (String) -> Void
-    var body: some View {
-        LunaWorkspaceAccessoryScroll {
-            paramMenu(title: "画风", noneTitle: "不限画风", icon: "paintpalette", itemIcon: "sparkles", selection: $params.style)
-            paramMenu(title: "画幅", noneTitle: "不限画幅", icon: "aspectratio", itemIcon: "aspectratio", selection: $params.aspect)
-            paramMenu(title: "时长", noneTitle: "不限时", icon: "clock", itemIcon: "clock", selection: $params.duration)
-            Rectangle().fill(LunaColors.separator).frame(width: 1, height: 16).padding(.horizontal, 2)
-            LunaWorkspaceChipButton(title: "先出4版定妆照", symbol: "person.2.crop.square.stack", isDisabled: isBusy) { onQuickCommand("先出4版定妆照让我挑脸（4合1编号1-4）") }
-            LunaWorkspaceChipButton(title: "查渲染进度", symbol: "gauge.with.dots.needle.67percent", isDisabled: isBusy) { onQuickCommand("帮我查一下当前视频渲染进度，大概还要多久出片？") }
-            LunaWorkspaceChipButton(title: "释放云端 GPU", symbol: "power", isDisabled: isBusy) { onQuickCommand("请帮我释放当前不再使用的云端 GPU，避免继续计费。") }
-        }
-    }
-
-    private func paramMenu<T: RawRepresentable & CaseIterable & Identifiable & Equatable>(
-        title: String, noneTitle: String, icon: String, itemIcon: String, selection: Binding<T?>
-    ) -> some View where T.RawValue == String, T.AllCases: RandomAccessCollection {
-        let isSelected = selection.wrappedValue != nil
-        return Menu {
-            Button { LunaHaptics.selection(); selection.wrappedValue = nil } label: { Label(noneTitle, systemImage: !isSelected ? "checkmark" : "circle") }
-            Divider()
-            ForEach(Array(T.allCases)) { opt in
-                Button { LunaHaptics.selection(); selection.wrappedValue = opt } label: { Label(opt.rawValue, systemImage: selection.wrappedValue == opt ? "checkmark" : itemIcon) }
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: icon).font(.system(size: 11, weight: .semibold))
-                Text(selection.wrappedValue?.rawValue ?? title).font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-                Image(systemName: "chevron.down").font(.system(size: 8.5, weight: .semibold)).opacity(0.7)
-            }
-            .foregroundStyle(isSelected ? LunaColors.accent : LunaColors.primaryText).padding(.horizontal, 10).padding(.vertical, 6)
-            .background(isSelected ? LunaColors.accentSoft : LunaColors.surfaceElevated, in: Capsule())
-            .overlay(Capsule().strokeBorder(isSelected ? LunaColors.accent.opacity(0.45) : LunaColors.separator, lineWidth: isSelected ? 0.8 : 0.5))
-        }
-    }
-}
-
-enum LunaFacePickDetector {
-    private static let textSignals = ["定妆", "选脸", "锁脸", "挑脸", "4版", "四版", "4合1", "4 合 1", "四宫格", "1号", "2号", "3号", "4号", "1 号", "2 号", "3 号", "4 号", "候选"]
-    private static let nameSignals = ["cast", "face", "grid", "定妆", "选脸"]
-    static func isLikelyFourChoiceCasting(messageText: String, images: [LunaChatAttachmentItem]) -> Bool {
-        guard !images.isEmpty else { return false }
-        if images.count == 4 { return true }
-        let lower = messageText.lowercased()
-        return textSignals.contains(where: lower.contains) || images.contains { img in nameSignals.contains(where: img.name.lowercased().contains) }
-    }
-}
-
-struct LunaFacePickQuickReplyBar: View {
-    let isAutoExpanded, isBusy: Bool; let onSelectReply: (String) -> Void
-    @State private var manuallyExpanded = false; @State private var pickedLabel: String? = nil
-
-    var body: some View {
-        if isAutoExpanded || manuallyExpanded {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 5) {
-                    Image(systemName: "face.smiling").font(.system(size: 11, weight: .semibold)).foregroundStyle(LunaColors.accent)
-                    Text("一键选脸拍板").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(LunaColors.secondaryText)
-                    if let picked = pickedLabel { Text("· 已发送「\(picked)」").font(.system(size: 11, weight: .medium)).foregroundStyle(LunaColors.success) }
-                }
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 7) {
-                        ForEach(1...4, id: \.self) { num in
-                            let label = "选 \(num) 号", isPicked = pickedLabel == label
-                            Button { LunaHaptics.light(); pickedLabel = label; onSelectReply("我选 \(num) 号定妆照，请锁定这张脸继续下一步。") } label: {
-                                Text(label).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(isPicked ? .white : LunaColors.accent)
-                                    .padding(.horizontal, 12).padding(.vertical, 6.5).background(isPicked ? LunaColors.accent : LunaColors.accentSoft, in: Capsule())
-                                    .overlay(Capsule().strokeBorder(LunaColors.accent.opacity(0.35), lineWidth: 0.6))
-                            }.buttonStyle(LunaTactileButtonStyle(scale: 0.94)).disabled(isBusy).opacity(isBusy ? 0.55 : 1)
-                        }
-                        LunaWorkspaceChipButton(title: "重出 4 版", symbol: "arrow.clockwise", iconTint: LunaColors.secondaryText, textTint: LunaColors.secondaryText, isDisabled: isBusy) {
-                            pickedLabel = "重出 4 版"; onSelectReply("这 4 版定妆照都不太满意，请重新出 4 版让我挑。")
-                        }
-                    }
-                }
-            }.padding(.top, 2)
-        } else {
-            Button { LunaHaptics.selection(); withAnimation(.easeInOut(duration: 0.18)) { manuallyExpanded = true } } label: {
-                Label("展开 1/2/3/4 一键选脸", systemImage: "face.smiling").font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(LunaColors.accent).padding(.horizontal, 10).padding(.vertical, 5).background(LunaColors.accentSoft, in: Capsule())
-            }.buttonStyle(.plain)
-        }
-    }
-}
-
-struct LunaVideoStudioEmptyCard: View {
-    let botName: String; @Binding var executionMode: LunaVideoExecutionMode; let onStartPrompt: (String) -> Void
-    var body: some View {
-        LunaWorkspaceEmptyShell(mode: .videoStudio, title: "\(botName) · 视频工坊", subtitle: executionMode.shortDescription) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    Text("制作模式").font(.caption.weight(.medium)).foregroundStyle(LunaColors.secondaryText)
-                    LunaVideoExecutionModeToggle(mode: $executionMode, compact: false)
-                }
-                HStack(spacing: 8) {
-                    Button { LunaHaptics.light(); onStartPrompt("我想拍一条新视频，请先从第一步「剧本分镜」开始。") } label: {
-                        Label(executionMode == .semiAuto ? "分步开始制作" : "一键全自动出片", systemImage: executionMode.symbolName)
-                            .font(.caption.weight(.semibold)).foregroundStyle(.white).padding(.horizontal, 13).padding(.vertical, 8).background(LunaColors.accent, in: Capsule())
-                    }.buttonStyle(LunaTactileButtonStyle(scale: 0.96))
-                    LunaWorkspaceChipButton(title: "查渲染进度", symbol: "gauge.with.dots.needle.67percent") { onStartPrompt("帮我查一下当前云端渲染任务和算力状态。") }
-                }
-            }
-        }
-    }
-}
-
-// MARK: - 4. 会话内嵌视频播放器卡片（含内存封面缓存，滚动零重复解码）
+// MARK: - 3. 会话内嵌视频播放器卡片（含内存封面缓存，滚动零重复解码）
 
 private final class LunaVideoThumbMetaCache {
     static let shared = LunaVideoThumbMetaCache()

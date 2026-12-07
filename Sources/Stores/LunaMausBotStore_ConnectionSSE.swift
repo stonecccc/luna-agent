@@ -319,6 +319,10 @@ extension LunaMausBotStore {
         let nested = json["event"] as? [String: Any]
         let nestedType = (nested?["type"] as? String)?.lowercased() ?? ""
         let rawType = !nestedType.isEmpty ? nestedType : (!kind.isEmpty ? kind : (eventName ?? (json["type"] as? String) ?? (json["event"] as? String) ?? "").lowercased())
+        if rawType.contains("video_project") || rawType.contains("video-project") {
+            LunaVideoProjectStore.shared.handleSSEProjectEvent()
+            return
+        }
         let threadId = firstNonEmptyString([json["threadId"], json["thread_id"], nested?["threadId"], nested?["thread_id"]]) ?? activeThreadIdForSSE
         let turnId = firstNonEmptyString([nested?["turnId"], nested?["turn_id"], json["turnId"], json["turn_id"]])
 

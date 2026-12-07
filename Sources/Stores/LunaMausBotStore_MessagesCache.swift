@@ -270,7 +270,7 @@ extension LunaMausBotStore {
     }
 
     @discardableResult
-    public func sendMessage(to bot: LunaMausBot, threadId explicitThreadId: String? = nil, text rawText: String, images: [LunaPendingChatImage] = [], files: [LunaPendingChatFile] = []) async -> Bool {
+    public func sendMessage(to bot: LunaMausBot, threadId explicitThreadId: String? = nil, text rawText: String, images: [LunaPendingChatImage] = [], files: [LunaPendingChatFile] = [], clientContext: [String: Any]? = nil) async -> Bool {
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !images.isEmpty || !files.isEmpty else { return false }
         let tid = (explicitThreadId?.isEmpty == false ? explicitThreadId! : bot.activeThreadId)
@@ -282,12 +282,12 @@ extension LunaMausBotStore {
         }
         if images.isEmpty && files.isEmpty {
             state.beginLiveSend(statusText: "收到，正在处理…", retryText: rawText, retryImages: [], retryFiles: [])
-            return await dispatchMessageWithUploadedAttachments(to: bot, threadId: tid, trimmedText: trimmed, uploadedAttachments: [], retryImages: [], retryFiles: [])
+            return await dispatchMessageWithUploadedAttachments(to: bot, threadId: tid, trimmedText: trimmed, uploadedAttachments: [], retryImages: [], retryFiles: [], clientContext: clientContext)
         }
         let statuses = images.map { LunaPendingUploadItemStatus(id: $0.id, filename: $0.filename, isImage: true, sizeBytes: $0.jpegData.count, phase: .waiting) }
             + files.map { LunaPendingUploadItemStatus(id: $0.id, filename: $0.filename, isImage: false, sizeBytes: $0.data.count, phase: .waiting) }
         state.pendingUploadBatch = LunaPendingUploadBatch(id: "upload-\(UUID().uuidString)", createdAt: Date(), text: trimmed, images: images, files: files, items: statuses, completedAttachments: [:], isUploading: true, overallError: nil)
-        return await executePendingUploadBatch(for: bot, threadId: tid)
+        return await executePendingUploadBatch(for: bot, threadId: tid, clientContext: clientContext)
     }
 
     @discardableResult
@@ -343,7 +343,7 @@ extension LunaMausBotStore {
         }
     }
 
-    private func executePendingUploadBatch(for bot: LunaMausBot, threadId tid: String) async -> Bool {
+    private func executePendingUploadBatch(for bot: LunaMausBot, threadId tid: String, clientContext: [String: Any]? = nil) async -> Bool {
         let state = threadState(for: tid)
         guard var batch = state.pendingUploadBatch else { return false }
         batch.isUploading = true; batch.overallError = nil; state.pendingUploadBatch = batch
@@ -351,7 +351,7 @@ extension LunaMausBotStore {
         for file in batch.files { if !(await uploadSingleBatchItem(threadId: tid, itemId: file.id, data: file.data, filename: file.filename, mimeType: file.mimeType, isImage: false, previewImage: file.previewImage, batch: &batch)) { return false } }
         let ordered = (batch.images.map(\.id) + batch.files.map(\.id)).compactMap { state.pendingUploadBatch?.completedAttachments[$0] ?? batch.completedAttachments[$0] }
         state.beginLiveSend(statusText: "收到，正在处理…", retryText: batch.text, retryImages: batch.images, retryFiles: batch.files)
-        let ok = await dispatchMessageWithUploadedAttachments(to: bot, threadId: tid, trimmedText: batch.text, uploadedAttachments: ordered, retryImages: batch.images, retryFiles: batch.files)
+        let ok = await dispatchMessageWithUploadedAttachments(to: bot, threadId: tid, trimmedText: batch.text, uploadedAttachments: ordered, retryImages: batch.images, retryFiles: batch.files, clientContext: clientContext)
         if ok { state.pendingUploadBatch = nil } else { state.pendingUploadBatch?.isUploading = false; state.pendingUploadBatch?.overallError = lastError ?? "消息发送未成功，附件已传好，点「继续上传」直接重发。" }
         return ok
     }
@@ -362,7 +362,7 @@ extension LunaMausBotStore {
         batch.items[idx].phase = phase; state.pendingUploadBatch = batch
     }
 
-    private func dispatchMessageWithUploadedAttachments(to bot: LunaMausBot, threadId explicitThreadId: String?, trimmedText: String, uploadedAttachments: [LunaUploadedAttachment], retryImages: [LunaPendingChatImage], retryFiles: [LunaPendingChatFile]) async -> Bool {
+    private func dispatchMessageWithUploadedAttachments(to bot: LunaMausBot, threadId explicitThreadId: String?, trimmedText: String, uploadedAttachments: [LunaUploadedAttachment], retryImages: [LunaPendingChatImage], retryFiles: [LunaPendingChatFile], clientContext: [String: Any]? = nil) async -> Bool {
         let tid = (explicitThreadId?.isEmpty == false ? explicitThreadId! : bot.activeThreadId)
         let state = threadState(for: tid)
         // 无论是否经由 tus 断点续传，OpenMausBot 上游 POST /api/bots/:id/messages
@@ -395,6 +395,7 @@ extension LunaMausBotStore {
 
         var payload: [String: Any] = ["text": finalText, "threadId": tid]
         if !uploadedAttachments.isEmpty { payload["attachments"] = uploadedAttachments.map { $0.toMessagePayloadDictionary() } }
+        if let clientContext, !clientContext.isEmpty { payload["clientContext"] = clientContext }
         do {
             let (respData, http) = try await APIClient.shared.send(baseURL: baseURL, token: resolvedToken, path: "/api/bots/\(bot.id)/messages", method: "POST", jsonBody: payload, timeout: 30)
             guard (200...299).contains(http.statusCode) else {
