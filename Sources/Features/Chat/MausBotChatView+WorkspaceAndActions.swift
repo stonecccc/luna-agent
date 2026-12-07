@@ -197,14 +197,23 @@ extension LunaMausBotChatView {
 
     var connectionOverlayHint: (text: String, isError: Bool)? {
         let router = LunaEndpointRouter.shared
+        let noNetElapsed: TimeInterval = {
+            guard !router.hasNetworkPath else { return 0 }
+            if router.isNoNetworkGraceExpired { return LunaConnectionGracePolicy.noNetworkGraceSeconds }
+            return router.noNetworkSince.map { Date().timeIntervalSince($0) } ?? 0
+        }()
         return LunaNewUserChatGuidance.connectionBannerCopy(
             isConfigured: maus.isConfigured,
             isConnected: maus.isConnected,
             isReconnecting: maus.isReconnecting,
-            isSwitchingRoute: router.isSwitchingRoute,
+            isSwitchingRoute: router.isActivelyRecoveringRoute,
             isOnCellularOnly: router.isOnCellularOnly,
             hasNetworkPath: router.hasNetworkPath,
-            activeNetworkHint: router.activeNetworkHint
+            activeNetworkHint: router.activeNetworkHint,
+            isWithinGracePeriod: maus.isWithinDisconnectGracePeriod,
+            isAuthExpired: maus.isAuthExpiredError,
+            noNetworkDuration: noNetElapsed,
+            isServerBusy: maus.isServerBusy
         )
     }
 
@@ -329,7 +338,7 @@ extension LunaMausBotChatView {
             suppressAutoScrollUntil: suppressAutoScrollUntil,
             force: false
         ) {
-            scrollToBottom(proxy, animated: true, throttled: true, minThrottleInterval: 0.12)
+            scrollToBottom(proxy, animated: false, throttled: true, minThrottleInterval: 0.09)
         } else if LunaChatBottomAnchorPolicy.shouldMarkUnreadBelow(
             isNearBottom: isNearBottom,
             now: now,
@@ -480,7 +489,7 @@ struct LunaActiveStreamingBubbleRow: View {
                                             isSending: false,
                                             overrideState: .working,
                                             size: 26,
-                                            animated: true,
+                                            animated: false,
                                             showStatusRing: true
                                         )
                                         .padding(.top, 1)
@@ -507,22 +516,25 @@ struct LunaActiveStreamingBubbleRow: View {
                                 .padding(.vertical, 2)
                         }
                     }
+                    // P1-3：预留与正式消息底部时间栏等高的 20pt 轻态栏，防止流式结束切换正式气泡时底部骤增弹跳
+                    HStack(spacing: 4) {
+                        Text("正在输入…")
+                            .font(.system(size: 11))
+                            .foregroundStyle(LunaColors.tertiaryText)
+                        Spacer(minLength: 0)
+                    }
+                    .frame(height: 20, alignment: .leading)
+                    .padding(.leading, isPrimaryBotChat ? 51 : 30)
+                    .padding(.trailing, 16)
                 }
             }
         }
-        // 60/120Hz 屏幕刷新率同步吐字驱动：无积压时自动暂停，零后台耗电；仅在本隔离气泡内 120ms 节流回调贴底，绝不唤醒外层聊天页重算
+        // P0-1：24Hz 平滑吐字节流（减少 60-80% UIKit 自撑高失效），切掉同步重入 onStreamingTick
         .background {
-            TimelineView(.animation(paused: !bubble.needsPacingTick)) { timeline in
+            TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: !bubble.needsPacingTick)) { timeline in
                 Color.clear
                     .onChange(of: timeline.date) { _, now in
-                        let before = bubble.displayedCharCount
                         bubble.advancePacing(at: now)
-                        if bubble.displayedCharCount != before,
-                           let onStreamingTick,
-                           now.timeIntervalSince(lastScrollCallbackAt) >= 0.12 {
-                            lastScrollCallbackAt = now
-                            onStreamingTick()
-                        }
                     }
             }
         }

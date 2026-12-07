@@ -200,9 +200,17 @@ struct LunaInlineVideoPlayerCard: View {
                         }
                     }
                 } label: {
+                    #if os(iOS)
+                    Label("横屏全屏", systemImage: "rectangle.landscape.rotate").font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(LunaColors.primaryText).padding(.horizontal, 10).padding(.vertical, 6).background(LunaColors.surfaceElevated, in: Capsule())
+                    #else
                     Label("全屏", systemImage: "arrow.up.left.and.arrow.down.right").font(.system(size: 12, weight: .medium))
                         .foregroundStyle(LunaColors.primaryText).padding(.horizontal, 10).padding(.vertical, 6).background(LunaColors.surfaceElevated, in: Capsule())
+                    #endif
                 }.buttonStyle(LunaTactileButtonStyle(scale: 0.95)).disabled(isDownloading)
+                #if os(iOS)
+                .accessibilityLabel("横屏全屏播放")
+                #endif
             }
             .frame(height: 30)
 
@@ -237,13 +245,13 @@ struct LunaInlineVideoPlayerCard: View {
         #if os(iOS)
         .fullScreenCover(isPresented: $showFullScreenPlayer) {
             if let url = localVideoURL, let player {
-                LunaFullScreenVideoSheet(player: player, url: url, title: file.name) { showFullScreenPlayer = false }
+                LunaFullScreenVideoSheet(player: player, url: url, title: file.name, startInLandscape: true) { showFullScreenPlayer = false }
             }
         }
         #else
         .sheet(isPresented: $showFullScreenPlayer) {
             if let url = localVideoURL, let player {
-                LunaFullScreenVideoSheet(player: player, url: url, title: file.name) { showFullScreenPlayer = false }
+                LunaFullScreenVideoSheet(player: player, url: url, title: file.name, startInLandscape: false) { showFullScreenPlayer = false }
                     .frame(minWidth: 760, minHeight: 500)
             }
         }
@@ -304,7 +312,12 @@ private struct LunaFullScreenVideoSheet: View {
     let player: AVPlayer
     let url: URL
     let title: String
+    var startInLandscape: Bool = true
     let onDismiss: () -> Void
+
+    #if os(iOS)
+    private var orientationManager = LunaOrientationManager.shared
+    #endif
 
     var body: some View {
         NavigationStack {
@@ -314,16 +327,58 @@ private struct LunaFullScreenVideoSheet: View {
                     .ignoresSafeArea(edges: .bottom)
             }
             .navigationTitle(title.isEmpty ? "视频预览" : title)
+            #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
+            #endif
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { ShareLink(item: url) { Label("分享", systemImage: "square.and.arrow.up") } }
-                ToolbarItem(placement: .confirmationAction) { Button("完成") { onDismiss() } }
+                #if os(iOS)
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        LunaHaptics.selection()
+                        orientationManager.toggleLandscape()
+                    } label: {
+                        Label(
+                            orientationManager.isLandscape ? "竖屏" : "横屏",
+                            systemImage: orientationManager.isLandscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate"
+                        )
+                        .labelStyle(.titleAndIcon)
+                    }
+                    .accessibilityLabel(orientationManager.isLandscape ? "切换为竖屏播放" : "切换为横屏全屏播放")
+                }
+                #endif
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") {
+                        #if os(iOS)
+                        orientationManager.restorePortraitAndUnlock()
+                        #endif
+                        onDismiss()
+                    }
+                }
             }
+            .preferredColorScheme(.dark)
             .onAppear {
+                #if os(iOS)
+                orientationManager.syncCurrentOrientation()
+                if startInLandscape {
+                    orientationManager.setLandscape(true)
+                }
+                #endif
                 if player.timeControlStatus != .playing {
                     player.play()
                 }
             }
+            #if os(iOS)
+            .task {
+                guard startInLandscape else { return }
+                try? await Task.sleep(for: .milliseconds(260))
+                guard !Task.isCancelled, orientationManager.isLandscape else { return }
+                orientationManager.setLandscape(true)
+            }
+            .onDisappear {
+                orientationManager.restorePortraitAndUnlock()
+            }
+            #endif
         }
     }
 }

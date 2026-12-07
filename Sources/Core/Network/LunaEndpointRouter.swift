@@ -779,11 +779,25 @@ public enum LunaSPKIFingerprintVerifier {
         0x42, 0x00
     ]
 
-    /// 规范化主机名（去除空白、IPv6 方括号并小写）
+    /// 规范化主机名（去除空白、IPv6 方括号并小写；IPv6 字面量按 RFC 5952 压缩前导零）
     public static func normalizeHost(_ host: String) -> String {
-        host.trimmingCharacters(in: .whitespacesAndNewlines)
+        var trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
             .lowercased()
+        if let pct = trimmed.firstIndex(of: "%") {
+            trimmed = String(trimmed[..<pct])
+        }
+        guard trimmed.contains(":") else { return trimmed }
+        var addr = in6_addr()
+        let parseResult = trimmed.withCString { cstr in
+            inet_pton(AF_INET6, cstr, &addr)
+        }
+        guard parseResult == 1 else { return trimmed }
+        var buffer = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+        guard inet_ntop(AF_INET6, &addr, &buffer, socklen_t(INET6_ADDRSTRLEN)) != nil else {
+            return trimmed
+        }
+        return String(cString: buffer).lowercased()
     }
 
     /// 校验指纹字符串格式：`sha256:<64位小写hex>`
@@ -850,16 +864,34 @@ public enum LunaSPKIFingerprintVerifier {
 }
 
 /// 线程安全的直连自签证书指纹绑定表（仅绑定带 certFingerprint 的直连端点；relay 正规域名绝不入表）
+/// 启动即从磁盘轻量快照同步自举预载，彻底消除冷启动首包 -1202 竞态
 public final class LunaDirectTLSPinningStore: @unchecked Sendable {
-    public static let shared = LunaDirectTLSPinningStore()
+    public static let shared = LunaDirectTLSPinningStore(userDefaults: .standard)
+    private static let persistedSnapshotKey = "luna.tls.pinnedDirectSnapshot.v1"
+
+    private struct PersistedSnapshot: Codable {
+        let hostPort: [String: String]
+        let host: [String: String]
+    }
 
     private let lock = NSLock()
+    private let userDefaults: UserDefaults?
+    private let storageKey: String
     private var pinsByHostPort: [String: String] = [:]
     private var pinsByHost: [String: String] = [:]
 
-    public init() {}
+    public init(userDefaults: UserDefaults? = nil, storageKey: String = "luna.tls.pinnedDirectSnapshot.v1") {
+        self.userDefaults = userDefaults
+        self.storageKey = storageKey
+        if let ud = userDefaults,
+           let data = ud.data(forKey: storageKey),
+           let snap = try? JSONDecoder().decode(PersistedSnapshot.self, from: data) {
+            self.pinsByHostPort = snap.hostPort
+            self.pinsByHost = snap.host
+        }
+    }
 
-    /// 根据最新直连端点列表全量刷新指纹绑定表
+    /// 根据最新直连端点列表全量刷新指纹绑定表并持久化轻量快照
     public func replacePins(from specs: [LunaPairEndpointSpec]) {
         var nextHostPort: [String: String] = [:]
         var nextHost: [String: String] = [:]
@@ -879,7 +911,9 @@ public final class LunaDirectTLSPinningStore: @unchecked Sendable {
         lock.lock()
         pinsByHostPort = nextHostPort
         pinsByHost = nextHost
+        let snap = PersistedSnapshot(hostPort: nextHostPort, host: nextHost)
         lock.unlock()
+        persistSnapshot(snap)
     }
 
     /// 增量注册单条直连端点指纹（供单次探测前即时绑定）
@@ -895,7 +929,9 @@ public final class LunaDirectTLSPinningStore: @unchecked Sendable {
         lock.lock()
         pinsByHostPort["\(normHost):\(port)"] = validFP
         pinsByHost[normHost] = validFP
+        let snap = PersistedSnapshot(hostPort: pinsByHostPort, host: pinsByHost)
         lock.unlock()
+        persistSnapshot(snap)
     }
 
     /// 查询某 (host, port) 是否绑定了自签直连指纹；返回 nil 表示应走系统公共 CA 默认校验
@@ -915,6 +951,18 @@ public final class LunaDirectTLSPinningStore: @unchecked Sendable {
         pinsByHostPort.removeAll()
         pinsByHost.removeAll()
         lock.unlock()
+        userDefaults?.removeObject(forKey: storageKey)
+    }
+
+    private func persistSnapshot(_ snap: PersistedSnapshot) {
+        guard let ud = userDefaults else { return }
+        if snap.hostPort.isEmpty && snap.host.isEmpty {
+            ud.removeObject(forKey: storageKey)
+            return
+        }
+        if let data = try? JSONEncoder().encode(snap) {
+            ud.set(data, forKey: storageKey)
+        }
     }
 }
 
@@ -1062,6 +1110,19 @@ public enum LunaHappyEyeballsRacer {
     public static let defaultTier1DelayMs: Int = 0
     public static let defaultTier2DelayMs: Int = 200
     public static let defaultTier3DelayMs: Int = 500
+    /// P0-4 分级探测超时：L1 LAN 1.0s / L2 IPv6 1.5s / L3 公网中转 4.5s（杜绝 1.6s 误杀中转）
+    public static let tier1TimeoutSeconds: TimeInterval = 1.0
+    public static let tier2TimeoutSeconds: TimeInterval = 1.5
+    public static let tier3TimeoutSeconds: TimeInterval = 4.5
+
+    public static func timeoutSeconds(for kind: LunaPairEndpointKind, override: TimeInterval? = nil) -> TimeInterval {
+        if let override { return override }
+        switch kind.raceTier {
+        case 1: return tier1TimeoutSeconds
+        case 2: return tier2TimeoutSeconds
+        default: return tier3TimeoutSeconds
+        }
+    }
 
     private enum RaceEvent: Sendable {
         case probe(LunaEndpointProbeOutcome)
@@ -1071,15 +1132,18 @@ public enum LunaHappyEyeballsRacer {
 
     /// 过滤并规范化当前网络环境下的候选端点：
     /// - 蜂窝 5G（isOnCellularOnly == true）时直接跳过 lan/bonjour，杜绝干等局域网超时；
+    /// - IPv6 处于熔断冷却期（skipIPv6Direct == true）时直接跳过 ipv6_direct，避免反复撞黑洞；
     /// - 去重并按 (priority, url) 升序排列。
     public static func filteredCandidates(
         _ candidates: [LunaPairEndpointSpec],
-        isOnCellularOnly: Bool
+        isOnCellularOnly: Bool,
+        skipIPv6Direct: Bool = false
     ) -> [LunaPairEndpointSpec] {
         var seen: Set<String> = []
         return candidates
             .filter { cand in
                 if isOnCellularOnly && cand.kind.isLocalNetwork { return false }
+                if skipIPv6Direct && cand.kind == .ipv6Direct { return false }
                 let key = cand.url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 guard !key.isEmpty, seen.insert(key).inserted else { return false }
                 return true
@@ -1290,6 +1354,8 @@ public enum LunaHappyEyeballsRacer {
     }
 
     /// 三级阶梯竞速（T+0ms LAN 纯 IP → T+200ms IPv6 → T+500ms Relay）：
+    /// - 分级超时：L1 1.0s / L2 1.5s / L3 4.5s（默认开启 useTieredTimeouts）；
+    /// - 支持 IPv6 熔断跳过（skipIPv6Direct）；
     /// - 任一层有效胜出立即 `group.cancelAll()`，未启动的低层级零流量、零握手；
     /// - 任一高层级全部快速失败（如拒绝连接/指纹不匹配）时，立即提前唤醒下一层级，不干等定时器。
     public static func raceStaggered(
@@ -1297,13 +1363,15 @@ public enum LunaHappyEyeballsRacer {
         expectedEnvId: String? = nil,
         expectedServerId: String? = nil,
         isOnCellularOnly: Bool = false,
+        skipIPv6Direct: Bool = false,
         tier1DelayMs: Int = defaultTier1DelayMs,
         tier2DelayMs: Int = defaultTier2DelayMs,
         tier3DelayMs: Int = defaultTier3DelayMs,
-        timeoutSeconds: TimeInterval = 1.6,
+        timeoutSeconds: TimeInterval? = nil,
+        onProbeCompleted: (@Sendable (LunaEndpointProbeOutcome) -> Void)? = nil,
         probe: @escaping @Sendable (LunaPairEndpointSpec, TimeInterval) async -> LunaEndpointProbeOutcome
     ) async -> LunaEndpointProbeOutcome? {
-        let active = filteredCandidates(candidates, isOnCellularOnly: isOnCellularOnly)
+        let active = filteredCandidates(candidates, isOnCellularOnly: isOnCellularOnly, skipIPv6Direct: skipIPv6Direct)
         guard !active.isEmpty else { return nil }
 
         let tier1Specs = active.filter { $0.kind.raceTier == 1 }
@@ -1326,8 +1394,9 @@ public enum LunaHappyEyeballsRacer {
 
             func launchTier(_ specs: [LunaPairEndpointSpec]) {
                 for cand in specs {
+                    let candTimeout = Self.timeoutSeconds(for: cand.kind, override: timeoutSeconds)
                     group.addTask {
-                        let outcome = await probe(cand, timeoutSeconds)
+                        let outcome = await probe(cand, candTimeout)
                         return .probe(outcome)
                     }
                 }
@@ -1382,6 +1451,7 @@ public enum LunaHappyEyeballsRacer {
                     }
 
                 case .probe(let outcome):
+                    onProbeCompleted?(outcome)
                     remainingTotal -= 1
                     switch outcome.endpoint.kind.raceTier {
                     case 1: pendingTier1 = max(0, pendingTier1 - 1)
@@ -1411,6 +1481,102 @@ public enum LunaHappyEyeballsRacer {
             }
             return nil
         }
+    }
+}
+
+// MARK: - 3.1b P0-4 IPv6 单路熔断冷却 + 粘滞滞回策略纯函数
+
+public struct LunaIPv6CircuitBreaker: Sendable {
+    public let failureThreshold: Int
+    public let cooldownSeconds: TimeInterval
+    private var lastNetworkSignature: String = ""
+    public private(set) var consecutiveFailures: Int = 0
+    public private(set) var openUntil: Date? = nil
+
+    public init(failureThreshold: Int = 2, cooldownSeconds: TimeInterval = 600) {
+        self.failureThreshold = max(1, failureThreshold)
+        self.cooldownSeconds = max(10, cooldownSeconds)
+    }
+
+    public mutating func isOpen(networkSignature: String, now: Date = Date()) -> Bool {
+        if !lastNetworkSignature.isEmpty && lastNetworkSignature != networkSignature {
+            reset()
+        }
+        lastNetworkSignature = networkSignature
+        guard let until = openUntil else { return false }
+        if now >= until {
+            openUntil = nil
+            consecutiveFailures = 0
+            return false
+        }
+        return true
+    }
+
+    public mutating func recordFailure(networkSignature: String, now: Date = Date()) {
+        if !lastNetworkSignature.isEmpty && lastNetworkSignature != networkSignature {
+            reset()
+        }
+        lastNetworkSignature = networkSignature
+        consecutiveFailures += 1
+        if consecutiveFailures >= failureThreshold {
+            openUntil = now.addingTimeInterval(cooldownSeconds)
+        }
+    }
+
+    public mutating func recordSuccess(networkSignature: String) {
+        lastNetworkSignature = networkSignature
+        consecutiveFailures = 0
+        openUntil = nil
+    }
+
+    public mutating func reset() {
+        consecutiveFailures = 0
+        openUntil = nil
+    }
+}
+
+public enum LunaRouteHysteresisPolicy {
+    /// 当前通道健康（SSE 在线且延迟 < 1500ms）时，避免同层/相邻层抖动切流：
+    /// - 局域网（LAN/Bonjour）胜出时立即切回极速直连；
+    /// - 否则需连续 2 次探测延迟降低 >= 40% 且绝对差 >= 150ms 才允许切换。
+    public static func shouldSwitchRoute(
+        currentKind: LunaPairEndpointKind?,
+        currentLatencyMs: Int?,
+        isCurrentHealthy: Bool,
+        candidateKind: LunaPairEndpointKind,
+        candidateLatencyMs: Int,
+        consecutiveBetterCount: Int
+    ) -> Bool {
+        guard isCurrentHealthy, let curKind = currentKind else { return true }
+        if candidateKind.isLocalNetwork && !curKind.isLocalNetwork {
+            return true
+        }
+        if curKind.isLocalNetwork && !candidateKind.isLocalNetwork {
+            // 当前局域网健康时不降级到远程
+            return false
+        }
+        guard let curMs = currentLatencyMs, curMs < 1500 else { return true }
+        let improvement = curMs - candidateLatencyMs
+        let ratio = Double(improvement) / Double(max(1, curMs))
+        return consecutiveBetterCount >= 2 && ratio >= 0.40 && improvement >= 150
+    }
+}
+
+public enum LunaConnectionGracePolicy {
+    public static let disconnectGraceSeconds: TimeInterval = 2.5
+    public static let noNetworkGraceSeconds: TimeInterval = 1.0
+    public static let minimumBannerDisplaySeconds: TimeInterval = 1.0
+
+    public static func isWithinDisconnectGrace(
+        disconnectedFor seconds: TimeInterval,
+        isAuthExpired: Bool
+    ) -> Bool {
+        guard !isAuthExpired else { return false }
+        return seconds < disconnectGraceSeconds
+    }
+
+    public static func shouldShowNoNetworkBanner(offlineFor seconds: TimeInterval) -> Bool {
+        seconds >= noNetworkGraceSeconds
     }
 }
 
@@ -1548,7 +1714,25 @@ public enum LunaEndpointListMerger {
                 byURL[key] = spec
             }
         }
-        return byURL.values.sorted { ($0.priority, $0.url) < ($1.priority, $1.url) }
+        let mergedList = Array(byURL.values)
+        let hasPinnedHTTPSLan = mergedList.contains {
+            $0.kind == .lan && $0.url.lowercased().hasPrefix("https://") && ($0.certFingerprint?.isEmpty == false)
+        }
+        let adjusted: [LunaPairEndpointSpec] = mergedList.map { spec in
+            if hasPinnedHTTPSLan,
+               spec.kind.isLocalNetwork,
+               spec.url.lowercased().hasPrefix("http://"),
+               spec.certFingerprint == nil {
+                return LunaPairEndpointSpec(
+                    kind: spec.kind,
+                    url: spec.url,
+                    priority: max(spec.priority, 22),
+                    certFingerprint: nil
+                )
+            }
+            return spec
+        }
+        return adjusted.sorted { ($0.priority, $0.url) < ($1.priority, $1.url) }
     }
 
     /// 服务端权威下发 `/api/capabilities` 或 `/api/system/direct-connect` 端点时的动态更新合并：
@@ -1646,7 +1830,7 @@ public enum LunaNewUserChatGuidance {
         )
     }
 
-    /// 电脑休眠 / 5G 切流 / 断连顶部大白话状态条文案
+    /// 电脑休眠 / 5G 切流 / 断连顶部大白话状态条文案（内置 2.5s 静默宽限期、无网 1.0s 防抖与「电脑繁忙」区分）
     public static func connectionBannerCopy(
         isConfigured: Bool,
         isConnected: Bool,
@@ -1654,26 +1838,42 @@ public enum LunaNewUserChatGuidance {
         isSwitchingRoute: Bool,
         isOnCellularOnly: Bool,
         hasNetworkPath: Bool,
-        activeNetworkHint: String?
+        activeNetworkHint: String?,
+        isWithinGracePeriod: Bool = false,
+        isAuthExpired: Bool = false,
+        noNetworkDuration: TimeInterval = 2.0,
+        isServerBusy: Bool = false
     ) -> (text: String, isError: Bool)? {
         guard isConfigured else { return nil }
+        if isAuthExpired {
+            return ("连接口令已失效，扫一下电脑新二维码就能立刻恢复", true)
+        }
         if !hasNetworkPath {
+            guard LunaConnectionGracePolicy.shouldShowNoNetworkBanner(offlineFor: noNetworkDuration) else {
+                return nil
+            }
             return ("手机现在没有连上网，连上网后会自动恢复", true)
         }
+        if isWithinGracePeriod {
+            return nil
+        }
+        if isServerBusy && isConnected {
+            return ("电脑正在忙，稍候自动刷新", false)
+        }
         if isSwitchingRoute {
-            return ("正在切换远程通道，请稍候…", false)
+            return ("正在为你切换更稳定的连接，请稍候…", false)
         }
         if let hint = activeNetworkHint?.trimmingCharacters(in: .whitespacesAndNewlines), !hint.isEmpty {
             return (hint, false)
         }
         if isReconnecting {
-            return ("电脑可能休眠了，或正在切换远程通道…", false)
+            return ("电脑可能休眠了，正在为你重新连接…", false)
         }
         if !isConnected {
             if isOnCellularOnly {
-                return ("电脑可能休眠了，或正在切换远程通道…", true)
+                return ("暂时联系不上你的电脑，点击重试即可恢复", true)
             }
-            return ("电脑可能休眠了，或暂时断开了连接", true)
+            return ("暂时联系不上你的电脑，请确认电脑在线后点击重试", true)
         }
         return nil
     }

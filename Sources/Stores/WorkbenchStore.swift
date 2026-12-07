@@ -130,7 +130,7 @@ final class LunaStore {
         offices.append(created); persist(offices, forKey: customOfficesKey); return created
     }
 
-    func saveUnifiedAPIConfig(_ api: LunaAPIConfig) {
+    func saveUnifiedAPIConfig(_ api: LunaAPIConfig, triggerInitialSync: Bool = true) {
         var norm = api; norm.normalize(); let env = AppConfigStore.shared.config.api
         let prevMode = env.deploymentMode
         let prevEffectiveRelay = env.effectiveRelayBaseURL
@@ -173,7 +173,13 @@ final class LunaStore {
         persist(sanitized, forKey: unifiedAPIConfigKey)
         if !norm.relayAPIKey.isEmpty { LunaKeychain.saveRelayAPIKey(norm.relayAPIKey) }
         if !norm.remoteConfigToken.isEmpty { LunaKeychain.saveRemoteConfigToken(norm.remoteConfigToken) }
-        if !norm.mausBotURL.isEmpty || !norm.mausBotToken.isEmpty { LunaMausBotStore.shared.applyConfig(baseURL: norm.mausBotURL, token: norm.mausBotToken.isEmpty ? nil : norm.mausBotToken) }
+        if !norm.mausBotURL.isEmpty || !norm.mausBotToken.isEmpty {
+            LunaMausBotStore.shared.applyConfig(
+                baseURL: norm.mausBotURL,
+                token: norm.mausBotToken.isEmpty ? nil : norm.mausBotToken,
+                triggerInitialSync: triggerInitialSync
+            )
+        }
         var syncedEnv = norm
         if syncedEnv.remoteConfigToken.isEmpty { syncedEnv.remoteConfigToken = env.remoteConfigToken }
         if syncedEnv.relayAPIKey.isEmpty && !shouldClearRelayKey { syncedEnv.relayAPIKey = env.relayAPIKey }
@@ -181,8 +187,8 @@ final class LunaStore {
         if AppConfigStore.shared.config.api != syncedEnv { AppConfigStore.shared.config.api = syncedEnv; _ = AppConfigStore.shared.save(message: "已同步接口配置") }
     }
 
-    func applyImportedConfigFile(_ file: LunaAgentConfigFile) {
-        var norm = file; norm.normalize(); saveUnifiedAPIConfig(norm.api)
+    func applyImportedConfigFile(_ file: LunaAgentConfigFile, triggerInitialSync: Bool = true) {
+        var norm = file; norm.normalize(); saveUnifiedAPIConfig(norm.api, triggerInitialSync: triggerInitialSync)
         guard !norm.offices.isEmpty else { return }
         for cfg in norm.offices {
             let app = OfficeAppearanceKind(rawValue: cfg.appearanceRaw) ?? .macMini

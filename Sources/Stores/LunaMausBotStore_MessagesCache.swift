@@ -21,32 +21,34 @@ extension LunaMausBotStore {
     public func refreshBots() async {
         reloadConfigFromPersistence()
         guard isConfigured else { isConnected = false; return }
+        let reqEpoch = routeEpoch
+        let reqBaseURL = baseURL
+        let reqToken = resolvedToken
         isLoadingBots = true; defer { isLoadingBots = false }
         let reqStart = Date()
         do {
-            let res = try await APIClient.shared.getDataWithCache(baseURL: baseURL, token: resolvedToken, path: "/api/bots?messages=0&compact=1", timeout: 18, coalesce: true)
+            let res = try await APIClient.shared.getDataWithCache(baseURL: reqBaseURL, token: reqToken, path: "/api/bots?messages=0&compact=1", timeout: 18, coalesce: true)
+            guard reqEpoch == routeEpoch else { return }
             let elapsedMs = max(1, Int(Date().timeIntervalSince(reqStart) * 1000))
             if res.notModified && !bots.isEmpty {
-                lastLatencyMs = elapsedMs; consecutiveFailures = 0; isConnected = true; lastError = nil; lastSyncAt = Date(); lastBotsRefreshAt = Date(); return
+                recordTransportSuccess(reqEpoch: reqEpoch, latencyMs: elapsedMs)
+                lastBotsRefreshAt = Date()
+                return
             }
             let decoded: [LunaMausBot]? = await Task.detached(priority: .userInitiated) {
                 (try? APIClient.decoder.decode(MausBotsEnvelope.self, from: res.data))?.bots ?? (try? APIClient.decoder.decode([LunaMausBot].self, from: res.data))
             }.value
+            guard reqEpoch == routeEpoch else { return }
             guard let validBots = decoded, (!validBots.isEmpty || bots.isEmpty) else {
-                consecutiveFailures += 1
-                if Self.shouldMarkDisconnectedAfterRefreshFailure(consecutiveFailures: consecutiveFailures) {
-                    isConnected = false
-                }
+                recordTransportFailure(reqEpoch: reqEpoch, routerReason: "bots-refresh-error")
                 return
             }
             if bots != validBots { bots = validBots; localCache.saveBotsAsync(validBots) }
             if let tid = primaryBot?.activeThreadId, !tid.isEmpty { preloadThreadFromDiskIfNeeded(threadId: tid) }
-            lastLatencyMs = elapsedMs; consecutiveFailures = 0; isConnected = true; lastError = nil; lastSyncAt = Date(); lastBotsRefreshAt = Date()
+            recordTransportSuccess(reqEpoch: reqEpoch, latencyMs: elapsedMs)
+            lastBotsRefreshAt = Date()
         } catch APIClient.ClientError.httpStatus(let code, _) {
-            consecutiveFailures += 1
-            if Self.shouldMarkDisconnectedAfterRefreshFailure(consecutiveFailures: consecutiveFailures, httpStatusCode: code) {
-                isConnected = false
-            }
+            guard recordTransportFailure(reqEpoch: reqEpoch, httpStatusCode: code, routerReason: "bots-refresh-error") else { return }
             if code == 401 || code == 403 {
                 lastError = "连接口令已经失效，扫一下电脑的新二维码就能立刻恢复，聊天记录不会丢。"
             } else if bots.isEmpty {
@@ -54,16 +56,16 @@ extension LunaMausBotStore {
                 lastError = "\(mapped.title)，\(mapped.detail)"
             }
         } catch {
-            consecutiveFailures += 1
-            if Self.shouldMarkDisconnectedAfterRefreshFailure(consecutiveFailures: consecutiveFailures) {
-                isConnected = false
-            }
-            if consecutiveFailures == 2 {
-                Task { await LunaEndpointRouter.shared.evaluateBestEndpointIfNeeded(reason: "bots-refresh-fail") }
-            }
+            if let urlErr = error as? URLError, urlErr.code == .cancelled { return }
+            let isTimeout = (error as? URLError)?.code == .timedOut
+            guard recordTransportFailure(reqEpoch: reqEpoch, isTimeout: isTimeout, isSSETransport: false, routerReason: "bots-refresh-error") else { return }
             if bots.isEmpty {
-                let mapped = LunaErrorCatalog.map(error: error, isMidChat: true, isOnCellularOnly: LunaEndpointRouter.shared.isOnCellularOnly)
-                lastError = "\(mapped.title)，\(mapped.detail)"
+                if isServerBusy {
+                    lastError = "电脑正在忙，稍候自动刷新。"
+                } else {
+                    let mapped = LunaErrorCatalog.map(error: error, isMidChat: true, isOnCellularOnly: LunaEndpointRouter.shared.isOnCellularOnly)
+                    lastError = "\(mapped.title)，\(mapped.detail)"
+                }
             }
         }
     }
@@ -79,6 +81,9 @@ extension LunaMausBotStore {
         if (_messagesByThread[threadId] ?? []).isEmpty { await preloadThreadFromDiskAsync(threadId: threadId) }
         guard isConfigured else { return }
 
+        let reqEpoch = routeEpoch
+        let reqBaseURL = baseURL
+        let reqToken = resolvedToken
         let myGen = bumpMessageGeneration(for: threadId)
         let currentCached = _messagesByThread[threadId] ?? []
         let hadCached = !currentCached.isEmpty
@@ -95,17 +100,18 @@ extension LunaMausBotStore {
         }()
         do {
             let res = try await APIClient.shared.getDataWithCache(
-                baseURL: baseURL,
-                token: resolvedToken,
+                baseURL: reqBaseURL,
+                token: reqToken,
                 path: queryPath,
                 timeout: 18,
                 coalesce: !bypassCoalesce,
                 useETagCache: !(bypassETagCache || hasActiveStreamPlaceholder)
             )
+            guard reqEpoch == routeEpoch else { return }
             let elapsedMs = max(1, Int(Date().timeIntervalSince(reqStart) * 1000))
             if res.notModified && !(_messagesByThread[threadId] ?? []).isEmpty && !hasActiveStreamPlaceholder {
-                if lastLatencyMs == nil { lastLatencyMs = elapsedMs }
-                consecutiveFailures = 0; isConnected = true; lastSyncAt = Date(); lastError = nil; return
+                recordTransportSuccess(reqEpoch: reqEpoch, latencyMs: elapsedMs)
+                return
             }
             let parsed: (valid: Bool, rawCount: Int, visible: [LunaMausMessage], digests: [String: LunaMausDigest], boardSummary: LunaMausBoardSummary?, precomputed: LunaPrecomputedThreadFilterResult?, hasMore: Bool?, nextBeforeId: String?) = await Task.detached(priority: .userInitiated) {
                 let raw: [LunaMausMessage]; let summary: LunaMausBoardSummary?; let respHasMore: Bool?; let respBeforeId: String?
@@ -136,7 +142,11 @@ extension LunaMausBotStore {
                 return (true, raw.count, visible, dMap, summary, precomputed, respHasMore, respBeforeId)
             }.value
 
-            guard parsed.valid else { consecutiveFailures += 1; return }
+            guard reqEpoch == routeEpoch else { return }
+            guard parsed.valid else {
+                recordTransportFailure(reqEpoch: reqEpoch, routerReason: "messages-decode-error")
+                return
+            }
             let existing = messagesByThread[threadId] ?? []
             let existingServer = existing.filter { !$0.id.hasPrefix("local-") && !$0.id.hasPrefix("stream-") }
             let hasWidgetDelta: Bool = {
@@ -201,11 +211,19 @@ extension LunaMausBotStore {
                     await LunaChatImagePrefetcher.shared.prefetch(items: Array(prefetchImages.suffix(6)), maxConcurrent: 3)
                 }
             }
-            if lastLatencyMs == nil { lastLatencyMs = elapsedMs }
-            consecutiveFailures = 0; isConnected = true; lastSyncAt = Date(); lastError = nil
+            recordTransportSuccess(reqEpoch: reqEpoch, latencyMs: elapsedMs)
+        } catch APIClient.ClientError.httpStatus(let code, _) {
+            guard recordTransportFailure(reqEpoch: reqEpoch, httpStatusCode: code, isSSETransport: false, routerReason: "messages-http-error") else { return }
+            if !hadCached {
+                lastError = isServerBusy ? "电脑正在忙，稍候自动刷新。" : APIClient.friendlyErrorMessage(APIClient.ClientError.httpStatus(code, ""), fallback: "加载消息失败，请下拉刷新重试。")
+            }
         } catch {
-            consecutiveFailures += 1
-            if !hadCached { lastError = LunaFriendlyActionTranslator.translateErrorMessage(error.localizedDescription, fallback: "加载消息失败，请下拉刷新重试。") }
+            if let urlErr = error as? URLError, urlErr.code == .cancelled { return }
+            let isTimeout = (error as? URLError)?.code == .timedOut
+            guard recordTransportFailure(reqEpoch: reqEpoch, isTimeout: isTimeout, isSSETransport: false, routerReason: "messages-load-error") else { return }
+            if !hadCached {
+                lastError = isServerBusy ? "电脑正在忙，稍候自动刷新。" : LunaFriendlyActionTranslator.translateErrorMessage(error.localizedDescription, fallback: "加载消息失败，请下拉刷新重试。")
+            }
         }
     }
 

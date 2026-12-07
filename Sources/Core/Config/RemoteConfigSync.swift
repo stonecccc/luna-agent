@@ -37,7 +37,7 @@ final class LunaRemoteConfigSyncService {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 12
         cfg.timeoutIntervalForResource = 20
-        self.session = URLSession(configuration: cfg)
+        self.session = URLSession(configuration: cfg, delegate: LunaDirectTLSURLSessionDelegate.shared, delegateQueue: nil)
     }
 
     func dismissBanner() {
@@ -237,7 +237,7 @@ final class LunaAnnouncementCenter {
         self.seenIds = Set(d.stringArray(forKey: Self.seenIdsKey) ?? [])
         self.lastETag = d.string(forKey: Self.etagKey)
         let cfg = URLSessionConfiguration.default; cfg.timeoutIntervalForRequest = 10
-        self.session = URLSession(configuration: cfg)
+        self.session = URLSession(configuration: cfg, delegate: LunaDirectTLSURLSessionDelegate.shared, delegateQueue: nil)
     }
 
     func checkForUpdates(api: LunaAPIConfig, forceRemote: Bool = false) async {

@@ -26,6 +26,7 @@ public final class AppSyncCoordinator {
     private var inFlightTask: Task<Void, Never>? = nil
     private var deferredWarmupTask: Task<Void, Never>? = nil
     private var loadedTabs: Set<LunaTab> = []
+    private var lastSyncNetworkSignature: String = ""
     private let foregroundCooldownSeconds: TimeInterval = 15
 
     private init() {}
@@ -60,10 +61,22 @@ public final class AppSyncCoordinator {
     }
 
     func syncAll(trigger: AppSyncTrigger, store: LunaStore? = nil) async {
-        if trigger == .foreground, let last = lastFullSyncAt, Date().timeIntervalSince(last) < foregroundCooldownSeconds {
+        let router = LunaEndpointRouter.shared
+        let currentNetSig = router.currentNetworkSignature
+        let networkChangedSinceLastSync = !lastSyncNetworkSignature.isEmpty && lastSyncNetworkSignature != currentNetSig
+        let stuckOnLanUnderCellular = router.isCellularStuckOnLocalEndpoint
+
+        if trigger == .foreground,
+           !networkChangedSinceLastSync,
+           !stuckOnLanUnderCellular,
+           let last = lastFullSyncAt,
+           Date().timeIntervalSince(last) < foregroundCooldownSeconds {
             let maus = LunaMausBotStore.shared
             maus.ensureGlobalConnection()
-            if maus.isConfigured, let tid = maus.currentLiveThreadId, !tid.isEmpty { Task { await maus.loadMessages(threadId: tid) } }
+            maus.wakeSSEIfReconnectingOrStale()
+            if maus.isConfigured, let tid = maus.currentLiveThreadId, !tid.isEmpty {
+                maus.scheduleCoalescedMessageRefresh(threadId: tid, bypassETag: false)
+            }
             return
         }
 
@@ -77,10 +90,21 @@ public final class AppSyncCoordinator {
 
             let maus = LunaMausBotStore.shared
             let caps = ServerCapabilitiesStore.shared
+            let router = LunaEndpointRouter.shared
             maus.reloadConfigFromPersistence()
             LunaICloudSyncService.shared.syncNow(reason: trigger.rawValue)
-            if trigger == .foreground || trigger == .manualReconnect {
-                await LunaEndpointRouter.shared.evaluateBestEndpointIfNeeded(reason: trigger.rawValue, force: trigger == .manualReconnect)
+
+            if trigger == .manualReconnect {
+                await router.evaluateBestEndpointIfNeeded(reason: trigger.rawValue, force: true)
+            } else if trigger == .foreground {
+                // P0-4 回前台「先连后探」零阻塞：若 5G 下仍绑 LAN 则 0ms 秒切中转，否则先连当前兼容通道，后台异步静默择优
+                _ = router.fastSwitchToRelayIfCellularOnLAN()
+                Task { @MainActor in
+                    await router.evaluateBestEndpointIfNeeded(
+                        reason: trigger.rawValue,
+                        force: networkChangedSinceLastSync || stuckOnLanUnderCellular
+                    )
+                }
             }
 
             // T1：首屏必选核心通道（仅 3-4 路并发：bots + activeThread messages/job + capabilities + 后台 SSE）
@@ -93,6 +117,7 @@ public final class AppSyncCoordinator {
                 _ = await (reconnect, capRefresh)
             } else {
                 maus.ensureGlobalConnection()
+                maus.wakeSSEIfReconnectingOrStale()
                 if maus.isConfigured {
                     async let capRefresh: Void = caps.refreshIfNeeded(force: trigger.isForced)
                     async let bots: Void = maus.refreshBots()
@@ -118,6 +143,7 @@ public final class AppSyncCoordinator {
             self.lastWave1RequestCount = wave1Reqs
             self.lastWave1DurationMs = max(1, Int(Date().timeIntervalSince(wave1Start) * 1000))
             self.lastFullSyncAt = Date()
+            self.lastSyncNetworkSignature = router.currentNetworkSignature
             LunaNotificationCenterStore.shared.scheduleRebuildFromLiveStores()
 
             // T2：强制刷新（下拉刷新 / 手动重连）立即并行补齐全部辅助模块；冷启动 / 回前台延后 1.5s 以 .utility 错峰预热

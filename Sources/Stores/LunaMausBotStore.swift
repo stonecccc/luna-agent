@@ -126,18 +126,20 @@ public enum LunaStreamPacerPolicy {
 @MainActor
 @Observable
 public final class LunaActiveStreamBubbleState {
-    public private(set) var id: String = ""
-    public private(set) var text: String = ""
-    public private(set) var cleanedTargetText: String = ""
+    @ObservationIgnored public private(set) var id: String = ""
+    @ObservationIgnored public private(set) var text: String = ""
+    @ObservationIgnored public private(set) var cleanedTargetText: String = ""
     public private(set) var displayedCleanedText: String = ""
     public private(set) var displayedCharCount: Int = 0
-    public private(set) var lastRevealCount: Int = 0
-    public private(set) var lastRevealToken: Int = 0
-    public private(set) var turnId: String? = nil
-    public private(set) var atMs: Double = 0
-    public private(set) var lastUpdatedAtMs: Double = 0
+    @ObservationIgnored public private(set) var lastRevealCount: Int = 0
+    @ObservationIgnored public private(set) var lastRevealToken: Int = 0
+    @ObservationIgnored public private(set) var turnId: String? = nil
+    @ObservationIgnored public private(set) var atMs: Double = 0
+    @ObservationIgnored public private(set) var lastUpdatedAtMs: Double = 0
     public private(set) var isActive: Bool = false
     public private(set) var hasVisibleStreamingText: Bool = false
+    /// 显式存储的积压吐字开关（仅在状态跃迁时触发 @Observable，避免依赖 @ObservationIgnored 的 cleanedTargetText）
+    public private(set) var needsPacingTick: Bool = false
     @ObservationIgnored public var needsParagraphBreak: Bool = false
 
     @ObservationIgnored private var stableRawPrefix: String = ""
@@ -146,12 +148,14 @@ public final class LunaActiveStreamBubbleState {
     @ObservationIgnored private var lastPacingDate: Date? = nil
     @ObservationIgnored private var pacingFractionalCarry: Double = 0
 
-    /// 仍有未吐完的字符需要 60/120Hz 帧同步驱动
-    public var needsPacingTick: Bool {
-        isActive && displayedCleanedText != cleanedTargetText
-    }
-
     public init() {}
+
+    private func syncNeedsPacingTick() {
+        let next = isActive && displayedCleanedText != cleanedTargetText
+        if needsPacingTick != next {
+            needsPacingTick = next
+        }
+    }
 
     public func snapshot() -> LunaStreamMessageSnapshot? {
         guard isActive else { return nil }
@@ -193,27 +197,31 @@ public final class LunaActiveStreamBubbleState {
             self.text = mergedText
             if let resolvedTurn { self.turnId = resolvedTurn }
             self.lastUpdatedAtMs = nowMs
-            self.isActive = true
+            if !self.isActive { self.isActive = true }
         case .createNewBubble(let initialText, let resolvedTurn):
             self.id = "stream-\(threadId)-\(UUID().uuidString)"
             self.atMs = nowMs
             self.lastUpdatedAtMs = nowMs
             self.text = initialText
             self.turnId = resolvedTurn
-            self.isActive = true
+            if !self.isActive { self.isActive = true }
             self.stableRawPrefix = ""
             self.stableCleanedPrefix = ""
             self.cleanedTargetText = ""
-            self.displayedCleanedText = ""
-            self.displayedCharCount = 0
+            if !self.displayedCleanedText.isEmpty { self.displayedCleanedText = "" }
+            if self.displayedCharCount != 0 { self.displayedCharCount = 0 }
             self.lastRevealCount = 0
             self.lastPacingDate = nil
             self.pacingFractionalCarry = 0
         }
 
         updateCleanedTarget(allowPureEnglish: allowPureEnglish)
-        self.hasVisibleStreamingText = !cleanedTargetText.isEmpty
+        let nextVisible = !cleanedTargetText.isEmpty
+        if self.hasVisibleStreamingText != nextVisible {
+            self.hasVisibleStreamingText = nextVisible
+        }
         reconcileDisplayedAfterTargetUpdate()
+        syncNeedsPacingTick()
     }
 
     /// 60/120Hz 帧同步推进视觉吐字（由 TimelineView 在屏幕刷新时调用）
@@ -221,9 +229,10 @@ public final class LunaActiveStreamBubbleState {
         guard isActive, displayedCleanedText != cleanedTargetText else {
             lastPacingDate = nil
             pacingFractionalCarry = 0
+            syncNeedsPacingTick()
             return
         }
-        let dt = lastPacingDate.map { now.timeIntervalSince($0) } ?? (1.0 / 60.0)
+        let dt = lastPacingDate.map { now.timeIntervalSince($0) } ?? (1.0 / 24.0)
         lastPacingDate = now
 
         guard cleanedTargetText.utf8.starts(with: displayedCleanedText.utf8) else {
@@ -242,14 +251,17 @@ public final class LunaActiveStreamBubbleState {
         )
         guard step > 0 else { return }
         let nextEndIdx = cleanedTargetText.index(startIdx, offsetBy: step, limitedBy: cleanedTargetText.endIndex) ?? cleanedTargetText.endIndex
-        displayedCleanedText = String(cleanedTargetText[..<nextEndIdx])
-        displayedCharCount = displayedCleanedText.count
+        let nextText = String(cleanedTargetText[..<nextEndIdx])
+        if displayedCleanedText != nextText { displayedCleanedText = nextText }
+        let nextCount = nextText.count
+        if displayedCharCount != nextCount { displayedCharCount = nextCount }
         lastRevealCount = step
         lastRevealToken &+= 1
         if displayedCleanedText == cleanedTargetText {
             lastPacingDate = nil
             pacingFractionalCarry = 0
         }
+        syncNeedsPacingTick()
     }
 
     public func flushPacingImmediately() {
@@ -258,12 +270,14 @@ public final class LunaActiveStreamBubbleState {
 
     private func snapDisplayedToTarget() {
         let prevCount = displayedCharCount
-        displayedCleanedText = cleanedTargetText
-        displayedCharCount = cleanedTargetText.count
+        if displayedCleanedText != cleanedTargetText { displayedCleanedText = cleanedTargetText }
+        let nextCount = cleanedTargetText.count
+        if displayedCharCount != nextCount { displayedCharCount = nextCount }
         lastRevealCount = max(0, displayedCharCount - prevCount)
         if lastRevealCount > 0 { lastRevealToken &+= 1 }
         lastPacingDate = nil
         pacingFractionalCarry = 0
+        syncNeedsPacingTick()
     }
 
     private func reconcileDisplayedAfterTargetUpdate() {
@@ -328,12 +342,13 @@ public final class LunaActiveStreamBubbleState {
                     return
                 }
             }
+            let tailAllowEnglish = allowPureEnglish || !stableCleanedPrefix.isEmpty
             let tailClean = remaining.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? ""
                 : LunaWorkNoiseFilter.cleanAssistantDisplayText(
                     remaining,
                     isStreaming: true,
-                    allowPureEnglish: allowPureEnglish
+                    allowPureEnglish: tailAllowEnglish
                 )
             cleanedTargetText = tailClean.isEmpty
                 ? stableCleanedPrefix
@@ -397,15 +412,16 @@ public final class LunaActiveStreamBubbleState {
         id = ""
         text = ""
         cleanedTargetText = ""
-        displayedCleanedText = ""
-        displayedCharCount = 0
+        if !displayedCleanedText.isEmpty { displayedCleanedText = "" }
+        if displayedCharCount != 0 { displayedCharCount = 0 }
         lastRevealCount = 0
         lastRevealToken = 0
         turnId = nil
         atMs = 0
         lastUpdatedAtMs = 0
-        isActive = false
-        hasVisibleStreamingText = false
+        if isActive { isActive = false }
+        if hasVisibleStreamingText { hasVisibleStreamingText = false }
+        if needsPacingTick { needsPacingTick = false }
         needsParagraphBreak = false
         stableRawPrefix = ""
         stableCleanedPrefix = ""
@@ -773,6 +789,12 @@ public final class LunaMausBotStore {
     public var digestsByTurnId: [String: LunaMausDigest] = [:]
     public var isLoadingBots = false; public var isConnected = false; public var isSSEConnected = false; public var isReconnecting = false
     public var lastLatencyMs: Int? = nil; public var consecutiveFailures = 0; public var lastError: String?; public var lastSyncAt: Date?
+    public internal(set) var routeEpoch: UInt64 = 0
+    public internal(set) var isAuthExpiredError = false
+    public internal(set) var isServerBusy = false
+    public internal(set) var hasEverConnectedInSession = false
+    public internal(set) var isDisconnectGraceExpired = false
+    public internal(set) var disconnectGraceStartedAt: Date? = nil
     public private(set) var workingSubBotsCount = 0; public private(set) var botsVersion = 0; public private(set) var boardVersion = 0
     public private(set) var pendingWidgetsVersion = 0
     public internal(set) var catalogRevision = 0
@@ -799,7 +821,19 @@ public final class LunaMausBotStore {
     @ObservationIgnored var manualCompactingThreads: Set<String> = []
     @ObservationIgnored let localCache = ChatLocalCache.shared
     @ObservationIgnored var sseTask: Task<Void, Never>?; @ObservationIgnored var sseGeneration = 0
-    @ObservationIgnored var lastSSEActivityAt: Date = .distantPast; @ObservationIgnored let sseStaleThresholdSeconds: TimeInterval = 40
+    @ObservationIgnored var sseBoundBaseURL: String = ""
+    @ObservationIgnored var lastSSEEventId: String? = nil
+    @ObservationIgnored var sseSleepTask: Task<Void, Never>? = nil
+    @ObservationIgnored var lastFailureBucketAt: Date = .distantPast
+    @ObservationIgnored var lastAutoRouteEvalTriggeredAt: Date = .distantPast
+    @ObservationIgnored var disconnectGraceTimerTask: Task<Void, Never>? = nil
+    @ObservationIgnored var serverBusyClearTask: Task<Void, Never>? = nil
+    @ObservationIgnored var pendingMessageRefreshTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var inFlightMessageRefreshThreads: Set<String> = []
+    @ObservationIgnored var followUpMessageRefreshBypassETag: [String: Bool] = [:]
+    @ObservationIgnored var pendingMessageRefreshBypassETag: [String: Bool] = [:]
+    @ObservationIgnored var pendingMessageRefreshExpectMedia: [String: Bool] = [:]
+    @ObservationIgnored var lastSSEActivityAt: Date = .distantPast; @ObservationIgnored let sseStaleThresholdSeconds: TimeInterval = 35
     @ObservationIgnored var activeThreadIdForSSE: String?; @ObservationIgnored public internal(set) var lastActiveThreadId: String?
     @ObservationIgnored var lastBotsRefreshAt: Date = .distantPast
     @ObservationIgnored var pendingDeltaBuffer: [String: LunaPendingStreamDelta] = [:]; @ObservationIgnored var deltaFlushTask: Task<Void, Never>?
@@ -919,14 +953,178 @@ public final class LunaMausBotStore {
         _ = await (b, m, j)
     }
 
+    /// EWMA 平滑更新延迟（新值权重 0.6，旧值权重 0.4），避免单次毛刺导致黄灯长期卡死
+    public func recordObservedLatencyMs(_ newMs: Int) {
+        let clamped = max(1, newMs)
+        if let old = lastLatencyMs {
+            lastLatencyMs = max(1, Int((0.6 * Double(clamped) + 0.4 * Double(old)).rounded()))
+        } else {
+            lastLatencyMs = clamped
+        }
+    }
+
+    /// 开始 2.5 秒断连静默宽限期（未满 2.5s 时 UI 保持稳定，避免锁屏亮屏/切网瞬间闪黄闪红）
+    func beginDisconnectGraceTimerIfNeeded() {
+        guard disconnectGraceStartedAt == nil else { return }
+        disconnectGraceStartedAt = Date()
+        isDisconnectGraceExpired = false
+        disconnectGraceTimerTask?.cancel()
+        disconnectGraceTimerTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(2500))
+            guard let self, !Task.isCancelled else { return }
+            if !self.isSSEConnected || !self.isConnected {
+                self.isDisconnectGraceExpired = true
+            }
+        }
+    }
+
+    /// 恢复健康连接时立刻终止宽限期计时器
+    func clearDisconnectGraceTimer() {
+        disconnectGraceTimerTask?.cancel()
+        disconnectGraceTimerTask = nil
+        disconnectGraceStartedAt = nil
+        isDisconnectGraceExpired = false
+    }
+
+    /// 当前是否仍处于 2.5 秒静默宽限期内（未配置或 401/403 口令失效不走宽限期）
+    public var isWithinDisconnectGracePeriod: Bool {
+        guard isConfigured, !isAuthExpiredError else { return false }
+        guard !isSSEConnected || !isConnected || isReconnecting else { return false }
+        if isDisconnectGraceExpired { return false }
+        if let started = disconnectGraceStartedAt {
+            return Date().timeIntervalSince(started) < 2.5
+        }
+        return false
+    }
+
+    /// 当前 SSE 通道心跳是否活跃（用于区分「物理真断网」与「电脑主进程繁忙」）
+    public var isSSEHeartbeatAlive: Bool {
+        isSSEConnected && Date().timeIntervalSince(lastSSEActivityAt) <= sseStaleThresholdSeconds
+    }
+
+    func markServerBusyTemporarily() {
+        isServerBusy = true
+        serverBusyClearTask?.cancel()
+        serverBusyClearTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(12))
+            guard let self, !Task.isCancelled else { return }
+            self.isServerBusy = false
+        }
+    }
+
+    func clearServerBusyState() {
+        serverBusyClearTask?.cancel()
+        serverBusyClearTask = nil
+        isServerBusy = false
+    }
+
+    /// 校验代次后记录成功响应；若属于旧路由代次则直接丢弃并返回 false
+    @discardableResult
+    func recordTransportSuccess(reqEpoch: UInt64, latencyMs: Int? = nil) -> Bool {
+        guard reqEpoch == routeEpoch else { return false }
+        consecutiveFailures = 0
+        isConnected = true
+        isAuthExpiredError = false
+        clearServerBusyState()
+        hasEverConnectedInSession = true
+        lastError = nil
+        lastSyncAt = Date()
+        clearDisconnectGraceTimer()
+        if let ms = latencyMs {
+            recordObservedLatencyMs(ms)
+        }
+        return true
+    }
+
+    /// 校验代次后记录传输失败：
+    /// 1) 旧路由代次的超时/取消包直接丢弃，绝不污染当前健康通道；
+    /// 2) 当 SSE 心跳仍活跃且仅为单次业务请求超时/繁忙时，判定为「电脑正在忙」，绝不标红断连、不触发切道拆连接；
+    /// 3) 1.5s 窗口内并发多路失败只计 1 次失败轮次；
+    /// 4) 连续失败 >= 2 且满足 10s 冷却时触发路由重评（彻底修复 == 2 锁死自愈）。
+    @discardableResult
+    func recordTransportFailure(
+        reqEpoch: UInt64,
+        httpStatusCode: Int? = nil,
+        isTimeout: Bool = false,
+        isSSETransport: Bool = false,
+        routerReason: String,
+        now: Date = Date()
+    ) -> Bool {
+        guard reqEpoch == routeEpoch else { return false }
+        if let code = httpStatusCode, code == 401 || code == 403 {
+            isAuthExpiredError = true
+            clearServerBusyState()
+            isConnected = false
+            isReconnecting = false
+            clearDisconnectGraceTimer()
+            isDisconnectGraceExpired = true
+            return true
+        }
+        let isBusyStatus = httpStatusCode.map { $0 == 429 || (500...599).contains($0) } ?? false
+        if !isSSETransport && isSSEHeartbeatAlive && (isTimeout || isBusyStatus) {
+            // 物理链路与 SSE 心跳均畅通，仅电脑主进程繁忙：温和提示，绝不标红断连、不拆连接、不切道
+            markServerBusyTemporarily()
+            return true
+        }
+        if consecutiveFailures == 0 || now.timeIntervalSince(lastFailureBucketAt) >= 1.5 {
+            lastFailureBucketAt = now
+            consecutiveFailures += 1
+        }
+        beginDisconnectGraceTimerIfNeeded()
+        if Self.shouldMarkDisconnectedAfterRefreshFailure(consecutiveFailures: consecutiveFailures, httpStatusCode: httpStatusCode) {
+            isConnected = false
+            isReconnecting = false
+        } else {
+            isReconnecting = true
+        }
+        if consecutiveFailures >= 2 && now.timeIntervalSince(lastAutoRouteEvalTriggeredAt) >= 10.0 {
+            lastAutoRouteEvalTriggeredAt = now
+            let normalizedReason = routerReason.contains("error") ? routerReason : "\(routerReason)-error"
+            Task { await LunaEndpointRouter.shared.evaluateBestEndpointIfNeeded(reason: normalizedReason) }
+        }
+        return true
+    }
+
+    public func resetLastSSEEventIdForServerChange() {
+        lastSSEEventId = nil
+    }
+
+    func cancelAllCoalescedMessageRefreshes() {
+        for task in pendingMessageRefreshTasks.values { task.cancel() }
+        pendingMessageRefreshTasks.removeAll()
+        inFlightMessageRefreshThreads.removeAll()
+        followUpMessageRefreshBypassETag.removeAll()
+        pendingMessageRefreshBypassETag.removeAll()
+        pendingMessageRefreshExpectMedia.removeAll()
+    }
+
     public var connectionHealth: LunaConnectionHealth {
-        guard isConfigured else { return .red(reason: "未配置服务地址") }
-        if isSSEConnected {
-            if let ms = lastLatencyMs, ms >= 4000 { return .yellow(reason: "网络较慢 · 延迟 \(ms) ms", isSlow: true) }
+        guard isConfigured else { return .red(reason: "还没连上电脑，扫码即可开始使用") }
+        if isAuthExpiredError {
+            return .red(reason: "连接口令已失效，扫一下电脑新二维码即可恢复")
+        }
+        let router = LunaEndpointRouter.shared
+        if !router.hasNetworkPath {
+            if router.isNoNetworkGraceExpired {
+                return .red(reason: "手机现在没有连上网，连上网后会自动恢复")
+            }
             return .green
         }
-        if isReconnecting || (sseTask != nil && consecutiveFailures < 2) { return .yellow(reason: "后台连接中（当前展示本地缓存）", isSlow: false) }
-        return isConnected ? .yellow(reason: "实时通道重连中…", isSlow: false) : .red(reason: "已断连（当前展示本地缓存）")
+        if isSSEConnected {
+            if isServerBusy { return .yellow(reason: "电脑正在忙，稍候自动刷新", isSlow: true) }
+            if let ms = lastLatencyMs, ms >= 4000 { return .yellow(reason: "当前网络有点慢，正在尽量加快响应", isSlow: true) }
+            return .green
+        }
+        // 2.5 秒静默宽限期内保持绿灯，彻底消除亮屏/切网瞬间的误报闪烁
+        if isWithinDisconnectGracePeriod {
+            return .green
+        }
+        if isReconnecting || router.isActivelyRecoveringRoute || (sseTask != nil && consecutiveFailures < 2) {
+            return .yellow(reason: "正在重新连接电脑，稍等片刻…", isSlow: false)
+        }
+        return isConnected
+            ? .yellow(reason: "正在恢复实时同步…", isSlow: false)
+            : .red(reason: "暂时联系不上你的电脑，点击即可重试")
     }
 
     func reconcileTrackedTasksAndNotify() {
@@ -1229,13 +1427,20 @@ public final class LunaMausBotStore {
     }
 
     public func clearConfig() {
+        routeEpoch &+= 1
+        lastSSEEventId = nil
+        clearDisconnectGraceTimer()
+        cancelAllCoalescedMessageRefreshes()
         stopEventStream(); baseURL = ""; cachedMausBotToken = ""; hydratedDiskThreadIds.removeAll(); inflightDiskHydrationIds.removeAll()
         defaults.removeObject(forKey: baseURLKey); LunaKeychain.saveMausBotToken("")
         AppConfigStore.shared.config.api.mausBotURL = ""; AppConfigStore.shared.config.api.mausBotToken = ""
         _ = AppConfigStore.shared.save(message: "已清空 Luna Agent 连接配置")
-        bots = []; resetAllThreadStates(); digestsByTurnId = [:]; isConnected = false; lastError = nil
+        bots = []; resetAllThreadStates(); digestsByTurnId = [:]; isConnected = false; isAuthExpiredError = false; hasEverConnectedInSession = false; lastLatencyMs = nil; lastError = nil
         queuedTasks = []; taskQueueSummary = nil; taskQueueLocks = .empty; taskQueueUnsupportedBaseURL = nil; mutatingQueueTaskIds.removeAll()
-        Task { await APIClient.shared.clearAllETagCache() }
+        Task {
+            await APIClient.shared.resetConnectionsForRouteSwitch()
+            await APIClient.shared.clearAllETagCache()
+        }
     }
 
     public func testConnection(baseURL rawURL: String, token rawToken: String) async -> (ok: Bool, message: String) {
@@ -1260,16 +1465,54 @@ public final class LunaMausBotStore {
         }
     }
 
-    public func applyConfig(baseURL rawURL: String, token rawToken: String?) {
-        let cleanURL = LunaAPIConfig.migrateLegacyCloudServerURL(rawURL)
+    public func applyConfig(baseURL rawURL: String, token rawToken: String?, triggerInitialSync: Bool = true) {
+        let oldBaseURL = APIClient.trimBaseURL(self.baseURL)
+        let cleanURL = APIClient.trimBaseURL(LunaAPIConfig.migrateLegacyCloudServerURL(rawURL))
+        let baseURLChanged = !cleanURL.isEmpty && cleanURL != oldBaseURL
         if !cleanURL.isEmpty { baseURL = cleanURL; defaults.set(cleanURL, forKey: baseURLKey) }
         if let tok = rawToken?.trimmingCharacters(in: .whitespacesAndNewlines), !tok.isEmpty {
             cachedMausBotToken = tok
             LunaKeychain.saveMausBotToken(tok)
+            isAuthExpiredError = false
         }
         lastError = nil
+        if baseURLChanged {
+            routeEpoch &+= 1
+            consecutiveFailures = 0
+            lastFailureBucketAt = .distantPast
+            lastLatencyMs = nil
+            isAuthExpiredError = false
+            clearServerBusyState()
+            cancelAllCoalescedMessageRefreshes()
+            // 硬停旧 SSE，彻底杜绝 REST 走新路、SSE 挂旧路的脑裂与 50s 死连接假在线
+            stopEventStream()
+        }
         queuedTasks = []; taskQueueSummary = nil; taskQueueLocks = .empty; taskQueueUnsupportedBaseURL = nil; mutatingQueueTaskIds.removeAll()
-        if isConfigured { Task { await refreshBots(); await refreshInstances(); await refreshServerConfig(); startEventStreamIfNeeded() } }
+        guard isConfigured else { return }
+        if baseURLChanged {
+            let switchEpoch = routeEpoch
+            Task { @MainActor [weak self] in
+                await APIClient.shared.resetConnectionsForRouteSwitch()
+                guard let self, self.routeEpoch == switchEpoch, self.isConfigured else { return }
+                // 立即重启新 SSE，绝不等待 REST 串行跑完
+                self.startEventStreamIfNeeded(forceRestartIfStale: true)
+                if triggerInitialSync {
+                    async let b: Void = self.refreshBots()
+                    async let i: Void = self.refreshInstances()
+                    async let s: Void = self.refreshServerConfig()
+                    _ = await (b, i, s)
+                }
+            }
+        } else if triggerInitialSync {
+            startEventStreamIfNeeded(forceRestartIfStale: false)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                async let b: Void = self.refreshBots()
+                async let i: Void = self.refreshInstances()
+                async let s: Void = self.refreshServerConfig()
+                _ = await (b, i, s)
+            }
+        }
     }
 
     nonisolated static func extractServerError(from data: Data) -> String? {

@@ -28,8 +28,10 @@ struct LunaConnectionStatusLight: View {
         case .green:
             return endpointRouter.activeChannelBadgeText
         case .yellow(_, let isSlow):
-            return isSlow ? "网络较慢" : "连接中"
+            if maus.isServerBusy { return "电脑忙" }
+            return isSlow ? "网络较慢" : "恢复中"
         case .red:
+            if !endpointRouter.hasNetworkPath { return "无网络" }
             return "已断连"
         }
     }
@@ -69,6 +71,9 @@ struct LunaConnectionStatusLight: View {
                     Label(endpointRouter.activeChannelBadgeText, systemImage: endpointRouter.activeChannelSymbolName)
                 }
                 Label(detailStatusText, systemImage: statusSymbol)
+                if let hint = endpointRouter.activeNetworkHint, !hint.isEmpty, health != .green {
+                    Text(hint)
+                }
                 Text(latencyText)
                 Text(lastSyncText)
             }

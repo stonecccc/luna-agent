@@ -56,6 +56,10 @@ if ! echo "$ENTITLEMENTS_OUT" | grep -q "com.apple.developer.healthkit"; then
   echo "ERROR: Exported IPA is missing com.apple.developer.healthkit entitlement! Aborting upload." >&2
   exit 1
 fi
+if ! echo "$ENTITLEMENTS_OUT" | grep -q "com.apple.developer.ubiquity-kvstore-identifier"; then
+  echo "ERROR: Exported IPA is missing com.apple.developer.ubiquity-kvstore-identifier entitlement! Aborting upload." >&2
+  exit 1
+fi
 if ! plutil -p "$TMP_VERIFY/Payload/Pi Link.app/Info.plist" | grep -q "NSHealthShareUsageDescription"; then
   echo "ERROR: Exported IPA Info.plist is missing NSHealthShareUsageDescription! Aborting upload." >&2
   exit 1

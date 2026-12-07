@@ -181,6 +181,9 @@ public enum LunaStreamBubbleCoordinator {
     public static func shouldRefreshMessagesForSSE(rawType: String, kind: String, toolName: String?, isToolDone: Bool) -> Bool {
         let lowerRaw = rawType.lowercased()
         let lowerKind = kind.lowercased()
+        if lowerRaw.contains("heartbeat") || lowerRaw.contains("keepalive") || lowerRaw.contains("typing") || lowerRaw.contains("item.started") || lowerRaw.contains("item.updated") {
+            return false
+        }
         if lowerKind == "message.patch" || lowerKind.contains("widget") || lowerRaw.contains("widget") {
             return true
         }
@@ -193,6 +196,17 @@ public enum LunaStreamBubbleCoordinator {
             }
         }
         return false
+    }
+
+    /// 判断是否属于轮次终止类 SSE 事件（仅终止或存在活跃流式气泡/附件卡片时才绕过 ETag 缓存）
+    public static func isTurnTerminalSSEEvent(rawType: String) -> Bool {
+        let low = rawType.lowercased()
+        return low.contains("turn.complete")
+            || low.contains("turn.done")
+            || low.contains("turn.finish")
+            || low.contains("reply")
+            || low == "done"
+            || low == "completed"
     }
 
     /// 判断当前线程消息是否应被视为“仍在流式输出”（仅未封口的 stream- 占位，或服务端显式标 turnTerminal==false 且本线程正在执行）
@@ -208,6 +222,153 @@ public enum LunaStreamBubbleCoordinator {
             return turnTerminal != true
         }
         return isCurrentThreadJobActive && isLatestMessage && turnTerminal == false
+    }
+}
+
+/// P0-1/P0-3/P0-5 纯函数核心：路由代次隔离、1.5s 失败窗口聚合、>=2 自愈触发冷却与 EWMA 延迟平滑
+public struct LunaRouteHealthTracker: Sendable {
+    public private(set) var routeEpoch: UInt64 = 0
+    public private(set) var boundBaseURL: String = ""
+    public private(set) var consecutiveFailures: Int = 0
+    public private(set) var lastLatencyMs: Int? = nil
+    public private(set) var isServerBusy: Bool = false
+    private var lastFailureBucketAt: Date = .distantPast
+    private var lastAutoRouteEvalAt: Date = .distantPast
+
+    public init(initialBaseURL: String = "") {
+        self.boundBaseURL = initialBaseURL
+    }
+
+    /// 切换路由：递增代次、清零失败与旧延迟毛刺
+    @discardableResult
+    public mutating func switchRoute(to newBaseURL: String) -> Bool {
+        let clean = newBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !clean.isEmpty, clean != boundBaseURL else { return false }
+        boundBaseURL = clean
+        routeEpoch &+= 1
+        consecutiveFailures = 0
+        isServerBusy = false
+        lastLatencyMs = nil
+        lastFailureBucketAt = .distantPast
+        return true
+    }
+
+    /// 记录成功：旧代次包直接丢弃；有效包用 EWMA (0.6 new + 0.4 old) 平滑更新延迟
+    @discardableResult
+    public mutating func recordSuccess(reqEpoch: UInt64, latencyMs: Int?) -> Bool {
+        guard reqEpoch == routeEpoch else { return false }
+        consecutiveFailures = 0
+        isServerBusy = false
+        if let ms = latencyMs {
+            let clamped = max(1, ms)
+            if let old = lastLatencyMs {
+                lastLatencyMs = max(1, Int((0.6 * Double(clamped) + 0.4 * Double(old)).rounded()))
+            } else {
+                lastLatencyMs = clamped
+            }
+        }
+        return true
+    }
+
+    /// 记录失败：
+    /// 1) 旧代次包直接丢弃；
+    /// 2) SSE 心跳仍活跃且仅为业务超时/繁忙时，只置 isServerBusy，绝不累加失败也不触发切道；
+    /// 3) 1.5s 窗口内并发失败只计 1 次；>= 2 且满 10s 冷却返回 shouldEvaluateRoute = true
+    public mutating func recordFailure(
+        reqEpoch: UInt64,
+        isSSEHeartbeatAlive: Bool = false,
+        isBusinessTimeoutOrBusy: Bool = false,
+        now: Date = Date()
+    ) -> (accepted: Bool, shouldEvaluateRoute: Bool) {
+        guard reqEpoch == routeEpoch else { return (false, false) }
+        if isSSEHeartbeatAlive && isBusinessTimeoutOrBusy {
+            isServerBusy = true
+            return (true, false)
+        }
+        if consecutiveFailures == 0 || now.timeIntervalSince(lastFailureBucketAt) >= 1.5 {
+            lastFailureBucketAt = now
+            consecutiveFailures += 1
+        }
+        let shouldEval = consecutiveFailures >= 2 && now.timeIntervalSince(lastAutoRouteEvalAt) >= 10.0
+        if shouldEval {
+            lastAutoRouteEvalAt = now
+        }
+        return (true, shouldEval)
+    }
+}
+
+/// P0-3 SSE 主动看门狗与 Clean EOF 退避策略纯函数
+public enum LunaSSEWatchdogPolicy {
+    public static let idleWatchdogSeconds: TimeInterval = 35.0
+    public static let stableConnectionSeconds: TimeInterval = 15.0
+    public static let minCleanEOFBackoffSeconds: Double = 1.0
+    public static let maxBackoffSeconds: Double = 20.0
+
+    public static func nextBackoffAfterCleanEOF(currentBackoff: Double, aliveSeconds: TimeInterval) -> (delaySeconds: Double, nextBackoff: Double) {
+        if aliveSeconds >= stableConnectionSeconds {
+            return (minCleanEOFBackoffSeconds, minCleanEOFBackoffSeconds)
+        }
+        let delay = max(minCleanEOFBackoffSeconds, min(currentBackoff, maxBackoffSeconds))
+        let next = min(max(delay * 2.0, 2.0), maxBackoffSeconds)
+        return (delay, next)
+    }
+}
+
+/// P0-2 按 threadId 粒度的 Trailing Debounce + Single-Flight 合并器（同线程永远最多 1 路在飞）
+public actor LunaThreadRefreshCoalescer {
+    private let debounceMs: UInt64
+    private let executor: @Sendable (String, Bool) async -> Void
+    private var pendingTasks: [String: Task<Void, Never>] = [:]
+    private var inFlightThreads: Set<String> = []
+    private var pendingBypassETag: [String: Bool] = [:]
+    private var followUpNeedsBypassETag: [String: Bool] = [:]
+
+    public init(debounceMs: UInt64 = 250, executor: @escaping @Sendable (String, Bool) async -> Void) {
+        self.debounceMs = debounceMs
+        self.executor = executor
+    }
+
+    public func enqueue(threadId: String, bypassETag: Bool) {
+        guard !threadId.isEmpty else { return }
+        if inFlightThreads.contains(threadId) {
+            followUpNeedsBypassETag[threadId] = (followUpNeedsBypassETag[threadId] ?? false) || bypassETag
+            return
+        }
+        pendingBypassETag[threadId] = (pendingBypassETag[threadId] ?? false) || bypassETag
+        pendingTasks[threadId]?.cancel()
+        let delayNs = debounceMs * 1_000_000
+        pendingTasks[threadId] = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: delayNs)
+            guard !Task.isCancelled else { return }
+            await self?.runIfReady(threadId: threadId)
+        }
+    }
+
+    public func cancelAll() {
+        for task in pendingTasks.values { task.cancel() }
+        pendingTasks.removeAll()
+        pendingBypassETag.removeAll()
+        followUpNeedsBypassETag.removeAll()
+    }
+
+    private func runIfReady(threadId: String) async {
+        pendingTasks.removeValue(forKey: threadId)
+        guard !inFlightThreads.contains(threadId) else {
+            let flag = pendingBypassETag.removeValue(forKey: threadId) ?? false
+            followUpNeedsBypassETag[threadId] = (followUpNeedsBypassETag[threadId] ?? false) || flag
+            return
+        }
+        inFlightThreads.insert(threadId)
+        var currentBypass = pendingBypassETag.removeValue(forKey: threadId) ?? false
+        while true {
+            await executor(threadId, currentBypass)
+            if let followBypass = followUpNeedsBypassETag.removeValue(forKey: threadId) {
+                currentBypass = followBypass
+                continue
+            }
+            break
+        }
+        inFlightThreads.remove(threadId)
     }
 }
 // END_STREAM_BUBBLE_CORE
@@ -247,10 +408,13 @@ extension LunaMausBotStore {
     public func reconnectNow() async {
         reloadConfigFromPersistence()
         guard isConfigured else { return }
-        await APIClient.shared.resetAllBackoff()
+        routeEpoch &+= 1
+        await APIClient.shared.resetConnectionsForRouteSwitch()
         stopEventStream()
         sealStaleActiveStreamBubbles()
         consecutiveFailures = 0
+        lastFailureBucketAt = .distantPast
+        isAuthExpiredError = false
         isReconnecting = true
         startEventStreamIfNeeded(forceRestartIfStale: true)
         async let b: Void = refreshBots()
@@ -268,79 +432,178 @@ extension LunaMausBotStore {
         }
     }
 
+    /// 切网/回前台瞬间唤醒正处于退避睡眠或已僵死的 SSE 任务
+    public func wakeSSEIfReconnectingOrStale() {
+        reloadConfigFromPersistence()
+        guard isConfigured else { return }
+        let currentBase = APIClient.trimBaseURL(self.baseURL)
+        if let sleepTask = sseSleepTask {
+            sleepTask.cancel()
+            sseSleepTask = nil
+        }
+        if sseTask == nil {
+            startEventStreamIfNeeded(forceRestartIfStale: true)
+            return
+        }
+        let baseMismatch = !sseBoundBaseURL.isEmpty && sseBoundBaseURL != currentBase
+        let isStale = !isSSEConnected || Date().timeIntervalSince(lastSSEActivityAt) > sseStaleThresholdSeconds
+        if baseMismatch || isStale {
+            stopEventStream()
+            startEventStreamIfNeeded(forceRestartIfStale: true)
+        }
+    }
+
+    /// P0-2 按 threadId 粒度的 250ms Trailing Debounce + Single-Flight 合并器（同线程最多 1 路在飞）
+    public func scheduleCoalescedMessageRefresh(
+        threadId: String,
+        bypassETag: Bool,
+        expectMediaOrWidget: Bool = false
+    ) {
+        guard !threadId.isEmpty, isConfigured else { return }
+        if inFlightMessageRefreshThreads.contains(threadId) {
+            followUpMessageRefreshBypassETag[threadId] = (followUpMessageRefreshBypassETag[threadId] ?? false) || bypassETag
+            if expectMediaOrWidget { pendingMessageRefreshExpectMedia[threadId] = true }
+            return
+        }
+        pendingMessageRefreshBypassETag[threadId] = (pendingMessageRefreshBypassETag[threadId] ?? false) || bypassETag
+        if expectMediaOrWidget { pendingMessageRefreshExpectMedia[threadId] = true }
+        pendingMessageRefreshTasks[threadId]?.cancel()
+        pendingMessageRefreshTasks[threadId] = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard let self, !Task.isCancelled else { return }
+            await self.drainCoalescedMessageRefresh(for: threadId)
+        }
+    }
+
+    private func drainCoalescedMessageRefresh(for threadId: String) async {
+        pendingMessageRefreshTasks.removeValue(forKey: threadId)
+        guard !inFlightMessageRefreshThreads.contains(threadId) else {
+            let bypass = pendingMessageRefreshBypassETag.removeValue(forKey: threadId) ?? false
+            followUpMessageRefreshBypassETag[threadId] = (followUpMessageRefreshBypassETag[threadId] ?? false) || bypass
+            return
+        }
+        inFlightMessageRefreshThreads.insert(threadId)
+        defer { inFlightMessageRefreshThreads.remove(threadId) }
+
+        var shouldBypassETag = pendingMessageRefreshBypassETag.removeValue(forKey: threadId) ?? false
+        var expectMediaOrWidget = pendingMessageRefreshExpectMedia.removeValue(forKey: threadId) ?? false
+
+        while true {
+            let activeEpoch = routeEpoch
+            async let m: Void = self.loadMessages(
+                threadId: threadId,
+                bypassCoalesce: false,
+                bypassETagCache: shouldBypassETag
+            )
+            async let j: Void = self.loadJob(threadId: threadId)
+            _ = await (m, j)
+
+            if expectMediaOrWidget, activeEpoch == routeEpoch {
+                let st = self.threadState(for: threadId)
+                if st.isExpectingImagePreview || st.isExpectingWidgetCard || st.pendingMarkdownDocTitle != nil {
+                    try? await Task.sleep(for: .milliseconds(280))
+                    if activeEpoch == routeEpoch {
+                        await self.loadMessages(threadId: threadId, bypassCoalesce: false, bypassETagCache: true)
+                    }
+                }
+            }
+
+            if let followBypass = followUpMessageRefreshBypassETag.removeValue(forKey: threadId) {
+                shouldBypassETag = followBypass
+                expectMediaOrWidget = pendingMessageRefreshExpectMedia.removeValue(forKey: threadId) ?? false
+                continue
+            }
+            break
+        }
+    }
+
     public func startEventStreamIfNeeded(forceRestartIfStale: Bool = false) {
         guard isConfigured else { return }
+        let currentBase = APIClient.trimBaseURL(self.baseURL)
         if sseTask != nil {
+            let baseChanged = !sseBoundBaseURL.isEmpty && sseBoundBaseURL != currentBase
             let isStale = !isSSEConnected || Date().timeIntervalSince(lastSSEActivityAt) > sseStaleThresholdSeconds
-            if forceRestartIfStale && isStale { stopEventStream() } else { return }
+            if baseChanged || (forceRestartIfStale && isStale) { stopEventStream() } else { return }
         }
         sseGeneration &+= 1
         let myGen = sseGeneration
+        let myRouteEpoch = routeEpoch
+        sseBoundBaseURL = currentBase
         isReconnecting = !isSSEConnected && consecutiveFailures < 2
+        if !isSSEConnected || !isConnected {
+            beginDisconnectGraceTimerIfNeeded()
+        }
         let initialBaseURL = self.baseURL
         let initialToken = self.resolvedToken
         // 关键性能优化（P0-3）：SSE 流读取、按行切分、JSON 解析与 delta 批合并全链路退居后台线程，严禁逐字节调度 @MainActor
         sseTask = Task.detached(priority: .userInitiated) { [weak self] in
-            var backoffSec: UInt64 = 2
+            var backoffSec: Double = 1.0
             var activeBaseURL = initialBaseURL
             var activeToken = initialToken
             var hasConnectedOnce = false
 
             while !Task.isCancelled {
-                let stateCheck: (valid: Bool, baseURL: String, token: String)? = await MainActor.run { [weak self] in
-                    guard let self, self.isConfigured, self.sseGeneration == myGen else { return nil }
+                let stateCheck: (valid: Bool, baseURL: String, token: String, lastEventId: String?)? = await MainActor.run { [weak self] in
+                    guard let self, self.isConfigured, self.sseGeneration == myGen, self.routeEpoch == myRouteEpoch else { return nil }
                     if !self.isSSEConnected && self.consecutiveFailures < 2 { self.isReconnecting = true }
-                    return (true, self.baseURL, self.resolvedToken)
+                    return (true, self.baseURL, self.resolvedToken, self.lastSSEEventId)
                 }
                 guard let check = stateCheck, check.valid else { break }
                 activeBaseURL = check.baseURL
                 activeToken = check.token
 
                 let connectStart = Date()
+                var connectedAt: Date? = nil
                 do {
-                    let (bytes, http) = try await APIClient.shared.openSSEStream(baseURL: activeBaseURL, token: activeToken, path: "/api/events")
+                    let (bytes, http) = try await APIClient.shared.openSSEStream(
+                        baseURL: activeBaseURL,
+                        token: activeToken,
+                        path: "/api/events",
+                        lastEventId: check.lastEventId
+                    )
                     guard !Task.isCancelled else { break }
                     guard (200...299).contains(http.statusCode) else {
                         let retryAfter = LunaRequestBackoffGate.parseRetryAfterSeconds(http.value(forHTTPHeaderField: "Retry-After"), maxSeconds: 60.0)
-                        await MainActor.run { [weak self] in
-                            guard let self, self.sseGeneration == myGen else { return }
-                            self.isSSEConnected = false; self.consecutiveFailures += 1; self.isReconnecting = self.consecutiveFailures < 2
-                            if self.consecutiveFailures == 2 {
-                                Task { await LunaEndpointRouter.shared.evaluateBestEndpointIfNeeded(reason: "sse-http-error") }
-                            }
+                        let shouldContinue = await MainActor.run { [weak self] () -> Bool in
+                            guard let self, self.sseGeneration == myGen, self.routeEpoch == myRouteEpoch else { return false }
+                            self.isSSEConnected = false
+                            self.recordTransportFailure(reqEpoch: myRouteEpoch, httpStatusCode: http.statusCode, isSSETransport: true, routerReason: "sse-http-error")
+                            return true
                         }
-                        let jitteredDelay = retryAfter ?? (Double(backoffSec) * Double.random(in: 0.85...1.15))
-                        try? await Task.sleep(for: .milliseconds(Int64(max(1000, jitteredDelay * 1000))))
-                        backoffSec = min(backoffSec * 2, 30)
+                        if !shouldContinue { break }
+                        let jitteredDelay = retryAfter ?? (backoffSec * Double.random(in: 0.85...1.15))
+                        await Self.sleepCancellableBackoff(store: self, milliseconds: Int64(max(1000, jitteredDelay * 1000)))
+                        backoffSec = min(max(backoffSec * 2.0, 2.0), LunaSSEWatchdogPolicy.maxBackoffSeconds)
                         continue
                     }
 
-                    let handshakeMs = max(1, Int(Date().timeIntervalSince(connectStart) * 1000))
-                    backoffSec = 2
+                    let handshakeAt = Date()
+                    connectedAt = handshakeAt
+                    let handshakeMs = max(1, Int(handshakeAt.timeIntervalSince(connectStart) * 1000))
                     let isReconnectHandshake = hasConnectedOnce
                     hasConnectedOnce = true
-                    await MainActor.run { [weak self] in
-                        guard let self, self.sseGeneration == myGen else { return }
-                        self.consecutiveFailures = 0; self.isConnected = true
-                        self.isSSEConnected = true; self.isReconnecting = false; self.lastSSEActivityAt = Date()
-                        if self.lastLatencyMs == nil { self.lastLatencyMs = handshakeMs }
+                    let acceptedHandshake = await MainActor.run { [weak self] () -> Bool in
+                        guard let self, self.sseGeneration == myGen, self.routeEpoch == myRouteEpoch else { return false }
+                        self.recordTransportSuccess(reqEpoch: myRouteEpoch, latencyMs: handshakeMs)
+                        self.isSSEConnected = true
+                        self.isReconnecting = false
+                        self.lastSSEActivityAt = handshakeAt
                         self.sealStaleActiveStreamBubbles()
                         let activeStreamThreads = self.threadStates.compactMap { $0.value.activeStreamBubble.isActive ? $0.key : nil }
                         if isReconnectHandshake || !activeStreamThreads.isEmpty {
                             let targetThreads = Set(activeStreamThreads + (self.activeThreadIdForSSE.map { [$0] } ?? []))
                             for tid in targetThreads where !tid.isEmpty {
-                                Task { @MainActor [weak self] in
-                                    await self?.loadMessages(threadId: tid, bypassCoalesce: true, bypassETagCache: true)
-                                }
+                                self.scheduleCoalescedMessageRefresh(threadId: tid, bypassETag: true)
                             }
                         }
+                        return true
                     }
+                    guard acceptedHandshake else { break }
 
-                    var currentEventName: String?
-                    var lastActivityReportTime = Date()
-                    let deltaCoalescer = LunaSSEDeltaCoalescer(windowMs: 24) { [weak self] batch in
+                    let lastByteBox = LunaAtomicDateBox(initial: handshakeAt)
+                    let deltaCoalescer = LunaSSEDeltaCoalescer(windowMs: 36) { [weak self] batch in
                         await MainActor.run { [weak self] in
-                            guard let self, self.sseGeneration == myGen else { return }
+                            guard let self, self.sseGeneration == myGen, self.routeEpoch == myRouteEpoch else { return }
                             self.lastSSEActivityAt = Date()
                             for (rawTid, chunk) in batch where !chunk.text.isEmpty {
                                 let tid = rawTid.isEmpty ? (self.activeThreadIdForSSE ?? "") : rawTid
@@ -353,88 +616,143 @@ extension LunaMausBotStore {
                         }
                     }
 
-                    for try await rawLine in bytes.lines {
-                        if Task.isCancelled { break }
-                        let now = Date()
-                        if now.timeIntervalSince(lastActivityReportTime) >= 5.0 {
-                            lastActivityReportTime = now
-                            await MainActor.run { [weak self] in
-                                guard let self, self.sseGeneration == myGen else { return }
-                                self.lastSSEActivityAt = now
-                            }
-                        }
-                        if rawLine.isEmpty {
-                            currentEventName = nil
-                            continue
-                        }
-                        if rawLine.hasPrefix(":") { continue }
-                        if rawLine.hasPrefix("event:") {
-                            currentEventName = rawLine.dropFirst(6).trimmingCharacters(in: .whitespaces)
-                            continue
-                        }
-                        guard rawLine.hasPrefix("data:") else { continue }
-                        let payload = rawLine.dropFirst(5).trimmingCharacters(in: .whitespaces)
-                        let evName = currentEventName
-                        currentEventName = nil
+                    // P0-3 主动 35s 心跳 Watchdog：服务端每 15s 发 keepalive，连续 35s 无字节立即取消破除 half-open 死连接
+                    try await withThrowingTaskGroup(of: Void.self) { group in
+                        group.addTask {
+                            var currentEventName: String?
+                            var lastActivityReportTime = handshakeAt
+                            for try await rawLine in bytes.lines {
+                                if Task.isCancelled { break }
+                                let now = Date()
+                                lastByteBox.touch(now)
+                                if now.timeIntervalSince(lastActivityReportTime) >= 5.0 {
+                                    lastActivityReportTime = now
+                                    await MainActor.run { [weak self] in
+                                        guard let self, self.sseGeneration == myGen, self.routeEpoch == myRouteEpoch else { return }
+                                        self.lastSSEActivityAt = now
+                                    }
+                                }
+                                if rawLine.isEmpty {
+                                    currentEventName = nil
+                                    continue
+                                }
+                                if rawLine.hasPrefix(":") { continue }
+                                if rawLine.hasPrefix("id:") {
+                                    let eventId = rawLine.dropFirst(3).trimmingCharacters(in: .whitespacesAndNewlines)
+                                    if !eventId.isEmpty {
+                                        await MainActor.run { [weak self] in
+                                            guard let self, self.sseGeneration == myGen, self.routeEpoch == myRouteEpoch else { return }
+                                            self.lastSSEEventId = eventId
+                                        }
+                                    }
+                                    continue
+                                }
+                                if rawLine.hasPrefix("event:") {
+                                    currentEventName = rawLine.dropFirst(6).trimmingCharacters(in: .whitespaces)
+                                    continue
+                                }
+                                guard rawLine.hasPrefix("data:") else { continue }
+                                let payload = rawLine.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                                let evName = currentEventName
+                                currentEventName = nil
 
-                        guard let parsed = LunaSSEBackgroundParser.parse(eventName: evName, payload: payload) else {
-                            continue
-                        }
-                        switch parsed {
-                        case .keepalive:
-                            continue
-                        case .delta(let tidKey, let text, let turnId, let mdName):
-                            await deltaCoalescer.enqueue(
-                                threadIdKey: tidKey,
-                                text: text,
-                                turnId: turnId,
-                                mdName: mdName
-                            )
-                        case .structured(let event):
-                            await deltaCoalescer.flushNow()
-                            await MainActor.run { [weak self] in
-                                guard let self, self.sseGeneration == myGen else { return }
-                                self.handleParsedSSEEvent(event)
+                                guard let parsed = LunaSSEBackgroundParser.parse(eventName: evName, payload: payload) else {
+                                    continue
+                                }
+                                switch parsed {
+                                case .keepalive:
+                                    continue
+                                case .delta(let tidKey, let text, let turnId, let mdName):
+                                    await deltaCoalescer.enqueue(
+                                        threadIdKey: tidKey,
+                                        text: text,
+                                        turnId: turnId,
+                                        mdName: mdName
+                                    )
+                                case .structured(let event):
+                                    await deltaCoalescer.flushNow()
+                                    await MainActor.run { [weak self] in
+                                        guard let self, self.sseGeneration == myGen, self.routeEpoch == myRouteEpoch else { return }
+                                        self.handleParsedSSEEvent(event)
+                                    }
+                                }
                             }
                         }
+
+                        group.addTask {
+                            while !Task.isCancelled {
+                                try await Task.sleep(for: .seconds(5))
+                                if Date().timeIntervalSince(lastByteBox.value) >= LunaSSEWatchdogPolicy.idleWatchdogSeconds {
+                                    throw URLError(.timedOut)
+                                }
+                            }
+                        }
+
+                        // 任一任务结束（Clean EOF 或 Watchdog 超时）即取消另一任务
+                        defer { group.cancelAll() }
+                        _ = try await group.next()
                     }
                     await deltaCoalescer.flushNow()
 
+                    let aliveSec = Date().timeIntervalSince(handshakeAt)
+                    let eofBackoff = LunaSSEWatchdogPolicy.nextBackoffAfterCleanEOF(currentBackoff: backoffSec, aliveSeconds: aliveSec)
+                    backoffSec = eofBackoff.nextBackoff
+
                     let shouldContinue = await MainActor.run { [weak self] () -> Bool in
-                        guard let self, self.sseGeneration == myGen else { return false }
+                        guard let self, self.sseGeneration == myGen, self.routeEpoch == myRouteEpoch else { return false }
                         self.isSSEConnected = false
+                        self.beginDisconnectGraceTimerIfNeeded()
                         if !Task.isCancelled { self.isReconnecting = self.consecutiveFailures < 2 }
                         return true
                     }
                     if !shouldContinue { break }
+                    let jitteredEOFDelay = eofBackoff.delaySeconds * Double.random(in: 0.85...1.15)
+                    await Self.sleepCancellableBackoff(store: self, milliseconds: Int64(max(850, jitteredEOFDelay * 1000)))
                 } catch {
                     if Task.isCancelled { break }
+                    if let connectedAt, Date().timeIntervalSince(connectedAt) >= LunaSSEWatchdogPolicy.stableConnectionSeconds {
+                        backoffSec = 1.0
+                    }
                     let shouldContinue = await MainActor.run { [weak self] () -> Bool in
-                        guard let self, self.sseGeneration == myGen else { return false }
+                        guard let self, self.sseGeneration == myGen, self.routeEpoch == myRouteEpoch else { return false }
                         self.isSSEConnected = false
-                        self.consecutiveFailures += 1; self.isReconnecting = self.consecutiveFailures < 2
-                        if self.consecutiveFailures == 2 {
-                            Task { await LunaEndpointRouter.shared.evaluateBestEndpointIfNeeded(reason: "sse-transport-error") }
-                        }
+                        self.recordTransportFailure(reqEpoch: myRouteEpoch, isSSETransport: true, routerReason: "sse-transport-error")
                         return true
                     }
                     if !shouldContinue { break }
-                    let jitteredDelay = Double(backoffSec) * Double.random(in: 0.85...1.15)
-                    try? await Task.sleep(for: .milliseconds(Int64(max(1000, jitteredDelay * 1000))))
-                    backoffSec = min(backoffSec * 2, 30)
+                    let jitteredDelay = backoffSec * Double.random(in: 0.85...1.15)
+                    await Self.sleepCancellableBackoff(store: self, milliseconds: Int64(max(1000, jitteredDelay * 1000)))
+                    backoffSec = min(max(backoffSec * 2.0, 2.0), LunaSSEWatchdogPolicy.maxBackoffSeconds)
                 }
             }
 
             await MainActor.run { [weak self] in
                 guard let self, self.sseGeneration == myGen else { return }
-                self.isSSEConnected = false; self.isReconnecting = false; self.sseTask = nil
+                self.isSSEConnected = false; self.isReconnecting = false; self.sseTask = nil; self.sseSleepTask = nil
+            }
+        }
+    }
+
+    private nonisolated static func sleepCancellableBackoff(store: LunaMausBotStore?, milliseconds: Int64) async {
+        let sleepTask = Task<Void, Never> {
+            _ = try? await Task.sleep(for: .milliseconds(milliseconds))
+        }
+        await MainActor.run {
+            store?.sseSleepTask = sleepTask
+        }
+        await sleepTask.value
+        await MainActor.run {
+            if store?.sseSleepTask == sleepTask {
+                store?.sseSleepTask = nil
             }
         }
     }
 
     public func stopEventStream() {
         sseGeneration &+= 1
+        sseSleepTask?.cancel(); sseSleepTask = nil
         sseTask?.cancel(); sseTask = nil
+        sseBoundBaseURL = ""
         isSSEConnected = false; isReconnecting = false; lastSSEActivityAt = .distantPast
         deltaFlushTask?.cancel(); deltaFlushTask = nil
     }
@@ -530,24 +848,20 @@ extension LunaMausBotStore {
 
         if ev.shouldRefreshMessages {
             if let tid = threadId, !tid.isEmpty {
+                let hadActiveStreamBubble = threadStates[tid]?.activeStreamBubble.isActive == true
                 flushPendingDeltasImmediately(for: tid)
                 sealActiveStreamBubbles(for: tid)
                 let shouldFetchNow = (tid == activeThreadIdForSSE) || (_messagesByThread[tid] != nil)
                 let expectMediaOrWidget = ev.isAttachTool || ev.isWidgetTool || ev.isMarkdownDocTool
                 if shouldFetchNow {
-                    Task { @MainActor [weak self] in
-                        guard let self else { return }
-                        async let m: Void = self.loadMessages(threadId: tid, bypassCoalesce: true, bypassETagCache: true)
-                        async let j: Void = self.loadJob(threadId: tid)
-                        _ = await (m, j)
-                        if expectMediaOrWidget {
-                            let st = self.threadState(for: tid)
-                            if st.isExpectingImagePreview || st.isExpectingWidgetCard || st.pendingMarkdownDocTitle != nil {
-                                try? await Task.sleep(for: .milliseconds(280))
-                                await self.loadMessages(threadId: tid, bypassCoalesce: true, bypassETagCache: true)
-                            }
-                        }
-                    }
+                    let bypassETag = hadActiveStreamBubble
+                        || LunaStreamBubbleCoordinator.isTurnTerminalSSEEvent(rawType: ev.rawType)
+                        || expectMediaOrWidget
+                    scheduleCoalescedMessageRefresh(
+                        threadId: tid,
+                        bypassETag: bypassETag,
+                        expectMediaOrWidget: expectMediaOrWidget
+                    )
                 }
             }
             if Date().timeIntervalSince(lastBotsRefreshAt) >= 2.5 {
@@ -688,6 +1002,7 @@ extension LunaMausBotStore {
         if streamNeedsSeparatorThreads.remove(threadId) != nil {
             st.activeStreamBubble.needsParagraphBreak = true
         }
+        let hadVisibleTextBefore = st.activeStreamBubble.hasVisibleStreamingText
         st.activeStreamBubble.append(
             delta: delta,
             turnId: turnId,
@@ -702,7 +1017,8 @@ extension LunaMausBotStore {
                 st.markLiveProcessing(statusText: "正在整理思路…")
                 syncSystemLiveActivity()
             }
-        } else if st.liveActivity != nil {
+        } else if !hadVisibleTextBefore && st.liveActivity != nil {
+            // P0-2：仅在 hasVisibleStreamingText 从 false -> true 跃迁时更新灵动岛，杜绝每 36ms 全量重建
             syncSystemLiveActivity()
         }
     }
@@ -920,3 +1236,24 @@ actor LunaSSEDeltaCoalescer {
     }
 }
 // END_SSE_DELTA_COALESCER_CORE
+
+private final class LunaAtomicDateBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: Date
+
+    init(initial: Date = Date()) {
+        self.storage = initial
+    }
+
+    var value: Date {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+
+    func touch(_ date: Date = Date()) {
+        lock.lock()
+        storage = date
+        lock.unlock()
+    }
+}
