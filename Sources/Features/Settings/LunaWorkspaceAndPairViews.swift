@@ -233,7 +233,7 @@ struct LunaWorkspaceDirectoriesPage: View {
     }
 }
 
-// MARK: - 5. 极简高清手机配对二维码弹窗
+// MARK: - 5. 极简高清手机配对二维码弹窗（优先 v3 一次性动态安全码，零 127.0.0.1 死码）
 
 struct LunaPairQRCodeSheet: View {
     @Environment(\.dismiss) private var dismiss
@@ -241,26 +241,61 @@ struct LunaPairQRCodeSheet: View {
     @State private var includeRelay: Bool = true
     @State private var showAdvanced: Bool = false
     @State private var copiedFeedback: Bool = false
+    @State private var v3Ticket: LunaLocalPairingTicket? = nil
+    @State private var isLoadingTicket = false
+    @State private var isPairedSuccess = false
+    @State private var remainingSeconds: Int = 300
+    @State private var repairHint: String? = nil
 
-    private var summary: LunaPairQRCodeGenerator.PayloadSummary? {
+    private var fallbackSummary: LunaPairQRCodeGenerator.PayloadSummary? {
         LunaPairQRCodeGenerator.buildPayload(overrideGatewayURL: overrideURL, includeRelay: includeRelay)
+    }
+
+    private var activeQRString: String? {
+        if let ticket = v3Ticket { return ticket.qrURL }
+        if let summary = fallbackSummary, !summary.isLocalLoopback { return summary.jsonString }
+        return nil
+    }
+
+    private var activeFingerprint: String {
+        v3Ticket?.e2eeFingerprint ?? fallbackSummary?.e2eeFingerprint ?? LunaE2EEIdentityStore.shared.localFingerprint
     }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
-                    if let summary, let cgImage = LunaPairQRCodeGenerator.renderCGImage(from: summary.jsonString, dimension: 560) {
+                    if isPairedSuccess {
+                        VStack(spacing: 14) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 56))
+                                .foregroundStyle(LunaColors.success)
+                            Text("已连上你的 iPhone！")
+                                .font(.title3.weight(.bold))
+                                .foregroundStyle(LunaColors.primaryText)
+                            Text("现在手机和电脑已经建立端到端加密直连。")
+                                .font(.subheadline)
+                                .foregroundStyle(LunaColors.secondaryText)
+                        }
+                        .padding(32)
+                        .frame(maxWidth: .infinity)
+                        .background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    } else if let qrString = activeQRString, let cgImage = LunaPairQRCodeGenerator.renderCGImage(from: qrString, dimension: 560) {
                         VStack(spacing: 14) {
                             Image(uiImage: UIImage(cgImage: cgImage)).interpolation(.none).resizable().scaledToFit()
-                                .frame(width: 248, height: 248).padding(14)
+                                .frame(width: 248, height: 248).padding(16)
                                 .background(Color.white, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                                 .shadow(color: .black.opacity(0.08), radius: 10, y: 4)
-                            Text("打开手机上的 Luna，点「扫码连接电脑」对准这里，扫完就能直接聊天。")
+                            Text("打开手机上的 Luna，对准下方二维码，3 秒建立加密直连。")
                                 .font(.subheadline).foregroundStyle(LunaColors.primaryText).multilineTextAlignment(.center)
-                            Label("端到端加密已开启 · 安全码 \(summary.e2eeFingerprint)", systemImage: "lock.shield.fill")
+                            HStack(spacing: 8) {
+                                Circle().fill(LunaColors.success).frame(width: 8, height: 8)
+                                Text(v3Ticket != nil ? "等待手机扫码直连…（\(max(1, remainingSeconds)) 秒后自动换新码）" : "等待手机扫码直连…")
+                                    .font(.caption).foregroundStyle(LunaColors.secondaryText)
+                            }
+                            Label("端到端加密 · 安全码 \(activeFingerprint)", systemImage: "lock.shield.fill")
                                 .font(.caption2.monospaced()).foregroundStyle(LunaColors.success)
-                            if summary.knowledgeCount > 0 || summary.projectCount > 0 {
+                            if let summary = fallbackSummary, summary.knowledgeCount > 0 || summary.projectCount > 0 {
                                 Label("扫码会自动带上你选好的 \(summary.knowledgeCount) 个知识库、\(summary.projectCount) 个项目", systemImage: "folder.fill")
                                     .font(.caption).foregroundStyle(LunaColors.accent)
                             }
@@ -268,39 +303,45 @@ struct LunaPairQRCodeSheet: View {
                         .padding(20).frame(maxWidth: .infinity)
                         .background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
 
-                        if summary.isLocalLoopback {
-                            HStack(alignment: .top, spacing: 8) {
-                                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(LunaColors.warning)
-                                Text("当前地址仅限这台电脑自己访问，手机可能连不上。请点下方「高级选项」换一个手机能访问的地址。")
-                                    .font(.caption).foregroundStyle(LunaColors.warning).fixedSize(horizontal: false, vertical: true)
-                            }
-                            .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                            .background(LunaColors.warning.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        }
-
-                        DisclosureGroup("高级选项", isExpanded: $showAdvanced) {
+                        DisclosureGroup("高级连接", isExpanded: $showAdvanced) {
                             VStack(alignment: .leading, spacing: 10) {
                                 Text("自定义手机访问地址（一般不用填）").font(.caption).foregroundStyle(LunaColors.secondaryText)
-                                TextField("留空默认使用当前地址", text: $overrideURL).textFieldStyle(.roundedBorder).autocorrectionDisabled()
-                                Toggle("一并同步个人助理加速线路", isOn: $includeRelay).font(.caption)
-                                Button {
-                                    UIPasteboard.general.string = summary.jsonString; copiedFeedback = true
-                                    Task { try? await Task.sleep(for: .seconds(2)); copiedFeedback = false }
-                                } label: {
-                                    Label(copiedFeedback ? "已复制" : "复制配对码备用", systemImage: copiedFeedback ? "checkmark" : "doc.on.doc").font(.caption)
+                                TextField("留空自动使用当前网络直连", text: $overrideURL).textFieldStyle(.roundedBorder).autocorrectionDisabled()
+                                Toggle("一并同步快速对话线路", isOn: $includeRelay).font(.caption)
+                                HStack(spacing: 10) {
+                                    Button {
+                                        UIPasteboard.general.string = qrString; copiedFeedback = true
+                                        Task { try? await Task.sleep(for: .seconds(2)); copiedFeedback = false }
+                                    } label: {
+                                        Label(copiedFeedback ? "已复制" : "复制配对码备用", systemImage: copiedFeedback ? "checkmark" : "doc.on.doc").font(.caption)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    Button { Task { await refreshPairingTicket() } } label: {
+                                        Label("刷新二维码", systemImage: "arrow.clockwise").font(.caption)
+                                    }
+                                    .buttonStyle(.bordered)
                                 }
-                                .buttonStyle(.bordered)
                             }
                             .padding(.top, 8)
                         }
                         .font(.caption.weight(.medium)).foregroundStyle(LunaColors.secondaryText)
                         .padding(14).background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    } else if isLoadingTicket {
+                        VStack(spacing: 12) {
+                            ProgressView()
+                            Text("正在生成安全直连二维码…").font(.subheadline).foregroundStyle(LunaColors.secondaryText)
+                        }
+                        .padding(36)
                     } else {
                         VStack(spacing: 12) {
-                            Image(systemName: "qrcode").font(.system(size: 44)).foregroundStyle(LunaColors.tertiaryText)
-                            Text("电脑还没连上助手服务").font(.headline)
-                            Text("先在「设置 → 高级选项 → 连接地址与中转站」完成一次连接，这里就会自动生成手机配对二维码。")
+                            Image(systemName: "wifi.exclamationmark").font(.system(size: 40)).foregroundStyle(LunaColors.warning)
+                            Text("暂时没检测到可供手机直连的网络").font(.headline)
+                            Text(repairHint ?? "请确认这台电脑已连上 Wi-Fi，且 Luna 电脑端正在运行。")
                                 .font(.caption).foregroundStyle(LunaColors.secondaryText).multilineTextAlignment(.center)
+                            Button { Task { await autoRepairAndMint() } } label: {
+                                Label("一键修复直连", systemImage: "wand.and.stars").font(.subheadline.weight(.semibold))
+                            }
+                            .buttonStyle(.borderedProminent).tint(LunaColors.accent)
                         }
                         .padding(28)
                     }
@@ -308,10 +349,66 @@ struct LunaPairQRCodeSheet: View {
                 .padding(20)
             }
             .background(LunaColors.background)
-            .navigationTitle("手机扫码连接")
+            .navigationTitle("手机扫码直连")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .task { await startPairingLifecycle() }
         }
-        .lunaAdaptiveSheetFrame(minWidth: 440, minHeight: 500)
+        .lunaAdaptiveSheetFrame(minWidth: 440, minHeight: 520)
+    }
+
+    private func startPairingLifecycle() async {
+        await refreshPairingTicket()
+        while !Task.isCancelled && !isPairedSuccess {
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, !isPairedSuccess else { break }
+            if let ticket = v3Ticket {
+                let left = Int(ticket.expiresAt.timeIntervalSinceNow)
+                remainingSeconds = max(0, left)
+                let base = LunaMausBotStore.shared.baseURL.isEmpty ? "http://127.0.0.1:8799" : LunaMausBotStore.shared.baseURL
+                if await LunaEndpointRouter.shared.checkLocalPairingRedeemed(localBaseURL: base, pairingId: ticket.pairingId) {
+                    LunaHaptics.success()
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) { isPairedSuccess = true }
+                    try? await Task.sleep(for: .milliseconds(900))
+                    dismiss()
+                    return
+                }
+                if left <= 5 {
+                    await refreshPairingTicket()
+                }
+            }
+        }
+    }
+
+    private func refreshPairingTicket() async {
+        isLoadingTicket = true; defer { isLoadingTicket = false }
+        let base = LunaMausBotStore.shared.baseURL.isEmpty ? "http://127.0.0.1:8799" : LunaMausBotStore.shared.baseURL
+        let cleanOverride = overrideURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let ticket = await LunaEndpointRouter.shared.mintLocalV3PairingTicket(
+            localBaseURL: base,
+            overrideRemoteURL: cleanOverride.isEmpty ? nil : cleanOverride,
+            includeExtra: includeRelay
+        ) {
+            v3Ticket = ticket
+            remainingSeconds = max(1, Int(ticket.expiresAt.timeIntervalSinceNow))
+            repairHint = nil
+        }
+    }
+
+    private func autoRepairAndMint() async {
+        isLoadingTicket = true; defer { isLoadingTicket = false }
+        if let found = await LunaEndpointRouter.shared.discoverLocalMacServer(timeoutSeconds: 1.5) {
+            AppConfigStore.shared.updateAPI({ api in
+                api.mausBotURL = found.baseURL
+                if let envId = found.envId, !envId.isEmpty { api.serverEnvironmentId = envId }
+            }, message: "已自动连上本机助手")
+            LunaMausBotStore.shared.applyConfig(baseURL: found.baseURL, token: nil)
+            await refreshPairingTicket()
+            if v3Ticket == nil {
+                repairHint = "已找到本机助手，但当前未连上局域网 Wi-Fi。连上 Wi-Fi 后再点一次即可。"
+            }
+        } else {
+            repairHint = "本机助手尚未启动，请先在终端运行一键安装命令或启动电脑端。"
+        }
     }
 }

@@ -4,7 +4,63 @@ import Foundation
 
 public enum LunaChannelRoute: String, Codable, Hashable, CaseIterable, Sendable {
     case mausBot = "mausbot", modelRelay = "model-relay", remoteConfig = "remote-config"
-    public var badgeTitle: String { switch self { case .mausBot: return "MausBot 底座"; case .modelRelay: return "模型中转站"; case .remoteConfig: return "远程配置" } }
+    public var badgeTitle: String { switch self { case .mausBot: return "电脑直连"; case .modelRelay: return "快速对话线路"; case .remoteConfig: return "配置同步" } }
+}
+
+public enum LunaEndpointKind: String, Codable, Hashable, CaseIterable, Sendable {
+    case lan = "lan"
+    case bonjour = "bonjour"
+    case tailnet = "tailnet"
+    case tunnel = "tunnel"
+    case publicEndpoint = "public"
+
+    public var isLocalNetwork: Bool { self == .lan || self == .bonjour }
+    public var defaultPriority: Int {
+        switch self {
+        case .lan: return 10
+        case .bonjour: return 20
+        case .tailnet: return 30
+        case .tunnel: return 40
+        case .publicEndpoint: return 50
+        }
+    }
+    public var displayName: String {
+        switch self {
+        case .lan, .bonjour: return "局域网直连"
+        case .tailnet, .tunnel, .publicEndpoint: return "安全远程通道"
+        }
+    }
+}
+
+public struct LunaEndpointCandidate: Codable, Hashable, Sendable {
+    public var kind: LunaEndpointKind
+    public var url: String
+    public var priority: Int
+
+    public init(kind: LunaEndpointKind, url: String, priority: Int? = nil) {
+        self.kind = kind
+        self.url = url
+        self.priority = priority ?? kind.defaultPriority
+    }
+
+    enum CodingKeys: String, CodingKey { case kind, url, priority, p }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rawKind = (try? c.decodeIfPresent(String.self, forKey: .kind))?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "public"
+        self.kind = LunaEndpointKind(rawValue: rawKind) ?? .publicEndpoint
+        self.url = (try? c.decodeIfPresent(String.self, forKey: .url))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.priority = (try? c.decodeIfPresent(Int.self, forKey: .priority))
+            ?? (try? c.decodeIfPresent(Int.self, forKey: .p))
+            ?? self.kind.defaultPriority
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(kind.rawValue, forKey: .kind)
+        try c.encode(url, forKey: .url)
+        try c.encode(priority, forKey: .priority)
+    }
 }
 
 public struct LunaEnvCustomPaths: Codable, Hashable, Sendable {
@@ -53,24 +109,46 @@ public struct LunaEnvCustomPaths: Codable, Hashable, Sendable {
 
 public struct LunaAPIConfig: Codable, Hashable, Sendable {
     public var mausBotURL, mausBotToken, relayBaseURL, relayAPIKey, relayAPIFormat, remoteConfigURL, remoteConfigToken, announcementURL: String
+    public var mausBotEndpoints: [LunaEndpointCandidate]
+    public var serverEnvironmentId: String
+    public var e2eeRelayURL: String
 
-    public init(relayBaseURL: String = "", relayAPIKey: String = "", relayAPIFormat: String = "openai", remoteConfigURL: String = "", remoteConfigToken: String = "", announcementURL: String = "", mausBotURL: String = "", mausBotToken: String = "") {
+    public init(
+        relayBaseURL: String = "",
+        relayAPIKey: String = "",
+        relayAPIFormat: String = "openai",
+        remoteConfigURL: String = "",
+        remoteConfigToken: String = "",
+        announcementURL: String = "",
+        mausBotURL: String = "",
+        mausBotToken: String = "",
+        mausBotEndpoints: [LunaEndpointCandidate] = [],
+        serverEnvironmentId: String = "",
+        e2eeRelayURL: String = ""
+    ) {
         self.mausBotURL = mausBotURL; self.mausBotToken = mausBotToken; self.relayBaseURL = relayBaseURL; self.relayAPIKey = relayAPIKey
         self.relayAPIFormat = relayAPIFormat; self.remoteConfigURL = remoteConfigURL; self.remoteConfigToken = remoteConfigToken; self.announcementURL = announcementURL
+        self.mausBotEndpoints = mausBotEndpoints; self.serverEnvironmentId = serverEnvironmentId; self.e2eeRelayURL = e2eeRelayURL
     }
 
-    enum CodingKeys: String, CodingKey { case mausBotURL, mausBotToken, relayBaseURL, relayAPIKey, relayAPIFormat, remoteConfigURL, remoteConfigToken, announcementURL }
+    enum CodingKeys: String, CodingKey {
+        case mausBotURL, mausBotToken, relayBaseURL, relayAPIKey, relayAPIFormat, remoteConfigURL, remoteConfigToken, announcementURL
+        case mausBotEndpoints, serverEnvironmentId, e2eeRelayURL
+    }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        mausBotURL = (try? c.decode(String.self, forKey: .mausBotURL)) ?? ""
-        mausBotToken = (try? c.decode(String.self, forKey: .mausBotToken)) ?? ""
-        relayBaseURL = (try? c.decode(String.self, forKey: .relayBaseURL)) ?? ""
-        relayAPIKey = (try? c.decode(String.self, forKey: .relayAPIKey)) ?? ""
-        relayAPIFormat = (try? c.decode(String.self, forKey: .relayAPIFormat)) ?? "openai"
-        remoteConfigURL = (try? c.decode(String.self, forKey: .remoteConfigURL)) ?? ""
-        remoteConfigToken = (try? c.decode(String.self, forKey: .remoteConfigToken)) ?? ""
-        announcementURL = (try? c.decode(String.self, forKey: .announcementURL)) ?? ""
+        mausBotURL = (try? c.decodeIfPresent(String.self, forKey: .mausBotURL)) ?? ""
+        mausBotToken = (try? c.decodeIfPresent(String.self, forKey: .mausBotToken)) ?? ""
+        relayBaseURL = (try? c.decodeIfPresent(String.self, forKey: .relayBaseURL)) ?? ""
+        relayAPIKey = (try? c.decodeIfPresent(String.self, forKey: .relayAPIKey)) ?? ""
+        relayAPIFormat = (try? c.decodeIfPresent(String.self, forKey: .relayAPIFormat)) ?? "openai"
+        remoteConfigURL = (try? c.decodeIfPresent(String.self, forKey: .remoteConfigURL)) ?? ""
+        remoteConfigToken = (try? c.decodeIfPresent(String.self, forKey: .remoteConfigToken)) ?? ""
+        announcementURL = (try? c.decodeIfPresent(String.self, forKey: .announcementURL)) ?? ""
+        mausBotEndpoints = (try? c.decodeIfPresent([LunaEndpointCandidate].self, forKey: .mausBotEndpoints)) ?? []
+        serverEnvironmentId = (try? c.decodeIfPresent(String.self, forKey: .serverEnvironmentId)) ?? ""
+        e2eeRelayURL = (try? c.decodeIfPresent(String.self, forKey: .e2eeRelayURL)) ?? ""
     }
 
     public mutating func normalize() {
@@ -79,15 +157,61 @@ public struct LunaAPIConfig: Codable, Hashable, Sendable {
         relayAPIFormat = relayAPIFormat.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "anthropic" ? "anthropic" : "openai"
         remoteConfigURL = Self.migrateLegacyCloudServerURL(remoteConfigURL); remoteConfigToken = remoteConfigToken.trimmingCharacters(in: .whitespacesAndNewlines)
         announcementURL = Self.migrateLegacyCloudServerURL(announcementURL)
+        serverEnvironmentId = serverEnvironmentId.trimmingCharacters(in: .whitespacesAndNewlines)
+        e2eeRelayURL = e2eeRelayURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        var seenEndpoints: Set<String> = []
+        mausBotEndpoints = mausBotEndpoints.compactMap { cand in
+            let clean = Self.migrateLegacyCloudServerURL(cand.url)
+            guard !clean.isEmpty, Self.isAllowedEndpointURL(clean, kind: cand.kind), seenEndpoints.insert(clean.lowercased()).inserted else { return nil }
+            return LunaEndpointCandidate(kind: cand.kind, url: clean, priority: cand.priority)
+        }.sorted { $0.priority < $1.priority }
     }
 
     public var resolvedRemoteConfigBaseURL: String { remoteConfigURL }
     public var resolvedAnnouncementBaseURL: String { !announcementURL.isEmpty ? announcementURL : (!remoteConfigURL.isEmpty ? remoteConfigURL : mausBotURL) }
     public var isConfigured: Bool { !mausBotURL.isEmpty || !relayBaseURL.isEmpty || !remoteConfigURL.isEmpty }
 
+    public static func isLoopbackHost(_ host: String) -> Bool {
+        let low = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return low == "127.0.0.1" || low == "localhost" || low == "::1" || low == "[::1]"
+    }
+
+    public static func isLoopbackURL(_ raw: String) -> Bool {
+        let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, let host = URL(string: t.contains("://") ? t : "http://\(t)")?.host else { return false }
+        return isLoopbackHost(host)
+    }
+
+    public static func isLocalNetworkHost(_ host: String) -> Bool {
+        let low = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if low.hasSuffix(".local") { return true }
+        let parts = low.split(separator: ".")
+        guard parts.count == 4, let a = Int(parts[0]), let b = Int(parts[1]), let c = Int(parts[2]), let d = Int(parts[3]),
+              (0...255).contains(a), (0...255).contains(b), (0...255).contains(c), (0...255).contains(d) else { return false }
+        if a == 10 { return true }
+        if a == 172 && (16...31).contains(b) { return true }
+        if a == 192 && b == 168 { return true }
+        return false
+    }
+
+    public static func isAllowedEndpointURL(_ raw: String, kind: LunaEndpointKind) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased(), let host = url.host, !host.isEmpty else { return false }
+        if isLoopbackHost(host) { return false }
+        if kind.isLocalNetwork {
+            return (scheme == "http" || scheme == "https") && isLocalNetworkHost(host)
+        }
+        return scheme == "https"
+    }
+
     public static func normalizedHTTPURL(_ raw: String, fallback: String = "") -> String {
         let t = APIClient.trimBaseURL(raw)
-        return t.isEmpty ? fallback : ((t.hasPrefix("http://") || t.hasPrefix("https://")) ? t : "https://\(t)")
+        guard !t.isEmpty else { return fallback }
+        if t.hasPrefix("http://") || t.hasPrefix("https://") { return t }
+        if isLoopbackURL(t) || (URL(string: "http://\(t)")?.host.map(isLocalNetworkHost) == true) {
+            return "http://\(t)"
+        }
+        return "https://\(t)"
     }
 
     public static func isLegacyDeprecatedHost(_ raw: String) -> Bool {
@@ -205,9 +329,9 @@ public struct LunaEndpointProbeResult: Identifiable, Hashable, Sendable {
 public enum LunaConnectivityTester {
     public static func probeAll(api: LunaAPIConfig) async -> [LunaEndpointProbeResult] {
         let targets: [(Int, String, String, LunaChannelRoute, String, String)] = [
-            (0, "mausbot", "MausBot 底座", .mausBot, api.mausBotURL.isEmpty ? "" : api.mausBotURL + "/api/bots?messages=0", api.mausBotToken),
-            (1, "model-relay", "直连快模型 API", .modelRelay, api.relayBaseURL, ""),
-            (2, "remote-config", "远程配置服务", .remoteConfig, api.remoteConfigURL.isEmpty ? "" : api.remoteConfigURL + "/api/health", "")
+            (0, "mausbot", "电脑直连状态", .mausBot, api.mausBotURL.isEmpty ? "" : api.mausBotURL + "/api/bots?messages=0", api.mausBotToken),
+            (1, "model-relay", "快速对话线路", .modelRelay, api.relayBaseURL, ""),
+            (2, "remote-config", "配置同步服务", .remoteConfig, api.remoteConfigURL.isEmpty ? "" : api.remoteConfigURL + "/api/health", "")
         ]
         return await withTaskGroup(of: (Int, LunaEndpointProbeResult).self) { group in
             for t in targets { group.addTask { (t.0, await probeSingle(id: t.1, title: t.2, route: t.3, urlString: t.4, bearerToken: t.5)) } }
@@ -219,22 +343,26 @@ public enum LunaConnectivityTester {
 
     private static func probeSingle(id: String, title: String, route: LunaChannelRoute, urlString: String, bearerToken: String) async -> LunaEndpointProbeResult {
         guard !urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return LunaEndpointProbeResult(id: id, title: title, urlString: "", statusSummary: "未配置", route: route, reachable: false, latencyMs: nil)
+            return LunaEndpointProbeResult(id: id, title: title, urlString: "", statusSummary: "尚未设置", route: route, reachable: false, latencyMs: nil)
         }
         guard let url = URL(string: urlString) else {
-            return LunaEndpointProbeResult(id: id, title: title, urlString: urlString, statusSummary: "地址格式无效", route: route, reachable: false, latencyMs: nil)
+            return LunaEndpointProbeResult(id: id, title: title, urlString: urlString, statusSummary: "连接地址填写有误，请检查后重试", route: route, reachable: false, latencyMs: nil)
         }
         let start = Date()
         do {
             let (_, resp) = try await URLSession.shared.data(for: APIClient.makeBearerRequest(url: url, method: "GET", token: bearerToken, timeout: 8))
             let ms = Int(Date().timeIntervalSince(start) * 1000)
             if let http = resp as? HTTPURLResponse {
+                if http.statusCode == 401 || http.statusCode == 403 {
+                    return LunaEndpointProbeResult(id: id, title: title, urlString: urlString, statusSummary: "连接口令已失效，请重新扫码直连", route: route, reachable: false, latencyMs: ms)
+                }
                 let ok = (200...404).contains(http.statusCode)
-                return LunaEndpointProbeResult(id: id, title: title, urlString: urlString, statusSummary: ok ? "可连通（HTTP \(http.statusCode)，\(ms)ms）" : "服务端返回 \(http.statusCode)（\(ms)ms）", route: route, reachable: ok, latencyMs: ms)
+                let speedDesc = ms < 250 ? "响应很快" : (ms < 800 ? "连接正常" : "网络稍慢")
+                return LunaEndpointProbeResult(id: id, title: title, urlString: urlString, statusSummary: ok ? "已直连 · \(speedDesc)" : "电脑端暂时繁忙，请稍后再试", route: route, reachable: ok, latencyMs: ms)
             }
-            return LunaEndpointProbeResult(id: id, title: title, urlString: urlString, statusSummary: "已响应（\(ms)ms）", route: route, reachable: true, latencyMs: ms)
+            return LunaEndpointProbeResult(id: id, title: title, urlString: urlString, statusSummary: "已直连 · 响应正常", route: route, reachable: true, latencyMs: ms)
         } catch {
-            return LunaEndpointProbeResult(id: id, title: title, urlString: urlString, statusSummary: "连接失败：\(error.localizedDescription)", route: route, reachable: false, latencyMs: nil)
+            return LunaEndpointProbeResult(id: id, title: title, urlString: urlString, statusSummary: APIClient.friendlyErrorMessage(error, fallback: "暂时联系不上电脑，请确认电脑端正在运行"), route: route, reachable: false, latencyMs: nil)
         }
     }
 }
@@ -242,7 +370,7 @@ public enum LunaConnectivityTester {
 public enum LunaDirectAPIFormat: String, CaseIterable, Identifiable, Codable, Sendable {
     case openai = "openai", anthropic = "anthropic"
     public var id: String { rawValue }
-    public var displayName: String { self == .openai ? "OpenAI 格式 (/v1/chat/completions)" : "Anthropic 格式 (/v1/messages)" }
+    public var displayName: String { self == .openai ? "通用兼容格式（默认）" : "原生格式" }
     public static func resolved(rawFormat: String, baseURL: String) -> LunaDirectAPIFormat {
         if rawFormat.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "anthropic" { return .anthropic }
         let low = baseURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -254,9 +382,11 @@ public enum LunaDirectLLMError: LocalizedError {
     case invalidURL, httpError(Int, String), emptyResponse
     public var errorDescription: String? {
         switch self {
-        case .invalidURL: return "API 地址格式不正确，请确认以 http:// 或 https:// 开头。"
-        case .httpError(let code, let snippet): return "模型接口返回 HTTP \(code)\(snippet.isEmpty ? "" : "：\(snippet)")"
-        case .emptyResponse: return "模型未返回有效文本内容。"
+        case .invalidURL: return "连接地址格式有误，请检查后重试。"
+        case .httpError(let code, _):
+            if code == 401 || code == 403 { return "连接口令无效或已过期，请更新后再试。" }
+            return "助手暂时繁忙，请稍后再试。"
+        case .emptyResponse: return "助手暂时没有返回内容，请再试一次。"
         }
     }
 }

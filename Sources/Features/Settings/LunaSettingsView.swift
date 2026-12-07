@@ -30,7 +30,7 @@ struct LunaSettingsView: View {
     private var notificationsStore = LunaUnifiedNotificationsStore.shared
     @ObservedObject private var watchDiary = LunaWatchDiaryManager.shared
 
-    @State private var showAvatarSkinPicker = false; @State private var showQRScanner = false; @State private var showPairQRCode = false
+    @State private var showAvatarSkinPicker = false; @State private var showQRScanner = false; @State private var showManualConnectSheet = false; @State private var showPairQRCode = false
     @State private var showAdvancedOptions = false; @State private var isManualSyncing = false
     @State private var syncResultMessage: String? = nil; @State private var syncResultIsError = false
 
@@ -52,9 +52,9 @@ struct LunaSettingsView: View {
                     }.padding(.vertical, 4)
 
                     #if os(macOS)
-                    Button { showPairQRCode = true } label: { Label("手机扫码连接", systemImage: "qrcode") }.accessibilityIdentifier("settings.generatePairQR")
+                    Button { showPairQRCode = true } label: { Label("手机扫码直连", systemImage: "qrcode") }.accessibilityIdentifier("settings.generatePairQR")
                     #else
-                    Button { showQRScanner = true } label: { Label("扫码连接电脑", systemImage: "qrcode.viewfinder") }.accessibilityIdentifier("settings.scanQR")
+                    Button { showQRScanner = true } label: { Label("扫码直连电脑", systemImage: "qrcode.viewfinder") }.accessibilityIdentifier("settings.scanQR")
                     if isUnifiedPaired { Button { showPairQRCode = true } label: { Label("给另一台设备扫码", systemImage: "qrcode") }.accessibilityIdentifier("settings.showPairQR") }
                     #endif
 
@@ -127,9 +127,9 @@ struct LunaSettingsView: View {
                 }
 
                 Section {
-                    DisclosureGroup("高级选项", isExpanded: $showAdvancedOptions) {
-                        LunaSettingsNavRow(title: "账号与 API 来源", subtitle: modelSourcesSummaryText, icon: "person.2.badge.key") { LunaModelSourcesView() }.accessibilityIdentifier("settings.modelSources")
-                        LunaSettingsNavRow(title: "连接地址与中转站", subtitle: connectionSummaryText, icon: "network") { LunaAPISettingsPage() }.accessibilityIdentifier("settings.apiAndRelay")
+                    DisclosureGroup("高级连接（一般不用动）", isExpanded: $showAdvancedOptions) {
+                        LunaSettingsNavRow(title: "AI 账号与模型来源", subtitle: modelSourcesSummaryText, icon: "person.2.badge.key") { LunaModelSourcesView() }.accessibilityIdentifier("settings.modelSources")
+                        LunaSettingsNavRow(title: "手动填写连接信息", subtitle: connectionSummaryText, icon: "network") { LunaAPISettingsPage() }.accessibilityIdentifier("settings.apiAndRelay")
                     }
                 } footer: { Text("默认已自动配好，一般不需要动这里。") }
 
@@ -154,10 +154,23 @@ struct LunaSettingsView: View {
             .sheet(isPresented: $showAvatarSkinPicker) { LunaAvatarSkinPickerSheet() }
             .sheet(isPresented: $showQRScanner) {
                 NavigationStack {
-                    QRScanView(found: { raw in showQRScanner = false; Task { if (await store.applyUnifiedPairQRCode(raw)).ok { dismiss() } } }, manual: { showQRScanner = false })
-                        .navigationTitle("扫码连接电脑").navigationBarTitleDisplayMode(.inline)
+                    QRScanView(
+                        found: { raw in showQRScanner = false; Task { if (await store.applyUnifiedPairQRCode(raw)).ok { dismiss() } } },
+                        manual: {
+                            showQRScanner = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { showManualConnectSheet = true }
+                        }
+                    )
+                        .navigationTitle("扫码直连电脑").navigationBarTitleDisplayMode(.inline)
                         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { showQRScanner = false } } }
                 }
+            }
+            .sheet(isPresented: $showManualConnectSheet) {
+                LunaMausBotConfigSheet(onSaved: {
+                    Task { await runManualSync() }
+                }, onScanQR: {
+                    showQRScanner = true
+                })
             }
         }
     }

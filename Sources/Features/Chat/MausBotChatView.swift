@@ -16,6 +16,9 @@ public struct LunaMausBotChatView: View {
     @State private var copiedMessageId: String? = nil
     @State private var showQuickModelPicker = false
     @State private var showModelEditor = false
+    @State private var showNoModelGuideBanner = false
+    @State private var showModelSourcesSheet = false
+    @State private var isRetryingConnection = false
     @State private var showThreadSwitcherSheet = false
     @State private var showNewTaskSheet = false
     @State private var showHiddenProcessSheet = false
@@ -367,7 +370,9 @@ public struct LunaMausBotChatView: View {
                     ZStack(alignment: .bottomTrailing) {
                         ScrollView {
                             LazyVStack(alignment: .leading, spacing: 14) {
-                                if let sendErr = sendErrorNotice, !sendErr.isEmpty, effectiveLiveActivity?.isFailed != true {
+                                if showNoModelGuideBanner {
+                                    noModelGuideCard.padding(.horizontal, 16)
+                                } else if let sendErr = sendErrorNotice, !sendErr.isEmpty, effectiveLiveActivity?.isFailed != true {
                                     LunaNoticeBanner(title: "发送未成功", message: sendErr, tone: .danger).padding(.horizontal, 16)
                                 } else if messages.isEmpty, let err = maus.lastError, !err.isEmpty {
                                     LunaNoticeBanner(title: "连接提示", message: err, tone: .warning).padding(.horizontal, 16)
@@ -599,12 +604,45 @@ public struct LunaMausBotChatView: View {
                     )
                     .transition(.opacity)
                     .zIndex(8)
-                } else if !messages.isEmpty, let hint = connectionOverlayHint {
-                    HStack(spacing: 6) {
-                        Circle().fill(hint.isError ? LunaColors.danger : LunaColors.warning).frame(width: 7, height: 7)
-                        Text(hint.text).font(.caption2.weight(.medium)).foregroundStyle(LunaColors.secondaryText)
+                } else if let hint = connectionOverlayHint {
+                    HStack(spacing: 8) {
+                        if isRetryingConnection {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Circle().fill(hint.isError ? LunaColors.danger : LunaColors.warning).frame(width: 7, height: 7)
+                        }
+                        Text(hint.text)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(LunaColors.primaryText)
+                            .lineLimit(2)
+                        Spacer(minLength: 4)
+                        Button {
+                            guard !isRetryingConnection else { return }
+                            LunaHaptics.light()
+                            isRetryingConnection = true
+                            Task {
+                                await LunaEndpointRouter.shared.evaluateBestEndpointIfNeeded(reason: "chat-banner-retry", force: true)
+                                await maus.reconnectNow()
+                                isRetryingConnection = false
+                            }
+                        } label: {
+                            Text(isRetryingConnection ? "重连中" : "重试")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(LunaColors.accent, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isRetryingConnection)
                     }
-                    .padding(.horizontal, 10).padding(.vertical, 5).background(.ultraThinMaterial, in: Capsule()).padding(.top, 8).zIndex(9)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke((hint.isError ? LunaColors.danger : LunaColors.warning).opacity(0.35), lineWidth: 1))
+                    .padding(.horizontal, 12)
+                    .padding(.top, 8)
+                    .zIndex(9)
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
@@ -628,6 +666,7 @@ public struct LunaMausBotChatView: View {
                         let tid = currentThreadId, tb = bot
                         let hasMedia = !imagesToSend.isEmpty || !filesToSend.isEmpty
                         sendErrorNotice = nil
+                        showNoModelGuideBanner = false
                         isNearBottom = true; hasUnreadBelow = false
                         stickyBottomUntil = Date().addingTimeInterval(hasMedia ? 6.0 : 2.5)
                         scrollRequestToken += 1
@@ -638,7 +677,9 @@ public struct LunaMausBotChatView: View {
                         }
                         if !ok {
                             if maus.threadState(for: tid).pendingUploadBatch != nil { return nil }
-                            let err = maus.lastError ?? "发送失败，输入内容已自动保留，请检查网络后重试。"
+                            let rawErr = maus.lastError ?? ""
+                            if handlePossibleNoModelError(rawErr) { return nil }
+                            let err = rawErr.isEmpty ? "发送失败，输入内容已自动保留，请检查网络后重试。" : rawErr
                             sendErrorNotice = err; return err
                         }
                         return nil
@@ -659,9 +700,16 @@ public struct LunaMausBotChatView: View {
             LunaQuickModelPickerSheet(
                 bot: bot,
                 threadId: currentThreadId,
-                onModelChanged: { msg in showContextToast(.init(message: msg, isError: false)) },
+                onModelChanged: { msg in showNoModelGuideBanner = false; showContextToast(.init(message: msg, isError: false)) },
                 onOpenFullEditor: { showModelEditor = true }
             )
+        }
+        .sheet(isPresented: $showModelSourcesSheet) {
+            NavigationStack {
+                LunaModelSourcesView()
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { showModelSourcesSheet = false; showNoModelGuideBanner = false } } }
+            }
+            .lunaAdaptiveSheetFrame(minWidth: 500, minHeight: 540)
         }
         .sheet(isPresented: $showModelEditor) {
             LunaMausBotModelEditorSheet(bot: bot) { msg in
@@ -990,29 +1038,142 @@ public struct LunaMausBotChatView: View {
     }
 
     private var emptyConversationCard: some View {
-        VStack(spacing: 12) {
-            if isPrimaryBotChat {
+        VStack(spacing: 16) {
+            VStack(spacing: 10) {
+                if isPrimaryBotChat {
+                    Button {
+                        LunaHaptics.selection()
+                        showAvatarSkinPicker = true
+                    } label: {
+                        LunaLivePrimaryBotAvatar(
+                            bot: bot,
+                            threadId: currentThreadId,
+                            progressSnapshot: progressSnapshot,
+                            isSending: threadState.isSending,
+                            size: 72
+                        )
+                    }
+                    .buttonStyle(LunaTactileButtonStyle(scale: 0.94))
+                    .accessibilityLabel("切换主助手形象")
+                } else {
+                    LunaBrandMark(size: 56, showGlow: true)
+                }
+                Text("直接和 \(botDisplayName) 对话").font(.headline.weight(.semibold)).foregroundStyle(LunaColors.primaryText)
+                Text(isPrimaryBotChat ? "\(bot.subtitleText) · 点头像可随时换肤" : bot.subtitleText)
+                    .font(.caption).foregroundStyle(LunaColors.secondaryText).multilineTextAlignment(.center).frame(maxWidth: 300)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.top, 24)
+            .padding(.bottom, 8)
+            .padding(.horizontal, 18)
+
+            VStack(alignment: .leading, spacing: 10) {
+                Text("不知道先发什么？点一下直接试试")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(LunaColors.secondaryText)
+                    .padding(.horizontal, 4)
+
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                    ForEach(LunaNewUserChatGuidance.defaultStarterPrompts) { item in
+                        Button {
+                            LunaHaptics.light()
+                            sendWorkspaceQuickCommand(item.prompt)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Image(systemName: item.icon)
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(LunaColors.accent)
+                                Text(item.title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(LunaColors.primaryText)
+                                    .lineLimit(1)
+                                Text(item.subtitle)
+                                    .font(.caption2)
+                                    .foregroundStyle(LunaColors.secondaryText)
+                                    .lineLimit(1)
+                            }
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(LunaColors.background, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(LunaColors.separator.opacity(0.45), lineWidth: 0.75))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isComposerLocked)
+                    }
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 18)
+        }
+        .frame(maxWidth: .infinity)
+        .lunaCardSurface(cornerRadius: 18)
+    }
+
+    private var noModelGuideCard: some View {
+        let guide = LunaNewUserChatGuidance.noModelFriendlyGuide()
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "sparkles.rectangle.stack.fill")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(LunaColors.warning)
+                    .padding(.top, 1)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(guide.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(LunaColors.primaryText)
+                    Text(guide.detail)
+                        .font(.caption)
+                        .foregroundStyle(LunaColors.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 4)
+                Button { showNoModelGuideBanner = false } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(LunaColors.tertiaryText)
+                }
+                .buttonStyle(.plain)
+            }
+            HStack(spacing: 10) {
                 Button {
                     LunaHaptics.selection()
-                    showAvatarSkinPicker = true
+                    showModelSourcesSheet = true
                 } label: {
-                    LunaLivePrimaryBotAvatar(
-                        bot: bot,
-                        threadId: currentThreadId,
-                        progressSnapshot: progressSnapshot,
-                        isSending: threadState.isSending,
-                        size: 72
-                    )
+                    Text(guide.primaryTitle)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 38)
+                        .background(LunaColors.accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
-                .buttonStyle(LunaTactileButtonStyle(scale: 0.94))
-                .accessibilityLabel("切换主助手形象")
-            } else {
-                LunaBrandMark(size: 56, showGlow: true)
+                .buttonStyle(.plain)
+
+                Button {
+                    LunaHaptics.selection()
+                    showQuickModelPicker = true
+                } label: {
+                    Text("切换已有模型")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(LunaColors.primaryText)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 38)
+                        .background(LunaColors.tertiaryBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
             }
-            Text("直接和 \(botDisplayName) 对话").font(.headline.weight(.semibold)).foregroundStyle(LunaColors.primaryText)
-            Text(isPrimaryBotChat ? "\(bot.subtitleText) · 点头像可随时换肤" : bot.subtitleText)
-                .font(.caption).foregroundStyle(LunaColors.secondaryText).multilineTextAlignment(.center).frame(maxWidth: 300)
-        }.frame(maxWidth: .infinity).padding(.vertical, 34).padding(.horizontal, 18).lunaCardSurface(cornerRadius: 18)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(LunaColors.warning.opacity(0.32), lineWidth: 1))
+    }
+
+    private func handlePossibleNoModelError(_ rawError: String) -> Bool {
+        let noReadyInstances = !maus.instances.isEmpty && maus.instances.allSatisfy { !$0.isAvailable }
+        if LunaNewUserChatGuidance.isUnconfiguredModelError(rawError) || (noReadyInstances && !rawError.isEmpty) {
+            showNoModelGuideBanner = true
+            sendErrorNotice = nil
+            return true
+        }
+        return false
     }
 
     private func resolveFallbackConfirm(
@@ -1530,13 +1691,17 @@ public struct LunaMausBotChatView: View {
         }
         let tb = bot, tid = currentThreadId
         sendErrorNotice = nil
+        showNoModelGuideBanner = false
         isNearBottom = true; hasUnreadBelow = false
         stickyBottomUntil = Date().addingTimeInterval(files.isEmpty ? 2.5 : 6.0)
         scrollRequestToken += 1
         Task {
             let ok = await maus.sendMessage(to: tb, threadId: tid, text: text, images: [], files: files)
             if !ok, (files.isEmpty || maus.threadState(for: tid).pendingUploadBatch == nil) {
-                sendErrorNotice = maus.lastError ?? errorFallback
+                let rawErr = maus.lastError ?? ""
+                if !handlePossibleNoModelError(rawErr) {
+                    sendErrorNotice = rawErr.isEmpty ? errorFallback : rawErr
+                }
             }
         }
     }
@@ -1545,22 +1710,31 @@ public struct LunaMausBotChatView: View {
         guard let payload = threadState.failedRetryPayload else { return }
         let tb = bot, tid = currentThreadId
         sendErrorNotice = nil
+        showNoModelGuideBanner = false
         isNearBottom = true; hasUnreadBelow = false
         stickyBottomUntil = Date().addingTimeInterval((payload.images.isEmpty && payload.files.isEmpty) ? 2.5 : 6.0)
         scrollRequestToken += 1; LunaHaptics.light()
         Task {
             if !(await maus.sendMessage(to: tb, threadId: tid, text: payload.text, images: payload.images, files: payload.files)) {
-                sendErrorNotice = maus.lastError ?? "发送失败，请检查网络后重试。"
+                let rawErr = maus.lastError ?? ""
+                if !handlePossibleNoModelError(rawErr) {
+                    sendErrorNotice = rawErr.isEmpty ? "发送失败，请检查网络后重试。" : rawErr
+                }
             }
         }
     }
 
     private var connectionOverlayHint: (text: String, isError: Bool)? {
-        switch maus.connectionHealth {
-        case .green: return nil
-        case .yellow(_, let isSlow): return isSlow ? nil : ("网络重连中，当前展示本地缓存", false)
-        case .red: return ("离线模式，当前展示本地缓存（恢复后自动同步）", true)
-        }
+        let router = LunaEndpointRouter.shared
+        return LunaNewUserChatGuidance.connectionBannerCopy(
+            isConfigured: maus.isConfigured,
+            isConnected: maus.isConnected,
+            isReconnecting: maus.isReconnecting,
+            isSwitchingRoute: router.isSwitchingRoute,
+            isOnCellularOnly: router.isOnCellularOnly,
+            hasNetworkPath: router.hasNetworkPath,
+            activeNetworkHint: router.activeNetworkHint
+        )
     }
 
     private func showContextToast(_ feedback: LunaContextActionFeedback) {

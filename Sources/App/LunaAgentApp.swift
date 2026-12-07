@@ -59,15 +59,16 @@ struct PiLinkPhoneApp: App {
                 : "用户在手表/通知里点击了「探明原因」。请先查明根本原因和影响范围，给出大白话结论与修复方案，暂不改动生产环境。"
             let prompt = "\(instruction)\n来源：\(kind)\n标识：\(targetId.isEmpty ? "无" : targetId)\n标题：\(title)\n详情：\(body)"
             let maus = LunaMausBotStore.shared
-            guard let primary = maus.primaryBot else { return "尚未连接 MausBot，请先在手机端完成配置" }
+            guard let primary = maus.primaryBot else { return "尚未连接 Luna Agent 电脑端，请先扫码直连" }
             let sent = await maus.sendMessage(to: primary, threadId: nil, text: prompt)
-            return sent ? (isFix ? "已派给 \(primary.name) 立即修复" : "已派给 \(primary.name) 探明原因") : "发送失败，请检查 MausBot 连接"
+            return sent ? (isFix ? "已派给 \(primary.name) 立即修复" : "已派给 \(primary.name) 探明原因") : "发送失败，请检查 Luna Agent 连接状态"
         }
         AppRouter.shared.bind(store: store)
         LunaNotificationManager.shared.onOpenTaskNotification = { [store] botId, threadId, isPrimary in
             AppRouter.shared.openTaskRoute(botId: botId, threadId: threadId.isEmpty ? nil : threadId, isPrimary: isPrimary, store: store)
         }
 
+        LunaEndpointRouter.shared.startMonitoringIfNeeded()
         LunaOnboardingState.shared.evaluateAutoPresent(store: store)
         // 延后非关键 WatchSession 激活，让首帧与主会话连接零阻塞
         Task(priority: .utility) { @MainActor in
@@ -82,6 +83,7 @@ struct PiLinkPhoneApp: App {
 
 private struct LunaRootTopBannersOverlay: View {
     private var syncService = LunaRemoteConfigSyncService.shared
+    private var endpointRouter = LunaEndpointRouter.shared
     @ObservedObject private var notificationManager = LunaNotificationManager.shared
 
     var body: some View {
@@ -89,9 +91,28 @@ private struct LunaRootTopBannersOverlay: View {
             LunaTaskCompletionBannerView(manager: notificationManager) { item in
                 AppRouter.shared.openTaskRoute(botId: item.botId, threadId: item.threadId, isPrimary: item.isPrimary)
             }
+            if let hint = endpointRouter.activeNetworkHint, !hint.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "wifi.exclamationmark").foregroundStyle(LunaColors.warning)
+                    Text(hint).font(.caption.weight(.medium)).foregroundStyle(LunaColors.primaryText).lineLimit(2)
+                    Spacer(minLength: 4)
+                    Button("立即重试") {
+                        Task { await endpointRouter.evaluateBestEndpointIfNeeded(reason: "banner-retry", force: true) }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(LunaColors.accent)
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(LunaColors.warning.opacity(0.35), lineWidth: 1))
+                .padding(.horizontal, 12).padding(.top, 8)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
             LunaConfigSyncBanner(syncService: syncService)
         }
         .animation(.easeInOut(duration: 0.25), value: syncService.bannerMessage)
+        .animation(.easeInOut(duration: 0.25), value: endpointRouter.activeNetworkHint)
         .animation(.spring(response: 0.3, dampingFraction: 0.86), value: notificationManager.activeCompletionBanner)
     }
 }
@@ -108,8 +129,12 @@ struct LunaRootTabView: View {
     @Bindable private var inAppBrowser = LunaInAppBrowserPresenter.shared
     @Bindable private var markdownReader = LunaMarkdownReaderPresenter.shared
     private var hapticHub = LunaHapticHub.shared
-    @State private var showRootQRScanner = false; @State private var isKeyboardVisible = false
+    @State private var showRootQRScanner = false; @State private var showRootManualConfig = false; @State private var isKeyboardVisible = false
     @State private var isSidebarCollapsed = false; @State private var mountedTabs: Set<LunaTab> = [.inbox]
+    @State private var pendingDeepLinkPairRaw: String? = nil
+    @State private var pendingDeepLinkTargetSummary: String = "未知连接地址"
+    @State private var showDeepLinkSwitchConfirm = false
+    @State private var deepLinkAlertMessage: String? = nil
 
     private var shouldShowBottomTabBar: Bool { !layoutClass.isRegular && !isKeyboardVisible && !router.isCustomTabBarHidden }
 
@@ -184,11 +209,95 @@ struct LunaRootTabView: View {
         }
         .sheet(isPresented: $showRootQRScanner) {
             NavigationStack {
-                QRScanView(found: { raw in showRootQRScanner = false; Task { _ = await store.applyUnifiedPairQRCode(raw) } }, manual: { showRootQRScanner = false })
-                    .navigationTitle("扫描电脑端配对码").navigationBarTitleDisplayMode(.inline)
+                QRScanView(
+                    found: { raw in showRootQRScanner = false; Task { _ = await store.applyUnifiedPairQRCode(raw) } },
+                    manual: {
+                        showRootQRScanner = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { showRootManualConfig = true }
+                    }
+                )
+                    .navigationTitle("扫码直连电脑").navigationBarTitleDisplayMode(.inline)
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { showRootQRScanner = false } } }
             }
         }
+        .sheet(isPresented: $showRootManualConfig) {
+            LunaMausBotConfigSheet(onSaved: {
+                Task { await AppSyncCoordinator.shared.syncAll(trigger: .manualReconnect, store: store) }
+            }, onScanQR: {
+                showRootQRScanner = true
+            })
+        }
+        .onOpenURL { url in
+            handleIncomingDeepLink(url)
+        }
+        .alert("切换到这台电脑？", isPresented: $showDeepLinkSwitchConfirm) {
+            Button("切换到这台电脑", role: .destructive) {
+                if let raw = pendingDeepLinkPairRaw {
+                    pendingDeepLinkPairRaw = nil
+                    Task {
+                        let res = await store.applyUnifiedPairQRCodeDetailed(raw)
+                        if !res.ok { deepLinkAlertMessage = res.message }
+                    }
+                }
+            }
+            Button("取消", role: .cancel) { pendingDeepLinkPairRaw = nil }
+        } message: {
+            Text("这台设备已连接其他电脑。确认要切换到以下真实连接地址吗？\n\(pendingDeepLinkTargetSummary)")
+        }
+        .alert("连接提示", isPresented: Binding(get: { deepLinkAlertMessage != nil }, set: { if !$0 { deepLinkAlertMessage = nil } })) {
+            Button("好的", role: .cancel) { deepLinkAlertMessage = nil }
+        } message: {
+            Text(deepLinkAlertMessage ?? "")
+        }
+    }
+
+    private func handleIncomingDeepLink(_ url: URL) {
+        let scheme = url.scheme?.lowercased() ?? ""
+        guard scheme == "luna-agent" || scheme == "openmausbot" else { return }
+        let raw = url.absoluteString
+        guard let parsed = LunaPairPayloadParser.parse(raw: raw) else {
+            let err = LunaErrorCatalog.error(for: .unrecognizedQR)
+            deepLinkAlertMessage = "\(err.title)，\(err.detail)"
+            return
+        }
+        if parsed.isExpired() {
+            let err = LunaErrorCatalog.error(for: .expiredQR)
+            deepLinkAlertMessage = "\(err.title)，\(err.detail)"
+            return
+        }
+        if LunaMausBotStore.shared.isConfigured {
+            // 已配对设备必须二次确认，展示真实连接地址域名，防止外部链接用伪造展示名劫持既有配置
+            pendingDeepLinkPairRaw = raw
+            pendingDeepLinkTargetSummary = Self.deepLinkRealHostSummary(for: parsed)
+            showDeepLinkSwitchConfirm = true
+        } else {
+            Task {
+                let res = await store.applyUnifiedPairQRCodeDetailed(raw)
+                if !res.ok { deepLinkAlertMessage = res.message }
+            }
+        }
+    }
+
+    private static func deepLinkRealHostSummary(for parsed: LunaParsedPairPayload) -> String {
+        var hosts: [String] = []
+        var seen: Set<String> = []
+        for ep in parsed.endpoints {
+            guard let comps = URLComponents(string: ep.url),
+                  let host = comps.host?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !host.isEmpty else { continue }
+            let display: String
+            if let port = comps.port, port != 80, port != 443 {
+                display = "\(host):\(port)"
+            } else {
+                display = host
+            }
+            if seen.insert(display.lowercased()).inserted {
+                hosts.append(display)
+            }
+        }
+        guard !hosts.isEmpty else { return "未提供有效连接地址" }
+        let shown = hosts.prefix(2).joined(separator: " / ")
+        return hosts.count > 2 ? "\(shown) 等 \(hosts.count) 个地址" : shown
     }
 
     @ViewBuilder private var rootTabsContent: some View {

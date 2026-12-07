@@ -622,7 +622,7 @@ public extension LunaMausBotStore {
     func createBoardCard(title rawTitle: String, description rawDesc: String, column: LunaMausBoardColumn, priority: LunaMausBoardPriority, botId: String?, dispatchNow: Bool) async -> (ok: Bool, message: String, threadId: String?) {
         let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return (false, "请填写任务标题", nil) }
-        guard isConfigured else { return (false, "MausBot 未连接", nil) }
+        guard isConfigured else { return (false, "Luna Agent 电脑端未连接", nil) }
         let desc = rawDesc.trimmingCharacters(in: .whitespacesAndNewlines)
         var createdThreadId: String?
         var targetColumn = column
@@ -664,7 +664,7 @@ public extension LunaMausBotStore {
     func createBot(name rawName: String, title rawTitle: String, description rawDesc: String, cwd rawCwd: String, instanceId: String?, model: String?, effort: String?) async -> (ok: Bool, message: String) {
         let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return (false, "请输入 Bot 名称") }
-        guard isConfigured else { return (false, "MausBot 未连接") }
+        guard isConfigured else { return (false, "Luna Agent 电脑端未连接") }
         var body: [String: Any] = ["name": name]
         for (k, v) in [("title", rawTitle), ("description", rawDesc), ("cwd", rawCwd)] {
             let clean = v.trimmingCharacters(in: .whitespacesAndNewlines)

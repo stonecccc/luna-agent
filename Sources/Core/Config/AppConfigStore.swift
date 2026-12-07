@@ -18,7 +18,11 @@ public final class AppConfigStore {
 
     public var mausBotURL: String { config.api.mausBotURL }
     public var mausBotToken: String { Self.secret(LunaKeychain.loadMausBotToken(), fallback: config.api.mausBotToken) }
-    public var isMausBotConfigured: Bool { !mausBotURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !mausBotToken.isEmpty }
+    public var isMausBotConfigured: Bool {
+        let cleanURL = mausBotURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanURL.isEmpty else { return false }
+        return !mausBotToken.isEmpty || LunaAPIConfig.isLoopbackURL(cleanURL)
+    }
 
     public var relayBaseURL: String { config.api.relayBaseURL }
     public var relayAPIFormat: String { config.api.relayAPIFormat }
