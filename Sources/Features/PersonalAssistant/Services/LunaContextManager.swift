@@ -226,7 +226,7 @@ final class LunaContextManager: NSObject {
     private func scheduleLocationTimeout(_ seconds: UInt64, action: @escaping @MainActor () -> Void) {
         locationTimeoutTask?.cancel()
         locationTimeoutTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
+            try? await Task.sleep(for: .seconds(Int64(seconds)))
             guard let self, !Task.isCancelled, self.isLocationRequesting || self.isUsingUpdatingFallback else { return }
             action()
         }
@@ -424,8 +424,8 @@ final class LunaContextManager: NSObject {
     private nonisolated static let flightRegex = try? NSRegularExpression(pattern: #"\b([A-Z]{2}|[A-Z]\d|\d[A-Z])\s?(\d{3,4})\b"#)
     private nonisolated static let trainRegex = try? NSRegularExpression(pattern: #"\b([GDCZTK]\d{1,4})\b"#)
     private nonisolated static let terminalRegex = try? NSRegularExpression(pattern: #"(T[1-5]|[1-5]号?航站楼|首都机场|大兴机场|虹桥机场|浦东机场|白云机场|宝安机场|天府机场|双流机场|萧山机场|江北机场|[\u4e00-\u9fa5]{2,6}站)"#)
-    private static let shortDateTimeFormatter: DateFormatter = { let f = DateFormatter(); f.dateFormat = "MM-dd HH:mm"; return f }()
-    private static let fullDateTimeFormatter: DateFormatter = { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH:mm"; return f }()
+    private static var shortDateTimeFormatter: DateFormatter { LunaFormatters.mmddHm }
+    private static var fullDateTimeFormatter: DateFormatter { LunaFormatters.ymdHm }
 
     static func dayKey(for date: Date) -> String { LunaFormatters.ymd.string(from: date) }
     static func shortDateTime(_ date: Date) -> String { shortDateTimeFormatter.string(from: date) }

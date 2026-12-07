@@ -286,6 +286,10 @@ public extension LunaMausBotStore {
         if isThreadAwaitingUserConfirmation(task, threadId: threadId, in: bot) { return false }
         if !threadId.isEmpty, jobByThread[threadId]?.isActive == true { return true }
         if task?.isTaskWorking == true { return true }
+        // 若服务端已明确下发本线程级状态（如 busy == false / activity == "idle" / 已关闭），严禁回退到 bot.isWorking 覆盖为运行中
+        if task?.hasExplicitServerStatus == true { return false }
+        // 若本地看板该线程已落位为 .done 且无显式活跃任务，也不得被 bot.isWorking 兜底强行拉回 .inProgress
+        if !threadId.isEmpty, threadColumns[threadId]?.resolvedColumn == .done { return false }
         // 仅当旧服务端未提供线程级 busy/activity/handoffState 且无任何线程显式活跃时，回退到 bot.isWorking + activeWorkTid
         if let bot, bot.isWorking, !hasExplicitActiveTask(for: bot) {
             let activeTid = fallbackActiveWorkTid ?? resolvedWorkingThreadId(for: bot)

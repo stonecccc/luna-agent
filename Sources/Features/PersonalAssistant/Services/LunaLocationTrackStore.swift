@@ -149,7 +149,7 @@ final class LunaLocationTrackStore {
         dirtyDayKeys.insert(dayKey)
         pendingSaveTask?.cancel()
         pendingSaveTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            try? await Task.sleep(for: .milliseconds(1500))
             guard let self, !Task.isCancelled else { return }
             self.flushDirtyTracks()
         }

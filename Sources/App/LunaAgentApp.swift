@@ -223,7 +223,10 @@ struct LunaRootTabView: View {
                     found: { raw in showRootQRScanner = false; Task { _ = await store.applyUnifiedPairQRCode(raw) } },
                     manual: {
                         showRootQRScanner = false
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { showRootManualConfig = true }
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(250))
+                            showRootManualConfig = true
+                        }
                     }
                 )
                     .navigationTitle("扫码直连电脑").navigationBarTitleDisplayMode(.inline)

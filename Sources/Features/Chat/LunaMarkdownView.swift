@@ -170,7 +170,10 @@ public struct LunaMarkdownView: View, Equatable {
                 Spacer()
                 Button {
                     LunaClipboard.copy(code); copiedCodeId = id
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { if copiedCodeId == id { copiedCodeId = nil } }
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(1500))
+                        if copiedCodeId == id { copiedCodeId = nil }
+                    }
                 } label: {
                     Label(copiedCodeId == id ? "已复制" : "复制", systemImage: copiedCodeId == id ? "checkmark" : "doc.on.doc")
                         .font(.system(size: 11, weight: .medium)).foregroundStyle(copiedCodeId == id ? LunaColors.success : LunaColors.secondaryText)

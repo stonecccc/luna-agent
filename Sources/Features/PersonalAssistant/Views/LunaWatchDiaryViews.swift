@@ -164,7 +164,7 @@ struct LunaWatchDiaryHomeView: View {
                     }
                     Text(note.content).font(.subheadline).foregroundStyle(LunaColors.primaryText).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 12) {
-                        Button { UIPasteboard.general.string = note.content; copiedToast = "已复制「\(note.promptName)」内容" } label: { Label("复制", systemImage: "doc.on.doc").font(.caption.weight(.semibold)) }
+                        Button { LunaAppServices.shared.copyToClipboard(note.content); copiedToast = "已复制「\(note.promptName)」内容" } label: { Label("复制", systemImage: "doc.on.doc").font(.caption.weight(.semibold)) }
                         ShareLink(item: note.content) { Label("分享", systemImage: "square.and.arrow.up").font(.caption.weight(.semibold)) }
                         Button { Task { await sendNoteToDiaryBot(note) } } label: { Label("发给 \(assistant.resolvedDiaryBotName) 跟进", systemImage: "paperplane.fill").font(.caption.weight(.semibold)) }
                         Spacer(); Button(role: .destructive) { manager.deleteNote(id: note.id) } label: { Image(systemName: "trash").font(.caption) }
@@ -369,38 +369,15 @@ struct LunaWatchDiarySettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Bindable private var manager = LunaWatchDiaryManager.shared
     @Bindable private var assistant = PersonalAssistantStore.shared
-    private var tiersStore = LunaSystemModelTiersStore.shared, mausStore = LunaMausBotStore.shared
-    @State private var draftAssistantRef = ""; @State private var didSeedAssistantRef = false
-    @State private var syncNotice: String? = nil; @State private var syncNoticeIsError = false
+    private var archiveSync = LunaAssistantArchiveSyncService.shared
+    private var mausStore = LunaMausBotStore.shared
     @State private var retentionCleanupNotice: String? = nil
-
-    private var unifiedRelayConfigured: Bool {
-        let api = AppConfigStore.shared.config.api
-        return !api.relayBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !(LunaKeychain.loadRelayAPIKey() ?? api.relayAPIKey).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-    private var activeAssistantOption: LunaSystemModelOption? {
-        let c = draftAssistantRef.trimmingCharacters(in: .whitespacesAndNewlines)
-        return c.isEmpty ? tiersStore.resolvedAssistantModelOption : tiersStore.option(for: c)
-    }
 
     var body: some View {
         Form {
             Section {
-                Picker("健康评估与重评", selection: $assistant.healthBotIdOverride) { Text("自动匹配（优先健康类）").tag(""); ForEach(mausStore.bots) { Text($0.name).tag($0.id) } }
-                Text(assistant.healthBotRouteHint).font(.caption2).foregroundStyle(LunaColors.secondaryText)
-                Picker("录音整理与纪要", selection: $assistant.diaryBotIdOverride) { Text("自动匹配（优先录音/纪要类）").tag(""); ForEach(mausStore.bots) { Text($0.name).tag($0.id) } }
-                Text(assistant.diaryBotRouteHint).font(.caption2).foregroundStyle(LunaColors.secondaryText)
-            } header: { Text("专属助手分配") } footer: { Text("未手动指定时会自动匹配对应专职助手；若当前未创建专职助手，会自动回退到默认主助手。") }
-
-            Section("语音转文字") {
-                Picker("转写方式", selection: $manager.settings.transcriptionMode) { ForEach(WatchDiaryTranscriptionMode.allCases) { Text($0.title).tag($0) } }.pickerStyle(.segmented)
-                Toggle("收到手表录音后自动转文字", isOn: $manager.settings.autoTranscribeOnReceive)
-                if manager.settings.transcriptionMode == .local { Toggle("优先离线识别", isOn: $manager.settings.preferOnDeviceSpeech) }
-                else { TextField("语音模型（如 whisper-1）", text: $manager.settings.apiModel).textInputAutocapitalization(.never).autocorrectionDisabled() }
-            }
-
-            Section {
-                Picker("保留方式", selection: $manager.settings.audioRetentionPolicy) {
+                Toggle("收到录音后自动转文字", isOn: $manager.settings.autoTranscribeOnReceive)
+                Picker("录音原文件保留时长", selection: $manager.settings.audioRetentionPolicy) {
                     ForEach(WatchDiaryAudioRetentionPolicy.allCases) { policy in
                         Text(policy.title).tag(policy)
                     }
@@ -418,46 +395,41 @@ struct LunaWatchDiarySettingsView: View {
                         Text(notice).font(.caption).foregroundStyle(LunaColors.secondaryText)
                     }
                 }
-            } header: { Text("录音原文件保留") } footer: {
-                Text("\(manager.settings.audioRetentionPolicy.detail)。仅自动清理已转成文字并保存的录音，未转写或转写失败的录音绝不会删除。")
+            } header: { Text("录音与转写") } footer: {
+                Text("默认使用苹果手机本地离线转写（免配置、零流量）；\(manager.settings.audioRetentionPolicy.detail)，未转写或失败的录音绝不会删除。")
             }
 
             Section {
-                if tiersStore.isConfigured {
-                    NavigationLink {
-                        LunaModelTierOptionPickerView(
-                            title: "选择助理模型", subtitle: "修改后将直接同步写回全局系统模型设置", availableModels: tiersStore.availableModels,
-                            selectedRef: Binding(
-                                get: { let c = draftAssistantRef.trimmingCharacters(in: .whitespacesAndNewlines); return c.isEmpty ? tiersStore.resolvedAssistantModelRef : c },
-                                set: { let t = $0.trimmingCharacters(in: .whitespacesAndNewlines); guard !t.isEmpty, t != draftAssistantRef else { return }; draftAssistantRef = t; Task { await persistAssistantModelChange(t) } }
-                            )
-                        )
-                    } label: {
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack(spacing: 8) {
-                                Text("当前助理模型").font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText); Spacer(minLength: 4)
-                                if tiersStore.isSaving { ProgressView().controlSize(.mini) } else { LunaStatusBadge(text: "已同步全局设置", tone: .success) }
-                            }
-                            if let opt = activeAssistantOption {
-                                HStack(spacing: 6) { LunaModelSourceTypeBadge(sourceType: opt.sourceType, customLabel: opt.sourceTypeLabel); Text(opt.sourceName).font(.caption.weight(.medium)).foregroundStyle(LunaColors.secondaryText).lineLimit(1) }
-                                Text(opt.compactTitle).font(.callout.weight(.semibold)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
-                            } else { Text(tiersStore.isLoading ? "正在同步全局模型配置…" : "点击选择登录账号或 API 模型").font(.callout).foregroundStyle(LunaColors.secondaryText) }
-                        }.padding(.vertical, 4)
+                HStack(alignment: .top, spacing: 12) {
+                    Image(systemName: archiveSync.isArchiveHealthyBadge ? "checkmark.icloud.fill" : "externaldrive.badge.timemachine")
+                        .font(.title3)
+                        .foregroundStyle(archiveSync.isArchiveHealthyBadge ? .green : LunaColors.accent)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(archiveSync.settingsStatusHeadline).font(.subheadline.weight(.semibold))
+                        Text(archiveSync.settingsStatusDetail).font(.caption).foregroundStyle(LunaColors.secondaryText)
                     }
-                    NavigationLink { LunaSystemModelTiersView() } label: { Label("管理一 / 二 / 三梯队完整设置", systemImage: "square.stack.3d.up").font(.subheadline) }
-                    if let n = syncNotice, !n.isEmpty { Text(n).font(.caption).foregroundStyle(syncNoticeIsError ? LunaColors.danger : LunaColors.success) }
-                    else if let e = tiersStore.lastError, !e.isEmpty { Text(e).font(.caption).foregroundStyle(LunaColors.warning) }
-                } else {
-                    TextField("离线兜底模型名（连接主服务后自动同步全局）", text: $manager.settings.summaryModel).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    Text("尚未连接主服务；扫码配对后将自动同步你在「设置 → 系统模型设置」中选定的模型。").font(.caption).foregroundStyle(LunaColors.secondaryText)
                 }
-                HStack(spacing: 8) {
-                    Image(systemName: unifiedRelayConfigured ? "checkmark.circle.fill" : "exclamationmark.triangle.fill").foregroundStyle(unifiedRelayConfigured ? LunaColors.success : LunaColors.warning)
-                    Text(unifiedRelayConfigured ? "已自动复用统一配置里的模型中转站，无需重复填写地址和密钥。" : "尚未配置模型中转站，请前往「设置 → 连接与中转站」统一填写。").font(.caption).foregroundStyle(LunaColors.secondaryText)
+                .padding(.vertical, 2)
+                Button { Task { await archiveSync.syncAndPruneIfNeeded(force: true) } } label: {
+                    HStack {
+                        Label(archiveSync.isSyncing ? "正在备份…" : "立即备份到电脑端", systemImage: "arrow.clockwise.icloud")
+                        Spacer()
+                        if archiveSync.isSyncing { ProgressView().controlSize(.small) }
+                    }
                 }
-            } header: { Text("助理模型（健康打分与语音总结）") } footer: { Text("与「设置 → 系统模型设置」共用同一份真值；任意一处切换，另一处立即同步。") }
+                .disabled(archiveSync.isSyncing)
+            } header: { Text("个人助理数据保存") } footer: {
+                Text("轨迹、健康与语音日记会先同步到已连接的电脑端并收到保存确认，超过 60 天后才会清理本机缓存。")
+            }
+
+            Section {
+                Picker("健康评估与重评", selection: $assistant.healthBotIdOverride) { Text("自动匹配（优先健康类）").tag(""); ForEach(mausStore.bots) { Text($0.name).tag($0.id) } }
+                Text(assistant.healthBotRouteHint).font(.caption2).foregroundStyle(LunaColors.secondaryText)
+                Picker("录音整理与纪要", selection: $assistant.diaryBotIdOverride) { Text("自动匹配（优先录音/纪要类）").tag(""); ForEach(mausStore.bots) { Text($0.name).tag($0.id) } }
+                Text(assistant.diaryBotRouteHint).font(.caption2).foregroundStyle(LunaColors.secondaryText)
+            } header: { Text("专属助手分配") } footer: { Text("未手动指定时会自动匹配对应专职助手；健康打分与语音总结统一复用全局主力模型。") }
         }
-        .navigationTitle("Luna 个人助理设置").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("个人助理与录音").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { manager.saveSettings(); dismiss() } } }
         .onAppear { manager.refreshLocalAudioStorageStats() }
         .onChange(of: manager.settings.audioRetentionPolicy) { _, _ in
@@ -470,13 +442,6 @@ struct LunaWatchDiarySettingsView: View {
                 retentionCleanupNotice = nil
             }
         }
-        .task { await tiersStore.refreshIfNeeded(); if !didSeedAssistantRef || draftAssistantRef.isEmpty { draftAssistantRef = tiersStore.resolvedAssistantModelRef; didSeedAssistantRef = true } }
-    }
-
-    private func persistAssistantModelChange(_ ref: String) async {
-        syncNotice = nil; syncNoticeIsError = false
-        let res = await tiersStore.saveAssistantModel(ref: ref)
-        syncNoticeIsError = !res.ok; syncNotice = res.message
-        if res.ok { draftAssistantRef = tiersStore.resolvedAssistantModelRef; manager.settings.summaryModel = ""; manager.saveSettings() }
+        .onDisappear { manager.saveSettings() }
     }
 }

@@ -558,7 +558,7 @@ extension LunaMausBotStore {
             lastError = nil
             var idlePolls = 0
             for pollIdx in 0..<36 {
-                try? await Task.sleep(nanoseconds: UInt64(pollIdx == 0 ? 700 : (pollIdx < 6 ? 1000 : 1300)) * 1_000_000)
+                try? await Task.sleep(for: .milliseconds(pollIdx == 0 ? 700 : (pollIdx < 6 ? 1000 : 1300)))
                 await refreshThreadAfterAction(cTid)
                 let afterTask = bots.first(where: { $0.id == cBot })?.tasks?.first(where: { $0.threadId == cTid })
                 let afterMsgs = _messagesByThread[cTid] ?? []

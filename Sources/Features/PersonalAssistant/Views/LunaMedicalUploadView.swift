@@ -152,7 +152,7 @@ struct LunaMedicalUploadContentView: View {
     @State private var errorMessage: String? = nil
     @State private var successMessage: String? = nil
 
-    private static let tsFmt: DateFormatter = { let f = DateFormatter(); f.dateFormat = "yyyyMMdd_HHmmss"; return f }()
+    private static var tsFmt: DateFormatter { LunaFormatters.fileTimestamp }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {

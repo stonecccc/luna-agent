@@ -40,12 +40,12 @@ struct LunaSettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("连接与同步") {
+                Section {
                     HStack(spacing: 12) {
                         LunaBrandMark(size: 38, showGlow: isUnifiedPaired)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(isUnifiedPaired ? "已连好" : "还没连接").font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText)
-                            Text(connectionSubtitle).font(.caption).foregroundStyle(LunaColors.secondaryText)
+                            Text(isUnifiedPaired ? "我的电脑已连接" : "尚未连接电脑").font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText)
+                            Text(connectionSubtitle).font(.caption).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
                         }
                         Spacer()
                         LunaStatusBadge(text: mausBot.isConnected ? "在线" : (isUnifiedPaired ? "重连中" : "未连接"), tone: mausBot.isConnected ? .success : (isUnifiedPaired ? .warning : .neutral))
@@ -54,16 +54,12 @@ struct LunaSettingsView: View {
                     #if os(macOS)
                     Button { showPairQRCode = true } label: { Label("手机扫码直连", systemImage: "qrcode") }.accessibilityIdentifier("settings.generatePairQR")
                     #else
-                    Button { showQRScanner = true } label: { Label("扫码直连电脑", systemImage: "qrcode.viewfinder") }.accessibilityIdentifier("settings.scanQR")
-                    if isUnifiedPaired { Button { showPairQRCode = true } label: { Label("给另一台设备扫码", systemImage: "qrcode") }.accessibilityIdentifier("settings.showPairQR") }
+                    if isUnifiedPaired {
+                        Button { showPairQRCode = true } label: { Label("配对新设备", systemImage: "qrcode") }.accessibilityIdentifier("settings.showPairQR")
+                    } else {
+                        Button { showQRScanner = true } label: { Label("扫码直连电脑", systemImage: "qrcode.viewfinder") }.accessibilityIdentifier("settings.scanQR")
+                    }
                     #endif
-
-                    Button { Task { await runManualSync() } } label: {
-                        HStack {
-                            Label(isAnySyncing ? "正在同步…" : "立即同步", systemImage: "arrow.triangle.2.circlepath"); Spacer()
-                            if isAnySyncing { ProgressView().controlSize(.small) }
-                        }
-                    }.disabled(isAnySyncing)
 
                     if let msg = syncResultMessage, !msg.isEmpty {
                         HStack(spacing: 8) {
@@ -73,65 +69,66 @@ struct LunaSettingsView: View {
                             if syncResultIsError { Button("重试") { Task { await runManualSync() } }.font(.caption.weight(.semibold)) }
                         }
                     }
-                }
+                } header: { Text("我的电脑连接") } footer: { Text("下拉页面即可随时刷新助手、模型与通知状态。") }
 
                 Section {
+                    LunaSettingsNavRow(title: "主力与备选模型", subtitle: "当前主力：\(modelTiers.primaryPreviewText)", icon: "square.stack.3d.up.fill") { LunaSystemModelTiersView() }
+                        .accessibilityIdentifier("settings.systemModelTiers")
+
+                    LunaSettingsNavRow(title: "通知管理", subtitle: notificationsStore.settingsSummaryText, icon: "bell.badge.fill") { LunaUnifiedNotificationsView() }
+                        .accessibilityIdentifier("settings.unifiedNotifications")
+
+                    LunaSettingsNavRow(
+                        title: "个人助理与录音",
+                        subtitle: "录音保留：\(watchDiary.settings.audioRetentionPolicy.title) · \(archiveSync.isArchiveHealthyBadge ? "已同步备份" : watchDiary.localAudioStorageSummary)",
+                        icon: "waveform"
+                    ) { LunaWatchDiarySettingsView() }
+                        .accessibilityIdentifier("settings.watchDiary")
+
                     Button { LunaHaptics.selection(); showAvatarSkinPicker = true } label: {
                         HStack(spacing: 12) {
-                            LunaLivePrimaryBotAvatar(size: 36)
+                            LunaLivePrimaryBotAvatar(size: 32)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("主助手形象").foregroundStyle(LunaColors.primaryText)
-                                Text("当前：\(avatarSkinStore.selectedSkin.displayName) · 4 套可选").font(.caption).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
+                                Text("当前：\(avatarSkinStore.selectedSkin.displayName)").font(.caption).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
                             }
                             Spacer()
                             Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(LunaColors.tertiaryText)
                         }.padding(.vertical, 2)
                     }.buttonStyle(.plain).accessibilityIdentifier("settings.primaryBotAvatarSkin")
 
-                    LunaSettingsNavRow(title: "主力与备选模型", subtitle: "当前主力：\(modelTiers.primaryPreviewText)", icon: "square.stack.3d.up.fill") { LunaSystemModelTiersView() }
-                        .accessibilityIdentifier("settings.systemModelTiers")
-
-                    LunaSettingsNavRow(title: "聊天工作台", subtitle: LunaChatWorkspaceModeStore.shared.settingsSummaryText, icon: "rectangle.3.group") { LunaChatWorkspacesSettingsView() }
-                        .accessibilityIdentifier("settings.chatWorkspaces")
-
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Text("长对话自动精简").font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText); Spacer()
-                            if mausBot.isSyncingContextMode { ProgressView().controlSize(.mini) }
-                            else { Text("自动生效").font(.caption2.weight(.medium)).foregroundStyle(LunaColors.secondaryText) }
-                        }
-                        LunaContextModeCardsView(selectedMode: mausBot.contextAutoCompactMode, isDisabled: mausBot.isSyncingContextMode) { mode in
-                            Task { _ = await mausBot.setContextAutoCompactMode(mode) }
-                        }
-                    }.padding(.vertical, 4)
-                } header: { Text("模型与对话") } footer: { Text("聊得太长时自动整理重点，不用手动清理。") }
-
-                Section("通知与资料") {
-                    LunaSettingsNavRow(title: "通知管理", subtitle: notificationsStore.settingsSummaryText, icon: "bell.badge.fill") { LunaUnifiedNotificationsView() }
-                        .accessibilityIdentifier("settings.unifiedNotifications")
+                    #if os(macOS)
                     LunaSettingsNavRow(title: "常用文件夹", subtitle: workspaceDirectoriesSummaryText, icon: "folder.fill") { LunaWorkspaceDirectoriesPage() }
                         .accessibilityIdentifier("settings.workspaceDirectories")
-                    LunaSettingsNavRow(title: "语音日记设置", subtitle: "原文件：\(watchDiary.settings.audioRetentionPolicy.title) · \(watchDiary.localAudioStorageSummary)", icon: "waveform") { LunaWatchDiarySettingsView() }
-                        .accessibilityIdentifier("settings.watchDiary")
-                    NavigationLink { LunaArchiveBackupDetailView() } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: archiveSync.isArchiveHealthyBadge ? "checkmark.icloud.fill" : "externaldrive.badge.timemachine").foregroundStyle(archiveSync.isArchiveHealthyBadge ? .green : LunaColors.accent)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("个人助理数据保存").foregroundStyle(LunaColors.primaryText)
-                                Text(archiveSync.settingsStatusHeadline).font(.caption).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
-                            }
-                            Spacer()
-                            if archiveSync.isSyncing { ProgressView().controlSize(.small) }
-                        }
-                    }
+                    #endif
                 }
 
                 Section {
-                    DisclosureGroup("高级连接（一般不用动）", isExpanded: $showAdvancedOptions) {
-                        LunaSettingsNavRow(title: "AI 账号与模型来源", subtitle: modelSourcesSummaryText, icon: "person.2.badge.key") { LunaModelSourcesView() }.accessibilityIdentifier("settings.modelSources")
-                        LunaSettingsNavRow(title: "手动填写连接信息", subtitle: connectionSummaryText, icon: "network") { LunaAPISettingsPage() }.accessibilityIdentifier("settings.apiAndRelay")
+                    DisclosureGroup("高级设置", isExpanded: $showAdvancedOptions) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Text("长对话自动精简").font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText); Spacer()
+                                if mausBot.isSyncingContextMode { ProgressView().controlSize(.mini) }
+                                else { Text("自动生效").font(.caption2.weight(.medium)).foregroundStyle(LunaColors.secondaryText) }
+                            }
+                            LunaContextModeCardsView(selectedMode: mausBot.contextAutoCompactMode, isDisabled: mausBot.isSyncingContextMode) { mode in
+                                Task { _ = await mausBot.setContextAutoCompactMode(mode) }
+                            }
+                        }.padding(.vertical, 4)
+
+                        LunaSettingsNavRow(title: "聊天工作台", subtitle: LunaChatWorkspaceModeStore.shared.settingsSummaryText, icon: "rectangle.3.group") { LunaChatWorkspacesSettingsView() }
+                            .accessibilityIdentifier("settings.chatWorkspaces")
+                        LunaSettingsNavRow(title: "连接详情与体检", subtitle: connectionSummaryText, icon: "network") { LunaAPISettingsPage() }
+                            .accessibilityIdentifier("settings.apiAndRelay")
+                        LunaSettingsNavRow(title: "AI 账号与模型来源", subtitle: modelSourcesSummaryText, icon: "person.2.badge.key") { LunaModelSourcesView() }
+                            .accessibilityIdentifier("settings.modelSources")
+                        #if !os(macOS)
+                        if isUnifiedPaired {
+                            Button { showQRScanner = true } label: { Label("重新扫码切换电脑", systemImage: "qrcode.viewfinder") }
+                        }
+                        #endif
                     }
-                } footer: { Text("默认已自动配好，一般不需要动这里。") }
+                } footer: { Text("默认已自动配好，一般不用动这里。") }
 
                 Section {
                     NavigationLink { LunaReleaseHistoryView() } label: {
@@ -139,6 +136,7 @@ struct LunaSettingsView: View {
                     }
                 }
             }
+            .refreshable { await runManualSync() }
             .lunaReadableWidth(780).navigationTitle("设置").navigationBarTitleDisplayMode(.inline)
             .task {
                 async let t: Void = modelTiers.refreshIfNeeded()
@@ -158,7 +156,10 @@ struct LunaSettingsView: View {
                         found: { raw in showQRScanner = false; Task { if (await store.applyUnifiedPairQRCode(raw)).ok { dismiss() } } },
                         manual: {
                             showQRScanner = false
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { showManualConnectSheet = true }
+                            Task { @MainActor in
+                                try? await Task.sleep(for: .milliseconds(250))
+                                showManualConnectSheet = true
+                            }
                         }
                     )
                         .navigationTitle("扫码直连电脑").navigationBarTitleDisplayMode(.inline)
@@ -225,30 +226,6 @@ struct LunaSettingsView: View {
     }
 
     private var connectionSummaryText: String {
-        let hasRelay = !AppConfigStore.shared.config.api.relayBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return isUnifiedPaired ? (hasRelay ? "均已连好" : "主服务已连好") : "尚未设置"
-    }
-}
-
-private struct LunaArchiveBackupDetailView: View {
-    private var archiveSync = LunaAssistantArchiveSyncService.shared
-    var body: some View {
-        Form {
-            Section("当前备份状态") {
-                HStack(alignment: .top, spacing: 12) {
-                    Image(systemName: archiveSync.isArchiveHealthyBadge ? "checkmark.icloud.fill" : "externaldrive.badge.timemachine").font(.title2).foregroundStyle(archiveSync.isArchiveHealthyBadge ? .green : LunaColors.accent)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(archiveSync.settingsStatusHeadline).font(.subheadline.weight(.semibold))
-                        Text(archiveSync.settingsStatusDetail).font(.caption).foregroundStyle(LunaColors.secondaryText)
-                    }
-                }.padding(.vertical, 4)
-                Button { Task { await archiveSync.syncAndPruneIfNeeded(force: true) } } label: {
-                    HStack { Label(archiveSync.isSyncing ? "正在备份…" : "立即备份到电脑端", systemImage: "arrow.clockwise.icloud"); Spacer(); if archiveSync.isSyncing { ProgressView().controlSize(.small) } }
-                }.disabled(archiveSync.isSyncing)
-            }
-            Section("保存规则") {
-                Text("轨迹、健康与语音日记会先同步到已连接的电脑端并收到保存确认，超过 60 天后才会清理本机缓存；未确认同步的数据绝不会被删除。").font(.footnote).foregroundStyle(LunaColors.secondaryText)
-            }
-        }.lunaReadableWidth(780).navigationTitle("个人助理数据保存").navigationBarTitleDisplayMode(.inline)
+        LunaAppServices.shared.unifiedConnectionSnapshot().summaryText
     }
 }

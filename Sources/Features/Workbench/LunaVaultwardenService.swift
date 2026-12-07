@@ -154,9 +154,7 @@ struct LunaRelayGrant: Identifiable, Hashable, Sendable {
 final class LunaVaultwardenStore {
     static let shared = LunaVaultwardenStore()
     private static let statusDefaultsKey = "luna.vaultwarden.status.v1"
-    private static let monthDayTimeFormatter: DateFormatter = {
-        let f = DateFormatter(); f.locale = Locale(identifier: "zh_CN"); f.dateFormat = "MM-dd HH:mm"; return f
-    }()
+    private static var monthDayTimeFormatter: DateFormatter { LunaFormatters.mmddHm }
 
     private(set) var serverURL = ""; private(set) var hasStoredClientID = false; private(set) var hasStoredClientSecret = false
     private(set) var lastCheckedAt: Date?; private(set) var lastReachable: Bool?; private(set) var lastLatencyMs: Int?

@@ -93,9 +93,7 @@ struct LunaCameraImagePicker: View {
 }
 #endif
 
-enum LunaClipboard {
-    static func copy(_ text: String) { UIPasteboard.general.string = text }
-}
+// LunaClipboard 已统一收口至 Sources/Core/Platform/LunaPlatformCompat.swift
 
 private struct LunaPickedVideoTransfer: Transferable {
     let url: URL

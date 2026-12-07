@@ -307,7 +307,7 @@ extension LunaMausBotStore {
                                 Task { await LunaEndpointRouter.shared.evaluateBestEndpointIfNeeded(reason: "sse-http-error") }
                             }
                         }
-                        try? await Task.sleep(nanoseconds: backoffSec * 1_000_000_000)
+                        try? await Task.sleep(for: .seconds(Int64(backoffSec)))
                         backoffSec = min(backoffSec * 2, 20)
                         continue
                     }
@@ -434,7 +434,7 @@ extension LunaMausBotStore {
                         return true
                     }
                     if !shouldContinue { break }
-                    try? await Task.sleep(nanoseconds: backoffSec * 1_000_000_000)
+                    try? await Task.sleep(for: .seconds(Int64(backoffSec)))
                     backoffSec = min(backoffSec * 2, 20)
                 }
             }
@@ -608,7 +608,7 @@ extension LunaMausBotStore {
         }
         guard deltaFlushTask == nil else { return }
         deltaFlushTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 100_000_000)
+            try? await Task.sleep(for: .milliseconds(100))
             guard let self, !Task.isCancelled else { return }
             let snapshot = self.pendingDeltaBuffer
             self.pendingDeltaBuffer.removeAll()
@@ -631,9 +631,9 @@ extension LunaMausBotStore {
     private func scheduleStreamIdleSealTimer(for threadId: String) {
         cancelStreamIdleSealTimer(for: threadId)
         let timeoutMs = LunaStreamBubbleCoordinator.defaultIdleSealTimeoutMs
-        let sleepNs = UInt64(max(1.0, timeoutMs / 1000.0) * 1_000_000_000.0)
+        let sleepSeconds = max(1.0, timeoutMs / 1000.0)
         streamIdleSealTasks[threadId] = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: sleepNs)
+            try? await Task.sleep(for: .seconds(sleepSeconds))
             guard let self, !Task.isCancelled else { return }
             self.streamIdleSealTasks.removeValue(forKey: threadId)
             guard let bubble = self.threadStates[threadId]?.activeStreamBubble,

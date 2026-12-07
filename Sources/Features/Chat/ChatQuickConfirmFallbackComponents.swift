@@ -148,6 +148,112 @@ public enum LunaQuickConfirmFallbackDetector {
         }
         return s
     }
+
+    /// 兜底多选可选项模型（从 2–6 个编号并列项中自动提取）
+    public struct MultiSelectOption: Identifiable, Equatable, Sendable {
+        public let index: Int
+        public let label: String
+        public var id: Int { index }
+
+        public init(index: Int, label: String) {
+            self.index = index
+            self.label = label
+        }
+    }
+
+    private static let multiSelectIntentKeywords: [String] = [
+        "选哪", "哪几个", "哪些", "先上哪", "先做哪", "先改哪", "勾哪", "挑哪", "要哪",
+        "全选", "全部", "都做", "一起上", "分批", "先选", "想先", "需要哪"
+    ]
+
+    /// 当助手列出 2–6 个编号并列可选项且在询问用户挑选哪几个时，提取简洁可勾选选项列表
+    public static func extractMultiSelectOptions(from text: String) -> [MultiSelectOption] {
+        let candidate = stripFencedCodeBlocks(text).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !candidate.isEmpty else { return [] }
+
+        let lowered = candidate.lowercased()
+        let hasSelectIntent = multiSelectIntentKeywords.contains { lowered.contains($0) }
+            || endsWithQuestionSignal(candidate)
+        guard hasSelectIntent else { return [] }
+
+        let circledMap: [Character: Int] = ["①": 1, "②": 2, "③": 3, "④": 4, "⑤": 5, "⑥": 6]
+        var extracted: [MultiSelectOption] = []
+        var seenIndices = Set<Int>()
+
+        for rawLine in candidate.components(separatedBy: .newlines) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+
+            var parsedIndex: Int?
+            var rest = ""
+
+            if let first = trimmed.first, let num = circledMap[first] {
+                parsedIndex = num
+                rest = String(trimmed.dropFirst())
+            } else {
+                // 匹配 1. / 1、 / 1) / (1) / （1） 开头（允许前导 - / * / **）
+                let cleanedPrefix = trimmed
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "-*• "))
+                    .replacingOccurrences(of: "**", with: "")
+                if let match = cleanedPrefix.range(of: #"^(?:[\(（]?([1-6])[\)）\.\、\s]+)"#, options: .regularExpression) {
+                    let prefixStr = String(cleanedPrefix[match])
+                    if let digitChar = prefixStr.first(where: { $0.isNumber }),
+                       let num = Int(String(digitChar)), (1...6).contains(num) {
+                        parsedIndex = num
+                        rest = String(cleanedPrefix[match.upperBound...])
+                    }
+                }
+            }
+
+            guard let idx = parsedIndex, seenIndices.insert(idx).inserted else { continue }
+            let cleanLabel = summarizeOptionLabel(rest)
+            if !cleanLabel.isEmpty {
+                extracted.append(MultiSelectOption(index: idx, label: cleanLabel))
+            }
+        }
+
+        // 严格限定 2–6 项且编号基本连续，避免长报告/清单误触发
+        guard (2...6).contains(extracted.count) else { return [] }
+        let sorted = extracted.sorted { $0.index < $1.index }
+        guard sorted.first?.index == 1 else { return [] }
+        return sorted
+    }
+
+    private static func summarizeOptionLabel(_ raw: String) -> String {
+        var s = raw
+            .replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "__", with: "")
+            .replacingOccurrences(of: "`", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        for sep in ["：", ":", "——", " — ", " - "] {
+            if let r = s.range(of: sep) {
+                let head = String(s[..<r.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if head.count >= 2 { s = head; break }
+            }
+        }
+        if let open = s.firstIndex(of: "（"), s.distance(from: s.startIndex, to: open) >= 2 {
+            s = String(s[..<open]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if s.count > 18 {
+            s = String(s.prefix(17)) + "…"
+        }
+        return s
+    }
+
+    /// 根据用户勾选的编号集合生成简洁明确的回复指令
+    public static func buildMultiSelectCommand(
+        options: [MultiSelectOption],
+        selectedIndices: Set<Int>
+    ) -> String {
+        let chosen = options.filter { selectedIndices.contains($0.index) }.sorted { $0.index < $1.index }
+        if chosen.isEmpty || chosen.count == options.count {
+            let nums = options.map { "\($0.index)" }.joined(separator: "、")
+            return "全选执行（第 \(nums) 项全部推进）"
+        }
+        let nums = chosen.map { "\($0.index)" }.joined(separator: "、")
+        let names = chosen.map(\.label).joined(separator: "、")
+        return "执行第 \(nums) 项（\(names)）"
+    }
 }
 
 /// 单条聊天展示行的轻量快照（供兜底快捷确认胶囊状态机纯函数判定与单测复用）
@@ -638,11 +744,125 @@ extension LunaLatestRoundInteractionResolver {
 
 struct LunaQuickConfirmFallbackBar: View {
     let isDisabled: Bool
+    var sourceText: String = ""
     let onApproveContinue: () -> Void
     let onDefer: () -> Void
     let onFocusSupplement: () -> Void
+    var onSendCustomReply: ((String) -> Void)? = nil
+
+    @State private var selectedOptionIndices: Set<Int> = []
+
+    private var multiOptions: [LunaQuickConfirmFallbackDetector.MultiSelectOption] {
+        guard onSendCustomReply != nil, !sourceText.isEmpty else { return [] }
+        return LunaQuickConfirmFallbackDetector.extractMultiSelectOptions(from: sourceText)
+    }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if multiOptions.count >= 2, let onSendCustomReply {
+                multiSelectSection(options: multiOptions, onSend: onSendCustomReply)
+            } else {
+                standardConfirmRow
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .opacity(isDisabled ? 0.5 : 1.0)
+    }
+
+    private func multiSelectSection(
+        options: [LunaQuickConfirmFallbackDetector.MultiSelectOption],
+        onSend: @escaping (String) -> Void
+    ) -> some View {
+        let allSelected = selectedOptionIndices.count == options.count
+        return VStack(alignment: .leading, spacing: 8) {
+            LunaCompactFlowLayout(horizontalSpacing: 7, verticalSpacing: 7) {
+                ForEach(options) { opt in
+                    let isOn = selectedOptionIndices.contains(opt.index)
+                    Button {
+                        LunaHaptics.selection()
+                        if isOn { selectedOptionIndices.remove(opt.index) }
+                        else { selectedOptionIndices.insert(opt.index) }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: isOn ? "checkmark.square.fill" : "square")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(isOn ? LunaColors.accent : LunaColors.tertiaryText)
+                            Text("\(opt.index). \(opt.label)")
+                                .font(.system(size: 12.5, weight: isOn ? .semibold : .medium))
+                                .foregroundStyle(LunaColors.primaryText)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(isOn ? LunaColors.accentSoft : LunaColors.surfaceSecondary, in: Capsule())
+                        .overlay(
+                            Capsule().strokeBorder(
+                                isOn ? LunaColors.accent.opacity(0.6) : LunaColors.separator,
+                                lineWidth: isOn ? 0.9 : 0.5
+                            )
+                        )
+                    }
+                    .buttonStyle(LunaTactileButtonStyle(scale: 0.96))
+                    .disabled(isDisabled)
+                }
+            }
+
+            LunaCompactFlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                Button {
+                    LunaHaptics.light()
+                    let indicesToSend = selectedOptionIndices.isEmpty
+                        ? Set(options.map(\.index))
+                        : selectedOptionIndices
+                    let cmd = LunaQuickConfirmFallbackDetector.buildMultiSelectCommand(
+                        options: options,
+                        selectedIndices: indicesToSend
+                    )
+                    onSend(cmd)
+                } label: {
+                    HStack(spacing: 4.5) {
+                        Image(systemName: selectedOptionIndices.isEmpty ? "checklist.checked" : "checkmark")
+                            .font(.system(size: 11, weight: .bold))
+                        Text(selectedOptionIndices.isEmpty ? "全选执行" : "执行已选（\(selectedOptionIndices.count) 项）")
+                            .font(.system(size: 13, weight: .semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .frame(minHeight: 34)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .background(LunaColors.accent, in: Capsule())
+                }
+                .buttonStyle(LunaTactileButtonStyle(scale: 0.95))
+                .disabled(isDisabled)
+
+                Button {
+                    LunaHaptics.selection()
+                    if allSelected {
+                        selectedOptionIndices.removeAll()
+                    } else {
+                        selectedOptionIndices = Set(options.map(\.index))
+                    }
+                } label: {
+                    Text(allSelected ? "取消全选" : "全选")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(LunaColors.accent)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .frame(minHeight: 34)
+                        .background(LunaColors.accentSoft, in: Capsule())
+                }
+                .buttonStyle(LunaTactileButtonStyle(scale: 0.95))
+                .disabled(isDisabled)
+
+                deferButton
+                supplementButton
+            }
+        }
+    }
+
+    private var standardConfirmRow: some View {
         LunaCompactFlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
             Button {
                 LunaHaptics.light()
@@ -667,57 +887,62 @@ struct LunaQuickConfirmFallbackBar: View {
             .disabled(isDisabled)
             .accessibilityLabel("没问题，继续")
 
-            Button {
-                LunaHaptics.selection()
-                onDefer()
-            } label: {
-                Text("暂缓")
-                    .font(.system(size: 13, weight: .medium))
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .foregroundStyle(LunaColors.primaryText)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .frame(minHeight: 34)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .background(LunaColors.surfaceSecondary, in: Capsule())
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(LunaColors.rimTop.opacity(0.65), lineWidth: 0.5)
-                    )
-            }
-            .buttonStyle(LunaTactileButtonStyle(scale: 0.95))
-            .disabled(isDisabled)
-            .accessibilityLabel("暂缓处理")
+            deferButton
+            supplementButton
+        }
+    }
 
-            Button {
-                LunaHaptics.selection()
-                onFocusSupplement()
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "pencil")
-                        .font(.system(size: 11, weight: .semibold))
-                    Text("补充说明")
-                        .font(.system(size: 13, weight: .medium))
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-                .foregroundStyle(LunaColors.secondaryText)
-                .padding(.horizontal, 13)
+    private var deferButton: some View {
+        Button {
+            LunaHaptics.selection()
+            onDefer()
+        } label: {
+            Text("暂缓")
+                .font(.system(size: 13, weight: .medium))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .foregroundStyle(LunaColors.primaryText)
+                .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .frame(minHeight: 34)
                 .fixedSize(horizontal: true, vertical: false)
-                .background(LunaColors.surfaceSecondary.opacity(0.55), in: Capsule())
+                .background(LunaColors.surfaceSecondary, in: Capsule())
                 .overlay(
                     Capsule()
-                        .strokeBorder(LunaColors.separator.opacity(0.85), lineWidth: 0.5)
+                        .strokeBorder(LunaColors.rimTop.opacity(0.65), lineWidth: 0.5)
                 )
-            }
-            .buttonStyle(LunaTactileButtonStyle(scale: 0.95))
-            .disabled(isDisabled)
-            .accessibilityLabel("聚焦输入框并补充说明")
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .opacity(isDisabled ? 0.5 : 1.0)
+        .buttonStyle(LunaTactileButtonStyle(scale: 0.95))
+        .disabled(isDisabled)
+        .accessibilityLabel("暂缓处理")
+    }
+
+    private var supplementButton: some View {
+        Button {
+            LunaHaptics.selection()
+            onFocusSupplement()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "pencil")
+                    .font(.system(size: 11, weight: .semibold))
+                Text("补充说明")
+                    .font(.system(size: 13, weight: .medium))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .foregroundStyle(LunaColors.secondaryText)
+            .padding(.horizontal, 13)
+            .padding(.vertical, 8)
+            .frame(minHeight: 34)
+            .fixedSize(horizontal: true, vertical: false)
+            .background(LunaColors.surfaceSecondary.opacity(0.55), in: Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(LunaColors.separator.opacity(0.85), lineWidth: 0.5)
+            )
+        }
+        .buttonStyle(LunaTactileButtonStyle(scale: 0.95))
+        .disabled(isDisabled)
+        .accessibilityLabel("聚焦输入框并补充说明")
     }
 }

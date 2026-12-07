@@ -145,7 +145,7 @@ public final class BotAvatarSkinStore {
         let now = Date()
         recentCompletionAt = now
         completionResetTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 2_600_000_000)
+            try? await Task.sleep(for: .milliseconds(2600))
             guard !Task.isCancelled, let self else { return }
             if self.recentCompletionAt == now {
                 self.recentCompletionAt = nil

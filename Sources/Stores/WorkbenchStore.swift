@@ -34,7 +34,7 @@ final class LunaStore {
     private var didLoadWorkbench = false
     private var lastWorkbenchFetchAt: Date? = nil
     private static let encoder = JSONEncoder()
-    private static let wbNowFormatter: DateFormatter = { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH:mm"; return f }()
+    private static var wbNowFormatter: DateFormatter { LunaFormatters.ymdHm }
     private static let redactionRegexes: [NSRegularExpression] = [
         #"sk-[A-Za-z0-9_\-]{16,}"#, #"ghp_[A-Za-z0-9]{20,}"#, #"Bearer\s+[A-Za-z0-9\.\-_]{16,}"#,
         #"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"#

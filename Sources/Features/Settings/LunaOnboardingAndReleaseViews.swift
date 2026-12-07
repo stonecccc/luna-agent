@@ -57,14 +57,7 @@ struct LunaAnnouncementSheet: View {
 }
 
 struct LunaReleaseHistoryView: View {
-    private var center = LunaAnnouncementCenter.shared; private let configStore = AppConfigStore.shared
-    @State private var didCheckRemote = false
-
-    private var versionStatusBadge: (text: String, tone: LunaTone) {
-        if didCheckRemote && !center.isChecking { return ("已是最新", .success) }
-        let b = center.currentAppBuild
-        return b.count >= 8 ? ("\(b.prefix(4))-\(b.dropFirst(4).prefix(2))-\(b.dropFirst(6).prefix(2))", .neutral) : ("当前版本", .neutral)
-    }
+    private var center = LunaAnnouncementCenter.shared
 
     var body: some View {
         List {
@@ -73,15 +66,13 @@ struct LunaReleaseHistoryView: View {
                     LunaBrandMark(size: 48, showGlow: true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Luna Agent").font(.headline.weight(.semibold)).foregroundStyle(LunaColors.primaryText)
-                        Text("v\(center.currentAppVersion)\(center.currentAppBuild.isEmpty ? "" : " (Build \(center.currentAppBuild))")").font(.caption.monospacedDigit()).foregroundStyle(LunaColors.secondaryText)
+                        Text("v\(center.currentAppVersion)").font(.caption.monospacedDigit()).foregroundStyle(LunaColors.secondaryText)
                     }
-                    Spacer(); LunaStatusBadge(text: versionStatusBadge.text, tone: versionStatusBadge.tone)
+                    Spacer()
+                    LunaStatusBadge(text: "当前版本", tone: .neutral)
                 }.padding(.vertical, 4)
-                Button { Task { await center.fetchRemoteAnnouncements(api: configStore.config.api, force: true); didCheckRemote = true } } label: {
-                    HStack { Label(center.isChecking ? "正在检查更新记录…" : "检查最新更新公告", systemImage: "arrow.clockwise"); Spacer(); if center.isChecking { ProgressView().controlSize(.small) } }
-                }.disabled(center.isChecking)
             }
-            Section("历史更新记录") {
+            Section("更新记录") {
                 ForEach(center.allAnnouncements) { item in
                     VStack(alignment: .leading, spacing: 6) {
                         HStack { Text(item.title).font(.subheadline.weight(.semibold)); Spacer(); if !item.version.isEmpty { Text("v\(item.version)").font(.caption).foregroundStyle(.secondary) } }
@@ -90,7 +81,7 @@ struct LunaReleaseHistoryView: View {
                     }.padding(.vertical, 4)
                 }
             }
-        }.lunaReadableWidth(780).navigationTitle("关于与更新公告").navigationBarTitleDisplayMode(.inline)
+        }.lunaReadableWidth(780).navigationTitle("关于与版本").navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -188,13 +179,7 @@ struct LunaMacInstallCommandSheet: View {
                     .buttonStyle(.plain)
 
                     Button {
-                        #if os(macOS)
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(LunaInstallCommandConstants.macOneLiner, forType: .string)
-                        #else
-                        UIPasteboard.general.string = LunaInstallCommandConstants.macOneLiner
-                        #endif
-                        LunaHaptics.success()
+                        LunaAppServices.shared.copyToClipboard(LunaInstallCommandConstants.macOneLiner, successHaptic: true)
                         copied = true
                         Task { try? await Task.sleep(for: .seconds(2)); copied = false }
                     } label: {
@@ -507,8 +492,7 @@ struct LunaOnboardingView: View {
                         .textSelection(.enabled)
                     HStack(spacing: 10) {
                         Button {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(LunaInstallCommandConstants.macOneLiner, forType: .string)
+                            LunaAppServices.shared.copyToClipboard(LunaInstallCommandConstants.macOneLiner, successHaptic: true)
                             macCopiedCommand = true
                             Task { try? await Task.sleep(for: .seconds(2)); macCopiedCommand = false }
                         } label: {
@@ -841,18 +825,10 @@ struct LunaOnboardingView: View {
     }
 
     private func checkClipboardForPairCode() {
-        #if os(iOS)
-        if UIPasteboard.general.hasStrings,
-           let raw = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+        if let raw = LunaClipboard.readString()?.trimmingCharacters(in: .whitespacesAndNewlines),
            LunaPairPayloadParser.parse(raw: raw) != nil {
             clipboardPairCode = raw
         }
-        #elseif os(macOS)
-        if let raw = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
-           LunaPairPayloadParser.parse(raw: raw) != nil {
-            clipboardPairCode = raw
-        }
-        #endif
     }
 
     private func loadDraft() {

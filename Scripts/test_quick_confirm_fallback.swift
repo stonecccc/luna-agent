@@ -361,9 +361,37 @@ do {
     assertEqual("39b-自动解除旧latch", res.nextLatch.latchedMessageId, nil)
 }
 
+// 40-44: 兜底多选编号识别与一键全选指令生成
+do {
+    let sample = "下面有 3 个可并行推进的优化项：\\n1. **语音转文字修复**：清理旧地址覆盖并补齐 URL 归一化\\n2. **设置页瘦身**：一级页收敛到 6-7 项\\n3. **看板状态修复**：排除 waiting-on-you 误判\\n老板想先上哪几个？"
+    let opts = LunaQuickConfirmFallbackDetector.extractMultiSelectOptions(from: sample)
+    assertEqual("40-识别3个编号并列可选项", opts.count, 3)
+    assertEqual("40b-首项标题去粗体与冒号后简洁干净", opts.first?.label, "语音转文字修复")
+    let allCmd = LunaQuickConfirmFallbackDetector.buildMultiSelectCommand(options: opts, selectedIndices: Set([1, 2, 3]))
+    assertEqual("41-全选生成一键全选指令", allCmd.contains("全选执行") && allCmd.contains("1、2、3"), true)
+    let partialCmd = LunaQuickConfirmFallbackDetector.buildMultiSelectCommand(options: opts, selectedIndices: Set([1, 3]))
+    assertEqual("42-勾选子集生成精准编号与标题指令", partialCmd.contains("1、3") && partialCmd.contains("语音转文字修复") && partialCmd.contains("看板状态修复"), true)
+
+    let circled = "可以选以下几个方向：\\n① 瘦身设置页\\n② 整合统一连接\\n老板要哪几个？"
+    let circledOpts = LunaQuickConfirmFallbackDetector.extractMultiSelectOptions(from: circled)
+    assertEqual("43-兼容圆圈序号①②提取", circledOpts.count, 2)
+
+    let nonQuestionReport = "本次已完成 3 项改动：\\n1. 修复编译警告\\n2. 补齐单测\\n3. 更新文档。"
+    assertEqual("44-纯完工汇报编号列表不误触多选条", LunaQuickConfirmFallbackDetector.extractMultiSelectOptions(from: nonQuestionReport).count, 0)
+}
+
 print("\\nSummary: \\(passed) passed, \\(failed) failed")
 if failed > 0 { exit(1) }
 """
+
+// 静态校验 WidgetCard 自动全选/取消全选能力已落地
+let widgetCardURL = rootURL.appendingPathComponent("Sources/Features/Chat/LunaWidgetCardView.swift")
+let widgetCardSource = (try? String(contentsOf: widgetCardURL, encoding: .utf8)) ?? ""
+guard widgetCardSource.contains("collectEditableCheckboxFields") && widgetCardSource.contains("widget.checkboxSelectAll") else {
+    fputs("❌ FAIL [45-LunaWidgetCardView 缺少 >=2 个 Checkbox 自动全选/取消全选按钮]\n", stderr)
+    exit(1)
+}
+print("✅ PASS [45-LunaWidgetCardView 具备 >=2 个 Checkbox 自动全选/取消全选按钮]")
 
 let tempDir = fm.temporaryDirectory.appendingPathComponent("luna-quick-confirm-test-\(UUID().uuidString)")
 try? fm.createDirectory(at: tempDir, withIntermediateDirectories: true)

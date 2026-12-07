@@ -186,8 +186,18 @@ expect(msgCache.contains("limit: Int = 200") && msgCache.contains("hasAttachment
 
 print("▶ 5. 图片毛玻璃骨架、二级缓存去重、ImageIO降采样与并发预取门禁")
 let mediaService = (try? String(contentsOf: root.appendingPathComponent("Sources/Core/Network/LunaMediaTransferService.swift"), encoding: .utf8)) ?? ""
-let chatImg = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/ChatImageComponents.swift"), encoding: .utf8)) ?? ""
-let canvasSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/VideoStudioCanvasWorkbench.swift"), encoding: .utf8)) ?? ""
+let chatImg = [
+    "Sources/Features/Chat/ChatImageComponents.swift",
+    "Sources/Features/Chat/ChatImageBubbleAndViewer.swift",
+    "Sources/Features/Chat/ChatAttachmentStripAndFiles.swift"
+].compactMap { try? String(contentsOf: root.appendingPathComponent($0), encoding: .utf8) }.joined(separator: "\n")
+let canvasSwift = [
+    "Sources/Features/Chat/VideoStudio/VideoStudioModels.swift",
+    "Sources/Features/Chat/VideoStudio/VideoStudioStore.swift",
+    "Sources/Features/Chat/VideoStudioCanvasWorkbench.swift",
+    "Sources/Features/Chat/VideoStudio/VideoStudioInspectSheet.swift",
+    "Sources/Features/Chat/VideoStudio/VideoStudioScriptSheets.swift"
+].compactMap { try? String(contentsOf: root.appendingPathComponent($0), encoding: .utf8) }.joined(separator: "\n")
 expect(mediaService.contains("inFlightThumbTasks") && mediaService.contains("httpMaximumConnectionsPerHost = 6"), "LunaMediaCacheService 具备缩略图并发去重与 6 并发连接")
 expect(chatImg.contains("LunaImageSkeletonPlaceholder") && chatImg.contains("LunaChatImagePrefetcher"), "聊天图片具备毛玻璃脉冲骨架与 3 路并发限流预取器")
 expect(canvasSwift.contains("LunaMediaCacheService.shared.fetchThumbnailData") && canvasSwift.contains("downsampledThumbnail"), "视频工坊分镜图接入二级磁盘缓存与 ImageIO 降采样解码")
@@ -204,7 +214,11 @@ expect(chatImg.contains("正在加载方案文档") && !mdReaderSwift.contains("
 
 print("▶ 7. 全消息类型统一「引用 + 复制」轻量操作栏门禁")
 let quoteComp = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/ChatQuoteComponents.swift"), encoding: .utf8)) ?? ""
-let mainChat = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/MausBotChatView.swift"), encoding: .utf8)) ?? ""
+let mainChat = [
+    "Sources/Features/Chat/MausBotChatView.swift",
+    "Sources/Features/Chat/MausBotChatView+MessageList.swift",
+    "Sources/Features/Chat/MausBotChatView+WorkspaceAndActions.swift"
+].compactMap { try? String(contentsOf: root.appendingPathComponent($0), encoding: .utf8) }.joined(separator: "\n")
 let boardView = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Board/BoardDetailView.swift"), encoding: .utf8)) ?? ""
 let drilldownView = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Board/Collab/CollabMemberDrilldownSheet.swift"), encoding: .utf8)) ?? ""
 expect(quoteComp.contains("LunaMessageQuickCopyButton") && quoteComp.contains("LunaMessageShareableContentBuilder"), "具备统一整段复制按钮与全类型内容摘要构造器")
@@ -244,7 +258,7 @@ expect(!testSameOrigin(urlStr: "https://gw.example.com:8443/api/media", gatewayB
 expect(!testSameOrigin(urlStr: "http://gw.example.com/api/media", gatewayBase: "https://gw.example.com"), "拦截 http 降级跨源泄露 Token")
 expect(!testSameOrigin(urlStr: "https://cdn.thirdparty.io/img.jpg", gatewayBase: "https://gw.example.com"), "拦截第三方域名跨源泄露 Token")
 let updatedBridge = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/VideoStudioXYFlowBridge.swift"), encoding: .utf8)) ?? ""
-let updatedCanvas = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/VideoStudioCanvasWorkbench.swift"), encoding: .utf8)) ?? ""
+let updatedCanvas = canvasSwift
 expect(updatedBridge.contains("LunaMediaCacheService.isSameOrigin(") && updatedCanvas.contains("LunaMediaCacheService.isSameOrigin("), "视频工坊图/视频/下载请求全部接入严格同源校验")
 
 print("▶ 10. 文案 / 剧本起点环节门禁（真值解码 + 原生分镜墙 + xyflow 起点节点）")

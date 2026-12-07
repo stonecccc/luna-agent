@@ -191,3 +191,24 @@ final class UIGraphicsImageRenderer {
     }
 }
 #endif
+
+// MARK: - 跨平台统一剪贴板入口（iOS / macOS 唯一出口，替代各处散落 UIPasteboard / NSPasteboard）
+
+enum LunaClipboard {
+    static func copy(_ text: String) {
+        #if os(macOS)
+        LunaMacPasteboardProxy.string = text
+        #else
+        UIPasteboard.general.string = text
+        #endif
+    }
+
+    static func readString() -> String? {
+        #if os(macOS)
+        return LunaMacPasteboardProxy.string
+        #else
+        guard UIPasteboard.general.hasStrings else { return nil }
+        return UIPasteboard.general.string
+        #endif
+    }
+}

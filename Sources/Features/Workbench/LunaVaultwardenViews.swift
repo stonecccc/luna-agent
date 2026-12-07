@@ -586,7 +586,7 @@ struct LunaVaultwardenDetailView: View {
     }
 
     private func copyToClipboard(_ text: String, notice: String) {
-        UIPasteboard.general.string = text; LunaHaptics.success(); inlineNotice = (notice, .success)
+        LunaAppServices.shared.copyToClipboard(text, successHaptic: true); inlineNotice = (notice, .success)
     }
 }
 
@@ -616,7 +616,7 @@ private struct LunaVWItemDetailSheet: View {
                             HStack {
                                 Text("密钥 / 密码").font(.caption.weight(.semibold)).foregroundStyle(LunaColors.secondaryText); Spacer()
                                 if isSecretVisible, let secret = activeItem.primarySecretText {
-                                    Button { UIPasteboard.general.string = secret; LunaHaptics.success(); localNotice = "已复制密钥到剪贴板" } label: {
+                                    Button { LunaAppServices.shared.copyToClipboard(secret, successHaptic: true); localNotice = "已复制密钥到剪贴板" } label: {
                                         Label("一键复制", systemImage: "doc.on.doc").font(.caption.weight(.semibold)).foregroundStyle(LunaColors.accent)
                                     }.buttonStyle(.plain)
                                 }
@@ -654,7 +654,7 @@ private struct LunaVWItemDetailSheet: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(title).font(.caption.weight(.semibold)).foregroundStyle(LunaColors.secondaryText); Spacer()
-                Button("复制") { UIPasteboard.general.string = value; LunaHaptics.success(); localNotice = "已复制\(title)" }
+                Button("复制") { LunaAppServices.shared.copyToClipboard(value, successHaptic: true); localNotice = "已复制\(title)" }
                     .font(.caption.weight(.semibold)).foregroundStyle(LunaColors.accent).buttonStyle(.plain)
             }
             Text(value).font(.subheadline).foregroundStyle(LunaColors.primaryText).textSelection(.enabled)
