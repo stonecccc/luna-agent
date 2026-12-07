@@ -2,6 +2,9 @@
 # 绑定 DNS：cloudflared tunnel route dns <你的隧道名> la.example.com
 
 - hostname: la.example.com
+  path: ^/(pi-link/(v1|health)$|api/(luna-config(/.*)?|luna-announcements)$)
+  service: http://127.0.0.1:18106
+- hostname: la.example.com
   path: ^/(ws|api/|uploads/|health$|v1/)
   service: http://127.0.0.1:18090
 - hostname: la.example.com
