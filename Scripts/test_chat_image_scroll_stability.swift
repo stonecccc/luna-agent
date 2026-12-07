@@ -196,6 +196,34 @@ let serverAssistantSame = LunaOptimisticMessageComparable(
 expect("非用户消息不匹配用户乐观消息",
        !LunaOptimisticMessageMatcher.isPersisted(local: localImgWithText, in: [serverAssistantSame]))
 
+// 5. 文件卡片稳定性与防拉扯策略
+expect("Markdown 内联预览区固定高度在合理范围以防加载前后高度突变跳动",
+       LunaChatFileCardStabilityPolicy.markdownPreviewFixedBodyHeight >= 150 && LunaChatFileCardStabilityPolicy.markdownPreviewFixedBodyHeight <= 200)
+expect("内联预览轻量块数受控避免滚动掉帧",
+       LunaChatFileCardStabilityPolicy.maxInlineMarkdownPreviewBlocks >= 4 && LunaChatFileCardStabilityPolicy.maxInlineMarkdownPreviewBlocks <= 8)
+expect("通用文件卡片具备稳定最小高度",
+       LunaChatFileCardStabilityPolicy.fileCardMinHeight >= 54)
+expect("视频卡片固定高度一致避免点播跳动",
+       LunaChatFileCardStabilityPolicy.videoCardFixedHeight == 176)
+
+expect("流式输出期间暂缓自动拉取未缓存 Markdown 预览",
+       !LunaChatFileCardStabilityPolicy.shouldAutoFetchMarkdownPreview(isExpanded: true, isStreamingParent: true, hasCachedEntry: false))
+expect("收起态不自动拉取 Markdown 预览",
+       !LunaChatFileCardStabilityPolicy.shouldAutoFetchMarkdownPreview(isExpanded: false, isStreamingParent: false, hasCachedEntry: false))
+expect("已命中缓存不重复拉取 Markdown 预览",
+       !LunaChatFileCardStabilityPolicy.shouldAutoFetchMarkdownPreview(isExpanded: true, isStreamingParent: false, hasCachedEntry: true))
+expect("展开且流式结束且未缓存时自动拉取预览",
+       LunaChatFileCardStabilityPolicy.shouldAutoFetchMarkdownPreview(isExpanded: true, isStreamingParent: false, hasCachedEntry: false))
+
+expect("打开会话网络刷新无新增且已在底部时不重复抢滚",
+       !LunaChatFileCardStabilityPolicy.shouldRecenterAfterThreadFetch(beforeCount: 20, afterCount: 20, beforeLastId: "m-20", afterLastId: "m-20", isNearBottom: true, hasUserScrolledUp: false))
+expect("打开会话网络刷新首次落屏（0→N）正常滚底",
+       LunaChatFileCardStabilityPolicy.shouldRecenterAfterThreadFetch(beforeCount: 0, afterCount: 20, beforeLastId: nil, afterLastId: "m-20", isNearBottom: true, hasUserScrolledUp: false))
+expect("打开会话网络刷新发现新末条消息时正常滚底",
+       LunaChatFileCardStabilityPolicy.shouldRecenterAfterThreadFetch(beforeCount: 20, afterCount: 21, beforeLastId: "m-20", afterLastId: "m-21", isNearBottom: true, hasUserScrolledUp: false))
+expect("用户已手动上滑时网络刷新绝不抢滚",
+       !LunaChatFileCardStabilityPolicy.shouldRecenterAfterThreadFetch(beforeCount: 20, afterCount: 21, beforeLastId: "m-20", afterLastId: "m-21", isNearBottom: false, hasUserScrolledUp: true))
+
 print("\\nSummary: \\(passed) passed, \\(failed) failed")
 exit(failed == 0 ? 0 : 1)
 """

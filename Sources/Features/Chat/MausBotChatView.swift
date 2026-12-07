@@ -502,12 +502,15 @@ public struct LunaMausBotChatView: View {
                         .simultaneousGesture(
                             DragGesture(minimumDistance: 10)
                                 .onChanged { value in
-                                    // 用户手指下拉查看历史时立即解除贴底锁并取消排队校准，绝不抢夺手势
+                                    // 用户手指有任何明显垂直滑动时立即取消排队中的贴底校准，避免与列表滑动拉扯跳动
+                                    if abs(value.translation.height) > 10 {
+                                        bottomRecenterTask?.cancel()
+                                    }
+                                    // 用户手指下拉查看历史时立即解除贴底锁，绝不抢夺手势
                                     if value.translation.height > 12 {
                                         hasUserScrolledUpInThread = true
                                         if isNearBottom { isNearBottom = false }
                                         if stickyBottomUntil != .distantPast { stickyBottomUntil = .distantPast }
-                                        bottomRecenterTask?.cancel()
                                     }
                                 }
                         )
@@ -923,14 +926,22 @@ public struct LunaMausBotChatView: View {
         .task(id: currentThreadId) {
             let tid = currentThreadId
             guard !tid.isEmpty else { return }
+            let beforeCount = messages.count
+            let beforeLastId = messages.last?.id
             maus.setActiveThreadForLiveUpdates(tid)
             async let m: Void = maus.loadMessages(threadId: tid)
             async let j: Void = maus.loadJob(threadId: tid)
             _ = await (m, j)
             guard !Task.isCancelled, currentThreadId == tid else { return }
             let now = Date()
-            if !messages.isEmpty,
-               !hasUserScrolledUpInThread,
+            if LunaChatFileCardStabilityPolicy.shouldRecenterAfterThreadFetch(
+                beforeCount: beforeCount,
+                afterCount: messages.count,
+                beforeLastId: beforeLastId,
+                afterLastId: messages.last?.id,
+                isNearBottom: isNearBottom,
+                hasUserScrolledUp: hasUserScrolledUpInThread
+            ),
                LunaChatBottomAnchorPolicy.shouldAutoScrollToBottom(
                    isNearBottom: isNearBottom,
                    now: now,

@@ -578,11 +578,31 @@ public struct LunaMarkdownPreviewReference: Identifiable, Equatable, Sendable {
 }
 
 public enum LunaMarkdownLinkExtractor {
+    private final class CacheBox: NSObject {
+        let markdownDocs: [LunaMarkdownPreviewReference]
+        let otherFiles: [LunaChatAttachmentItem]
+        init(markdownDocs: [LunaMarkdownPreviewReference], otherFiles: [LunaChatAttachmentItem]) {
+            self.markdownDocs = markdownDocs
+            self.otherFiles = otherFiles
+        }
+    }
+
+    private static let cache: NSCache<NSString, CacheBox> = {
+        let c = NSCache<NSString, CacheBox>()
+        c.countLimit = 300
+        return c
+    }()
     private static let mdLinkRegex = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\(([^)\s]+)\)"#)
     private static let bareURLRegex = try? NSRegularExpression(pattern: #"https?://[^\s\)\]\>\"'<>]+"#, options: [.caseInsensitive])
 
-    /// 从消息正文与附件中提取去重后的 Markdown 文档列表（保留出现顺序）。
+    /// 从消息正文与附件中提取去重后的 Markdown 文档列表（保留出现顺序），带内存缓存避免列表滚动重复正则扫描。
     static func extract(fromText text: String, files: [LunaChatAttachmentItem]) -> (markdownDocs: [LunaMarkdownPreviewReference], otherFiles: [LunaChatAttachmentItem]) {
+        let filesSig = files.isEmpty ? "" : files.map { "\($0.stableIdentity)|\($0.name)" }.joined(separator: ",")
+        let cacheKey = "\(text.count)|\(text.hashValue)|\(filesSig)" as NSString
+        if let hit = cache.object(forKey: cacheKey) {
+            return (hit.markdownDocs, hit.otherFiles)
+        }
+
         var docs: [LunaMarkdownPreviewReference] = []
         var otherFiles: [LunaChatAttachmentItem] = []
         var seen = Set<String>()
@@ -630,6 +650,7 @@ public enum LunaMarkdownLinkExtractor {
             }
         }
 
+        cache.setObject(CacheBox(markdownDocs: docs, otherFiles: otherFiles), forKey: cacheKey)
         return (docs, otherFiles)
     }
 
@@ -684,19 +705,29 @@ final class LunaInlineMarkdownPreviewCache: @unchecked Sendable {
     }
 }
 
-public struct LunaInlineMarkdownPreviewStrip: View {
+public struct LunaInlineMarkdownPreviewStrip: View, Equatable {
+    public static func == (lhs: LunaInlineMarkdownPreviewStrip, rhs: LunaInlineMarkdownPreviewStrip) -> Bool {
+        lhs.documents == rhs.documents && lhs.isStreamingParent == rhs.isStreamingParent
+    }
+
     public let documents: [LunaMarkdownPreviewReference]
     public var isStreamingParent: Bool = false
 
     @State private var selectedIndex: Int = 0
     @State private var isExpanded: Bool = true
-    @State private var loadedEntries: [String: LunaInlineMarkdownPreviewCache.Entry] = [:]
+    @State private var loadedEntries: [String: LunaInlineMarkdownPreviewCache.Entry]
     @State private var loadingIds: Set<String> = []
     @State private var failedIds: Set<String> = []
 
     public init(documents: [LunaMarkdownPreviewReference], isStreamingParent: Bool = false) {
         self.documents = documents
         self.isStreamingParent = isStreamingParent
+        // 同步命中内存缓存，避免滚入 LazyVStack 视口时先闪一下骨架再二次重绘
+        var initial: [String: LunaInlineMarkdownPreviewCache.Entry] = [:]
+        if let first = documents.first, let hit = LunaInlineMarkdownPreviewCache.shared.entry(for: first.id) {
+            initial[first.id] = hit
+        }
+        self._loadedEntries = State(initialValue: initial)
     }
 
     private var activeDoc: LunaMarkdownPreviewReference? {
@@ -807,8 +838,21 @@ public struct LunaInlineMarkdownPreviewStrip: View {
                     .strokeBorder(LunaColors.separator.opacity(0.75), lineWidth: 0.75)
             )
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .task(id: "\(doc.id)-\(isExpanded)") {
-                guard isExpanded else { return }
+            .geometryGroup()
+            .task(id: "\(doc.id)-\(isExpanded)-\(isStreamingParent)") {
+                let hasCached = loadedEntries[doc.id] != nil || LunaInlineMarkdownPreviewCache.shared.entry(for: doc.id) != nil
+                if hasCached {
+                    if loadedEntries[doc.id] == nil, let cached = LunaInlineMarkdownPreviewCache.shared.entry(for: doc.id) {
+                        loadedEntries[doc.id] = cached
+                        failedIds.remove(doc.id)
+                    }
+                    return
+                }
+                guard LunaChatFileCardStabilityPolicy.shouldAutoFetchMarkdownPreview(
+                    isExpanded: isExpanded,
+                    isStreamingParent: isStreamingParent,
+                    hasCachedEntry: false
+                ) else { return }
                 await loadPreviewIfNeeded(for: doc, forceRetry: false)
             }
         }
@@ -817,73 +861,112 @@ public struct LunaInlineMarkdownPreviewStrip: View {
     @ViewBuilder
     private func previewContentArea(for doc: LunaMarkdownPreviewReference) -> some View {
         let entry = loadedEntries[doc.id] ?? LunaInlineMarkdownPreviewCache.shared.entry(for: doc.id)
-        if let entry {
-            Button {
-                LunaHaptics.light()
-                openFullScreen(doc, cachedEntry: entry)
-            } label: {
-                ZStack(alignment: .bottom) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        LunaMarkdownView(blocks: entry.previewBlocks, isUser: false, isStreaming: false)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .padding(.horizontal, 13)
-                    .padding(.top, 11)
-                    .padding(.bottom, entry.hasMoreContent ? 34 : 13)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .frame(maxHeight: 240, alignment: .top)
-                    .clipped()
-
-                    if entry.hasMoreContent {
-                        LinearGradient(
-                            colors: [LunaColors.surfacePrimary.opacity(0), LunaColors.surfacePrimary.opacity(0.92), LunaColors.surfacePrimary],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                        .frame(height: 52)
-                        .overlay(alignment: .bottom) {
-                            HStack(spacing: 4) {
-                                Text("点此全屏阅读完整文档")
-                                    .font(.caption2.weight(.semibold))
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 9, weight: .semibold))
+        let fixedHeight = LunaChatFileCardStabilityPolicy.markdownPreviewFixedBodyHeight
+        Group {
+            if let entry {
+                Button {
+                    LunaHaptics.light()
+                    openFullScreen(doc, cachedEntry: entry)
+                } label: {
+                    ZStack(alignment: .bottom) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            if entry.previewBlocks.isEmpty {
+                                Text("文档包含图表或复杂排版，点此全屏阅读完整内容")
+                                    .font(.caption)
+                                    .foregroundStyle(LunaColors.secondaryText)
+                            } else {
+                                LunaMarkdownView(blocks: entry.previewBlocks, isUser: false, isStreaming: false)
+                                    .equatable()
+                                    .frame(maxWidth: .infinity, alignment: .leading)
                             }
-                            .foregroundStyle(LunaColors.accent)
-                            .padding(.bottom, 8)
+                        }
+                        .padding(.horizontal, 13)
+                        .padding(.top, 11)
+                        .padding(.bottom, entry.hasMoreContent ? 34 : 13)
+                        .frame(maxWidth: .infinity, minHeight: fixedHeight, maxHeight: fixedHeight, alignment: .topLeading)
+                        .clipped()
+
+                        if entry.hasMoreContent {
+                            LinearGradient(
+                                colors: [LunaColors.surfacePrimary.opacity(0), LunaColors.surfacePrimary.opacity(0.92), LunaColors.surfacePrimary],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                            .frame(height: 52)
+                            .overlay(alignment: .bottom) {
+                                HStack(spacing: 4) {
+                                    Text("点此全屏阅读完整文档")
+                                        .font(.caption2.weight(.semibold))
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 9, weight: .semibold))
+                                }
+                                .foregroundStyle(LunaColors.accent)
+                                .padding(.bottom, 8)
+                            }
                         }
                     }
+                    .frame(maxWidth: .infinity, minHeight: fixedHeight, maxHeight: fixedHeight, alignment: .topLeading)
+                    .contentShape(Rectangle())
                 }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-        } else if failedIds.contains(doc.id) {
-            HStack(spacing: 10) {
-                Text("暂时没能加载文档预览")
-                    .font(.caption)
-                    .foregroundStyle(LunaColors.secondaryText)
-                Spacer()
-                Button("重试") {
-                    LunaHaptics.light()
-                    Task { await loadPreviewIfNeeded(for: doc, forceRetry: true) }
-                }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(LunaColors.accent)
                 .buttonStyle(.plain)
+            } else if failedIds.contains(doc.id) {
+                VStack(spacing: 10) {
+                    Spacer(minLength: 0)
+                    Image(systemName: "doc.text.magnifyingglass")
+                        .font(.title3)
+                        .foregroundStyle(LunaColors.tertiaryText)
+                    Text("暂时没能加载文档预览，点下面重试或直接全屏打开")
+                        .font(.caption)
+                        .foregroundStyle(LunaColors.secondaryText)
+                        .multilineTextAlignment(.center)
+                    Button("重新加载预览") {
+                        LunaHaptics.light()
+                        Task { await loadPreviewIfNeeded(for: doc, forceRetry: true) }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(LunaColors.accent)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(LunaColors.accentSoft, in: Capsule())
+                    .buttonStyle(.plain)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 16)
+                .frame(maxWidth: .infinity, minHeight: fixedHeight, maxHeight: fixedHeight)
+            } else {
+                // 固定等高骨架占位：与加载后的预览内容区严格等高，彻底消除 LazyVStack 上下跳动
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text(isStreamingParent ? "正在接收文档内容…" : "正在排版预览…")
+                            .font(.caption)
+                            .foregroundStyle(LunaColors.secondaryText)
+                        Spacer()
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(LunaColors.separator.opacity(0.28))
+                            .frame(width: 140, height: 12)
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(LunaColors.separator.opacity(0.20))
+                            .frame(maxWidth: .infinity, maxHeight: 10)
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(LunaColors.separator.opacity(0.20))
+                            .frame(maxWidth: .infinity, maxHeight: 10)
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(LunaColors.separator.opacity(0.16))
+                            .frame(width: 190, height: 10)
+                    }
+                    .padding(.top, 4)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 13)
+                .padding(.vertical, 14)
+                .frame(maxWidth: .infinity, minHeight: fixedHeight, maxHeight: fixedHeight, alignment: .topLeading)
             }
-            .padding(.horizontal, 13)
-            .padding(.vertical, 12)
-        } else {
-            HStack(spacing: 8) {
-                ProgressView()
-                    .controlSize(.small)
-                Text("正在排版预览…")
-                    .font(.caption)
-                    .foregroundStyle(LunaColors.secondaryText)
-                Spacer()
-            }
-            .padding(.horizontal, 13)
-            .padding(.vertical, 14)
         }
+        .frame(maxWidth: .infinity, minHeight: fixedHeight, maxHeight: fixedHeight, alignment: .topLeading)
     }
 
     private func openFullScreen(_ doc: LunaMarkdownPreviewReference, cachedEntry: LunaInlineMarkdownPreviewCache.Entry? = nil) {
@@ -951,12 +1034,24 @@ public struct LunaInlineMarkdownPreviewStrip: View {
                 let rawText = LunaTextEncodingDecoder.decode(data)
                 let cleaned = LunaMarkdownDocumentReaderSheet.stripLeadingYAMLFrontmatter(rawText)
                 let allBlocks = LunaMarkdownView.parseBlocks(cleaned, isStreaming: false)
-                let maxPreviewBlocks = 12
-                let sliced = Array(allBlocks.prefix(maxPreviewBlocks))
-                let hasMore = allBlocks.count > maxPreviewBlocks || cleaned.count > 420
+                let maxPreviewBlocks = LunaChatFileCardStabilityPolicy.maxInlineMarkdownPreviewBlocks
+                var lightweight: [LunaRichBlock] = []
+                lightweight.reserveCapacity(maxPreviewBlocks)
+                var skippedHeavy = false
+                for block in allBlocks {
+                    switch block {
+                    case .htmlView, .mermaid, .chart:
+                        skippedHeavy = true
+                    default:
+                        if lightweight.count < maxPreviewBlocks {
+                            lightweight.append(block)
+                        }
+                    }
+                }
+                let hasMore = skippedHeavy || allBlocks.count > maxPreviewBlocks || cleaned.count > 360
                 return LunaInlineMarkdownPreviewCache.Entry(
                     rawText: rawText,
-                    previewBlocks: sliced,
+                    previewBlocks: lightweight,
                     localFileURL: localURL,
                     hasMoreContent: hasMore
                 )

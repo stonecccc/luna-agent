@@ -13,7 +13,11 @@ import UniformTypeIdentifiers
 
 // MARK: - 5. 下行通用文件与视频附件卡片
 
-struct LunaChatBubbleFilesView: View {
+struct LunaChatBubbleFilesView: View, Equatable {
+    static func == (lhs: LunaChatBubbleFilesView, rhs: LunaChatBubbleFilesView) -> Bool {
+        lhs.files == rhs.files
+    }
+
     let files: [LunaChatAttachmentItem]
     @State private var previewURL: URL? = nil
     @State private var downloadingId: String? = nil
@@ -23,44 +27,54 @@ struct LunaChatBubbleFilesView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            ForEach(files) { file in
+            ForEach(files, id: \.stableIdentity) { file in
                 let isDl = downloadingId == file.id, prog = downloadProgressById[file.id], errMsg = downloadErrorById[file.id]
                 VStack(alignment: .leading, spacing: 6) {
                     if file.isVideo {
                         LunaInlineVideoPlayerCard(file: file, thumbnail: videoThumbsById[file.id])
+                            .task(id: "vthumb-\(file.stableIdentity)") {
+                                await loadVideoThumbnailIfNeeded(file)
+                            }
                     } else {
                         Button { Task { await openFile(file) } } label: {
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack(spacing: 10) {
-                                    Image(systemName: file.iconName).font(.title3).foregroundStyle(LunaColors.accent)
-                                        .frame(width: 34, height: 34).background(LunaColors.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(file.name).font(.caption.weight(.semibold)).foregroundStyle(LunaColors.primaryText).lineLimit(2).multilineTextAlignment(.leading)
-                                        HStack(spacing: 6) {
-                                            if let sz = file.sizeBytes, sz > 0 { Text(LunaAttachmentFormatters.byteSize(sz)).font(.caption2).foregroundStyle(LunaColors.secondaryText) }
-                                            let subtitle: String = {
-                                                if isDl {
-                                                    if let prog, prog.totalBytes > 0 {
-                                                        return "\(prog.isResumed ? "续传下载" : "下载中") \(prog.percentInt)%"
-                                                    }
-                                                    return "下载中…"
+                            HStack(spacing: 10) {
+                                Image(systemName: file.iconName).font(.title3).foregroundStyle(LunaColors.accent)
+                                    .frame(width: 34, height: 34).background(LunaColors.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(file.name).font(.caption.weight(.semibold)).foregroundStyle(LunaColors.primaryText).lineLimit(2).multilineTextAlignment(.leading)
+                                    HStack(spacing: 6) {
+                                        if let sz = file.sizeBytes, sz > 0 { Text(LunaAttachmentFormatters.byteSize(sz)).font(.caption2).foregroundStyle(LunaColors.secondaryText) }
+                                        let subtitle: String = {
+                                            if isDl {
+                                                if let prog, prog.totalBytes > 0 {
+                                                    return "\(prog.isResumed ? "续传下载" : "下载中") \(prog.percentInt)%"
                                                 }
-                                                if LunaMarkdownDocumentDetector.isMarkdownFile(name: file.name, mimeType: file.mimeType, urlOrPath: file.urlOrPath) {
-                                                    return "点按排版阅读"
-                                                }
-                                                return "点按预览或分享"
-                                            }()
-                                            Text(subtitle).font(.caption2.monospacedDigit()).foregroundStyle(LunaColors.accent)
-                                        }
+                                                return "下载中…"
+                                            }
+                                            if LunaMarkdownDocumentDetector.isMarkdownFile(name: file.name, mimeType: file.mimeType, urlOrPath: file.urlOrPath) {
+                                                return "点按排版阅读"
+                                            }
+                                            return "点按预览或分享"
+                                        }()
+                                        Text(subtitle).font(.caption2.monospacedDigit()).foregroundStyle(LunaColors.accent)
                                     }
-                                    Spacer(minLength: 4)
-                                    if isDl { ProgressView().controlSize(.small) }
-                                    else { Image(systemName: errMsg != nil ? "arrow.clockwise.circle.fill" : "arrow.down.circle").font(.subheadline).foregroundStyle(errMsg != nil ? LunaColors.warning : LunaColors.accent) }
                                 }
-                                if isDl, let prog, prog.totalBytes > 0 { ProgressView(value: prog.fraction).tint(LunaColors.accent) }
+                                Spacer(minLength: 4)
+                                if isDl { ProgressView().controlSize(.small) }
+                                else { Image(systemName: errMsg != nil ? "arrow.clockwise.circle.fill" : "arrow.down.circle").font(.subheadline).foregroundStyle(errMsg != nil ? LunaColors.warning : LunaColors.accent) }
                             }
-                            .padding(10).frame(maxWidth: 260, alignment: .leading)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 10)
+                            .frame(maxWidth: 260, minHeight: LunaChatFileCardStabilityPolicy.fileCardMinHeight, alignment: .leading)
                             .background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(alignment: .bottom) {
+                                if isDl, let prog, prog.totalBytes > 0 {
+                                    ProgressView(value: prog.fraction)
+                                        .tint(LunaColors.accent)
+                                        .padding(.horizontal, 10)
+                                        .padding(.bottom, 3)
+                                }
+                            }
                             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(LunaColors.separator.opacity(0.45), lineWidth: 0.7))
                         }.buttonStyle(.plain)
 
@@ -71,9 +85,10 @@ struct LunaChatBubbleFilesView: View {
                             }.padding(.horizontal, 4)
                         }
                     }
-                }.task(id: "vthumb-\(file.id)") { if file.isVideo { await loadVideoThumbnailIfNeeded(file) } }
+                }
             }
         }
+        .geometryGroup()
         #if os(iOS)
         .sheet(isPresented: Binding(get: { previewURL != nil }, set: { if !$0 { previewURL = nil } })) {
             if let url = previewURL { LunaQuickLookPreviewSheet(url: url).ignoresSafeArea() }
@@ -85,9 +100,15 @@ struct LunaChatBubbleFilesView: View {
 
     private func loadVideoThumbnailIfNeeded(_ file: LunaChatAttachmentItem) async {
         let key = "vthumb:\(file.cacheKey)"
-        if let cached = LunaChatImageMemoryCache.shared.image(for: key) { videoThumbsById[file.id] = cached; return }
+        if let cached = LunaChatImageMemoryCache.shared.image(for: key) {
+            if videoThumbsById[file.id] !== cached { videoThumbsById[file.id] = cached }
+            return
+        }
         let localURL = LunaAttachmentDownloader.localCacheURL(for: file)
-        if FileManager.default.fileExists(atPath: localURL.path),
+        let localExists = await Task.detached(priority: .utility) {
+            FileManager.default.fileExists(atPath: localURL.path)
+        }.value
+        if localExists,
            let localThumb = await LunaVideoThumbnailExtractor.extract(from: localURL, maxDimension: 480).thumbnail {
             LunaChatImageMemoryCache.shared.set(localThumb, for: key)
             videoThumbsById[file.id] = localThumb

@@ -316,6 +316,41 @@ public enum LunaOptimisticMessageMatcher {
         }
     }
 }
+public enum LunaChatFileCardStabilityPolicy {
+    /// 内联 Markdown 预览卡片展开态固定内容区高度（加载中/已加载/失败严格等高，避免 LazyVStack 上下跳动）
+    public static let markdownPreviewFixedBodyHeight: CGFloat = 176
+    /// 内联 Markdown 预览最多渲染的轻量块数量（跳过 WKWebView/图表重块，防止滚动掉帧）
+    public static let maxInlineMarkdownPreviewBlocks: Int = 6
+    /// 通用文件卡片最小稳定高度
+    public static let fileCardMinHeight: CGFloat = 58
+    /// 内联视频卡片固定高度（封面态与播放态统一高度，避免点播跳动）
+    public static let videoCardFixedHeight: CGFloat = 176
+
+    /// 流式输出期间暂缓自动下载未缓存的 Markdown 预览，避免边打字边拉取撑卡；流式结束后自动加载。
+    public static func shouldAutoFetchMarkdownPreview(
+        isExpanded: Bool,
+        isStreamingParent: Bool,
+        hasCachedEntry: Bool
+    ) -> Bool {
+        guard isExpanded, !hasCachedEntry else { return false }
+        return !isStreamingParent
+    }
+
+    /// 打开会话后的网络刷新完成时，仅在消息列表确实有新增/末条变化或尚未贴底时才补一次滚底，避免无变化时重复抢滚。
+    public static func shouldRecenterAfterThreadFetch(
+        beforeCount: Int,
+        afterCount: Int,
+        beforeLastId: String?,
+        afterLastId: String?,
+        isNearBottom: Bool,
+        hasUserScrolledUp: Bool
+    ) -> Bool {
+        guard afterCount > 0, !hasUserScrolledUp else { return false }
+        if beforeCount == 0 { return true }
+        if afterCount != beforeCount || afterLastId != beforeLastId { return true }
+        return !isNearBottom
+    }
+}
 // END_CHAT_IMAGE_SCROLL_STABILITY_CORE
 
 // MARK: - 2. 下行附件统一模型与解析器
@@ -330,6 +365,12 @@ struct LunaChatAttachmentItem: Identifiable, Equatable {
 
     var cacheKey: String {
         LunaChatImageLayoutMetrics.normalizedCacheKey(urlOrPath: urlOrPath, fallbackName: name)
+    }
+    /// 跨列表刷新与附件合并稳定的视图身份键（不依赖易变的数组下标）
+    var stableIdentity: String {
+        let kind = isImage ? "img" : (isVideo ? "vid" : "file")
+        let key = cacheKey.lowercased()
+        return key.isEmpty ? "\(kind):\(id)" : "\(kind):\(key)"
     }
     var iconName: String { LunaAttachmentFormatters.iconName(forFilename: name, mime: mimeType) }
 }
