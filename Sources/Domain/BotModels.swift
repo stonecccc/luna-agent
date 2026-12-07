@@ -349,6 +349,7 @@ public struct LunaMausDigest: Codable, Hashable {
 public struct LunaMausAttachment: Identifiable, Codable, Hashable, Sendable {
     public var kind: String?, path: String?, name: String?, mime: String?, mimeType: String?
     public var isImage: Bool?, size: Int?, url: String?, downloadUrl: String?, thumbUrl: String?
+    public var width: Int?, height: Int?
 
     public var id: String { "\(kind ?? "att"):\(url ?? path ?? name ?? UUID().uuidString)" }
     public var resolvedName: String {
@@ -555,7 +556,14 @@ public struct LunaMausJobSnapshot: Codable, Hashable {
 }
 
 struct MausBotsEnvelope: Decodable { let bots: [LunaMausBot]? }
-struct MausMessagesEnvelope: Decodable { let messages: [LunaMausMessage]?; let boardSummary: LunaMausBoardSummary? }
+struct MausMessagesEnvelope: Decodable {
+    let messages: [LunaMausMessage]?
+    let boardSummary: LunaMausBoardSummary?
+    let hasMore: Bool?
+    let nextBeforeId: String?
+    let oldestId: String?
+    let totalCount: Int?
+}
 
 public struct LunaMausBotSkill: Identifiable, Codable, Hashable, Sendable {
     public var name: String, description: String?, enabled: Bool, origin: String?, allBots: Bool?, editable: Bool?

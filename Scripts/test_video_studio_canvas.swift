@@ -182,7 +182,7 @@ let msgCache = (try? String(contentsOf: root.appendingPathComponent("Sources/Sto
 expect(botModels.contains("sentInTurn") && botModels.contains("effectiveTurnId"), "LunaMausMessage 解码 sentInTurn 并统一 effectiveTurnId")
 expect(widgetModels.contains("attachedMediaMessages") && widgetModels.contains("isPureAttachmentMessage"), "LunaInlineWidgetLayout 归并同轮 attach_file 附件到正文宿主上方")
 expect(boardDetail.contains("deliverableMediaAttachments") && boardDetail.contains("LunaChatBubbleImagesView(images: media.images)"), "看板详情页 03 交付成果直接渲染 attach_file 图片")
-expect(msgCache.contains("limit: Int = 200") && msgCache.contains("hasAttachmentDelta"), "消息拉取窗口提升至 200 且并发刷新保护附件增量")
+expect((msgCache.contains("LunaChatPaginationPolicy.defaultPageSize") && msgCache.contains("loadOlderMessages")) && msgCache.contains("hasAttachmentDelta"), "消息拉取升级为游标分页且并发刷新保护附件增量")
 
 print("▶ 5. 图片毛玻璃骨架、二级缓存去重、ImageIO降采样与并发预取门禁")
 let mediaService = (try? String(contentsOf: root.appendingPathComponent("Sources/Core/Network/LunaMediaTransferService.swift"), encoding: .utf8)) ?? ""

@@ -422,270 +422,66 @@ extension LunaMausBotChatView {
             isLatestMessage: msg.id == messages.last?.id,
             isCurrentThreadJobActive: currentJob?.isActive == true
         )
-        let baseExtracted = LunaMessageAttachmentsExtractor.extract(from: msg)
-        let extracted: (cleanText: String, images: [LunaChatAttachmentItem], files: [LunaChatAttachmentItem]) = {
-            guard !attachedMediaMessages.isEmpty else { return baseExtracted }
-            var images: [LunaChatAttachmentItem] = []
-            var files: [LunaChatAttachmentItem] = []
-            var seen = Set<String>()
-            func append(_ item: LunaChatAttachmentItem) {
-                let dk = "\(item.isImage ? "img" : "file"):\(item.cacheKey.lowercased())"
-                guard seen.insert(dk).inserted else { return }
-                if item.isImage { images.append(item) } else { files.append(item) }
-            }
-            for mediaMsg in attachedMediaMessages {
-                let mExt = LunaMessageAttachmentsExtractor.extract(from: mediaMsg)
-                mExt.images.forEach(append)
-                mExt.files.forEach(append)
-            }
-            baseExtracted.images.forEach(append)
-            baseExtracted.files.forEach(append)
-            return (baseExtracted.cleanText, images, files)
+        let isLatestAssistant = msg.id == latestAssistantId
+        let isFallbackActive = activeFallbackConfirmMessageId == msg.id
+        let activeHighlightId: String? = {
+            guard let hid = highlightedWidgetId else { return nil }
+            if hid == msg.id || attachedWidgets.contains(where: { $0.id == hid }) { return hid }
+            return nil
         }()
-        let cleaned = msg.isUser ? (extracted.cleanText, [String]())
-            : LunaWorkNoiseFilter.extractReasoningAndCleanAssistantText(extracted.cleanText, isStreaming: isStreamingMsg, allowPureEnglish: allowPureEnglish)
-        let renderedText = cleaned.0
-
-        let processRecord: LunaCompletedProcessRecord? = baseRecord ?? {
-            guard !msg.isUser, !isStreamingMsg, !cleaned.1.isEmpty else { return nil }
-            let steps = cleaned.1.enumerated().map { idx, _ in
-                LunaLiveActivityStep(id: "reason-\(msg.id)-\(idx)", title: "已自动收起第 \(idx + 1) 段思考过程", detail: "为保持中文阅读清爽，内部推理段落已折叠", isDone: true, at: msg.createdDate)
-            }
-            return .init(steps: steps)
-        }()
-
-        let isPureWidget = msg.isWidget
-            && extracted.images.isEmpty
-            && extracted.files.isEmpty
-            && ((msg.kind ?? "").lowercased() == "widget" || renderedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        let effectiveAttachedWidgets: [LunaMausMessage] = {
-            var raw = attachedWidgets
-            if !isPureWidget && msg.isWidget && !raw.contains(where: { $0.effectiveWidgetDeduplicationKey == msg.effectiveWidgetDeduplicationKey }) {
-                raw.insert(msg, at: 0)
-            }
-            var seenKeys = Set<String>()
-            return raw.filter { seenKeys.insert($0.effectiveWidgetDeduplicationKey).inserted }
-        }()
-        let mdSplitForActions: (markdownDocs: [LunaMarkdownPreviewReference], otherFiles: [LunaChatAttachmentItem]) = msg.isUser
-            ? ([], extracted.files)
-            : LunaMarkdownLinkExtractor.extract(fromText: renderedText, files: extracted.files)
-        let widgetSummaryText = (msg.widget ?? effectiveAttachedWidgets.first?.widget)?.root?.firstReadableText
-        let shareableFullText = LunaMessageShareableContentBuilder.build(
-            renderedText: renderedText,
-            images: extracted.images,
-            markdownDocs: mdSplitForActions.markdownDocs,
-            files: mdSplitForActions.otherFiles,
-            widgetSummary: widgetSummaryText
-        )
-        let quoteFallbackText = shareableFullText.isEmpty ? (msg.isWidget ? "[交互卡片]" : "") : shareableFullText
-
-        let hasVisible = msg.isWidget || !effectiveAttachedWidgets.isEmpty || !renderedText.isEmpty || !extracted.images.isEmpty || !extracted.files.isEmpty
-        return Group {
-            if msg.isCompaction {
-                LunaCompactionDividerRow(message: msg).padding(.horizontal, 16)
-            } else if isPureWidget {
-                VStack(alignment: .leading, spacing: 5) {
-                    LunaWidgetCardView(
-                        message: msg,
-                        bot: bot,
-                        threadId: currentThreadId,
-                        isHighlighted: highlightedWidgetId == msg.id
-                    )
-                    .id(LunaInlineWidgetLayout.widgetAnchorId(for: msg.id))
-                    HStack(alignment: .center, spacing: 8) {
-                        Text(msg.createdDate.formatted(date: .omitted, time: .shortened))
-                            .font(.system(size: 11, design: .monospaced)).foregroundStyle(LunaColors.tertiaryText)
-                        if !quoteFallbackText.isEmpty {
-                            LunaMessageQuickQuoteButton(isQuoted: pendingQuote?.messageId == msg.id) {
-                                triggerQuickQuote(id: msg.id, senderLabel: botDisplayName, text: quoteFallbackText)
-                            }
-                            LunaMessageQuickCopyButton(textToCopy: quoteFallbackText)
-                        }
-                    }
-                    .padding(.leading, 10)
-                }.padding(.horizontal, 12)
-            } else if hasVisible {
-                let segments = renderedText.isEmpty ? [] : LunaMarkdownView.parseSegments(renderedText, isStreaming: isStreamingMsg)
-                let mdSplit = mdSplitForActions
-                #if os(iOS)
-                let visualPad: CGFloat = 4
-                #else
-                let visualPad: CGFloat = 12
-                #endif
-
-                VStack(alignment: msg.isUser ? .trailing : .leading, spacing: 6) {
-                    if !msg.isUser, !isStreamingMsg, let record = processRecord {
-                        LunaCompletedProcessStrip(record: record, isExpanded: isExpanded) {
-                            LunaHaptics.selection()
-                            withAnimation(.easeInOut(duration: 0.18)) {
-                                if isExpanded { expandedDigestIds.remove(msg.id) } else { expandedDigestIds.insert(msg.id) }
-                            }
-                        }.padding(.horizontal, 16)
-                    }
-
-                    if !extracted.images.isEmpty {
-                        VStack(alignment: msg.isUser ? .trailing : .leading, spacing: 6) {
-                            HStack {
-                                if msg.isUser { Spacer(minLength: 40) }
-                                LunaChatBubbleImagesView(images: extracted.images)
-                                    .contextMenu {
-                                        if !quoteFallbackText.isEmpty {
-                                            messageContextMenu(id: msg.id, senderLabel: msg.isUser ? "我" : botDisplayName, text: quoteFallbackText)
-                                        }
-                                    }
-                            }
-                        }.padding(.horizontal, 16)
-                    }
-
-                    if !mdSplit.otherFiles.isEmpty {
-                        HStack {
-                            if msg.isUser { Spacer(minLength: 40) }
-                            LunaChatBubbleFilesView(files: mdSplit.otherFiles)
-                                .equatable()
-                                .contextMenu {
-                                    if !quoteFallbackText.isEmpty {
-                                        messageContextMenu(id: msg.id, senderLabel: msg.isUser ? "我" : botDisplayName, text: quoteFallbackText)
-                                    }
-                                }
-                        }.padding(.horizontal, 16)
-                    }
-
-                    if !msg.isUser, !isStreamingMsg, activeWorkspaceMode == .businessFinance, let fs = LunaFinanceReplyParser.parse(text: renderedText) {
-                        LunaFinanceHighlightCard(summary: fs).padding(.horizontal, 16)
-                    }
-
-                    ForEach(segments) { segment in
-                        switch segment {
-                        case .text(_, let textBlocks):
-                            if msg.isUser {
-                                HStack(alignment: .top, spacing: 8) {
-                                    Spacer(minLength: 40)
-                                    let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                    LunaMarkdownView(blocks: textBlocks, isUser: true, isStreaming: isStreamingMsg)
-                                        .padding(.horizontal, 15).padding(.vertical, 11)
-                                        .background(LunaColors.surfaceSecondary, in: shape)
-                                        .overlay(shape.strokeBorder(LunaColors.rimTop, lineWidth: 0.5))
-                                        .contextMenu { messageContextMenu(id: msg.id, senderLabel: "我", text: renderedText) }
-                                }.padding(.horizontal, 16)
-                            } else {
-                                let isFirstTextSegment = segments.first?.id == segment.id
-                                let isLatestAssistantMsg = msg.id == latestAssistantId
-                                HStack(alignment: .top, spacing: isPrimaryBotChat ? 9 : 12) {
-                                    if isPrimaryBotChat {
-                                        if isFirstTextSegment {
-                                            LunaLivePrimaryBotAvatar(
-                                                bot: bot,
-                                                threadId: currentThreadId,
-                                                progressSnapshot: isStreamingMsg ? progressSnapshot : nil,
-                                                isSending: false,
-                                                overrideState: (isStreamingMsg || (isLatestAssistantMsg && primaryAvatarLiveState == .done)) ? primaryAvatarLiveState : .idle,
-                                                size: 26,
-                                                animated: isStreamingMsg || isLatestAssistantMsg,
-                                                showStatusRing: isStreamingMsg || isLatestAssistantMsg
-                                            )
-                                            .padding(.top, 1)
-                                        } else {
-                                            Color.clear.frame(width: 26, height: 1)
-                                        }
-                                    } else {
-                                        RoundedRectangle(cornerRadius: 1, style: .continuous).fill(LunaColors.accent).frame(width: 2).padding(.vertical, 2)
-                                    }
-                                    LunaMarkdownView(blocks: textBlocks, isUser: false, isStreaming: isStreamingMsg).frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                                .padding(.horizontal, 16).padding(.vertical, 2)
-                                .contextMenu { messageContextMenu(id: msg.id, senderLabel: botDisplayName, text: renderedText) }
-                            }
-                        case .visual(_, let visualBlock):
-                            LunaMarkdownView(blocks: [visualBlock], isUser: false, isStreaming: isStreamingMsg)
-                                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, visualPad).padding(.vertical, 2)
-                        }
-                    }
-
-                    if !mdSplit.markdownDocs.isEmpty {
-                        LunaInlineMarkdownPreviewStrip(documents: mdSplit.markdownDocs, isStreamingParent: isStreamingMsg)
-                            .equatable()
-                            .padding(.horizontal, 16)
-                            .padding(.top, 2)
-                    }
-
-                    if !msg.isUser, !isStreamingMsg, activeWorkspaceMode == .meetingMinutes,
-                       let minutes = LunaMeetingMinutesParser.parse(messageId: msg.id, text: renderedText) {
-                        LunaMeetingStructuredCard(data: minutes, isBusy: isComposerLocked) { items in
-                            let numbered = items.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
-                            sendWorkspaceQuickCommand("请帮我把以下勾选的会议待办同步到任务中心，并确认每一项的负责人与截止时间：\n\(numbered)")
-                        }.padding(.horizontal, 16)
-                    }
-
-                    if !effectiveAttachedWidgets.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            ForEach(effectiveAttachedWidgets) { widgetMsg in
-                                LunaWidgetCardView(
-                                    message: widgetMsg,
-                                    bot: bot,
-                                    threadId: currentThreadId,
-                                    isHighlighted: highlightedWidgetId == widgetMsg.id
-                                )
-                                .id(LunaInlineWidgetLayout.widgetAnchorId(for: widgetMsg.id))
-                            }
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.top, 2)
-                    }
-
-                    if activeFallbackConfirmMessageId == msg.id {
-                        LunaQuickConfirmFallbackBar(
-                            isDisabled: threadState.isSending,
-                            sourceText: msg.displayText,
-                            onApproveContinue: {
-                                threadState.dismissFallbackConfirm(messageId: msg.id)
-                                sendWorkspaceQuickCommand("没问题，继续")
-                            },
-                            onDefer: {
-                                threadState.dismissFallbackConfirm(messageId: msg.id)
-                                sendWorkspaceQuickCommand("暂缓")
-                            },
-                            onFocusSupplement: {
-                                threadState.dismissFallbackConfirm(messageId: msg.id)
-                                composerFocusRequestToken &+= 1
-                            },
-                            onSendCustomReply: { reply in
-                                threadState.dismissFallbackConfirm(messageId: msg.id)
-                                sendWorkspaceQuickCommand(reply)
-                            }
-                        )
-                        .padding(.horizontal, 16)
-                        .padding(.leading, isPrimaryBotChat ? 35 : 14)
-                        .padding(.top, 2)
-                    }
-
-                    let canQuickQuote = !isStreamingMsg && !quoteFallbackText.isEmpty
-                    HStack(alignment: .center, spacing: 8) {
-                        if msg.isUser { Spacer(minLength: 12) }
-                        Text(msg.createdDate.formatted(date: .omitted, time: .shortened))
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(LunaColors.tertiaryText)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                        if canQuickQuote {
-                            LunaMessageQuickQuoteButton(isQuoted: pendingQuote?.messageId == msg.id) {
-                                triggerQuickQuote(id: msg.id, senderLabel: msg.isUser ? "我" : botDisplayName, text: quoteFallbackText)
-                            }
-                            LunaMessageQuickCopyButton(textToCopy: quoteFallbackText)
-                        }
-                        if copiedMessageId == msg.id {
-                            Text("已复制")
-                                .font(.caption2)
-                                .foregroundStyle(LunaColors.accent)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: msg.isUser ? .trailing : .leading)
-                    .padding(.horizontal, 16)
-                    .padding(.leading, msg.isUser ? 0 : (isPrimaryBotChat ? 35 : 14))
+        return LunaChatMessageRowView(
+            msg: msg,
+            attachedWidgets: attachedWidgets,
+            attachedMediaMessages: attachedMediaMessages,
+            allowPureEnglish: allowPureEnglish,
+            activeWorkspaceMode: activeWorkspaceMode,
+            isLatestAssistant: isLatestAssistant,
+            isStreamingMsg: isStreamingMsg,
+            isFallbackConfirmActive: isFallbackActive,
+            isDigestExpanded: isExpanded,
+            isQuoted: pendingQuote?.messageId == msg.id,
+            isCopied: copiedMessageId == msg.id,
+            highlightedWidgetId: activeHighlightId,
+            isPrimaryBotChat: isPrimaryBotChat,
+            primaryAvatarLiveState: (isStreamingMsg || isLatestAssistant) ? primaryAvatarLiveState : .idle,
+            bot: bot,
+            botDisplayName: botDisplayName,
+            threadId: currentThreadId,
+            completedProcessRecord: baseRecord,
+            isComposerLocked: activeWorkspaceMode == .meetingMinutes ? isComposerLocked : false,
+            isSending: isFallbackActive ? threadState.isSending : false,
+            progressSnapshot: isStreamingMsg ? progressSnapshot : nil,
+            onToggleDigest: {
+                LunaHaptics.selection()
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    if expandedDigestIds.contains(msg.id) { expandedDigestIds.remove(msg.id) } else { expandedDigestIds.insert(msg.id) }
                 }
+            },
+            onQuickQuote: { id, senderLabel, text in
+                triggerQuickQuote(id: id, senderLabel: senderLabel, text: text)
+            },
+            onQuickQuoteDraft: { draft in
+                withAnimation(LunaMotion.snappy) { pendingQuote = draft }
+            },
+            onOpenQuotePicker: { target in
+                quoteSelectionTarget = target
+            },
+            onCopyAll: { id, text in
+                LunaClipboard.copy(text)
+                LunaHaptics.light()
+                copiedMessageId = id
+            },
+            onSendWorkspaceQuickCommand: { cmd in
+                sendWorkspaceQuickCommand(cmd)
+            },
+            onDismissFallbackConfirm: { msgId in
+                threadState.dismissFallbackConfirm(messageId: msgId)
+            },
+            onFocusComposer: {
+                composerFocusRequestToken &+= 1
             }
-        }
+        )
+        .equatable()
     }
 
     func triggerQuickQuote(id: String, senderLabel: String, text: String) {
@@ -713,4 +509,421 @@ extension LunaMausBotChatView {
         )
     }
 
+}
+
+// MARK: - 单行消息预计算缓存与 Equatable 隔离视图（消除滚动/流式期间重复正则扫描与全量重算）
+
+private enum LunaChatRowRenderCache {
+    final class Entry: NSObject {
+        let renderedText: String
+        let reasoningChunks: [String]
+        let images: [LunaChatAttachmentItem]
+        let markdownDocs: [LunaMarkdownPreviewReference]
+        let otherFiles: [LunaChatAttachmentItem]
+        let segments: [LunaMarkdownSegment]
+        let shareableFullText: String
+
+        init(
+            renderedText: String,
+            reasoningChunks: [String],
+            images: [LunaChatAttachmentItem],
+            markdownDocs: [LunaMarkdownPreviewReference],
+            otherFiles: [LunaChatAttachmentItem],
+            segments: [LunaMarkdownSegment],
+            shareableFullText: String
+        ) {
+            self.renderedText = renderedText
+            self.reasoningChunks = reasoningChunks
+            self.images = images
+            self.markdownDocs = markdownDocs
+            self.otherFiles = otherFiles
+            self.segments = segments
+            self.shareableFullText = shareableFullText
+        }
+    }
+
+    private static let cache: NSCache<NSString, Entry> = {
+        let c = NSCache<NSString, Entry>()
+        c.countLimit = 400
+        return c
+    }()
+
+    static func resolve(
+        msg: LunaMausMessage,
+        attachedMediaMessages: [LunaMausMessage],
+        widgetSummaryText: String?,
+        isStreaming: Bool,
+        allowPureEnglish: Bool
+    ) -> Entry {
+        let mediaSig = attachedMediaMessages.isEmpty ? "" : attachedMediaMessages.map { "\($0.id):\($0.attachments?.count ?? 0)" }.joined(separator: ",")
+        let rawLen = (msg.text ?? msg.displayText).count
+        let key = "\(msg.id)|\(rawLen)|\((msg.text ?? "").hashValue)|\(msg.attachments?.count ?? 0)|\(mediaSig)|\(isStreaming ? 1 : 0)|\(allowPureEnglish ? 1 : 0)|\(widgetSummaryText?.count ?? 0)" as NSString
+        if !isStreaming, let hit = cache.object(forKey: key) {
+            return hit
+        }
+
+        let baseExtracted = LunaMessageAttachmentsExtractor.extract(from: msg)
+        let extracted: (cleanText: String, images: [LunaChatAttachmentItem], files: [LunaChatAttachmentItem]) = {
+            guard !attachedMediaMessages.isEmpty else { return baseExtracted }
+            var images: [LunaChatAttachmentItem] = []
+            var files: [LunaChatAttachmentItem] = []
+            var seen = Set<String>()
+            func append(_ item: LunaChatAttachmentItem) {
+                let dk = "\(item.isImage ? "img" : "file"):\(item.cacheKey.lowercased())"
+                guard seen.insert(dk).inserted else { return }
+                if item.isImage { images.append(item) } else { files.append(item) }
+            }
+            for mediaMsg in attachedMediaMessages {
+                let mExt = LunaMessageAttachmentsExtractor.extract(from: mediaMsg)
+                mExt.images.forEach(append)
+                mExt.files.forEach(append)
+            }
+            baseExtracted.images.forEach(append)
+            baseExtracted.files.forEach(append)
+            return (baseExtracted.cleanText, images, files)
+        }()
+
+        let cleaned = msg.isUser
+            ? (extracted.cleanText, [String]())
+            : LunaWorkNoiseFilter.extractReasoningAndCleanAssistantText(
+                extracted.cleanText,
+                isStreaming: isStreaming,
+                allowPureEnglish: allowPureEnglish
+            )
+        let renderedText = cleaned.0
+        let mdSplit: (markdownDocs: [LunaMarkdownPreviewReference], otherFiles: [LunaChatAttachmentItem]) = msg.isUser
+            ? ([], extracted.files)
+            : LunaMarkdownLinkExtractor.extract(fromText: renderedText, files: extracted.files)
+        let segments = renderedText.isEmpty ? [] : LunaMarkdownView.parseSegments(renderedText, isStreaming: isStreaming)
+        let shareableFullText = LunaMessageShareableContentBuilder.build(
+            renderedText: renderedText,
+            images: extracted.images,
+            markdownDocs: mdSplit.markdownDocs,
+            files: mdSplit.otherFiles,
+            widgetSummary: widgetSummaryText
+        )
+
+        let entry = Entry(
+            renderedText: renderedText,
+            reasoningChunks: cleaned.1,
+            images: extracted.images,
+            markdownDocs: mdSplit.markdownDocs,
+            otherFiles: mdSplit.otherFiles,
+            segments: segments,
+            shareableFullText: shareableFullText
+        )
+        if !isStreaming {
+            cache.setObject(entry, forKey: key)
+        }
+        return entry
+    }
+}
+
+struct LunaChatMessageRowView: View, Equatable {
+    let msg: LunaMausMessage
+    let attachedWidgets: [LunaMausMessage]
+    let attachedMediaMessages: [LunaMausMessage]
+    let allowPureEnglish: Bool
+    let activeWorkspaceMode: LunaChatWorkspaceMode
+    let isLatestAssistant: Bool
+    let isStreamingMsg: Bool
+    let isFallbackConfirmActive: Bool
+    let isDigestExpanded: Bool
+    let isQuoted: Bool
+    let isCopied: Bool
+    let highlightedWidgetId: String?
+    let isPrimaryBotChat: Bool
+    let primaryAvatarLiveState: BotAvatarState
+    let bot: LunaMausBot
+    let botDisplayName: String
+    let threadId: String
+    let completedProcessRecord: LunaCompletedProcessRecord?
+    let isComposerLocked: Bool
+    let isSending: Bool
+    let progressSnapshot: LunaChatProgressSnapshot?
+
+    let onToggleDigest: () -> Void
+    let onQuickQuote: (String, String, String) -> Void
+    let onQuickQuoteDraft: (LunaChatQuoteDraft) -> Void
+    let onOpenQuotePicker: (LunaQuoteSelectionTarget) -> Void
+    let onCopyAll: (String, String) -> Void
+    let onSendWorkspaceQuickCommand: (String) -> Void
+    let onDismissFallbackConfirm: (String) -> Void
+    let onFocusComposer: () -> Void
+
+    static func == (lhs: LunaChatMessageRowView, rhs: LunaChatMessageRowView) -> Bool {
+        lhs.msg == rhs.msg
+            && lhs.attachedWidgets == rhs.attachedWidgets
+            && lhs.attachedMediaMessages == rhs.attachedMediaMessages
+            && lhs.allowPureEnglish == rhs.allowPureEnglish
+            && lhs.activeWorkspaceMode == rhs.activeWorkspaceMode
+            && lhs.isLatestAssistant == rhs.isLatestAssistant
+            && lhs.isStreamingMsg == rhs.isStreamingMsg
+            && lhs.isFallbackConfirmActive == rhs.isFallbackConfirmActive
+            && lhs.isDigestExpanded == rhs.isDigestExpanded
+            && lhs.isQuoted == rhs.isQuoted
+            && lhs.isCopied == rhs.isCopied
+            && lhs.highlightedWidgetId == rhs.highlightedWidgetId
+            && lhs.isPrimaryBotChat == rhs.isPrimaryBotChat
+            && lhs.primaryAvatarLiveState == rhs.primaryAvatarLiveState
+            && lhs.bot.id == rhs.bot.id
+            && lhs.botDisplayName == rhs.botDisplayName
+            && lhs.threadId == rhs.threadId
+            && lhs.completedProcessRecord == rhs.completedProcessRecord
+            && lhs.isComposerLocked == rhs.isComposerLocked
+            && lhs.isSending == rhs.isSending
+            && lhs.progressSnapshot == rhs.progressSnapshot
+    }
+
+    var body: some View {
+        let effectiveAttachedWidgets: [LunaMausMessage] = {
+            var raw = attachedWidgets
+            if msg.isWidget && !raw.contains(where: { $0.effectiveWidgetDeduplicationKey == msg.effectiveWidgetDeduplicationKey }) {
+                raw.insert(msg, at: 0)
+            }
+            var seenKeys = Set<String>()
+            return raw.filter { seenKeys.insert($0.effectiveWidgetDeduplicationKey).inserted }
+        }()
+        let widgetSummaryText = (msg.widget ?? effectiveAttachedWidgets.first?.widget)?.root?.firstReadableText
+        let cached = LunaChatRowRenderCache.resolve(
+            msg: msg,
+            attachedMediaMessages: attachedMediaMessages,
+            widgetSummaryText: widgetSummaryText,
+            isStreaming: isStreamingMsg,
+            allowPureEnglish: allowPureEnglish
+        )
+        let renderedText = cached.renderedText
+        let processRecord: LunaCompletedProcessRecord? = completedProcessRecord ?? {
+            guard !msg.isUser, !isStreamingMsg, !cached.reasoningChunks.isEmpty else { return nil }
+            let steps = cached.reasoningChunks.enumerated().map { idx, _ in
+                LunaLiveActivityStep(id: "reason-\(msg.id)-\(idx)", title: "已自动收起第 \(idx + 1) 段思考过程", detail: "为保持中文阅读清爽，内部推理段落已折叠", isDone: true, at: msg.createdDate)
+            }
+            return .init(steps: steps)
+        }()
+
+        let isPureWidget = msg.isWidget
+            && cached.images.isEmpty
+            && cached.otherFiles.isEmpty
+            && cached.markdownDocs.isEmpty
+            && ((msg.kind ?? "").lowercased() == "widget" || renderedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        let nonPureAttachedWidgets: [LunaMausMessage] = isPureWidget ? [] : effectiveAttachedWidgets
+        let quoteFallbackText = cached.shareableFullText.isEmpty ? (msg.isWidget ? "[交互卡片]" : "") : cached.shareableFullText
+        let hasVisible = msg.isWidget || !nonPureAttachedWidgets.isEmpty || !renderedText.isEmpty || !cached.images.isEmpty || !cached.otherFiles.isEmpty || !cached.markdownDocs.isEmpty
+
+        Group {
+            if msg.isCompaction {
+                LunaCompactionDividerRow(message: msg).padding(.horizontal, 16)
+            } else if isPureWidget {
+                VStack(alignment: .leading, spacing: 5) {
+                    LunaWidgetCardView(
+                        message: msg,
+                        bot: bot,
+                        threadId: threadId,
+                        isHighlighted: highlightedWidgetId == msg.id
+                    )
+                    .id(LunaInlineWidgetLayout.widgetAnchorId(for: msg.id))
+                    HStack(alignment: .center, spacing: 8) {
+                        Text(msg.createdDate.formatted(date: .omitted, time: .shortened))
+                            .font(.system(size: 11, design: .monospaced)).foregroundStyle(LunaColors.tertiaryText)
+                        if !quoteFallbackText.isEmpty {
+                            LunaMessageQuickQuoteButton(isQuoted: isQuoted) {
+                                onQuickQuote(msg.id, botDisplayName, quoteFallbackText)
+                            }
+                            LunaMessageQuickCopyButton(textToCopy: quoteFallbackText)
+                        }
+                    }
+                    .padding(.leading, 10)
+                }.padding(.horizontal, 12)
+            } else if hasVisible {
+                #if os(iOS)
+                let visualPad: CGFloat = 4
+                #else
+                let visualPad: CGFloat = 12
+                #endif
+
+                VStack(alignment: msg.isUser ? .trailing : .leading, spacing: 6) {
+                    if !msg.isUser, !isStreamingMsg, let record = processRecord {
+                        LunaCompletedProcessStrip(record: record, isExpanded: isDigestExpanded, onToggle: onToggleDigest)
+                            .padding(.horizontal, 16)
+                    }
+
+                    if !cached.images.isEmpty {
+                        VStack(alignment: msg.isUser ? .trailing : .leading, spacing: 6) {
+                            HStack {
+                                if msg.isUser { Spacer(minLength: 40) }
+                                LunaChatBubbleImagesView(images: cached.images)
+                                    .equatable()
+                                    .contextMenu {
+                                        if !quoteFallbackText.isEmpty {
+                                            contextMenuContent(id: msg.id, senderLabel: msg.isUser ? "我" : botDisplayName, text: quoteFallbackText)
+                                        }
+                                    }
+                            }
+                        }.padding(.horizontal, 16)
+                    }
+
+                    if !cached.otherFiles.isEmpty {
+                        HStack {
+                            if msg.isUser { Spacer(minLength: 40) }
+                            LunaChatBubbleFilesView(files: cached.otherFiles)
+                                .equatable()
+                                .contextMenu {
+                                    if !quoteFallbackText.isEmpty {
+                                        contextMenuContent(id: msg.id, senderLabel: msg.isUser ? "我" : botDisplayName, text: quoteFallbackText)
+                                    }
+                                }
+                        }.padding(.horizontal, 16)
+                    }
+
+                    if !msg.isUser, !isStreamingMsg, activeWorkspaceMode == .businessFinance, let fs = LunaFinanceReplyParser.parse(text: renderedText) {
+                        LunaFinanceHighlightCard(summary: fs).padding(.horizontal, 16)
+                    }
+
+                    ForEach(cached.segments) { segment in
+                        switch segment {
+                        case .text(_, let textBlocks):
+                            if msg.isUser {
+                                HStack(alignment: .top, spacing: 8) {
+                                    Spacer(minLength: 40)
+                                    let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                    LunaMarkdownView(blocks: textBlocks, isUser: true, isStreaming: isStreamingMsg)
+                                        .equatable()
+                                        .padding(.horizontal, 15).padding(.vertical, 11)
+                                        .background(LunaColors.surfaceSecondary, in: shape)
+                                        .overlay(shape.strokeBorder(LunaColors.rimTop, lineWidth: 0.5))
+                                        .contextMenu { contextMenuContent(id: msg.id, senderLabel: "我", text: renderedText) }
+                                }.padding(.horizontal, 16)
+                            } else {
+                                let isFirstTextSegment = cached.segments.first?.id == segment.id
+                                HStack(alignment: .top, spacing: isPrimaryBotChat ? 9 : 12) {
+                                    if isPrimaryBotChat {
+                                        if isFirstTextSegment {
+                                            LunaLivePrimaryBotAvatar(
+                                                bot: bot,
+                                                threadId: threadId,
+                                                progressSnapshot: isStreamingMsg ? progressSnapshot : nil,
+                                                isSending: false,
+                                                overrideState: (isStreamingMsg || (isLatestAssistant && primaryAvatarLiveState == .done)) ? primaryAvatarLiveState : .idle,
+                                                size: 26,
+                                                animated: isStreamingMsg || isLatestAssistant,
+                                                showStatusRing: isStreamingMsg || isLatestAssistant
+                                            )
+                                            .padding(.top, 1)
+                                        } else {
+                                            Color.clear.frame(width: 26, height: 1)
+                                        }
+                                    } else {
+                                        RoundedRectangle(cornerRadius: 1, style: .continuous).fill(LunaColors.accent).frame(width: 2).padding(.vertical, 2)
+                                    }
+                                    LunaMarkdownView(blocks: textBlocks, isUser: false, isStreaming: isStreamingMsg)
+                                        .equatable()
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .padding(.horizontal, 16).padding(.vertical, 2)
+                                .contextMenu { contextMenuContent(id: msg.id, senderLabel: botDisplayName, text: renderedText) }
+                            }
+                        case .visual(_, let visualBlock):
+                            LunaMarkdownView(blocks: [visualBlock], isUser: false, isStreaming: isStreamingMsg)
+                                .equatable()
+                                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, visualPad).padding(.vertical, 2)
+                        }
+                    }
+
+                    if !cached.markdownDocs.isEmpty {
+                        LunaInlineMarkdownPreviewStrip(documents: cached.markdownDocs, isStreamingParent: isStreamingMsg)
+                            .equatable()
+                            .padding(.horizontal, 16)
+                            .padding(.top, 2)
+                    }
+
+                    if !msg.isUser, !isStreamingMsg, activeWorkspaceMode == .meetingMinutes,
+                       let minutes = LunaMeetingMinutesParser.parse(messageId: msg.id, text: renderedText) {
+                        LunaMeetingStructuredCard(data: minutes, isBusy: isComposerLocked) { items in
+                            let numbered = items.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
+                            onSendWorkspaceQuickCommand("请帮我把以下勾选的会议待办同步到任务中心，并确认每一项的负责人与截止时间：\n\(numbered)")
+                        }.padding(.horizontal, 16)
+                    }
+
+                    if !nonPureAttachedWidgets.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(nonPureAttachedWidgets) { widgetMsg in
+                                LunaWidgetCardView(
+                                    message: widgetMsg,
+                                    bot: bot,
+                                    threadId: threadId,
+                                    isHighlighted: highlightedWidgetId == widgetMsg.id
+                                )
+                                .id(LunaInlineWidgetLayout.widgetAnchorId(for: widgetMsg.id))
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.top, 2)
+                    }
+
+                    if isFallbackConfirmActive {
+                        LunaQuickConfirmFallbackBar(
+                            isDisabled: isSending,
+                            sourceText: msg.displayText,
+                            onApproveContinue: {
+                                onDismissFallbackConfirm(msg.id)
+                                onSendWorkspaceQuickCommand("没问题，继续")
+                            },
+                            onDefer: {
+                                onDismissFallbackConfirm(msg.id)
+                                onSendWorkspaceQuickCommand("暂缓")
+                            },
+                            onFocusSupplement: {
+                                onDismissFallbackConfirm(msg.id)
+                                onFocusComposer()
+                            },
+                            onSendCustomReply: { reply in
+                                onDismissFallbackConfirm(msg.id)
+                                onSendWorkspaceQuickCommand(reply)
+                            }
+                        )
+                        .padding(.horizontal, 16)
+                        .padding(.leading, isPrimaryBotChat ? 35 : 14)
+                        .padding(.top, 2)
+                    }
+
+                    let canQuickQuote = !isStreamingMsg && !quoteFallbackText.isEmpty
+                    HStack(alignment: .center, spacing: 8) {
+                        if msg.isUser { Spacer(minLength: 12) }
+                        Text(msg.createdDate.formatted(date: .omitted, time: .shortened))
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(LunaColors.tertiaryText)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                        if canQuickQuote {
+                            LunaMessageQuickQuoteButton(isQuoted: isQuoted) {
+                                onQuickQuote(msg.id, msg.isUser ? "我" : botDisplayName, quoteFallbackText)
+                            }
+                            LunaMessageQuickCopyButton(textToCopy: quoteFallbackText)
+                        }
+                        if isCopied {
+                            Text("已复制")
+                                .font(.caption2)
+                                .foregroundStyle(LunaColors.accent)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: msg.isUser ? .trailing : .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.leading, msg.isUser ? 0 : (isPrimaryBotChat ? 35 : 14))
+                }
+            }
+        }
+    }
+
+    private func contextMenuContent(id: String, senderLabel: String, text: String) -> some View {
+        LunaMessageContextMenuContent(
+            messageId: id,
+            senderLabel: senderLabel,
+            text: text,
+            onQuickQuote: onQuickQuoteDraft,
+            onOpenQuotePicker: onOpenQuotePicker,
+            onCopyAll: { onCopyAll(id, text) }
+        )
+    }
 }

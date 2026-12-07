@@ -55,6 +55,7 @@ let writerCore = extractMarkedBlock(
 
 // 源码静态护栏检查
 let chatViewSource = readSource("Sources/Features/Chat/MausBotChatView.swift")
+let chatActionsSource = readSource("Sources/Features/Chat/MausBotChatView+WorkspaceAndActions.swift")
 let markdownViewSource = readSource("Sources/Features/Chat/LunaMarkdownView.swift")
 let healthSource = readSource("Sources/Features/PersonalAssistant/Services/LunaHealthManager_ScoringAndAI.swift")
 let watchDiarySource = readSource("Sources/Features/PersonalAssistant/Services/LunaWatchDiaryManager.swift")
@@ -71,8 +72,9 @@ func expectStatic(_ name: String, _ ok: Bool, _ detail: String = "") {
     }
 }
 
-expectStatic("MausBotChatView 监听 activeStreamBubble.displayedCharCount 触发流式滚底",
-             chatViewSource.contains("threadState.activeStreamBubble.displayedCharCount"))
+expectStatic("流式贴底由隔离气泡 LunaActiveStreamingBubbleRow 内部节流回调驱动（不唤醒外层聊天页）",
+             !chatViewSource.contains(".onChange(of: threadState.activeStreamBubble.displayedCharCount)")
+                && chatActionsSource.contains("onStreamingTick"))
 expectStatic("MausBotChatView 下拉查看历史立即解除贴底锁不抢手势",
              chatViewSource.contains("value.translation.height > 12") && chatViewSource.contains("isNearBottom = false"))
 expectStatic("LunaMarkdownView 流式末段跳过 NSCache 写入防缓存污染",

@@ -595,7 +595,7 @@ public enum LunaMarkdownLinkExtractor {
     private static let mdLinkRegex = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\(([^)\s]+)\)"#)
     private static let bareURLRegex = try? NSRegularExpression(pattern: #"https?://[^\s\)\]\>\"'<>]+"#, options: [.caseInsensitive])
 
-    /// 从消息正文与附件中提取去重后的 Markdown 文档列表（保留出现顺序），带内存缓存避免列表滚动重复正则扫描。
+    /// 从消息正文与附件中提取去重后的 Markdown 文档列表（保留出现顺序），带内存缓存避免滚动重复正则扫描。
     static func extract(fromText text: String, files: [LunaChatAttachmentItem]) -> (markdownDocs: [LunaMarkdownPreviewReference], otherFiles: [LunaChatAttachmentItem]) {
         let filesSig = files.isEmpty ? "" : files.map { "\($0.stableIdentity)|\($0.name)" }.joined(separator: ",")
         let cacheKey = "\(text.count)|\(text.hashValue)|\(filesSig)" as NSString
@@ -714,7 +714,7 @@ public struct LunaInlineMarkdownPreviewStrip: View, Equatable {
     public var isStreamingParent: Bool = false
 
     @State private var selectedIndex: Int = 0
-    @State private var isExpanded: Bool = true
+    @State private var isExpanded: Bool = LunaChatFileCardStabilityPolicy.markdownPreviewDefaultExpanded
     @State private var loadedEntries: [String: LunaInlineMarkdownPreviewCache.Entry]
     @State private var loadingIds: Set<String> = []
     @State private var failedIds: Set<String> = []
@@ -722,7 +722,7 @@ public struct LunaInlineMarkdownPreviewStrip: View, Equatable {
     public init(documents: [LunaMarkdownPreviewReference], isStreamingParent: Bool = false) {
         self.documents = documents
         self.isStreamingParent = isStreamingParent
-        // 同步命中内存缓存，避免滚入 LazyVStack 视口时先闪一下骨架再二次重绘
+        // 同步命中内存缓存，避免展开或滚动复现时先闪一下骨架再二次重绘
         var initial: [String: LunaInlineMarkdownPreviewCache.Entry] = [:]
         if let first = documents.first, let hit = LunaInlineMarkdownPreviewCache.shared.entry(for: first.id) {
             initial[first.id] = hit
@@ -738,8 +738,8 @@ public struct LunaInlineMarkdownPreviewStrip: View, Equatable {
     public var body: some View {
         if let doc = activeDoc {
             VStack(alignment: .leading, spacing: 0) {
-                // 多份文档时顶部紧凑横排切换条（第一份默认展开，点任意一份立即切换预览）
-                if documents.count > 1 {
+                // 多份文档时仅在展开态或切换后显示顶部横排切换条，默认折叠保持固定 54pt 紧凑单条
+                if documents.count > 1 && isExpanded {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
                             ForEach(Array(documents.enumerated()), id: \.element.id) { idx, item in
@@ -785,6 +785,14 @@ public struct LunaInlineMarkdownPreviewStrip: View, Equatable {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(LunaColors.primaryText)
                         .lineLimit(1)
+                    if documents.count > 1 && !isExpanded {
+                        Text("\(documents.count) 份")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(LunaColors.secondaryText)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(LunaColors.background.opacity(0.8), in: Capsule())
+                    }
                     Spacer(minLength: 4)
 
                     Button {
@@ -824,7 +832,7 @@ public struct LunaInlineMarkdownPreviewStrip: View, Equatable {
                     .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 9)
+                .frame(minHeight: LunaChatFileCardStabilityPolicy.markdownPreviewCompactHeight)
                 .background(LunaColors.surfacePrimary)
 
                 if isExpanded {
@@ -861,7 +869,7 @@ public struct LunaInlineMarkdownPreviewStrip: View, Equatable {
     @ViewBuilder
     private func previewContentArea(for doc: LunaMarkdownPreviewReference) -> some View {
         let entry = loadedEntries[doc.id] ?? LunaInlineMarkdownPreviewCache.shared.entry(for: doc.id)
-        let fixedHeight = LunaChatFileCardStabilityPolicy.markdownPreviewFixedBodyHeight
+        let fixedHeight = LunaChatFileCardStabilityPolicy.markdownPreviewExpandedBodyHeight
         Group {
             if let entry {
                 Button {

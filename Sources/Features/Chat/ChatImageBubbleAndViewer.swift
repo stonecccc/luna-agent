@@ -13,7 +13,10 @@ import UniformTypeIdentifiers
 
 // MARK: - 4. 下行图片气泡与全屏缩放预览
 
-struct LunaChatBubbleImagesView: View {
+struct LunaChatBubbleImagesView: View, Equatable {
+    static func == (lhs: LunaChatBubbleImagesView, rhs: LunaChatBubbleImagesView) -> Bool {
+        lhs.images == rhs.images
+    }
     let images: [LunaChatAttachmentItem]
     @State private var activeIndex: Int? = nil
     @State private var fullImagesById: [String: UIImage] = [:]
@@ -914,20 +917,26 @@ private struct LunaAuthenticatedImageTile: View {
     @State private var loadedImage: UIImage?
     @State private var isLoading = false
     @State private var loadFailed = false
+    @State private var lockedBoxSize: CGSize
 
     init(ref: LunaChatAttachmentItem, onTap: @escaping (UIImage) -> Void) {
         self.ref = ref
         self.onTap = onTap
-        // 同步命中内存缓存，避免乐观消息插入或服务端消息替换时从占位塌陷再弹开；未命中则首帧直接进入毛玻璃骨架态
+        // 同步命中内存缓存，并首帧锁定外框尺寸：加载前后高度 0pt 跳动
         let hit = LunaChatImageMemoryCache.shared.image(for: ref.cacheKey)
         self._loadedImage = State(initialValue: hit)
         self._isLoading = State(initialValue: hit == nil)
+        self._lockedBoxSize = State(initialValue: LunaChatFileCardStabilityPolicy.lockedImageBoxSize(
+            metadataWidth: ref.pixelWidth,
+            metadataHeight: ref.pixelHeight,
+            cachedImageSize: hit?.size
+        ))
     }
 
     var body: some View {
+        let box = lockedBoxSize
         Group {
             if let img = loadedImage {
-                let box = LunaChatImageLayoutMetrics.bubbleSize(pixelWidth: img.size.width, pixelHeight: img.size.height)
                 Button { onTap(img) } label: {
                     Image(uiImage: img)
                         .resizable()
@@ -942,10 +951,7 @@ private struct LunaAuthenticatedImageTile: View {
                 .transition(.opacity)
             } else if isLoading {
                 LunaImageSkeletonPlaceholder(caption: "正在加载图片…", cornerRadius: 12)
-                    .frame(
-                        width: LunaChatImageLayoutMetrics.placeholderSize.width,
-                        height: LunaChatImageLayoutMetrics.placeholderSize.height
-                    )
+                    .frame(width: box.width, height: box.height)
             } else {
                 Button { Task { await loadIfNeeded(forceRetry: true) } } label: {
                     VStack(spacing: 6) {
@@ -959,15 +965,14 @@ private struct LunaAuthenticatedImageTile: View {
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 12)
                     }
-                    .frame(
-                        width: LunaChatImageLayoutMetrics.placeholderSize.width,
-                        height: LunaChatImageLayoutMetrics.placeholderSize.height
-                    )
+                    .frame(width: box.width, height: box.height)
                     .background(LunaColors.surfaceSecondary.opacity(0.75), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(LunaColors.separator.opacity(0.4), lineWidth: 0.5))
                 }.buttonStyle(.plain)
             }
-        }.task(id: ref.cacheKey) { await loadIfNeeded(forceRetry: false) }
+        }
+        .frame(width: box.width, height: box.height)
+        .task(id: ref.cacheKey) { await loadIfNeeded(forceRetry: false) }
     }
 
     private func loadIfNeeded(forceRetry: Bool) async {

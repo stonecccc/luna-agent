@@ -2,7 +2,7 @@ import SwiftUI
 
 // MARK: - Multica 风格会话活动状态机（适配 OpenMausBot）
 
-public enum LunaSessionActivityState: Equatable, Sendable {
+public enum LunaSessionActivityState: Equatable, Hashable, Sendable {
     case working, waitingDelegate, waitingReview, failed, stuck, blocked, idle, queued, paused, completed
 
     public var isWorking: Bool { self == .working }
@@ -79,7 +79,7 @@ public enum LunaSessionActivityState: Equatable, Sendable {
 
 // MARK: - 进度信息快照
 
-public struct LunaChatProgressSnapshot: Equatable, Sendable {
+public struct LunaChatProgressSnapshot: Equatable, Hashable, Sendable {
     private static let stepPrefixRegex = try? NSRegularExpression(pattern: #"^(\[[xX ]\]|✓|○)\s*"#)
 
     public let state: LunaSessionActivityState, doneSteps: Int, totalSteps: Int

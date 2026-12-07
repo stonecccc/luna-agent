@@ -41,7 +41,10 @@ public struct LunaMausBotChatView: View {
     @State var dismissedInterruptedBannerSignature: String? = nil
     @State var interruptedResumeBannerText: String? = nil
     @State var interruptedResumeBannerTask: Task<Void, Never>? = nil
-    @State var visibleWindowSize = 60
+    @State var visibleWindowSize = LunaChatPaginationPolicy.defaultPageSize
+    @State var collectionScrollCommand: LunaChatScrollCommand? = nil
+    @State var collectionScrollCommandNonce = 0
+    @State var collectionBridge = LunaChatCollectionBridge()
     @State var composerPhotoPickerToken = 0
     @State var composerFocusRequestToken = 0
     @State var composerTextInjection: LunaComposerTextInjection? = nil
@@ -379,6 +382,14 @@ public struct LunaMausBotChatView: View {
             .layoutPriority(5)
 
             ZStack(alignment: .top) {
+                #if os(iOS)
+                iosChatCollectionContainer(
+                    layout: layout,
+                    englishMap: englishMap,
+                    activeMode: activeMode,
+                    activeFallbackConfirmMessageId: fallbackResolution.activeMessageId
+                )
+                #else
                 ScrollViewReader { proxy in
                     ZStack(alignment: .bottomTrailing) {
                         ScrollView {
@@ -391,19 +402,30 @@ public struct LunaMausBotChatView: View {
                                     LunaNoticeBanner(title: "连接提示", message: err, tone: .warning).padding(.horizontal, 16)
                                 }
 
-                                if layout.earlierHiddenCount > 0 {
+                                if layout.earlierHiddenCount > 0 || (threadState.hasMoreHistory && !messages.isEmpty) {
                                     HStack {
                                         Spacer()
-                                        Button {
-                                            LunaHaptics.light()
-                                            visibleWindowSize += 60
-                                            let tid = currentThreadId
-                                            Task { await maus.loadMessages(threadId: tid, limit: 200, tail: nil) }
-                                        } label: {
-                                            Label("加载更早 \(min(layout.earlierHiddenCount, 60)) 条历史（共 \(layout.earlierHiddenCount) 条）", systemImage: "clock.arrow.circlepath")
+                                        if threadState.isLoadingOlderHistory {
+                                            HStack(spacing: 6) {
+                                                ProgressView().controlSize(.mini)
+                                                Text("正在加载更早历史…").font(.caption2).foregroundStyle(LunaColors.secondaryText)
+                                            }
+                                            .padding(.horizontal, 12).padding(.vertical, 6)
+                                        } else {
+                                            Button {
+                                                LunaHaptics.light()
+                                                triggerLoadOlderHistory(earlierHiddenCount: layout.earlierHiddenCount)
+                                            } label: {
+                                                Label(
+                                                    layout.earlierHiddenCount > 0
+                                                        ? "加载更早 \(min(layout.earlierHiddenCount, LunaChatPaginationPolicy.defaultPageSize)) 条历史（共 \(layout.earlierHiddenCount) 条）"
+                                                        : "加载更早历史消息",
+                                                    systemImage: "clock.arrow.circlepath"
+                                                )
                                                 .font(.caption2.weight(.medium)).foregroundStyle(LunaColors.secondaryText)
                                                 .padding(.horizontal, 12).padding(.vertical, 6).background(LunaColors.secondaryBackground, in: Capsule())
-                                        }.buttonStyle(.plain)
+                                            }.buttonStyle(.plain)
+                                        }
                                         Spacer()
                                     }.padding(.horizontal, 16).padding(.bottom, 2)
                                 }
@@ -434,14 +456,17 @@ public struct LunaMausBotChatView: View {
                                         .id(row.message.id)
                                     }
 
-                                    // 物理隔离的尾流式气泡：流式期间仅本子视图重绘，历史行零重绘；超时未封口时自动隐藏防幽灵气泡
+                                    // 物理隔离的尾流式气泡：流式期间仅本子视图重绘并内部 120ms 节流回调贴底，历史行零重绘
                                     if threadState.activeStreamBubble.isActive && !threadState.activeStreamBubble.isStale() {
                                         LunaActiveStreamingBubbleRow(
                                             bubble: threadState.activeStreamBubble,
                                             bot: bot,
                                             threadId: currentThreadId,
                                             isPrimaryBotChat: isPrimaryBotChat,
-                                            allowPureEnglish: layout.lastUserWasPureEnglish
+                                            allowPureEnglish: layout.lastUserWasPureEnglish,
+                                            onStreamingTick: {
+                                                handleStreamingTextChanged(proxy: proxy)
+                                            }
                                         )
                                         .id("maus-active-stream-bubble")
                                     }
@@ -540,15 +565,8 @@ public struct LunaMausBotChatView: View {
                         .onChange(of: scrollBottomWatchKey) { oldKey, newKey in
                             handleScrollBottomWatchKeyChanged(oldKey: oldKey, newKey: newKey, proxy: proxy)
                         }
-                        .onChange(of: threadState.activeStreamBubble.displayedCharCount) { _, newCount in
-                            guard newCount > 0 else { return }
-                            handleStreamingTextChanged(proxy: proxy)
-                        }
-                        .onChange(of: messages.last?.displayText.count ?? 0) { _, _ in
-                            handleStreamingTextChanged(proxy: proxy)
-                        }
                         .onChange(of: currentThreadId) { _, newTid in
-                            visibleWindowSize = 60; hasUnreadBelow = false
+                            visibleWindowSize = LunaChatPaginationPolicy.defaultPageSize; hasUnreadBelow = false
                             pendingQuote = nil
                             highlightDismissTask?.cancel(); highlightedWidgetId = nil
                             hiddenPendingBannerSignature = nil
@@ -666,6 +684,7 @@ public struct LunaMausBotChatView: View {
                         }
                     }
                 }
+                #endif
 
                 if let toast = contextToast {
                     LunaContextToastPill(feedback: toast) { withAnimation(.easeOut(duration: 0.18)) { contextToast = nil } }
@@ -835,7 +854,13 @@ public struct LunaMausBotChatView: View {
                 botId: bot.id,
                 onRefreshChatThread: {
                     let tid = currentThreadId
-                    await maus.loadMessages(threadId: tid, limit: 200, tail: 60, bypassCoalesce: true, bypassETagCache: true)
+                    await maus.loadMessages(
+                        threadId: tid,
+                        limit: LunaChatPaginationPolicy.defaultPageSize,
+                        tail: LunaChatPaginationPolicy.defaultPageSize,
+                        bypassCoalesce: true,
+                        bypassETagCache: true
+                    )
                     isNearBottom = true
                     hasUserScrolledUpInThread = false
                     hasUnreadBelow = false
@@ -868,7 +893,13 @@ public struct LunaMausBotChatView: View {
                 botId: bot.id,
                 onRefreshChatThread: {
                     let tid = currentThreadId
-                    await maus.loadMessages(threadId: tid, limit: 200, tail: 60, bypassCoalesce: true, bypassETagCache: true)
+                    await maus.loadMessages(
+                        threadId: tid,
+                        limit: LunaChatPaginationPolicy.defaultPageSize,
+                        tail: LunaChatPaginationPolicy.defaultPageSize,
+                        bypassCoalesce: true,
+                        bypassETagCache: true
+                    )
                     isNearBottom = true
                     hasUserScrolledUpInThread = false
                     hasUnreadBelow = false
@@ -1031,5 +1062,442 @@ public struct LunaMausBotChatView: View {
             }
         }
     }
+
+    func issueCollectionScroll(_ target: LunaChatScrollCommand.Target) {
+        collectionScrollCommandNonce &+= 1
+        collectionScrollCommand = LunaChatScrollCommand(nonce: collectionScrollCommandNonce, target: target)
+    }
+
+    func triggerLoadOlderHistory(earlierHiddenCount: Int) {
+        let pageSize = LunaChatPaginationPolicy.defaultPageSize
+        if earlierHiddenCount > 0 {
+            visibleWindowSize += pageSize
+            return
+        }
+        guard threadState.hasMoreHistory, !threadState.isLoadingOlderHistory else { return }
+        let tid = currentThreadId
+        Task {
+            let added = await maus.loadOlderMessages(threadId: tid, pageSize: pageSize)
+            if added > 0, currentThreadId == tid {
+                visibleWindowSize = max(visibleWindowSize + added, messages.count)
+            }
+        }
+    }
+
+    #if os(iOS)
+    @ViewBuilder
+    func iosChatCollectionContainer(
+        layout: LunaChatLayoutSnapshot,
+        englishMap: [String: Bool],
+        activeMode: LunaChatWorkspaceMode,
+        activeFallbackConfirmMessageId: String?
+    ) -> some View {
+        let canLoadMoreOlder = layout.earlierHiddenCount > 0 || (threadState.hasMoreHistory && !messages.isEmpty)
+        let collectionEntries = buildCollectionEntries(
+            layout: layout,
+            englishMap: englishMap,
+            activeMode: activeMode,
+            activeFallbackConfirmMessageId: activeFallbackConfirmMessageId,
+            canLoadMoreOlder: canLoadMoreOlder
+        )
+        ZStack(alignment: .bottomTrailing) {
+            LunaChatCollectionView(
+                threadId: currentThreadId,
+                entries: collectionEntries,
+                messageIds: layout.displayRows.map(\.message.id),
+                canLoadMoreOlder: canLoadMoreOlder,
+                isLoadingOlder: threadState.isLoadingOlderHistory,
+                scrollCommand: collectionScrollCommand,
+                bridge: collectionBridge,
+                onNearBottomChanged: { near in
+                    if isNearBottom != near { isNearBottom = near }
+                    if near {
+                        if hasUnreadBelow { hasUnreadBelow = false }
+                        if hasUserScrolledUpInThread { hasUserScrolledUpInThread = false }
+                    }
+                },
+                onUserScrolledUp: {
+                    hasUserScrolledUpInThread = true
+                    if isNearBottom { isNearBottom = false }
+                },
+                onUnreadBelowDetected: {
+                    if !hasUnreadBelow { hasUnreadBelow = true }
+                },
+                onLoadOlder: {
+                    triggerLoadOlderHistory(earlierHiddenCount: layout.earlierHiddenCount)
+                },
+                onRefresh: {
+                    await maus.refreshBots()
+                    await maus.loadMessages(threadId: currentThreadId, bypassCoalesce: true)
+                    await maus.loadJob(threadId: currentThreadId)
+                }
+            )
+            .onAppear {
+                maus.preloadThreadFromDiskIfNeeded(threadId: currentThreadId)
+                if isThreadBusy && workingStartedAt == nil { workingStartedAt = Date() }
+            }
+            .onChange(of: scenePhase) { _, newPhase in
+                guard newPhase == .active, !hasUserScrolledUpInThread, isNearBottom else { return }
+                collectionBridge.pinToBottomIfPinned(animated: false)
+            }
+            .onChange(of: currentThreadId) { _, newTid in
+                visibleWindowSize = LunaChatPaginationPolicy.defaultPageSize
+                hasUnreadBelow = false
+                pendingQuote = nil
+                highlightDismissTask?.cancel(); highlightedWidgetId = nil
+                hiddenPendingBannerSignature = nil
+                maus.preloadThreadFromDiskIfNeeded(threadId: newTid)
+                workingStartedAt = isThreadBusy ? Date() : nil
+                if pendingWidgetJumpThreadId == newTid, pendingWidgetJumpId != nil {
+                    pendingWidgetJumpThreadId = nil
+                    hasUserScrolledUpInThread = true
+                    isNearBottom = false
+                    widgetJumpToken &+= 1
+                } else {
+                    widgetLocateTask?.cancel()
+                    hasUserScrolledUpInThread = false
+                    isNearBottom = true
+                }
+            }
+            .onChange(of: isThreadBusy) { wasBusy, busy in
+                if isPrimaryBotChat {
+                    BotAvatarSkinStore.shared.notifyPrimaryBusyTransition(isBusy: busy, failed: progressSnapshot.state == .failed)
+                }
+                if busy {
+                    if workingStartedAt == nil { workingStartedAt = Date() }
+                    if isNearBottom { collectionBridge.pinToBottomIfPinned(animated: false) }
+                } else {
+                    workingStartedAt = nil; evaluateAutoCompact()
+                    if wasBusy, progressSnapshot.state != .failed {
+                        let tid = currentThreadId
+                        Task { await videoProjectStore.refresh(threadId: tid, force: true) }
+                    }
+                }
+            }
+            .onChange(of: currentTask?.usage?.context?.tokens ?? 0) { _, tokens in
+                if tokens > 0 && !isThreadBusy { evaluateAutoCompact() }
+            }
+            .onChange(of: threadState.autoCompactNoticeToken) { _, _ in
+                if let notice = threadState.autoCompactNotice, !notice.isEmpty {
+                    LunaHaptics.success(); showContextToast(.init(message: notice, isError: false))
+                }
+            }
+            .onChange(of: scrollRequestToken) { _, _ in
+                widgetLocateTask?.cancel()
+                hasUserScrolledUpInThread = false
+                isNearBottom = true; hasUnreadBelow = false
+                issueCollectionScroll(.bottom(animated: false))
+            }
+            .onChange(of: widgetJumpToken) { _, _ in
+                guard let widgetId = pendingWidgetJumpId else { return }
+                let needsExpandDelay = pendingWidgetJumpNeedsWindowExpand
+                pendingWidgetJumpNeedsWindowExpand = false
+                widgetLocateTask?.cancel()
+                hasUserScrolledUpInThread = true
+                isNearBottom = false
+
+                widgetLocateTask = Task { @MainActor in
+                    if needsExpandDelay {
+                        try? await Task.sleep(for: .milliseconds(80))
+                        guard !Task.isCancelled else { return }
+                    }
+                    var attempts = 0
+                    while !messages.contains(where: { $0.id == widgetId }) && attempts < 15 {
+                        try? await Task.sleep(for: .milliseconds(100))
+                        guard !Task.isCancelled else { return }
+                        attempts += 1
+                    }
+                    if let idx = messages.firstIndex(where: { $0.id == widgetId }) {
+                        let needed = messages.count - idx + 20
+                        if needed > visibleWindowSize {
+                            visibleWindowSize = needed
+                            try? await Task.sleep(for: .milliseconds(80))
+                            guard !Task.isCancelled else { return }
+                        }
+                    }
+                    let currentRows = LunaInlineWidgetLayout.arrange(displayedMessages)
+                    let hostId = LunaInlineWidgetLayout.hostMessageId(forWidgetId: widgetId, in: currentRows) ?? widgetId
+                    issueCollectionScroll(.item(id: .message(hostId), animated: true))
+                    flashWidgetHighlight(widgetId)
+                }
+            }
+            .onChange(of: effectiveLiveActivity) { _, next in
+                if next != nil && isNearBottom { collectionBridge.pinToBottomIfPinned(animated: false) }
+            }
+
+            if !isNearBottom && !messages.isEmpty {
+                LunaChatScrollToBottomButton(hasUnreadBelow: hasUnreadBelow) {
+                    hasUserScrolledUpInThread = false
+                    isNearBottom = true
+                    hasUnreadBelow = false
+                    issueCollectionScroll(.bottom(animated: true))
+                }
+                .padding(.trailing, 16).padding(.bottom, 14)
+                .transition(.scale(scale: 0.85).combined(with: .opacity))
+            }
+        }
+    }
+
+    func buildCollectionEntries(
+        layout: LunaChatLayoutSnapshot,
+        englishMap: [String: Bool],
+        activeMode: LunaChatWorkspaceMode,
+        activeFallbackConfirmMessageId: String?,
+        canLoadMoreOlder: Bool
+    ) -> [LunaChatCollectionEntry] {
+        var entries: [LunaChatCollectionEntry] = []
+        let displayRows = layout.displayRows
+        entries.reserveCapacity(displayRows.count + 6)
+
+        if showNoModelGuideBanner {
+            entries.append(LunaChatCollectionEntry(id: .banner("no-model"), signature: 1) {
+                AnyView(noModelGuideCard.padding(.horizontal, 16))
+            })
+        } else if let sendErr = sendErrorNotice, !sendErr.isEmpty, effectiveLiveActivity?.isFailed != true {
+            var h = Hasher(); h.combine(sendErr)
+            entries.append(LunaChatCollectionEntry(id: .banner("send-error"), signature: h.finalize()) {
+                AnyView(LunaNoticeBanner(title: "发送未成功", message: sendErr, tone: .danger).padding(.horizontal, 16))
+            })
+        } else if messages.isEmpty, let err = maus.lastError, !err.isEmpty {
+            var h = Hasher(); h.combine(err)
+            entries.append(LunaChatCollectionEntry(id: .banner("conn-error"), signature: h.finalize()) {
+                AnyView(LunaNoticeBanner(title: "连接提示", message: err, tone: .warning).padding(.horizontal, 16))
+            })
+        }
+
+        if canLoadMoreOlder || threadState.isLoadingOlderHistory {
+            var h = Hasher()
+            h.combine(threadState.isLoadingOlderHistory)
+            h.combine(layout.earlierHiddenCount)
+            h.combine(threadState.hasMoreHistory)
+            let isLoadingOlderNow = threadState.isLoadingOlderHistory
+            let hiddenCount = layout.earlierHiddenCount
+            entries.append(LunaChatCollectionEntry(id: .loadOlderHeader, signature: h.finalize()) {
+                AnyView(
+                    HStack {
+                        Spacer()
+                        if isLoadingOlderNow {
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(.mini)
+                                Text("正在加载更早历史…").font(.caption2).foregroundStyle(LunaColors.secondaryText)
+                            }
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                        } else {
+                            Button {
+                                LunaHaptics.light()
+                                triggerLoadOlderHistory(earlierHiddenCount: hiddenCount)
+                            } label: {
+                                Label(
+                                    hiddenCount > 0
+                                        ? "加载更早 \(min(hiddenCount, LunaChatPaginationPolicy.defaultPageSize)) 条历史（共 \(hiddenCount) 条）"
+                                        : "上滑或点此加载更早历史",
+                                    systemImage: "clock.arrow.circlepath"
+                                )
+                                .font(.caption2.weight(.medium)).foregroundStyle(LunaColors.secondaryText)
+                                .padding(.horizontal, 12).padding(.vertical, 6)
+                                .background(LunaColors.secondaryBackground, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        Spacer()
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 2)
+                )
+            })
+        }
+
+        if messages.isEmpty && !threadState.activeStreamBubble.isActive {
+            let isLoadingNow = threadState.isLoading
+            var h = Hasher()
+            h.combine(isLoadingNow)
+            h.combine(activeMode.rawValue)
+            h.combine(bot.id)
+            h.combine(currentThreadId)
+            entries.append(LunaChatCollectionEntry(id: .emptyState, signature: h.finalize()) {
+                AnyView(
+                    Group {
+                        if isLoadingNow {
+                            HStack(spacing: 10) {
+                                ProgressView()
+                                Text("正在同步历史对话…").font(.subheadline).foregroundStyle(LunaColors.secondaryText)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(32)
+                        } else {
+                            workspaceEmptyCard.padding(.horizontal, 16)
+                        }
+                    }
+                )
+            })
+        } else {
+            let latestAssistantId = layout.latestAssistantId
+            let lastMsgId = messages.last?.id
+            let jobActive = currentJob?.isActive == true
+            for row in displayRows {
+                let msg = row.message
+                let isStreamingMsg = LunaStreamBubbleCoordinator.isMessageActivelyStreaming(
+                    messageId: msg.id,
+                    isUser: msg.isUser,
+                    turnTerminal: msg.turnTerminal,
+                    isLatestMessage: msg.id == lastMsgId,
+                    isCurrentThreadJobActive: jobActive
+                )
+                let isLatestAssistant = msg.id == latestAssistantId
+                let isExpanded = expandedDigestIds.contains(msg.id)
+                let isQuoted = pendingQuote?.messageId == msg.id
+                let isCopied = copiedMessageId == msg.id
+                let isFallbackActive = activeFallbackConfirmMessageId == msg.id
+                let activeHighlight: String? = {
+                    guard let hid = highlightedWidgetId else { return nil }
+                    if hid == msg.id || row.attachedWidgets.contains(where: { $0.id == hid }) { return hid }
+                    return nil
+                }()
+                let baseRecord = msg.isCompaction ? nil : threadState.completedProcessRecord(for: msg, digestsByTurnId: maus.digestsByTurnId)
+
+                var h = Hasher()
+                h.combine(msg)
+                h.combine(row.attachedWidgets)
+                h.combine(row.attachedMediaMessages)
+                h.combine(englishMap[msg.id] ?? false)
+                h.combine(activeMode)
+                h.combine(isLatestAssistant)
+                h.combine(isStreamingMsg)
+                h.combine(isFallbackActive)
+                h.combine(isExpanded)
+                h.combine(isQuoted)
+                h.combine(isCopied)
+                h.combine(activeHighlight)
+                h.combine(baseRecord?.steps.count ?? -1)
+                h.combine(baseRecord?.steps.last?.id)
+                h.combine(baseRecord?.steps.last?.title)
+                if isStreamingMsg || isLatestAssistant {
+                    h.combine(primaryAvatarLiveState)
+                }
+                if activeMode == .meetingMinutes {
+                    h.combine(isComposerLocked)
+                }
+                if isStreamingMsg {
+                    h.combine(progressSnapshot)
+                }
+                if isFallbackActive {
+                    h.combine(threadState.isSending)
+                }
+
+                entries.append(LunaChatCollectionEntry(id: .message(msg.id), signature: h.finalize()) {
+                    AnyView(
+                        messageRow(
+                            msg,
+                            attachedWidgets: row.attachedWidgets,
+                            attachedMediaMessages: row.attachedMediaMessages,
+                            allowPureEnglish: englishMap[msg.id] ?? false,
+                            activeWorkspaceMode: activeMode,
+                            latestAssistantId: latestAssistantId,
+                            activeFallbackConfirmMessageId: activeFallbackConfirmMessageId
+                        )
+                    )
+                })
+            }
+
+            if threadState.activeStreamBubble.isActive && !threadState.activeStreamBubble.isStale() {
+                var h = Hasher()
+                h.combine(currentThreadId)
+                h.combine(bot.id)
+                h.combine(layout.lastUserWasPureEnglish)
+                let bubbleRef = threadState.activeStreamBubble
+                let botSnap = bot
+                let tidSnap = currentThreadId
+                let primarySnap = isPrimaryBotChat
+                let pureEngSnap = layout.lastUserWasPureEnglish
+                let bridgeRef = collectionBridge
+                entries.append(LunaChatCollectionEntry(id: .activeStream(tidSnap), signature: h.finalize()) {
+                    AnyView(
+                        LunaActiveStreamingBubbleRow(
+                            bubble: bubbleRef,
+                            bot: botSnap,
+                            threadId: tidSnap,
+                            isPrimaryBotChat: primarySnap,
+                            allowPureEnglish: pureEngSnap,
+                            onStreamingTick: {
+                                bridgeRef.pinToBottomIfPinned(animated: false)
+                            }
+                        )
+                    )
+                })
+            }
+        }
+
+        if let pending = threadState.pendingUploadBatch {
+            var h = Hasher()
+            h.combine(pending.id)
+            h.combine(pending.isUploading)
+            h.combine(pending.hasFailure)
+            h.combine(pending.items.count)
+            h.combine(Int((pending.overallFraction * 100).rounded()))
+            h.combine(pending.overallError)
+            entries.append(LunaChatCollectionEntry(id: .pendingUpload(pending.id), signature: h.finalize()) {
+                AnyView(
+                    LunaPendingUploadBubbleView(
+                        batch: pending,
+                        onRetry: {
+                            LunaHaptics.light()
+                            let tb = bot, tid = currentThreadId
+                            Task { _ = await maus.retryPendingUpload(to: tb, threadId: tid) }
+                        },
+                        onCancel: { maus.cancelPendingUpload(threadId: currentThreadId) }
+                    )
+                    .padding(.horizontal, 16)
+                )
+            })
+        }
+
+        if threadState.isExpectingImagePreview || threadState.isExpectingWidgetCard || threadState.pendingMarkdownDocTitle != nil {
+            var h = Hasher()
+            h.combine(threadState.isExpectingImagePreview)
+            h.combine(threadState.isExpectingWidgetCard)
+            h.combine(threadState.pendingMarkdownDocTitle)
+            let expImg = threadState.isExpectingImagePreview
+            let expWid = threadState.isExpectingWidgetCard
+            let pendingTitle = threadState.pendingMarkdownDocTitle
+            let primarySnap = isPrimaryBotChat
+            entries.append(LunaChatCollectionEntry(id: .pendingMediaPlaceholder, signature: h.finalize()) {
+                AnyView(
+                    LunaPendingMediaWidgetPlaceholderBar(
+                        expectingImage: expImg,
+                        expectingWidget: expWid,
+                        pendingMarkdownDocTitle: pendingTitle
+                    )
+                    .padding(.horizontal, 16)
+                    .padding(.leading, primarySnap ? 35 : 14)
+                )
+            })
+        }
+
+        if let live = effectiveLiveActivity {
+            var h = Hasher()
+            h.combine(live.id)
+            h.combine(live.currentStatusText)
+            h.combine(live.isFailed)
+            h.combine(live.steps.count)
+            h.combine(live.steps.last?.id)
+            h.combine(live.steps.last?.isDone)
+            if isPrimaryBotChat { h.combine(primaryAvatarLiveState) }
+            entries.append(LunaChatCollectionEntry(id: .liveActivity, signature: h.finalize()) {
+                AnyView(
+                    LunaLiveActivityBubble(
+                        botName: botDisplayName,
+                        activity: live,
+                        primaryAvatarState: isPrimaryBotChat ? primaryAvatarLiveState : nil,
+                        onRetry: live.isFailed ? retryFailedSend : nil,
+                        onDismissError: live.isFailed ? { sendErrorNotice = nil; threadState.clearLiveActivity() } : nil
+                    )
+                    .padding(.horizontal, 16)
+                )
+            })
+        }
+
+        return entries
+    }
+    #endif
 
 }
