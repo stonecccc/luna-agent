@@ -37,7 +37,7 @@
 curl -fsSL https://raw.githubusercontent.com/stonecccc/luna-agent/main/Scripts/install-mac.sh | bash
 ```
 
-完成后，屏幕会**自动置顶弹出高清配对二维码**（终端也会同步显示兜底二维码），并自动设好电脑重启后保持在线。
+完成后，如果电脑还没连过 AI 账号，会先用 1 步引导登录已有 AI 账号或粘贴 1 个 API Key（也可先跳过稍后配），随后屏幕会**自动置顶弹出高清配对二维码**（终端也会同步显示兜底二维码），并自动设好电脑重启后保持在线。
 
 - 以后随时想再看二维码：在终端输入 `luna-pair`
 - 遇到连不上时一键体检并自动修复：在终端输入 `luna doctor --fix`
@@ -48,6 +48,8 @@ curl -fsSL https://raw.githubusercontent.com/stonecccc/luna-agent/main/Scripts/i
 1. 在 iPhone / iPad 安装苹果官方 [TestFlight](https://apps.apple.com/app/testflight/id899247664)，然后点此加入公测：**[安装 Luna Agent 公测版](https://testflight.apple.com/join/XZb7qEkk)**（Mac 预编译安装包也将在 GitHub Releases 同步提供）。
 2. 打开手机上的 Luna，首屏直接对准电脑屏幕上的二维码一扫。
 3. **3 秒内自动校验连通并直接进入聊天**——在家同 Wi-Fi 毫秒级直连，外出时自动无缝切到加密通道，无需手动切换。
+
+> **Mac 安装包（`.dmg`）小贴士：** 首次双击打开下载的 Mac 安装包时，如果系统提示“无法验证开发者”，只需右键点一下图标选「打开」（或在「系统设置 → 隐私与安全性」点「仍要打开」）即可正常使用；希望离开电脑时手机也一直在线，建议插电并在「系统设置 → 电池 / 节能」开启“防止自动进入睡眠”。
 
 > **安全说明：** 每次生成的二维码都使用 **5 分钟一次即焚安全配对码**（不把长期主口令印进二维码），扫码后每台手机都会获得专属独立凭证并保存在苹果本机 Keychain，丢手机可随时在电脑端单独吊销。配对阶段同步完成设备公钥指纹钉扎，日常通信走同 Wi-Fi 局域网直连或 HTTPS / Tailscale 加密通道（独立盲转发业务隧道将随后续版本切换）。
 

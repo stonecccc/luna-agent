@@ -22,6 +22,9 @@ import {
   redactSecrets,
   probeLocalEngine,
   mintPairingCode,
+  checkModelsReady,
+  guideFirstModelSetup,
+  checkMacSleepPolicy,
   runDoctorChecks,
   buildMicroPageHTML,
   parseCLIArgs,
@@ -216,8 +219,9 @@ test('端到端模拟 Luna Agent 本机引擎回环接口：探测、签码、7 
       launchAgentsFn: () => [{ name: 'com.openmausbot.daemon.plist', disabled: false }],
       endpointsFn: () => [{ kind: 'lan', url: `http://10.0.0.42:${port}`, p: 10 }],
       tailscaleFn: () => null,
+      sleepCheckFn: () => ({ id: 'sleep', status: 'ok', title: 'Mac 插电防休眠已开启', detail: '' }),
     });
-    assert.equal(checks.length, 7);
+    assert.equal(checks.length, 8);
     assert.equal(checks.every((c) => c.status === 'ok'), true);
 
     // 验证：若服务未运行且被用户主动停用，doctor --fix 绝不自动拉起
@@ -259,6 +263,61 @@ test('CLI 参数解析与 quickstart.sh Schema v4 回归校验', () => {
   assert.ok(readme.includes('install-mac.sh'));
   assert.ok(readme.includes('luna doctor --fix'));
   assert.ok(readme.includes('<details>'));
+  assert.ok(readme.includes('无法验证开发者'));
   // 品牌统一门禁：README.md 不得出现 PiLink / pi-link / MausBot / OpenMausBot
   assert.equal(/pi-?link|openmausbot|mausbot/i.test(readme), false);
+});
+
+test('AI 模型首配引导与 Mac 防休眠策略检测', async () => {
+  // 模型就绪判定
+  const readyRes = await checkModelsReady(8799, async () => ({
+    ok: true,
+    body: { instances: [{ id: 'm1' }, { id: 'm2', disabled: true }] },
+  }));
+  assert.equal(readyRes.ready, true);
+  assert.equal(readyRes.count, 1);
+
+  const emptyRes = await checkModelsReady(8799, async () => ({
+    ok: true,
+    body: { instances: [] },
+  }));
+  assert.equal(emptyRes.ready, false);
+
+  // 非交互终端自动不阻塞跳过
+  const nonTTY = await guideFirstModelSetup({ interactive: false });
+  assert.equal(nonTTY.action, 'skipped-non-tty');
+
+  // 交互选择 1（登录账号）与 3（跳过）
+  let calledMode = '';
+  const loginRes = await guideFirstModelSetup({
+    interactive: true,
+    bin: '/usr/local/bin/mock',
+    askFn: async () => '1',
+    runSetupFn: (_bin, ctx) => {
+      calledMode = ctx.mode;
+      return true;
+    },
+  });
+  assert.equal(calledMode, 'login');
+  assert.equal(loginRes.configured, true);
+
+  const skipRes = await guideFirstModelSetup({
+    interactive: true,
+    askFn: async () => '3',
+  });
+  assert.equal(skipRes.action, 'skip');
+
+  // Mac 防休眠策略解析
+  const noSleep = checkMacSleepPolicy({
+    platform: 'darwin',
+    execFn: () => 'Battery Power:\n sleep 10\nAC Power:\n sleep 0\n',
+  });
+  assert.equal(noSleep.status, 'ok');
+
+  const willSleep = checkMacSleepPolicy({
+    platform: 'darwin',
+    execFn: () => 'AC Power:\n sleep 15\n',
+  });
+  assert.equal(willSleep.status, 'warn');
+  assert.ok(willSleep.title.includes('15 分钟'));
 });
