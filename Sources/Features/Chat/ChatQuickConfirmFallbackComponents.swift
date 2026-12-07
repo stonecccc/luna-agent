@@ -299,7 +299,311 @@ public enum LunaQuickConfirmFallbackResolver {
         return Resolution(activeMessageId: nil, nextLatch: updatedLatch)
     }
 }
+
+/// 单条消息的轻量交互快照（用于最新轮次待确认卡片过滤与「等待回复」防误标判定）
+public struct LunaTaskMessageInteractionSnapshot: Equatable, Sendable {
+    public let id: String
+    public let isUser: Bool
+    public let isWidget: Bool
+    public let isCompaction: Bool
+    public let isStreaming: Bool
+    public let turnId: String?
+    public let renderedText: String
+    public let hasImagePreview: Bool
+    public let isPendingActionableWidget: Bool
+    public let isLocallyResolvedWidget: Bool
+
+    public init(
+        id: String,
+        isUser: Bool,
+        isWidget: Bool = false,
+        isCompaction: Bool = false,
+        isStreaming: Bool = false,
+        turnId: String? = nil,
+        renderedText: String = "",
+        hasImagePreview: Bool = false,
+        isPendingActionableWidget: Bool = false,
+        isLocallyResolvedWidget: Bool = false
+    ) {
+        self.id = id
+        self.isUser = isUser
+        self.isWidget = isWidget
+        self.isCompaction = isCompaction
+        self.isStreaming = isStreaming
+        self.turnId = turnId
+        self.renderedText = renderedText
+        self.hasImagePreview = hasImagePreview
+        self.isPendingActionableWidget = isPendingActionableWidget
+        self.isLocallyResolvedWidget = isLocallyResolvedWidget
+    }
+}
+
+/// 最新轮次交互卡片与「等待回复」状态判定器（防历史旧卡片拖累、防已完成任务误挂红标）
+public enum LunaLatestRoundInteractionResolver {
+    public struct Evaluation: Equatable, Sendable {
+        /// 最新轮次仍有效的待处理交互卡片 ID（排除已被用户回复或更新轮次覆盖的旧卡片）
+        public let activePendingWidgetIds: [String]
+        /// 最新轮次内所有应展示的交互卡片 ID（包含刚点完的已提交卡片，方便原位展示回执）
+        public let latestRoundWidgetIds: [String]
+        /// 结合服务端标志与最新轮次消息，最终是否真的在「等待用户回复」
+        public let isAwaitingUserReply: Bool
+        /// 服务端声明等待回复但已被判定为历史陈旧残留（最新轮次已交付完成且无待确认信号）
+        public let clearedStaleServerAwaiting: Bool
+
+        public init(
+            activePendingWidgetIds: [String],
+            latestRoundWidgetIds: [String],
+            isAwaitingUserReply: Bool,
+            clearedStaleServerAwaiting: Bool = false
+        ) {
+            self.activePendingWidgetIds = activePendingWidgetIds
+            self.latestRoundWidgetIds = latestRoundWidgetIds
+            self.isAwaitingUserReply = isAwaitingUserReply
+            self.clearedStaleServerAwaiting = clearedStaleServerAwaiting
+        }
+    }
+
+    private static let completionConclusionPrefixes: [String] = [
+        "已办成", "已完成", "全部完成", "已上线", "已修复", "已解决",
+        "已上传", "已提交", "已部署", "已关闭", "已取消", "已处理",
+        "结论：已办成", "结论：已完成", "结论: 已办成", "结论: 已完成"
+    ]
+
+    public static func evaluate(
+        messages: [LunaTaskMessageInteractionSnapshot],
+        serverClaimsAwaitingUser: Bool,
+        isArchivedOrClosed: Bool = false,
+        isBusy: Bool = false,
+        doneSteps: Int = 0,
+        totalSteps: Int = 0,
+        isDoneColumn: Bool = false
+    ) -> Evaluation {
+        guard !isArchivedOrClosed else {
+            return Evaluation(activePendingWidgetIds: [], latestRoundWidgetIds: [], isAwaitingUserReply: false)
+        }
+
+        let nonCompaction = messages.filter { !$0.isCompaction }
+        let lastUserIdx = nonCompaction.lastIndex(where: { $0.isUser })
+        let latestRoundSlice: ArraySlice<LunaTaskMessageInteractionSnapshot> = {
+            if let lastUserIdx {
+                let nextIdx = nonCompaction.index(after: lastUserIdx)
+                return nextIdx < nonCompaction.endIndex ? nonCompaction[nextIdx...] : []
+            }
+            return nonCompaction[...]
+        }()
+
+        // 1. 筛出最新轮次（最后一条用户消息之后）中仍有效的交互卡片
+        var latestRoundWidgetIds: [String] = []
+        var activePendingWidgetIds: [String] = []
+        var hasLocallyResolvedWidgetInLatestRound = false
+
+        for idx in latestRoundSlice.indices {
+            let msg = latestRoundSlice[idx]
+            guard msg.isWidget else { continue }
+
+            // 如果该卡片带有非空 turnId，且后面有「不同 turnId」的已完成助手回复，则视为旧轮次残留卡片
+            let widgetTurn = (msg.turnId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !widgetTurn.isEmpty {
+                let trailing = latestRoundSlice[latestRoundSlice.index(after: idx)...]
+                let supersededByNewerTurn = trailing.contains { later in
+                    guard !later.isUser, !later.isWidget, !later.isStreaming else { return false }
+                    let laterTurn = (later.turnId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let hasText = !later.renderedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    return !laterTurn.isEmpty && laterTurn != widgetTurn && hasText
+                }
+                if supersededByNewerTurn {
+                    continue
+                }
+            }
+
+            latestRoundWidgetIds.append(msg.id)
+            if msg.isPendingActionableWidget {
+                activePendingWidgetIds.append(msg.id)
+            } else if msg.isLocallyResolvedWidget {
+                hasLocallyResolvedWidgetInLatestRound = true
+            }
+        }
+
+        // 2. 最新轮次存在未处理的交互卡片 -> 明确等待用户回复
+        if !activePendingWidgetIds.isEmpty {
+            return Evaluation(
+                activePendingWidgetIds: activePendingWidgetIds,
+                latestRoundWidgetIds: latestRoundWidgetIds,
+                isAwaitingUserReply: true
+            )
+        }
+
+        // 3. 正在执行中且最新轮次无待处理卡片 -> 不标等待回复
+        if isBusy {
+            return Evaluation(
+                activePendingWidgetIds: [],
+                latestRoundWidgetIds: latestRoundWidgetIds,
+                isAwaitingUserReply: false
+            )
+        }
+
+        // 4. 服务端未声明等待回复 -> 直接返回 false
+        guard serverClaimsAwaitingUser else {
+            return Evaluation(
+                activePendingWidgetIds: [],
+                latestRoundWidgetIds: latestRoundWidgetIds,
+                isAwaitingUserReply: false
+            )
+        }
+
+        // 5. 服务端声明等待回复，但最新轮次卡片已在本地被用户提交或忽略 -> 立即解除红标
+        if hasLocallyResolvedWidgetInLatestRound {
+            return Evaluation(
+                activePendingWidgetIds: [],
+                latestRoundWidgetIds: latestRoundWidgetIds,
+                isAwaitingUserReply: false,
+                clearedStaleServerAwaiting: true
+            )
+        }
+
+        // 6. 排查「已被用户回复或新一轮已交付完成，但服务端残留旧 waiting-on-you / needsInput」的误标
+        if !nonCompaction.isEmpty {
+            if let lastMsg = nonCompaction.last, lastMsg.isUser {
+                return Evaluation(
+                    activePendingWidgetIds: [],
+                    latestRoundWidgetIds: latestRoundWidgetIds,
+                    isAwaitingUserReply: false,
+                    clearedStaleServerAwaiting: true
+                )
+            }
+
+            if let latestAssistant = latestRoundSlice.last(where: {
+                !$0.isUser && !$0.isWidget && !$0.isStreaming
+                    && (!$0.renderedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || $0.hasImagePreview)
+            }) {
+                let asksForConfirmation = LunaQuickConfirmFallbackDetector.shouldTrigger(
+                    text: latestAssistant.renderedText,
+                    hasImagePreview: latestAssistant.hasImagePreview,
+                    isUser: false,
+                    isWidget: false,
+                    isStreaming: false,
+                    hasAttachedWidget: false,
+                    isLatestMeaningfulMessage: true
+                )
+
+                if !asksForConfirmation {
+                    let allPlanStepsDone = totalSteps > 0 && doneSteps >= totalSteps
+                    let hasCompletionConclusion = hasExplicitCompletionConclusion(latestAssistant.renderedText)
+                    let hadSupersededOlderWidget: Bool = {
+                        guard let lastUserIdx else { return false }
+                        return nonCompaction[..<lastUserIdx].contains(where: { $0.isWidget })
+                    }()
+                    if allPlanStepsDone || hasCompletionConclusion || isDoneColumn || hadSupersededOlderWidget {
+                        return Evaluation(
+                            activePendingWidgetIds: [],
+                            latestRoundWidgetIds: latestRoundWidgetIds,
+                            isAwaitingUserReply: false,
+                            clearedStaleServerAwaiting: true
+                        )
+                    }
+                }
+            }
+        }
+
+        return Evaluation(
+            activePendingWidgetIds: [],
+            latestRoundWidgetIds: latestRoundWidgetIds,
+            isAwaitingUserReply: true
+        )
+    }
+
+    private static func hasExplicitCompletionConclusion(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let firstNonEmptyLines = trimmed
+            .components(separatedBy: .newlines)
+            .map { line in
+                line.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .replacingOccurrences(of: "**", with: "")
+                    .replacingOccurrences(of: "__", with: "")
+                    .trimmingCharacters(in: CharacterSet(charactersIn: ">#*-• "))
+            }
+            .filter { !$0.isEmpty }
+            .prefix(3)
+        for line in firstNonEmptyLines {
+            for prefix in completionConclusionPrefixes where line.hasPrefix(prefix) {
+                return true
+            }
+        }
+        return false
+    }
+}
 // END_QUICK_CONFIRM_FALLBACK_CORE
+
+// MARK: - 真实消息列表适配器（MainActor）
+
+extension LunaLatestRoundInteractionResolver {
+    @MainActor
+    public static func evaluate(
+        messages: [LunaMausMessage],
+        serverClaimsAwaitingUser: Bool,
+        isArchivedOrClosed: Bool = false,
+        isBusy: Bool = false,
+        doneSteps: Int = 0,
+        totalSteps: Int = 0,
+        isDoneColumn: Bool = false,
+        receiptStore: LunaWidgetLocalReceiptStore? = nil
+    ) -> Evaluation {
+        let store = receiptStore ?? .shared
+        let snapshots: [LunaTaskMessageInteractionSnapshot] = messages.map { msg in
+            let isStream = msg.id.hasPrefix("stream-")
+            let isPending = store.isPendingActionable(msg)
+            let isLocallyResolved = msg.isWidget && !isPending && (
+                msg.widget?.settled != nil || store.receipt(for: msg.id) != nil || store.isDismissed(msg)
+            )
+            let extracted = msg.isWidget || msg.isCompaction || msg.isUser
+                ? nil
+                : LunaMessageAttachmentsExtractor.extract(from: msg)
+            let renderedText: String = {
+                if msg.isWidget || msg.isCompaction { return "" }
+                if msg.isUser { return msg.displayText }
+                let raw = extracted?.cleanText ?? msg.displayText
+                return LunaWorkNoiseFilter.cleanAssistantDisplayText(raw, isStreaming: isStream, allowPureEnglish: false)
+            }()
+            return LunaTaskMessageInteractionSnapshot(
+                id: msg.id,
+                isUser: msg.isUser,
+                isWidget: msg.isWidget,
+                isCompaction: msg.isCompaction,
+                isStreaming: isStream,
+                turnId: msg.turnId,
+                renderedText: renderedText,
+                hasImagePreview: !(extracted?.images.isEmpty ?? true),
+                isPendingActionableWidget: isPending,
+                isLocallyResolvedWidget: isLocallyResolved
+            )
+        }
+        return evaluate(
+            messages: snapshots,
+            serverClaimsAwaitingUser: serverClaimsAwaitingUser,
+            isArchivedOrClosed: isArchivedOrClosed,
+            isBusy: isBusy,
+            doneSteps: doneSteps,
+            totalSteps: totalSteps,
+            isDoneColumn: isDoneColumn
+        )
+    }
+
+    @MainActor
+    public static func activePendingWidgets(
+        in messages: [LunaMausMessage],
+        receiptStore: LunaWidgetLocalReceiptStore? = nil
+    ) -> [LunaMausMessage] {
+        let eval = evaluate(
+            messages: messages,
+            serverClaimsAwaitingUser: false,
+            receiptStore: receiptStore
+        )
+        guard !eval.activePendingWidgetIds.isEmpty else { return [] }
+        let idSet = Set(eval.activePendingWidgetIds)
+        return messages.filter { idSet.contains($0.id) }
+    }
+}
 
 // MARK: - 气泡下方轻量兜底快捷确认胶囊条
 
@@ -310,21 +614,24 @@ struct LunaQuickConfirmFallbackBar: View {
     let onFocusSupplement: () -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
+        LunaCompactFlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
             Button {
                 LunaHaptics.light()
                 onApproveContinue()
             } label: {
-                HStack(spacing: 4) {
+                HStack(spacing: 4.5) {
                     Image(systemName: "checkmark")
-                        .font(.system(size: 10.5, weight: .bold))
+                        .font(.system(size: 11, weight: .bold))
                     Text("没问题，继续")
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                         .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 .foregroundStyle(.white)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .frame(minHeight: 34)
+                .fixedSize(horizontal: true, vertical: false)
                 .background(LunaColors.accent, in: Capsule())
             }
             .buttonStyle(LunaTactileButtonStyle(scale: 0.95))
@@ -336,11 +643,14 @@ struct LunaQuickConfirmFallbackBar: View {
                 onDefer()
             } label: {
                 Text("暂缓")
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(.system(size: 13, weight: .medium))
                     .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .foregroundStyle(LunaColors.primaryText)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .frame(minHeight: 34)
+                    .fixedSize(horizontal: true, vertical: false)
                     .background(LunaColors.surfaceSecondary, in: Capsule())
                     .overlay(
                         Capsule()
@@ -355,16 +665,19 @@ struct LunaQuickConfirmFallbackBar: View {
                 LunaHaptics.selection()
                 onFocusSupplement()
             } label: {
-                HStack(spacing: 3.5) {
+                HStack(spacing: 4) {
                     Image(systemName: "pencil")
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                     Text("补充说明")
-                        .font(.system(size: 12.5, weight: .medium))
+                        .font(.system(size: 13, weight: .medium))
                         .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 .foregroundStyle(LunaColors.secondaryText)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 7)
+                .padding(.horizontal, 13)
+                .padding(.vertical, 8)
+                .frame(minHeight: 34)
+                .fixedSize(horizontal: true, vertical: false)
                 .background(LunaColors.surfaceSecondary.opacity(0.55), in: Capsule())
                 .overlay(
                     Capsule()
@@ -374,9 +687,8 @@ struct LunaQuickConfirmFallbackBar: View {
             .buttonStyle(LunaTactileButtonStyle(scale: 0.95))
             .disabled(isDisabled)
             .accessibilityLabel("聚焦输入框并补充说明")
-
-            Spacer(minLength: 0)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .opacity(isDisabled ? 0.5 : 1.0)
     }
 }

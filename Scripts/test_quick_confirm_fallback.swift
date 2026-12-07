@@ -201,6 +201,142 @@ do {
     assertEqual("28c-新需确认回复接棒锁存a3", r3.activeMessageId, "a3")
 }
 
+// MARK: - 任务详情页最新轮次交互卡片与「等待回复」防误标回归用例
+
+// 29. 截图真实场景：旧轮次卡片未点，用户直接打字回复 "a"，助手交付 "已办成" + 计划 2/2 完成，服务端残留 waiting-on-you -> 必须解除红标
+do {
+    let msgs: [LunaTaskMessageInteractionSnapshot] = [
+        .init(id: "a0", isUser: false, renderedText: "请选择方案 A 或方案 B"),
+        .init(id: "w0", isUser: false, isWidget: true, isPendingActionableWidget: true),
+        .init(id: "u1", isUser: true, renderedText: "a"),
+        .init(id: "a1", isUser: false, renderedText: "已办成：个人库自动备份已按方案 A 改造上线并实测通过，现在在家离线时照常本机归档、不再报红打扰，等连回公司网络会自动补传。")
+    ]
+    let eval = LunaLatestRoundInteractionResolver.evaluate(
+        messages: msgs,
+        serverClaimsAwaitingUser: true,
+        doneSteps: 2,
+        totalSteps: 2
+    )
+    assertEqual("29a-旧卡片不再算待处理", eval.activePendingWidgetIds, [])
+    assertEqual("29b-最新轮次无待展示卡片", eval.latestRoundWidgetIds, [])
+    assertEqual("29c-已完成任务解除红色等待回复", eval.isAwaitingUserReply, false)
+    assertEqual("29d-标记已清理服务端陈旧残留", eval.clearedStaleServerAwaiting, true)
+}
+
+// 30. 单轮子任务：用户发 1 条指令，助手返回文本 + 交互卡片 -> 详情页必须提取出该卡片并保持等待回复
+do {
+    let msgs: [LunaTaskMessageInteractionSnapshot] = [
+        .init(id: "u1", isUser: true, renderedText: "帮我检查方案"),
+        .init(id: "w1", isUser: false, isWidget: true, turnId: "t1", isPendingActionableWidget: true),
+        .init(id: "a1", isUser: false, turnId: "t1", renderedText: "请点选下方方案确认")
+    ]
+    let eval = LunaLatestRoundInteractionResolver.evaluate(
+        messages: msgs,
+        serverClaimsAwaitingUser: true
+    )
+    assertEqual("30a-单轮卡片正确识别为待处理", eval.activePendingWidgetIds, ["w1"])
+    assertEqual("30b-单轮卡片纳入最新轮次展示", eval.latestRoundWidgetIds, ["w1"])
+    assertEqual("30c-单轮有待点卡片保持等待回复", eval.isAwaitingUserReply, true)
+}
+
+// 31. 用户本地刚点击最新轮次卡片提交，服务端尚未同步 -> 立即解除红标，但保留卡片原位显示回执
+do {
+    let msgs: [LunaTaskMessageInteractionSnapshot] = [
+        .init(id: "u1", isUser: true, renderedText: "帮我检查方案"),
+        .init(id: "w1", isUser: false, isWidget: true, turnId: "t1", isPendingActionableWidget: false, isLocallyResolvedWidget: true),
+        .init(id: "a1", isUser: false, turnId: "t1", renderedText: "请点选下方方案确认")
+    ]
+    let eval = LunaLatestRoundInteractionResolver.evaluate(
+        messages: msgs,
+        serverClaimsAwaitingUser: true
+    )
+    assertEqual("31a-已点击卡片不再待处理", eval.activePendingWidgetIds, [])
+    assertEqual("31b-原位保留展示已提交回执", eval.latestRoundWidgetIds, ["w1"])
+    assertEqual("31c-立即解除红色等待回复", eval.isAwaitingUserReply, false)
+}
+
+// 32. 自动化定时任务（无用户消息）：旧 turnId 卡片被新 turnId 的已完成结论覆盖 -> 过期卡片不再触发等待回复
+do {
+    let msgs: [LunaTaskMessageInteractionSnapshot] = [
+        .init(id: "w1", isUser: false, isWidget: true, turnId: "turn-1", isPendingActionableWidget: true),
+        .init(id: "a2", isUser: false, turnId: "turn-2", renderedText: "已办成：故障已自动自愈恢复正常。")
+    ]
+    let eval = LunaLatestRoundInteractionResolver.evaluate(
+        messages: msgs,
+        serverClaimsAwaitingUser: true
+    )
+    assertEqual("32a-旧turn卡片被覆盖", eval.activePendingWidgetIds, [])
+    assertEqual("32b-旧turn卡片不再展示", eval.latestRoundWidgetIds, [])
+    assertEqual("32c-新turn已办成后解除等待回复", eval.isAwaitingUserReply, false)
+}
+
+// 33. 交付正文虽以「已办成」开头，但结尾仍在追问「需拍板」 -> 不误清等待回复
+do {
+    let msgs: [LunaTaskMessageInteractionSnapshot] = [
+        .init(id: "u1", isUser: true, renderedText: "先检查仓库"),
+        .init(id: "a1", isUser: false, renderedText: "已办成：初检已完成。\\n需拍板：是否现在执行清理并推上 TestFlight？")
+    ]
+    let eval = LunaLatestRoundInteractionResolver.evaluate(
+        messages: msgs,
+        serverClaimsAwaitingUser: true,
+        doneSteps: 2,
+        totalSteps: 2
+    )
+    assertEqual("33-含需拍板追问时保持等待回复", eval.isAwaitingUserReply, true)
+}
+
+// 34. 用户刚发出新回复但助手尚未产出新内容，服务端残留 waiting-on-you -> 解除红标
+do {
+    let msgs: [LunaTaskMessageInteractionSnapshot] = [
+        .init(id: "a1", isUser: false, renderedText: "请确认是否继续？"),
+        .init(id: "u2", isUser: true, renderedText: "没问题，继续")
+    ]
+    let eval = LunaLatestRoundInteractionResolver.evaluate(
+        messages: msgs,
+        serverClaimsAwaitingUser: true
+    )
+    assertEqual("34-用户已回复后解除等待回复", eval.isAwaitingUserReply, false)
+}
+
+// 35. 消息尚未加载完成（空列表）但服务端声明等待回复 -> 暂信服务端，避免过早消标
+do {
+    let eval = LunaLatestRoundInteractionResolver.evaluate(
+        messages: [],
+        serverClaimsAwaitingUser: true
+    )
+    assertEqual("35-空消息列表暂信服务端状态", eval.isAwaitingUserReply, true)
+}
+
+// 36. 已归档/已关闭线程即使残留卡片与服务端标志 -> 永远不标等待回复
+do {
+    let msgs: [LunaTaskMessageInteractionSnapshot] = [
+        .init(id: "w1", isUser: false, isWidget: true, isPendingActionableWidget: true)
+    ]
+    let eval = LunaLatestRoundInteractionResolver.evaluate(
+        messages: msgs,
+        serverClaimsAwaitingUser: true,
+        isArchivedOrClosed: true
+    )
+    assertEqual("36-已关闭线程不标等待回复", eval.isAwaitingUserReply, false)
+}
+
+// 37. 多轮任务中，第 1 轮旧卡片过期，第 2 轮新卡片有效 -> 只展示并激活第 2 轮卡片
+do {
+    let msgs: [LunaTaskMessageInteractionSnapshot] = [
+        .init(id: "w1", isUser: false, isWidget: true, isPendingActionableWidget: true),
+        .init(id: "u1", isUser: true, renderedText: "a"),
+        .init(id: "a1", isUser: false, renderedText: "请二次确认发布范围"),
+        .init(id: "w2", isUser: false, isWidget: true, isPendingActionableWidget: true)
+    ]
+    let eval = LunaLatestRoundInteractionResolver.evaluate(
+        messages: msgs,
+        serverClaimsAwaitingUser: true
+    )
+    assertEqual("37a-只激活第2轮新卡片", eval.activePendingWidgetIds, ["w2"])
+    assertEqual("37b-只展示第2轮新卡片", eval.latestRoundWidgetIds, ["w2"])
+    assertEqual("37c-保持等待回复", eval.isAwaitingUserReply, true)
+}
+
 print("\\nSummary: \\(passed) passed, \\(failed) failed")
 if failed > 0 { exit(1) }
 """

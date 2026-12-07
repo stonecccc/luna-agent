@@ -302,8 +302,8 @@ public final class LunaMausBotStore {
 
     func setThreadMessages(_ msgs: [LunaMausMessage], for threadId: String, allowEmpty: Bool = false) {
         if !allowEmpty, msgs.isEmpty, let existing = _messagesByThread[threadId], !existing.isEmpty { return }
-        let oldHasPending = (_messagesByThread[threadId] ?? []).contains(where: { LunaWidgetLocalReceiptStore.shared.isPendingActionable($0) })
-        let newHasPending = msgs.contains(where: { LunaWidgetLocalReceiptStore.shared.isPendingActionable($0) })
+        let oldHasPending = !LunaLatestRoundInteractionResolver.activePendingWidgets(in: _messagesByThread[threadId] ?? []).isEmpty
+        let newHasPending = !LunaLatestRoundInteractionResolver.activePendingWidgets(in: msgs).isEmpty
         _messagesByThread[threadId] = msgs; threadStates[threadId]?.setMessages(msgs)
         if oldHasPending != newHasPending { invalidateBoardCache() }
     }

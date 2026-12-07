@@ -118,6 +118,129 @@ public struct LunaPendingChatFile: Identifiable {
     }
 }
 
+// BEGIN_CHAT_IMAGE_SCROLL_STABILITY_CORE
+public enum LunaChatImageLayoutMetrics {
+    public static let defaultMaxWidth: CGFloat = 230
+    public static let defaultMaxHeight: CGFloat = 220
+    public static let defaultMinWidth: CGFloat = 120
+    public static let defaultMinHeight: CGFloat = 110
+    public static let placeholderSize = CGSize(width: 210, height: 158)
+
+    public static func normalizedCacheKey(urlOrPath: String, fallbackName: String) -> String {
+        let trimmed = urlOrPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let strippedQuery: String = {
+            let noFragment = trimmed.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? trimmed
+            return noFragment.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? noFragment
+        }()
+        let rawTail: String
+        if strippedQuery.contains("/") {
+            rawTail = (strippedQuery as NSString).lastPathComponent
+        } else {
+            rawTail = strippedQuery
+        }
+        let decoded = (rawTail.removingPercentEncoding ?? rawTail).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !decoded.isEmpty { return decoded }
+        let fallback = fallbackName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return fallback.isEmpty ? "image" : fallback
+    }
+
+    public static func bubbleSize(
+        pixelWidth: CGFloat,
+        pixelHeight: CGFloat,
+        maxWidth: CGFloat = defaultMaxWidth,
+        maxHeight: CGFloat = defaultMaxHeight,
+        minWidth: CGFloat = defaultMinWidth,
+        minHeight: CGFloat = defaultMinHeight
+    ) -> CGSize {
+        guard pixelWidth.isFinite, pixelHeight.isFinite, pixelWidth > 0, pixelHeight > 0 else {
+            return placeholderSize
+        }
+        let aspect = pixelWidth / pixelHeight
+        var width: CGFloat
+        var height: CGFloat
+        if aspect >= 1 {
+            width = maxWidth
+            height = width / aspect
+            if height > maxHeight {
+                height = maxHeight
+                width = height * aspect
+            }
+        } else {
+            height = maxHeight
+            width = height * aspect
+            if width > maxWidth {
+                width = maxWidth
+                height = width / aspect
+            }
+        }
+        let clampedW = min(maxWidth, max(minWidth, width.rounded(.toNearestOrAwayFromZero)))
+        let clampedH = min(maxHeight, max(minHeight, height.rounded(.toNearestOrAwayFromZero)))
+        return CGSize(width: clampedW, height: clampedH)
+    }
+}
+
+public enum LunaChatBottomAnchorPolicy {
+    public static func shouldIgnoreBottomDisappear(now: Date, stickyBottomUntil: Date) -> Bool {
+        now < stickyBottomUntil
+    }
+
+    public static func shouldAutoScrollToBottom(
+        isNearBottom: Bool,
+        now: Date,
+        stickyBottomUntil: Date,
+        suppressAutoScrollUntil: Date,
+        force: Bool
+    ) -> Bool {
+        if force { return true }
+        if now < suppressAutoScrollUntil { return false }
+        return isNearBottom || now < stickyBottomUntil
+    }
+
+    public static func shouldMarkUnreadBelow(
+        isNearBottom: Bool,
+        now: Date,
+        stickyBottomUntil: Date
+    ) -> Bool {
+        !isNearBottom && now >= stickyBottomUntil
+    }
+}
+
+public struct LunaOptimisticMessageComparable: Equatable {
+    public let isUser: Bool
+    public let cleanText: String
+    public let atMs: Double?
+    public let attachmentKeys: Set<String>
+
+    public init(isUser: Bool, cleanText: String, atMs: Double?, attachmentKeys: Set<String>) {
+        self.isUser = isUser
+        self.cleanText = cleanText.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.atMs = atMs
+        self.attachmentKeys = Set(attachmentKeys.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty })
+    }
+}
+
+public enum LunaOptimisticMessageMatcher {
+    public static func isPersisted(
+        local: LunaOptimisticMessageComparable,
+        in serverMessages: [LunaOptimisticMessageComparable],
+        maxSkewMs: Double = 120_000
+    ) -> Bool {
+        let localAt = local.atMs ?? 0
+        return serverMessages.contains { candidate in
+            guard candidate.isUser else { return false }
+            guard candidate.cleanText == local.cleanText else { return false }
+            if let candAt = candidate.atMs, localAt > 0, abs(candAt - localAt) >= maxSkewMs {
+                return false
+            }
+            if !local.attachmentKeys.isEmpty {
+                return !local.attachmentKeys.isDisjoint(with: candidate.attachmentKeys)
+            }
+            return true
+        }
+    }
+}
+// END_CHAT_IMAGE_SCROLL_STABILITY_CORE
+
 // MARK: - 2. 下行附件统一模型与解析器
 
 struct LunaChatAttachmentItem: Identifiable, Equatable {
@@ -129,9 +252,7 @@ struct LunaChatAttachmentItem: Identifiable, Equatable {
     }
 
     var cacheKey: String {
-        let raw = urlOrPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        if raw.contains("/") { let tail = (raw as NSString).lastPathComponent; if !tail.isEmpty { return tail } }
-        return name
+        LunaChatImageLayoutMetrics.normalizedCacheKey(urlOrPath: urlOrPath, fallbackName: name)
     }
     var iconName: String { LunaAttachmentFormatters.iconName(forFilename: name, mime: mimeType) }
 }
@@ -1202,34 +1323,73 @@ private struct LunaMacZoomableImageCanvas: NSViewRepresentable {
 
 private struct LunaAuthenticatedImageTile: View {
     let ref: LunaChatAttachmentItem, onTap: (UIImage) -> Void
-    @State private var loadedImage: UIImage? = nil
+    @State private var loadedImage: UIImage?
     @State private var isLoading = false
     @State private var loadFailed = false
+
+    init(ref: LunaChatAttachmentItem, onTap: @escaping (UIImage) -> Void) {
+        self.ref = ref
+        self.onTap = onTap
+        // 同步命中内存缓存，避免乐观消息插入或服务端消息替换时从占位塌陷再弹开
+        self._loadedImage = State(initialValue: LunaChatImageMemoryCache.shared.image(for: ref.cacheKey))
+    }
 
     var body: some View {
         Group {
             if let img = loadedImage {
+                let box = LunaChatImageLayoutMetrics.bubbleSize(pixelWidth: img.size.width, pixelHeight: img.size.height)
                 Button { onTap(img) } label: {
-                    Image(uiImage: img).resizable().scaledToFill().frame(maxWidth: 230, maxHeight: 220).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }.buttonStyle(.plain)
+                    Image(uiImage: img)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: box.width, height: box.height)
+                        .clipped()
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .frame(width: box.width, height: box.height)
             } else if isLoading {
-                HStack(spacing: 6) {
+                VStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     Text("加载图片…").font(.caption2).foregroundStyle(LunaColors.secondaryText)
-                }.padding(10).background(LunaColors.background.opacity(0.6), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .frame(
+                    width: LunaChatImageLayoutMetrics.placeholderSize.width,
+                    height: LunaChatImageLayoutMetrics.placeholderSize.height
+                )
+                .background(LunaColors.surfaceSecondary.opacity(0.75), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(LunaColors.separator.opacity(0.4), lineWidth: 0.5))
             } else {
                 Button { Task { await loadIfNeeded(forceRetry: true) } } label: {
-                    Label(loadFailed ? "图片没加载出来，点这里重试" : ref.name, systemImage: loadFailed ? "arrow.clockwise" : "photo")
-                        .font(.caption).foregroundStyle(LunaColors.secondaryText).padding(8)
-                        .background(LunaColors.background.opacity(0.6), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    VStack(spacing: 6) {
+                        Image(systemName: loadFailed ? "arrow.clockwise" : "photo")
+                            .font(.title3)
+                            .foregroundStyle(LunaColors.secondaryText)
+                        Text(loadFailed ? "图片没加载出来，点这里重试" : ref.name)
+                            .font(.caption)
+                            .foregroundStyle(LunaColors.secondaryText)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 12)
+                    }
+                    .frame(
+                        width: LunaChatImageLayoutMetrics.placeholderSize.width,
+                        height: LunaChatImageLayoutMetrics.placeholderSize.height
+                    )
+                    .background(LunaColors.surfaceSecondary.opacity(0.75), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(LunaColors.separator.opacity(0.4), lineWidth: 0.5))
                 }.buttonStyle(.plain)
             }
-        }.task(id: ref.id) { await loadIfNeeded(forceRetry: false) }
+        }.task(id: ref.cacheKey) { await loadIfNeeded(forceRetry: false) }
     }
 
     private func loadIfNeeded(forceRetry: Bool) async {
         let key = ref.cacheKey
-        if !forceRetry, let cached = LunaChatImageMemoryCache.shared.image(for: key) { loadedImage = cached; return }
+        if !forceRetry, let cached = LunaChatImageMemoryCache.shared.image(for: key) {
+            if loadedImage !== cached { loadedImage = cached }
+            return
+        }
         isLoading = true; loadFailed = false
         defer { isLoading = false }
         do {
@@ -1485,12 +1645,23 @@ struct LunaPendingUploadBubbleView: View {
                     VStack(alignment: .trailing, spacing: 6) {
                         ForEach(batch.images) { img in
                             let st = status(for: img.id)
+                            let box = LunaChatImageLayoutMetrics.bubbleSize(
+                                pixelWidth: img.previewImage.size.width,
+                                pixelHeight: img.previewImage.size.height,
+                                maxWidth: 220,
+                                maxHeight: 210
+                            )
                             ZStack(alignment: .bottom) {
-                                Image(uiImage: img.previewImage).resizable().scaledToFill().frame(maxWidth: 220, maxHeight: 210)
-                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(overlayDimColor(for: st)))
+                                Image(uiImage: img.previewImage)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: box.width, height: box.height)
+                                    .clipped()
+                                    .overlay(overlayDimColor(for: st))
                                 imageStatusOverlay(for: st).padding(8)
-                            }.clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            }
+                            .frame(width: box.width, height: box.height)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
                     }
                 }

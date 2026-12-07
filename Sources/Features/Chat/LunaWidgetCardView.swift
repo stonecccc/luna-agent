@@ -459,19 +459,19 @@ public struct LunaWidgetCardView: View {
 
         return Group {
             if useFlowCapsules {
-                LunaCompactFlowLayout(horizontalSpacing: 6, verticalSpacing: 5) {
+                LunaCompactFlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
                     ForEach(Array(buttons.enumerated()), id: \.offset) { idx, child in
                         renderButton(child, formSubmitAction: formSubmitAction, visualRole: roles[idx], fullWidth: false, isCapsule: true)
                     }
                 }
             } else if useTwoColGrid {
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 5), GridItem(.flexible(), spacing: 5)], spacing: 5) {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                     ForEach(Array(buttons.enumerated()), id: \.offset) { idx, child in
                         renderButton(child, formSubmitAction: formSubmitAction, visualRole: roles[idx], fullWidth: true, isCapsule: false)
                     }
                 }
             } else {
-                VStack(spacing: 4.5) {
+                VStack(spacing: 8) {
                     ForEach(Array(buttons.enumerated()), id: \.offset) { idx, child in
                         renderButton(child, formSubmitAction: formSubmitAction, visualRole: roles[idx], fullWidth: true, isCapsule: false)
                     }
@@ -509,27 +509,29 @@ public struct LunaWidgetCardView: View {
         let bg: Color = isPicked ? LunaColors.success.opacity(0.14) : (role == .primary ? LunaColors.accent : (role == .danger ? LunaColors.danger : (role == .secondary ? LunaColors.surfaceElevated : LunaColors.surfaceRecessed.opacity(0.72))))
         let border: Color = isPicked ? LunaColors.success.opacity(0.45) : (role == .secondary ? Color.lunaDynamicRGBA(light: (0, 0, 0, 0.09), dark: (1, 1, 1, 0.12)) : (role == .cancel ? LunaColors.separator : .clear))
         let borderW: CGFloat = isPicked ? 0.9 : (role == .secondary ? 0.7 : (role == .cancel ? 0.55 : 0))
-        let radius: CGFloat = isCapsule ? 999 : 8
+        let radius: CGFloat = isCapsule ? 999 : 10
 
         return Button {
             if let action { handleActionTap(ref: ref, label: label, action: action) }
         } label: {
-            HStack(spacing: 3.5) {
+            HStack(spacing: 4.5) {
                 if isThisSubmitting { ProgressView().controlSize(.mini).tint(fg) }
-                else if isPicked { Image(systemName: "checkmark").font(.system(size: 9.5, weight: .bold)) }
-                else if let startIcon { Image(systemName: Self.sfSymbol(for: startIcon)).font(.system(size: 10, weight: .semibold)) }
+                else if isPicked { Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)) }
+                else if let startIcon { Image(systemName: Self.sfSymbol(for: startIcon)).font(.system(size: 10.5, weight: .semibold)) }
                 Text(label)
-                    .font(.caption.weight(role == .cancel ? .regular : .medium))
+                    .font(.system(size: 13, weight: role == .cancel ? .regular : .medium))
                     .lineLimit(isCapsule ? 1 : 2)
                     .multilineTextAlignment(.center)
-                    .minimumScaleFactor(0.85)
-                if isOpenURL { Image(systemName: "arrow.up.right").font(.system(size: 9.5, weight: .semibold)).opacity(0.85) }
-                else if let endIcon { Image(systemName: Self.sfSymbol(for: endIcon)).font(.system(size: 9.5, weight: .semibold)) }
+                    .minimumScaleFactor(0.88)
+                    .fixedSize(horizontal: isCapsule, vertical: false)
+                if isOpenURL { Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .semibold)).opacity(0.85) }
+                else if let endIcon { Image(systemName: Self.sfSymbol(for: endIcon)).font(.system(size: 10, weight: .semibold)) }
             }
             .foregroundStyle(fg)
-            .padding(.horizontal, isCapsule ? 10 : 9)
-            .padding(.vertical, 5)
-            .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: 28)
+            .padding(.horizontal, isCapsule ? 13 : 12)
+            .padding(.vertical, isCapsule ? 7.5 : 8)
+            .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: 34)
+            .fixedSize(horizontal: isCapsule, vertical: false)
             .background(bg, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(border, lineWidth: borderW))
             .opacity(isDisabled && !isPicked && !isOpenURL ? 0.44 : 1)
@@ -1265,7 +1267,7 @@ public struct LunaPinnedWidgetOverlayBar: View {
 
 // MARK: - 紧凑流式自动换行布局（胶囊选项按钮专用）
 
-private struct LunaCompactFlowLayout: Layout {
+struct LunaCompactFlowLayout: Layout {
     var horizontalSpacing: CGFloat = 6
     var verticalSpacing: CGFloat = 5
 

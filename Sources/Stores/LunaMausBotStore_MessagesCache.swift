@@ -106,22 +106,14 @@ extension LunaMausBotStore {
         } else { merged = incoming }
 
         let nowMs = Date().timeIntervalSince1970 * 1000.0
+        let mergedComparables: [LunaOptimisticMessageComparable] = merged.map { Self.optimisticComparable(for: $0) }
         for p in existing where p.id.hasPrefix("local-") {
             let age = nowMs - (p.at ?? 0)
             guard sendingThreadIds.contains(threadId) || (age >= -5_000 && age < 45_000) else { continue }
-            let norm = p.displayText.trimmingCharacters(in: .whitespacesAndNewlines), pAt = p.at ?? 0
-            let pAttKeys = Self.attachmentMatchKeys(for: p)
-            let persisted = merged.contains { m in
-                guard m.isUser else { return false }
-                guard m.displayText.trimmingCharacters(in: .whitespacesAndNewlines) == norm else { return false }
-                guard m.at == nil || pAt <= 0 || abs((m.at ?? 0) - pAt) < 120_000 else { return false }
-                if !pAttKeys.isEmpty {
-                    let mAttKeys = Self.attachmentMatchKeys(for: m)
-                    return !pAttKeys.isDisjoint(with: mAttKeys)
-                }
-                return true
+            let localComparable = Self.optimisticComparable(for: p)
+            if !LunaOptimisticMessageMatcher.isPersisted(local: localComparable, in: mergedComparables) {
+                merged.append(p)
             }
-            if !persisted { merged.append(p) }
         }
         for s in existing where s.id.hasPrefix("stream-") {
             let age = nowMs - (s.at ?? 0)
@@ -201,19 +193,27 @@ extension LunaMausBotStore {
         for att in msg.attachments ?? [] {
             for candidate in [att.path, att.url, att.downloadUrl, att.name] {
                 if let raw = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
-                    let tail = (raw as NSString).lastPathComponent.lowercased()
-                    if !tail.isEmpty { keys.insert(tail) }
+                    let norm = LunaChatImageLayoutMetrics.normalizedCacheKey(urlOrPath: raw, fallbackName: att.resolvedName).lowercased()
+                    if !norm.isEmpty { keys.insert(norm) }
                 }
             }
         }
-        if keys.isEmpty, let raw = msg.text, raw.contains("<attached-") {
-            let ext = LunaMessageAttachmentsExtractor.extract(from: msg)
-            for item in ext.images + ext.files {
-                let k = item.cacheKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if !k.isEmpty { keys.insert(k) }
-            }
+        let ext = LunaMessageAttachmentsExtractor.extract(from: msg)
+        for item in ext.images + ext.files {
+            let k = item.cacheKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !k.isEmpty { keys.insert(k) }
         }
         return keys
+    }
+
+    private static func optimisticComparable(for msg: LunaMausMessage) -> LunaOptimisticMessageComparable {
+        let ext = LunaMessageAttachmentsExtractor.extract(from: msg)
+        return LunaOptimisticMessageComparable(
+            isUser: msg.isUser,
+            cleanText: ext.cleanText,
+            atMs: msg.at,
+            attachmentKeys: attachmentMatchKeys(for: msg)
+        )
     }
 
     private static func friendlyUploadErrorMessage(for error: Error, filename: String) -> String {
@@ -279,9 +279,14 @@ extension LunaMausBotStore {
             batch.completedAttachments[itemId] = uploaded; state.pendingUploadBatch?.completedAttachments[itemId] = uploaded
             updatePendingUploadItem(threadId: tid, itemId: itemId, phase: .uploaded)
             if isImage, let previewImage {
-                let cacheKey = (uploaded.path as NSString).lastPathComponent
+                let cacheKey = LunaChatImageLayoutMetrics.normalizedCacheKey(urlOrPath: uploaded.path, fallbackName: uploaded.name)
                 LunaChatImageMemoryCache.shared.set(previewImage, for: cacheKey)
-                let target = uploaded.url ?? "/api/attachments/\(cacheKey.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cacheKey)"
+                if let uploadedUrl = uploaded.url, !uploadedUrl.isEmpty {
+                    let urlKey = LunaChatImageLayoutMetrics.normalizedCacheKey(urlOrPath: uploadedUrl, fallbackName: uploaded.name)
+                    if urlKey != cacheKey { LunaChatImageMemoryCache.shared.set(previewImage, for: urlKey) }
+                }
+                let rawTail = (uploaded.path as NSString).lastPathComponent
+                let target = uploaded.url ?? "/api/attachments/\(rawTail.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? rawTail)"
                 Task.detached(priority: .utility) { await LunaMediaCacheService.shared.seedThumbnailCache(urlOrPath: target, data: data) }
             } else if LunaAttachmentFormatters.isVideo(filename: uploaded.name, mime: uploaded.mime) {
                 let cacheKey = (uploaded.path as NSString).lastPathComponent

@@ -16,6 +16,7 @@
 - [ ] Built and verified affected target(s) locally (iOS / macOS / watchOS / Relay)
 - [ ] Ran `python3 Scripts/check_privacy_guard.py --repo` with 0 hits
 - [ ] Ran `gitleaks detect --source . --redact` with 0 leaks
+- [ ] Completed `agy` (Antigravity) code review (Codex code review is disabled by policy)
 
 ## Privacy & Security Checklist
 

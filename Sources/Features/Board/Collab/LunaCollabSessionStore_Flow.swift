@@ -504,12 +504,22 @@ public enum CollabFlowBuilder {
         resolveBotForEntry: (LunaCollabTimelineEntry) -> LunaMausBot?
     ) -> [CollabPendingDecision] {
         let receipts = LunaWidgetLocalReceiptStore.shared
+        // 按线程分组筛选「最新轮次仍有效」的待处理卡片，避免历史旧轮次未点卡片拖累待拍板列表
+        let groupedByThread = Dictionary(grouping: entries, by: \.threadId)
+        var activeWidgetIdsByThread: [String: Set<String>] = [:]
+        for (tid, threadEntries) in groupedByThread {
+            let activeIds = LunaLatestRoundInteractionResolver.activePendingWidgets(
+                in: threadEntries.map(\.message),
+                receiptStore: receipts
+            ).map(\.id)
+            activeWidgetIdsByThread[tid] = Set(activeIds)
+        }
+
         var list: [CollabPendingDecision] = []
         var seenMsgIds = Set<String>()
 
         for entry in entries where entry.message.isWidget {
-            guard entry.message.widget?.settled == nil,
-                  receipts.receipt(for: entry.message.id) == nil,
+            guard activeWidgetIdsByThread[entry.threadId]?.contains(entry.message.id) == true,
                   seenMsgIds.insert(entry.message.id).inserted,
                   let bot = resolveBotForEntry(entry) else {
                 continue
