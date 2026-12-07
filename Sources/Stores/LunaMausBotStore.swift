@@ -41,6 +41,86 @@ public struct LunaPendingUploadBatch: Identifiable {
     }
 }
 
+// BEGIN_STREAM_PACER_CORE
+/// 60/120Hz 自适应匀速吐字策略与安全增量清洗边界切分（纯函数，无 UI 依赖）
+public enum LunaStreamPacerPolicy {
+    /// 根据剩余积压字数与帧间隔计算本帧应释放的字符数（支持 60Hz / 120Hz ProMotion 无感自适应）
+    public static func computeRevealStep(
+        backlog: Int,
+        dt: TimeInterval,
+        fractionalCarry: inout Double,
+        isFinishing: Bool = false
+    ) -> Int {
+        guard backlog > 0 else {
+            fractionalCarry = 0
+            return 0
+        }
+        if isFinishing {
+            fractionalCarry = 0
+            return backlog
+        }
+        let safeDt = min(max(dt, 1.0 / 120.0), 0.10)
+        let frameScale = safeDt * 60.0
+        let ratePer60HzFrame = max(1.5, Double(backlog) / 6.0)
+        let budget = ratePer60HzFrame * frameScale + fractionalCarry
+        let step = min(backlog, Int(floor(budget)))
+        fractionalCarry = max(0, budget - Double(step))
+        return step
+    }
+
+    private static let thinkingTags = ["think", "thinking", "thought", "reasoning", "analysis", "internal"]
+
+    /// 判断文本前缀是否存在未闭合的思考标签（若存在则不可在当前位置冻结前缀）
+    public static func hasUnclosedThinkingTag(_ text: String) -> Bool {
+        guard text.contains("<") else { return false }
+        let lower = text.lowercased()
+        for tag in thinkingTags {
+            let openToken = "<\(tag)>"
+            let closeToken = "</\(tag)>"
+            guard let lastOpen = lower.range(of: openToken, options: .backwards) else { continue }
+            if let lastClose = lower.range(of: closeToken, options: .backwards),
+               lastClose.lowerBound > lastOpen.lowerBound {
+                continue
+            }
+            return true
+        }
+        return false
+    }
+
+    /// 在不在代码块内、且无未闭合思考标签的最后一个空行（\n\n）处切分稳定前缀与活跃尾部
+    public static func safeStableCleaningSplit(_ text: String) -> (stablePrefix: String, tail: String)? {
+        guard text.contains("\n\n") else { return nil }
+        var inFence = false
+        var fenceChar: Character = "`"
+        var lastSafeSplit: String.Index? = nil
+        var lineStart = text.startIndex
+
+        while lineStart < text.endIndex {
+            let lineEnd = text[lineStart...].firstIndex(of: "\n") ?? text.endIndex
+            let line = text[lineStart..<lineEnd]
+            let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                let ch = trimmed.first ?? "`"
+                if !inFence { inFence = true; fenceChar = ch }
+                else if ch == fenceChar { inFence = false }
+            } else if !inFence, trimmed.isEmpty, lineEnd < text.endIndex {
+                let nextStart = text.index(after: lineEnd)
+                if nextStart < text.endIndex {
+                    lastSafeSplit = nextStart
+                }
+            }
+            if lineEnd == text.endIndex { break }
+            lineStart = text.index(after: lineEnd)
+        }
+
+        guard let splitIdx = lastSafeSplit, splitIdx > text.startIndex, splitIdx < text.endIndex else { return nil }
+        let prefix = String(text[..<splitIdx])
+        guard !hasUnclosedThinkingTag(prefix) else { return nil }
+        return (prefix, String(text[splitIdx...]))
+    }
+}
+// END_STREAM_PACER_CORE
+
 // MARK: - 独立隔离的尾流式气泡状态（流式期间仅触发尾部单行重绘，零历史列表重算）
 
 @MainActor
@@ -48,12 +128,28 @@ public struct LunaPendingUploadBatch: Identifiable {
 public final class LunaActiveStreamBubbleState {
     public private(set) var id: String = ""
     public private(set) var text: String = ""
+    public private(set) var cleanedTargetText: String = ""
+    public private(set) var displayedCleanedText: String = ""
+    public private(set) var displayedCharCount: Int = 0
+    public private(set) var lastRevealCount: Int = 0
+    public private(set) var lastRevealToken: Int = 0
     public private(set) var turnId: String? = nil
     public private(set) var atMs: Double = 0
     public private(set) var lastUpdatedAtMs: Double = 0
     public private(set) var isActive: Bool = false
     public private(set) var hasVisibleStreamingText: Bool = false
     @ObservationIgnored public var needsParagraphBreak: Bool = false
+
+    @ObservationIgnored private var stableRawPrefix: String = ""
+    @ObservationIgnored private var stableCleanedPrefix: String = ""
+    @ObservationIgnored private var lastAllowPureEnglish: Bool = false
+    @ObservationIgnored private var lastPacingDate: Date? = nil
+    @ObservationIgnored private var pacingFractionalCarry: Double = 0
+
+    /// 仍有未吐完的字符需要 60/120Hz 帧同步驱动
+    public var needsPacingTick: Bool {
+        isActive && displayedCleanedText != cleanedTargetText
+    }
 
     public init() {}
 
@@ -105,9 +201,175 @@ public final class LunaActiveStreamBubbleState {
             self.text = initialText
             self.turnId = resolvedTurn
             self.isActive = true
+            self.stableRawPrefix = ""
+            self.stableCleanedPrefix = ""
+            self.cleanedTargetText = ""
+            self.displayedCleanedText = ""
+            self.displayedCharCount = 0
+            self.lastRevealCount = 0
+            self.lastPacingDate = nil
+            self.pacingFractionalCarry = 0
         }
-        let clean = LunaWorkNoiseFilter.cleanAssistantDisplayText(text, isStreaming: true, allowPureEnglish: allowPureEnglish)
-        self.hasVisibleStreamingText = !clean.isEmpty
+
+        updateCleanedTarget(allowPureEnglish: allowPureEnglish)
+        self.hasVisibleStreamingText = !cleanedTargetText.isEmpty
+        reconcileDisplayedAfterTargetUpdate()
+    }
+
+    /// 60/120Hz 帧同步推进视觉吐字（由 TimelineView 在屏幕刷新时调用）
+    public func advancePacing(at now: Date) {
+        guard isActive, displayedCleanedText != cleanedTargetText else {
+            lastPacingDate = nil
+            pacingFractionalCarry = 0
+            return
+        }
+        let dt = lastPacingDate.map { now.timeIntervalSince($0) } ?? (1.0 / 60.0)
+        lastPacingDate = now
+
+        guard cleanedTargetText.utf8.starts(with: displayedCleanedText.utf8) else {
+            snapDisplayedToTarget()
+            return
+        }
+        let startIdx = cleanedTargetText.utf8.index(
+            cleanedTargetText.utf8.startIndex,
+            offsetBy: displayedCleanedText.utf8.count
+        )
+        let backlog = cleanedTargetText[startIdx...].count
+        let step = LunaStreamPacerPolicy.computeRevealStep(
+            backlog: backlog,
+            dt: dt,
+            fractionalCarry: &pacingFractionalCarry
+        )
+        guard step > 0 else { return }
+        let nextEndIdx = cleanedTargetText.index(startIdx, offsetBy: step, limitedBy: cleanedTargetText.endIndex) ?? cleanedTargetText.endIndex
+        displayedCleanedText = String(cleanedTargetText[..<nextEndIdx])
+        displayedCharCount = displayedCleanedText.count
+        lastRevealCount = step
+        lastRevealToken &+= 1
+        if displayedCleanedText == cleanedTargetText {
+            lastPacingDate = nil
+            pacingFractionalCarry = 0
+        }
+    }
+
+    public func flushPacingImmediately() {
+        snapDisplayedToTarget()
+    }
+
+    private func snapDisplayedToTarget() {
+        let prevCount = displayedCharCount
+        displayedCleanedText = cleanedTargetText
+        displayedCharCount = cleanedTargetText.count
+        lastRevealCount = max(0, displayedCharCount - prevCount)
+        if lastRevealCount > 0 { lastRevealToken &+= 1 }
+        lastPacingDate = nil
+        pacingFractionalCarry = 0
+    }
+
+    private func reconcileDisplayedAfterTargetUpdate() {
+        if cleanedTargetText.isEmpty {
+            if !displayedCleanedText.isEmpty {
+                displayedCleanedText = ""
+                displayedCharCount = 0
+                lastRevealCount = 0
+            }
+            return
+        }
+        // 首字立现：刚出现可见文字时立即释放前 2 字，保证首字 0ms 体感延迟
+        if displayedCleanedText.isEmpty {
+            let initialCount = min(2, cleanedTargetText.count)
+            let endIdx = cleanedTargetText.index(cleanedTargetText.startIndex, offsetBy: initialCount)
+            displayedCleanedText = String(cleanedTargetText[..<endIdx])
+            displayedCharCount = initialCount
+            lastRevealCount = initialCount
+            lastRevealToken &+= 1
+            lastPacingDate = Date()
+            return
+        }
+        // 若噪音清洗导致前缀变化或缩短，立即对齐目标避免越界
+        if !cleanedTargetText.utf8.starts(with: displayedCleanedText.utf8) {
+            snapDisplayedToTarget()
+        }
+    }
+
+    /// O(tail) 增量噪音清洗：已闭合的稳定前缀只清洗一次并冻结，仅对末尾活跃段执行正则/推理过滤
+    private func updateCleanedTarget(allowPureEnglish: Bool) {
+        if allowPureEnglish != lastAllowPureEnglish {
+            stableRawPrefix = ""
+            stableCleanedPrefix = ""
+            lastAllowPureEnglish = allowPureEnglish
+        }
+
+        if !stableRawPrefix.isEmpty,
+           text.utf8.starts(with: stableRawPrefix.utf8) {
+            let splitIdx = text.utf8.index(text.utf8.startIndex, offsetBy: stableRawPrefix.utf8.count)
+            let remaining = String(text[splitIdx...])
+            if let (addedStable, newTail) = LunaStreamPacerPolicy.safeStableCleaningSplit(remaining) {
+                let addedClean = LunaWorkNoiseFilter.cleanAssistantDisplayText(
+                    addedStable,
+                    isStreaming: false,
+                    allowPureEnglish: allowPureEnglish
+                )
+                if !addedClean.isEmpty {
+                    stableRawPrefix += addedStable
+                    stableCleanedPrefix = stableCleanedPrefix.isEmpty
+                        ? addedClean
+                        : "\(stableCleanedPrefix)\n\n\(addedClean)"
+                    let tailClean = newTail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? ""
+                        : LunaWorkNoiseFilter.cleanAssistantDisplayText(
+                            newTail,
+                            isStreaming: true,
+                            allowPureEnglish: allowPureEnglish
+                        )
+                    cleanedTargetText = tailClean.isEmpty
+                        ? stableCleanedPrefix
+                        : "\(stableCleanedPrefix)\n\n\(tailClean)"
+                    return
+                }
+            }
+            let tailClean = remaining.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? ""
+                : LunaWorkNoiseFilter.cleanAssistantDisplayText(
+                    remaining,
+                    isStreaming: true,
+                    allowPureEnglish: allowPureEnglish
+                )
+            cleanedTargetText = tailClean.isEmpty
+                ? stableCleanedPrefix
+                : "\(stableCleanedPrefix)\n\n\(tailClean)"
+            return
+        }
+
+        // 首段尚未建立稳定前缀时，尝试一次性切分并锁定稳定前缀
+        if let (prefix, tail) = LunaStreamPacerPolicy.safeStableCleaningSplit(text) {
+            let prefixClean = LunaWorkNoiseFilter.cleanAssistantDisplayText(
+                prefix,
+                isStreaming: false,
+                allowPureEnglish: allowPureEnglish
+            )
+            if !prefixClean.isEmpty {
+                stableRawPrefix = prefix
+                stableCleanedPrefix = prefixClean
+                let tailClean = tail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? ""
+                    : LunaWorkNoiseFilter.cleanAssistantDisplayText(
+                        tail,
+                        isStreaming: true,
+                        allowPureEnglish: allowPureEnglish
+                    )
+                cleanedTargetText = tailClean.isEmpty
+                    ? stableCleanedPrefix
+                    : "\(stableCleanedPrefix)\n\n\(tailClean)"
+                return
+            }
+        }
+
+        cleanedTargetText = LunaWorkNoiseFilter.cleanAssistantDisplayText(
+            text,
+            isStreaming: true,
+            allowPureEnglish: allowPureEnglish
+        )
     }
 
     public func sealAsMessage() -> LunaMausMessage? {
@@ -134,12 +396,21 @@ public final class LunaActiveStreamBubbleState {
     public func reset() {
         id = ""
         text = ""
+        cleanedTargetText = ""
+        displayedCleanedText = ""
+        displayedCharCount = 0
+        lastRevealCount = 0
+        lastRevealToken = 0
         turnId = nil
         atMs = 0
         lastUpdatedAtMs = 0
         isActive = false
         hasVisibleStreamingText = false
         needsParagraphBreak = false
+        stableRawPrefix = ""
+        stableCleanedPrefix = ""
+        lastPacingDate = nil
+        pacingFractionalCarry = 0
     }
 }
 

@@ -4,7 +4,7 @@ import WebKit
 
 // MARK: - 1. 富文本 Markdown + Swift Charts + Mermaid 块级模型
 
-public enum LunaRichBlock: Identifiable {
+public enum LunaRichBlock: Identifiable, Equatable {
     case heading(id: Int, level: Int, text: String)
     case table(id: Int, headers: [String], alignments: [LunaTableAlignment], rows: [[String]])
     case callout(id: Int, kind: LunaCalloutKind, title: String?, text: String)
@@ -51,7 +51,7 @@ public enum LunaRichBlock: Identifiable {
     }
 }
 
-public enum LunaMarkdownSegment: Identifiable {
+public enum LunaMarkdownSegment: Identifiable, Equatable {
     case text(id: Int, blocks: [LunaRichBlock])
     case visual(id: Int, block: LunaRichBlock)
 
@@ -72,14 +72,14 @@ public enum LunaMarkdownSegment: Identifiable {
     }
 }
 
-public enum LunaTableAlignment {
+public enum LunaTableAlignment: Equatable {
     case leading, center, trailing
     var horizontalAlignment: HorizontalAlignment { switch self { case .leading: return .leading; case .center: return .center; case .trailing: return .trailing } }
     var textAlignment: TextAlignment { switch self { case .leading: return .leading; case .center: return .center; case .trailing: return .trailing } }
     var frameAlignment: Alignment { switch self { case .leading: return .leading; case .center: return .center; case .trailing: return .trailing } }
 }
 
-public enum LunaCalloutKind: String {
+public enum LunaCalloutKind: String, Equatable {
     case summary, note, tip, important, warning, caution
     var label: String {
         switch self { case .summary: return "结论摘要"; case .note: return "说明"; case .tip: return "建议"; case .important: return "重点"; case .warning: return "注意"; case .caution: return "风险提示" }
@@ -94,7 +94,7 @@ public enum LunaCalloutKind: String {
 
 // MARK: - 2. 极简 Chart JSON 数据模型
 
-public struct LunaChartSpec: Decodable {
+public struct LunaChartSpec: Decodable, Equatable {
     public let type: String, title: String?, subtitle: String?, xLabel: String?, yLabel: String?, unit: String?
     public let data: [LunaChartDatum]?, metrics: [LunaChartMetric]?
 
@@ -114,7 +114,7 @@ public struct LunaChartSpec: Decodable {
     }
 }
 
-public struct LunaChartDatum: Identifiable, Decodable {
+public struct LunaChartDatum: Identifiable, Decodable, Equatable {
     public let id: String, label: String, value: Double, series: String?, unit: String?, note: String?
     private enum CodingKeys: String, CodingKey { case label, name, x, category, value, y, count, amount, series, group, unit, note }
 
@@ -131,7 +131,7 @@ public struct LunaChartDatum: Identifiable, Decodable {
     }
 }
 
-public struct LunaChartMetric: Identifiable, Decodable {
+public struct LunaChartMetric: Identifiable, Decodable, Equatable {
     public let id: String, label: String, value: String, delta: String?, trend: String?, note: String?
     private enum CodingKeys: String, CodingKey { case label, title, name, value, text, delta, change, trend, note }
 
@@ -314,12 +314,22 @@ final class InlineMarkdownCache: @unchecked Sendable {
         (["需拍板：", "需拍板:", "待确认：", "待确认:", "下一步：", "下一步:", "建议：", "建议:", "结论：", "结论:"], LunaColors.accent)
     ]
 
-    func attributedString(for raw: String, highlightStatusKeywords: Bool = false) -> AttributedString? {
-        let nsKey = ((highlightStatusKeywords ? "1|" : "0|") + raw) as NSString
-        if let hit = cache.object(forKey: nsKey) { return hit.value }
-        var built = Self.parseInlineMarkdown(raw)
+    func attributedString(
+        for raw: String,
+        highlightStatusKeywords: Bool = false,
+        cacheResult: Bool = true,
+        isStreamingTail: Bool = false
+    ) -> AttributedString? {
+        if cacheResult {
+            let nsKey = ((highlightStatusKeywords ? "1|" : "0|") + raw) as NSString
+            if let hit = cache.object(forKey: nsKey) { return hit.value }
+            var built = Self.parseInlineMarkdown(raw, isStreamingTail: false)
+            if highlightStatusKeywords { Self.applyStatusKeywordAccent(&built) }
+            cache.setObject(Box(built), forKey: nsKey, cost: max(64, raw.utf8.count * 2))
+            return built
+        }
+        var built = Self.parseInlineMarkdown(raw, isStreamingTail: isStreamingTail)
         if highlightStatusKeywords { Self.applyStatusKeywordAccent(&built) }
-        cache.setObject(Box(built), forKey: nsKey, cost: max(64, raw.utf8.count * 2))
         return built
     }
 
@@ -336,8 +346,11 @@ final class InlineMarkdownCache: @unchecked Sendable {
         }
     }
 
-    static func parseInlineMarkdown(_ raw: String) -> AttributedString {
-        let sanitized = normalizeInlineArtifacts(sanitizeLeadingBlockArtifacts(raw))
+    static func parseInlineMarkdown(_ raw: String, isStreamingTail: Bool = false) -> AttributedString {
+        var sanitized = normalizeInlineArtifacts(sanitizeLeadingBlockArtifacts(raw))
+        if isStreamingTail {
+            sanitized = trimDanglingStreamingMarker(sanitized)
+        }
         // 含中文标点紧贴 ** / __、嵌套反引号或相对路径链接时，Apple CommonMark 原生解析易漏解导致符号直出；
         // 先尝试原生解析，只要检测到任何残余 Markdown 符号立即无缝走递归容错解析器。
         if !sanitized.contains("](/"),
@@ -349,6 +362,23 @@ final class InlineMarkdownCache: @unchecked Sendable {
             if !hasResidualInlineSyntax(plain) { return native }
         }
         return buildSafeInlineAttributedString(sanitized, depth: 0)
+    }
+
+    /// 流式末段防闪烁：若结尾刚好停在半个未闭合标记（如单独的 `*`、`~`、`_`、`` ` ``），暂隐该尾符直到后续字符补齐
+    static func trimDanglingStreamingMarker(_ text: String) -> String {
+        guard !text.isEmpty else { return text }
+        var s = text
+        if s.hasSuffix("**") || s.hasSuffix("__") || s.hasSuffix("~~") {
+            s.removeLast(2)
+            return s
+        }
+        if let last = s.last, last == "*" || last == "_" || last == "~" || last == "`" {
+            let before = s.dropLast()
+            if before.isEmpty || before.last == " " || before.last == "\n" || before.last == "\t" {
+                return String(before)
+            }
+        }
+        return s
     }
 
     private static func hasResidualInlineSyntax(_ plain: String) -> Bool {

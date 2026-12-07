@@ -334,15 +334,8 @@ extension LunaMausBotStore {
                     }
 
                     var currentEventName: String?
-                    var deltaBufferByThread: [String: (text: String, turnId: String?, mdName: String?)] = [:]
-                    var lastDeltaFlushTime = Date()
                     var lastActivityReportTime = Date()
-
-                    func flushBufferedDeltas() async {
-                        guard !deltaBufferByThread.isEmpty else { return }
-                        let batch = deltaBufferByThread
-                        deltaBufferByThread.removeAll(keepingCapacity: true)
-                        lastDeltaFlushTime = Date()
+                    let deltaCoalescer = LunaSSEDeltaCoalescer(windowMs: 24) { [weak self] batch in
                         await MainActor.run { [weak self] in
                             guard let self, self.sseGeneration == myGen else { return }
                             self.lastSSEActivityAt = Date()
@@ -388,32 +381,21 @@ extension LunaMausBotStore {
                         case .keepalive:
                             continue
                         case .delta(let tidKey, let text, let turnId, let mdName):
-                            if let existing = deltaBufferByThread[tidKey],
-                               let existingTurn = existing.turnId,
-                               let incomingTurn = turnId,
-                               existingTurn != incomingTurn {
-                                await flushBufferedDeltas()
-                            }
-                            if var cur = deltaBufferByThread[tidKey] {
-                                cur.text += text
-                                if cur.turnId == nil, let turnId { cur.turnId = turnId }
-                                if cur.mdName == nil, let mdName { cur.mdName = mdName }
-                                deltaBufferByThread[tidKey] = cur
-                            } else {
-                                deltaBufferByThread[tidKey] = (text, turnId, mdName)
-                            }
-                            if Date().timeIntervalSince(lastDeltaFlushTime) >= 0.075 {
-                                await flushBufferedDeltas()
-                            }
+                            await deltaCoalescer.enqueue(
+                                threadIdKey: tidKey,
+                                text: text,
+                                turnId: turnId,
+                                mdName: mdName
+                            )
                         case .structured(let event):
-                            await flushBufferedDeltas()
+                            await deltaCoalescer.flushNow()
                             await MainActor.run { [weak self] in
                                 guard let self, self.sseGeneration == myGen else { return }
                                 self.handleParsedSSEEvent(event)
                             }
                         }
                     }
-                    await flushBufferedDeltas()
+                    await deltaCoalescer.flushNow()
 
                     let shouldContinue = await MainActor.run { [weak self] () -> Bool in
                         guard let self, self.sseGeneration == myGen else { return false }
@@ -839,3 +821,75 @@ enum LunaSSEBackgroundParser {
         ))
     }
 }
+
+// BEGIN_SSE_DELTA_COALESCER_CORE
+/// SSE 增量合并器：首帧零延迟直刷 + 独立 trailing timer 兜底，彻底杜绝模型停顿憋尾字
+struct LunaSSEDeltaChunk: Sendable, Equatable {
+    var text: String
+    var turnId: String?
+    var mdName: String?
+}
+
+actor LunaSSEDeltaCoalescer {
+    private let window: Duration
+    private let windowSeconds: TimeInterval
+    private let onFlush: @Sendable ([String: LunaSSEDeltaChunk]) async -> Void
+    private var buffer: [String: LunaSSEDeltaChunk] = [:]
+    private var lastFlushTime: Date = .distantPast
+    private var trailingTask: Task<Void, Never>?
+
+    init(
+        windowMs: Int = 24,
+        onFlush: @escaping @Sendable ([String: LunaSSEDeltaChunk]) async -> Void
+    ) {
+        let clampedMs = max(4, windowMs)
+        self.window = .milliseconds(clampedMs)
+        self.windowSeconds = Double(clampedMs) / 1000.0
+        self.onFlush = onFlush
+    }
+
+    func enqueue(threadIdKey: String, text: String, turnId: String?, mdName: String?) async {
+        guard !text.isEmpty else { return }
+        if let existing = buffer[threadIdKey],
+           let existingTurn = existing.turnId,
+           let incomingTurn = turnId,
+           existingTurn != incomingTurn {
+            await flushNow()
+        }
+        if var cur = buffer[threadIdKey] {
+            cur.text += text
+            if cur.turnId == nil, let turnId { cur.turnId = turnId }
+            if cur.mdName == nil, let mdName { cur.mdName = mdName }
+            buffer[threadIdKey] = cur
+        } else {
+            buffer[threadIdKey] = LunaSSEDeltaChunk(text: text, turnId: turnId, mdName: mdName)
+        }
+
+        if Date().timeIntervalSince(lastFlushTime) >= windowSeconds {
+            await flushNow()
+        } else if trailingTask == nil {
+            let delay = window
+            trailingTask = Task { [weak self] in
+                try? await Task.sleep(for: delay)
+                guard !Task.isCancelled else { return }
+                await self?.flushFromTimer()
+            }
+        }
+    }
+
+    func flushNow() async {
+        trailingTask?.cancel()
+        trailingTask = nil
+        guard !buffer.isEmpty else { return }
+        let batch = buffer
+        buffer.removeAll(keepingCapacity: true)
+        lastFlushTime = Date()
+        await onFlush(batch)
+    }
+
+    private func flushFromTimer() async {
+        trailingTask = nil
+        await flushNow()
+    }
+}
+// END_SSE_DELTA_COALESCER_CORE

@@ -304,7 +304,7 @@ extension LunaMausBotChatView {
     }
 
     func handleStreamingTextChanged(proxy: ScrollViewProxy) {
-        guard isThreadBusy else { return }
+        guard isThreadBusy || threadState.activeStreamBubble.isActive else { return }
         let now = Date()
         if LunaChatBottomAnchorPolicy.shouldAutoScrollToBottom(
             isNearBottom: isNearBottom,
@@ -313,7 +313,7 @@ extension LunaMausBotChatView {
             suppressAutoScrollUntil: suppressAutoScrollUntil,
             force: false
         ) {
-            scrollToBottom(proxy, animated: false, throttled: true)
+            scrollToBottom(proxy, animated: true, throttled: true, minThrottleInterval: 0.12)
         } else if LunaChatBottomAnchorPolicy.shouldMarkUnreadBelow(
             isNearBottom: isNearBottom,
             now: now,
@@ -323,10 +323,17 @@ extension LunaMausBotChatView {
         }
     }
 
-    func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool, throttled: Bool, force: Bool = false, recenterAfterLayout: Bool = false) {
+    func scrollToBottom(
+        _ proxy: ScrollViewProxy,
+        animated: Bool,
+        throttled: Bool,
+        force: Bool = false,
+        recenterAfterLayout: Bool = false,
+        minThrottleInterval: TimeInterval = 0.30
+    ) {
         let now = Date()
         if !force && now < suppressAutoScrollUntil { return }
-        if throttled && now.timeIntervalSince(lastAutoScrollAt) < 0.30 { return }
+        if throttled && now.timeIntervalSince(lastAutoScrollAt) < minThrottleInterval { return }
         lastAutoScrollAt = now
         if recenterAfterLayout { bottomRecenterTask?.cancel() }
         // 延迟到当前帧布局测量完成后再滚动，彻底避免 LazyVStack 在图片/上传卡片高度变化时丢锚点引发整屏闪黑
@@ -334,8 +341,9 @@ extension LunaMausBotChatView {
             await Task.yield()
             guard !Task.isCancelled else { return }
             if !force && Date() < suppressAutoScrollUntil { return }
+            if !force && !isNearBottom && Date() >= stickyBottomUntil { return }
             if animated {
-                withAnimation(.easeOut(duration: 0.18)) { proxy.scrollTo("maus-chat-bottom", anchor: .bottom) }
+                withAnimation(.easeOut(duration: 0.14)) { proxy.scrollTo("maus-chat-bottom", anchor: .bottom) }
             } else {
                 proxy.scrollTo("maus-chat-bottom", anchor: .bottom)
             }
@@ -422,59 +430,69 @@ struct LunaActiveStreamingBubbleRow: View {
     let allowPureEnglish: Bool
 
     var body: some View {
-        let raw = bubble.text
-        let cleaned = LunaWorkNoiseFilter.extractReasoningAndCleanAssistantText(
-            raw,
-            isStreaming: true,
-            allowPureEnglish: allowPureEnglish
-        ).0
-        if !cleaned.isEmpty {
-            let segments = LunaMarkdownView.parseSegments(cleaned, isStreaming: true)
-            #if os(iOS)
-            let visualPad: CGFloat = 4
-            #else
-            let visualPad: CGFloat = 12
-            #endif
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(segments) { segment in
-                    switch segment {
-                    case .text(_, let textBlocks):
-                        let isFirstTextSegment = segments.first?.id == segment.id
-                        HStack(alignment: .top, spacing: isPrimaryBotChat ? 9 : 12) {
-                            if isPrimaryBotChat {
-                                if isFirstTextSegment {
-                                    LunaLivePrimaryBotAvatar(
-                                        bot: bot,
-                                        threadId: threadId,
-                                        progressSnapshot: nil,
-                                        isSending: false,
-                                        overrideState: .working,
-                                        size: 26,
-                                        animated: true,
-                                        showStatusRing: true
-                                    )
-                                    .padding(.top, 1)
+        let cleaned = bubble.displayedCleanedText
+        Group {
+            if !cleaned.isEmpty {
+                let segments = LunaMarkdownView.parseSegments(cleaned, isStreaming: true)
+                let lastSegmentId = segments.last?.id
+                #if os(iOS)
+                let visualPad: CGFloat = 4
+                #else
+                let visualPad: CGFloat = 12
+                #endif
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(segments) { segment in
+                        let isTailSegment = (segment.id == lastSegmentId)
+                        switch segment {
+                        case .text(_, let textBlocks):
+                            let isFirstTextSegment = segments.first?.id == segment.id
+                            HStack(alignment: .top, spacing: isPrimaryBotChat ? 9 : 12) {
+                                if isPrimaryBotChat {
+                                    if isFirstTextSegment {
+                                        LunaLivePrimaryBotAvatar(
+                                            bot: bot,
+                                            threadId: threadId,
+                                            progressSnapshot: nil,
+                                            isSending: false,
+                                            overrideState: .working,
+                                            size: 26,
+                                            animated: true,
+                                            showStatusRing: true
+                                        )
+                                        .padding(.top, 1)
+                                    } else {
+                                        Color.clear.frame(width: 26, height: 1)
+                                    }
                                 } else {
-                                    Color.clear.frame(width: 26, height: 1)
+                                    RoundedRectangle(cornerRadius: 1, style: .continuous)
+                                        .fill(LunaColors.accent)
+                                        .frame(width: 2)
+                                        .padding(.vertical, 2)
                                 }
-                            } else {
-                                RoundedRectangle(cornerRadius: 1, style: .continuous)
-                                    .fill(LunaColors.accent)
-                                    .frame(width: 2)
-                                    .padding(.vertical, 2)
+                                LunaMarkdownView(blocks: textBlocks, isUser: false, isStreaming: isTailSegment)
+                                    .equatable()
+                                    .frame(maxWidth: .infinity, alignment: .leading)
                             }
-                            LunaMarkdownView(blocks: textBlocks, isUser: false, isStreaming: true)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 2)
-                    case .visual(_, let visualBlock):
-                        LunaMarkdownView(blocks: [visualBlock], isUser: false, isStreaming: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, visualPad)
+                            .padding(.horizontal, 16)
                             .padding(.vertical, 2)
+                        case .visual(_, let visualBlock):
+                            LunaMarkdownView(blocks: [visualBlock], isUser: false, isStreaming: isTailSegment)
+                                .equatable()
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, visualPad)
+                                .padding(.vertical, 2)
+                        }
                     }
                 }
+            }
+        }
+        // 60/120Hz 屏幕刷新率同步吐字驱动：无积压时自动暂停，零后台耗电
+        .background {
+            TimelineView(.animation(paused: !bubble.needsPacingTick)) { timeline in
+                Color.clear
+                    .onChange(of: timeline.date) { _, now in
+                        bubble.advancePacing(at: now)
+                    }
             }
         }
     }

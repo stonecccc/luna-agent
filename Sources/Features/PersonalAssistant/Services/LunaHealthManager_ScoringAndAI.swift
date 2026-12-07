@@ -152,7 +152,7 @@ extension LunaHealthManager {
         let rawBase = diarySettings.summaryBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let baseURL = rawBase.isEmpty ? api.relayBaseURL.trimmingCharacters(in: .whitespacesAndNewlines) : rawBase
         let apiKey = [WatchDiaryKeychain.loadSummaryAPIKey(), WatchDiaryKeychain.loadSTTAPIKey(), LunaKeychain.loadRelayAPIKey() ?? api.relayAPIKey].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""
-        guard !baseURL.isEmpty, !apiKey.isEmpty else { aiAnalysisNotice = force ? "请先在「设置 → 连接与中转站」中填写模型中转站地址与密钥，即可用助理模型直接分析今日状态。" : nil; return }
+        guard !baseURL.isEmpty, !apiKey.isEmpty else { aiAnalysisNotice = force ? "尚未连接助理服务，请先「重新扫码」，连接后即可直接分析今日状态。" : nil; return }
         let chosenModel = LunaPersonalAssistantModelResolver.resolveModelId(localFallback: diarySettings.summaryModel)
         guard !chosenModel.isEmpty else { aiAnalysisNotice = force ? "尚未选定助理模型，请先在「设置 → 系统模型设置」中选定主力模型。" : nil; return }
         isAnalyzingWithAI = true; aiAnalysisNotice = nil; defer { isAnalyzingWithAI = false }
