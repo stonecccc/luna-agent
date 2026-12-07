@@ -23,5 +23,5 @@ We aim to acknowledge reports within 48 hours and provide an initial remediation
 ## Security & Privacy Commitments
 
 - **Zero Secrets in Source:** Never commit API keys, signing certificates (`.p12`, `.mobileprovision`), `.env` files, or private server addresses.
-- **End-to-End Encrypted Pairing:** Relay traffic uses client-side X25519 + AES-GCM encryption so the relay server cannot read message payloads.
+- **Transport Encryption & Local Keychain Auth:** Client-to-server and relay connections use TLS/HTTPS/WSS (or private Tailscale) transport encryption on self-hosted infrastructure, with access tokens stored in the local Apple Keychain. (Application-layer E2EE is not implemented in the current release.)
 - **Automated Guards:** Every push and pull request is scanned by Gitleaks and `Scripts/check_privacy_guard.py`.

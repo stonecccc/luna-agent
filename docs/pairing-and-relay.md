@@ -1,8 +1,8 @@
-# E2EE Device Pairing & Relay Guide / 端到端加密配对与中继指南
+# Device Pairing & Self-Hosted Relay Guide / 设备配对与自托管中继指南
 
-Luna Agent uses a lightweight, stateless WebSocket relay (`Relay/`) to bridge macOS and iOS devices across networks. All application payloads are encrypted end-to-end on the clients using **X25519 + AES-GCM**.
+Luna Agent uses a lightweight, stateless self-hosted WebSocket relay (`Relay/`) to bridge macOS and iOS devices across networks. Connections are protected by **TLS/HTTPS/WSS (or Tailscale) transport encryption**, **self-hosted private deployment**, and **local Apple Keychain authentication** (application-layer E2EE is not implemented in the current release).
 
-Luna Agent 通过轻量级无状态 WebSocket 中继服务（`Relay/`）连接 Mac 与 iOS 设备，所有业务数据均在客户端侧通过 **X25519 + AES-GCM** 完成端到端加密，中继节点无法解密消息正文。
+Luna Agent 通过轻量级无状态自托管 WebSocket 中继服务（`Relay/`）连接 Mac 与 iOS 设备。通信安全依托 **TLS/HTTPS/WSS（或 Tailscale）传输加密 + 自托管私有部署 + 本地 Keychain 鉴权**（当前版本尚未实现密码学意义上的应用层端到端加密 E2EE）。
 
 ---
 
