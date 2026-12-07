@@ -388,7 +388,6 @@ enum LunaAttachmentDownloader {
 
 struct LunaChatBubbleImagesView: View {
     let images: [LunaChatAttachmentItem]
-    var onQuickFaceReply: ((String) -> Void)? = nil
     @State private var activeIndex: Int? = nil
     @State private var fullImagesById: [String: UIImage] = [:]
     @State private var fallbackThumbsById: [String: UIImage] = [:]
@@ -440,7 +439,6 @@ struct LunaChatBubbleImagesView: View {
                     onRetryFullImage: { item in
                         Task { await loadFullResolutionImage(for: item, forceRedownload: false) }
                     },
-                    onQuickFaceReply: onQuickFaceReply,
                     onDismiss: resetFullScreen
                 )
             }
@@ -487,7 +485,6 @@ private struct LunaZoomableImageSheet: View {
     let errorForItem: (LunaChatAttachmentItem) -> String?
     @Binding var saveToast: String?
     let onRetryFullImage: (LunaChatAttachmentItem) -> Void
-    var onQuickFaceReply: ((String) -> Void)? = nil
     let onDismiss: () -> Void
 
     @State private var currentZoom: CGFloat = 1.0
@@ -776,49 +773,7 @@ private struct LunaZoomableImageSheet: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
                         .background(Color.black.opacity(0.78), in: Capsule())
-                        .padding(.bottom, onQuickFaceReply != nil ? 84 : 32)
-                }
-                .transition(.opacity)
-            }
-
-            if showChrome, let onQuickFaceReply {
-                VStack {
-                    Spacer()
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(1...4, id: \.self) { num in
-                                Button {
-                                    LunaHaptics.light()
-                                    onQuickFaceReply("我选 \(num) 号定妆照，请锁定这张脸继续下一步。")
-                                    onDismiss()
-                                } label: {
-                                    Text("选 \(num) 号")
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 8)
-                                        .background(LunaColors.accent, in: Capsule())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            Button {
-                                LunaHaptics.light()
-                                onQuickFaceReply("这 4 版定妆照都不太满意，请重新出 4 版让我挑。")
-                                onDismiss()
-                            } label: {
-                                Text("重出 4 版")
-                                    .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 13)
-                                    .padding(.vertical, 8)
-                                    .background(Color.white.opacity(0.22), in: Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .padding(.horizontal, 16)
-                    }
-                    .padding(.vertical, 12)
-                    .background(Color.black.opacity(0.72))
+                        .padding(.bottom, 32)
                 }
                 .transition(.opacity)
             }

@@ -9,6 +9,7 @@ public struct LunaMausBotChatView: View {
     private var maus = LunaMausBotStore.shared
     private var workspaceModeStore = LunaChatWorkspaceModeStore.shared
     private var videoStudioStore = LunaVideoStudioModeStore.shared
+    private var videoProjectStore = LunaVideoProjectStore.shared
     @State private var router = AppRouter.shared
     @State private var selectedThreadId: String
     @State private var expandedDigestIds: Set<String> = []
@@ -45,7 +46,7 @@ public struct LunaMausBotChatView: View {
     @State private var hasUnreadBelow = false
     @State private var wasDisconnected = false
     @State private var videoParams = LunaVideoCreativeParams()
-    @State private var dismissedSemiAutoGateMessageId: String? = nil
+    @State private var showVideoStudioCanvas = false
     @State private var financeFilter = LunaFinanceFilterState()
     @State private var meetingRecorder = LunaMeetingAudioRecorder()
     @State private var releaseSkipTestFlightPush = false
@@ -54,7 +55,6 @@ public struct LunaMausBotChatView: View {
     @State private var showAvatarSkinPicker = false
     @State private var cachedWorkspaceMode: LunaChatWorkspaceMode
     @State private var cachedWorkspaceIsAuto: Bool
-    @State private var cachedVideoStage: LunaVideoPipelineStage = .script
     @State private var cachedOpsSnapshot: LunaOpsStatusSnapshot = .empty
     @State private var cachedReleaseSnapshot: LunaReleaseStatusSnapshot = .empty
     @State private var workspaceRefreshTask: Task<Void, Never>? = nil
@@ -107,18 +107,6 @@ public struct LunaMausBotChatView: View {
             get: { videoStudioStore.executionMode(for: bot.id) },
             set: { videoStudioStore.setExecutionMode($0, for: bot.id) }
         )
-    }
-    private var currentVideoStage: LunaVideoPipelineStage { cachedVideoStage }
-    private var shouldShowVideoSemiAutoGate: Bool {
-        guard workspaceMode == .videoStudio,
-              videoExecutionMode == .semiAuto,
-              !isThreadBusy,
-              !threadState.isSending,
-              let lastMsg = messages.last,
-              !lastMsg.isUser,
-              !lastMsg.id.hasPrefix("stream-"),
-              dismissedSemiAutoGateMessageId != lastMsg.id else { return false }
-        return true
     }
 
     private var progressSnapshot: LunaChatProgressSnapshot {
@@ -347,30 +335,6 @@ public struct LunaMausBotChatView: View {
                 compactHeaderBar
                 workspaceTopSlot
 
-                if shouldShowVideoSemiAutoGate, let lastMsgId = messages.last?.id {
-                    LunaVideoSemiAutoGateBar(
-                        stage: currentVideoStage,
-                        isBusy: isComposerLocked,
-                        onConfirmNext: {
-                            dismissedSemiAutoGateMessageId = lastMsgId
-                            sendVideoStudioQuickCommand(currentVideoStage.confirmContinuePrompt, attachCreativeParams: true)
-                        },
-                        onReviseCurrent: {
-                            dismissedSemiAutoGateMessageId = lastMsgId
-                            sendVideoStudioQuickCommand(currentVideoStage.reviseStepPrompt, attachCreativeParams: false)
-                        },
-                        onDismiss: {
-                            withAnimation(.easeOut(duration: 0.18)) {
-                                dismissedSemiAutoGateMessageId = lastMsgId
-                            }
-                        }
-                    )
-                    .padding(.horizontal, 14)
-                    .padding(.top, 6)
-                    .padding(.bottom, 4)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                }
-
                 LunaGlobalInFlightTaskBarSlot(
                     bot: bot, currentThreadId: currentThreadId, currentThreadTitle: currentThreadTitle,
                     botDisplayName: botDisplayName, isThreadBusy: isThreadBusy, workingStartedAt: workingStartedAt,
@@ -524,23 +488,9 @@ public struct LunaMausBotChatView: View {
                                 if isNearBottom { scrollToBottom(proxy, animated: false, throttled: true) }
                             } else {
                                 workingStartedAt = nil; evaluateAutoCompact()
-                                if wasBusy,
-                                   workspaceMode == .videoStudio,
-                                   videoExecutionMode == .semiAuto,
-                                   progressSnapshot.state != .failed,
-                                   let lastMsg = messages.last, !lastMsg.isUser {
-                                    let st = currentVideoStage
-                                    let title = st.nextStage != nil ? "「\(st.fullTitle)」已完成，等你确认进入下一步" : "「\(st.fullTitle)」已就绪，请验收"
-                                    LunaNotificationManager.shared.notifyTaskTransition(
-                                        dedupKey: "video-step-\(currentThreadId)-\(lastMsg.id)",
-                                        botId: bot.id,
-                                        botName: "\(botDisplayName) · 视频工坊",
-                                        threadId: currentThreadId,
-                                        taskTitle: title,
-                                        outcome: .needsInput,
-                                        isPrimary: isPrimaryBotChat,
-                                        summary: "打开视频工坊即可一键确认继续或调整本步"
-                                    )
+                                if wasBusy, progressSnapshot.state != .failed {
+                                    let tid = currentThreadId
+                                    Task { await videoProjectStore.refresh(threadId: tid, force: true) }
                                 }
                             }
                         }
@@ -656,15 +606,18 @@ public struct LunaMausBotChatView: View {
                     pendingQuote: $pendingQuote,
                     onInterrupt: { LunaHaptics.light(); Task { await maus.interrupt(bot: bot, threadId: currentThreadId) } },
                     onSend: { text, imagesToSend, filesToSend in
-                        var finalText = workspaceMode == .videoStudio ? videoParams.decorateMessage(text, executionMode: videoExecutionMode) : text
+                        var finalText = text
                         if workspaceMode == .releaseDesk { finalText = LunaReleasePrompts.decorate(finalText, skipTestFlightPush: releaseSkipTestFlightPush) }
+                        let silentContext: [String: Any]? = (workspaceMode == .videoStudio || videoProjectStore.activeProject != nil)
+                            ? LunaVideoClientContextBuilder.build(preferences: videoParams, executionMode: videoExecutionMode)
+                            : nil
                         let tid = currentThreadId, tb = bot
                         let hasMedia = !imagesToSend.isEmpty || !filesToSend.isEmpty
                         sendErrorNotice = nil
                         isNearBottom = true; hasUnreadBelow = false
                         stickyBottomUntil = Date().addingTimeInterval(hasMedia ? 6.0 : 2.5)
                         scrollRequestToken += 1
-                        let ok = await maus.sendMessage(to: tb, threadId: tid, text: finalText, images: imagesToSend, files: filesToSend)
+                        let ok = await maus.sendMessage(to: tb, threadId: tid, text: finalText, images: imagesToSend, files: filesToSend, clientContext: silentContext)
                         if ok && hasMedia {
                             stickyBottomUntil = Date().addingTimeInterval(3.0)
                             scrollRequestToken += 1
@@ -728,6 +681,41 @@ public struct LunaMausBotChatView: View {
                     showContextToast(.init(message: notice, isError: false))
                 }
             )
+        }
+        #if os(iOS)
+        .fullScreenCover(isPresented: $showVideoStudioCanvas) {
+            LunaVideoStudioCanvasView(
+                bot: bot,
+                threadId: currentThreadId,
+                botDisplayName: botDisplayName,
+                isBusy: isComposerLocked,
+                executionMode: videoExecutionModeBinding,
+                creativeParams: $videoParams,
+                onBackToChat: { showVideoStudioCanvas = false },
+                onSendCommand: { text, images, ctx in
+                    await maus.sendMessage(to: bot, threadId: currentThreadId, text: text, images: images, clientContext: ctx)
+                }
+            )
+        }
+        #else
+        .sheet(isPresented: $showVideoStudioCanvas) {
+            LunaVideoStudioCanvasView(
+                bot: bot,
+                threadId: currentThreadId,
+                botDisplayName: botDisplayName,
+                isBusy: isComposerLocked,
+                executionMode: videoExecutionModeBinding,
+                creativeParams: $videoParams,
+                onBackToChat: { showVideoStudioCanvas = false },
+                onSendCommand: { text, images, ctx in
+                    await maus.sendMessage(to: bot, threadId: currentThreadId, text: text, images: images, clientContext: ctx)
+                }
+            )
+            .frame(minWidth: 820, minHeight: 620)
+        }
+        #endif
+        .task(id: currentThreadId) {
+            await videoProjectStore.refresh(threadId: currentThreadId)
         }
         .toolbar { if !embedded { ToolbarItem(placement: .topBarTrailing) { LunaConnectionStatusLight() } } }
         .onChange(of: router.primaryNavigationNonce) { _, _ in
@@ -934,6 +922,7 @@ public struct LunaMausBotChatView: View {
                     .overlay(Capsule().strokeBorder(LunaColors.separator, lineWidth: 0.5))
 
                     SessionGitToolbarButton(botId: bot.id, threadId: currentThreadId, showLeadingSeparator: false)
+                    videoStudioCanvasEntryChip
                     if !currentThreadId.isEmpty { LunaSessionIdCopyChip(threadId: currentThreadId, onCopied: showContextToast) }
                     if contextDisplayState.shouldSuggestFreshTopic { LunaChatFreshTopicPill(botId: bot.id, threadId: currentThreadId, onFeedback: showContextToast) }
                 }
@@ -1054,7 +1043,6 @@ public struct LunaMausBotChatView: View {
             )
             let renderedText = cleaned.0
             let hasVisible = hasAttachedWidget || !renderedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !extracted.images.isEmpty || !extracted.files.isEmpty
-            let hasVideoFaceQuickBar = activeMode == .videoStudio && !extracted.images.isEmpty
             return LunaQuickConfirmRowSnapshot(
                 id: msg.id,
                 isUser: false,
@@ -1065,14 +1053,14 @@ public struct LunaMausBotChatView: View {
                 renderedText: renderedText,
                 hasImagePreview: !extracted.images.isEmpty,
                 hasAttachedWidget: hasAttachedWidget,
-                suppressedBySpecializedBar: hasVideoFaceQuickBar
+                suppressedBySpecializedBar: false
             )
         }
 
         return LunaQuickConfirmFallbackResolver.resolve(
             rows: snapshots,
             latch: latch,
-            suppressAllForSpecializedGate: shouldShowVideoSemiAutoGate
+            suppressAllForSpecializedGate: false
         )
     }
 
@@ -1169,23 +1157,15 @@ public struct LunaMausBotChatView: View {
                     }
 
                     if !extracted.images.isEmpty {
-                        let enableFace = activeWorkspaceMode == .videoStudio && !msg.isUser
                         VStack(alignment: msg.isUser ? .trailing : .leading, spacing: 6) {
                             HStack {
                                 if msg.isUser { Spacer(minLength: 40) }
-                                LunaChatBubbleImagesView(images: extracted.images, onQuickFaceReply: enableFace ? { sendVideoStudioQuickCommand($0, attachCreativeParams: false) } : nil)
+                                LunaChatBubbleImagesView(images: extracted.images)
                                     .contextMenu {
                                         if !quoteFallbackText.isEmpty {
                                             messageContextMenu(id: msg.id, senderLabel: msg.isUser ? "我" : botDisplayName, text: quoteFallbackText)
                                         }
                                     }
-                            }
-                            if enableFace {
-                                LunaFacePickQuickReplyBar(
-                                    isAutoExpanded: LunaFacePickDetector.isLikelyFourChoiceCasting(messageText: renderedText, images: extracted.images),
-                                    isBusy: isComposerLocked,
-                                    onSelectReply: { sendVideoStudioQuickCommand($0, attachCreativeParams: false) }
-                                )
                             }
                         }.padding(.horizontal, 16)
                     }
@@ -1365,16 +1345,40 @@ public struct LunaMausBotChatView: View {
     }
 
     @ViewBuilder
+    private var videoStudioCanvasEntryChip: some View {
+        let activeProject = videoProjectStore.activeProject
+        let needsAttention = activeProject?.isWaitingApproval == true
+        Button {
+            LunaHaptics.selection()
+            showVideoStudioCanvas = true
+            Task { await videoProjectStore.refresh(threadId: currentThreadId, force: true) }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "film.stack.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                Text(activeProject?.statusBadge?.isEmpty == false ? "视频工坊 · \(activeProject!.statusBadge!)" : "视频工坊")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .lineLimit(1)
+                if needsAttention {
+                    Circle()
+                        .fill(LunaColors.warning)
+                        .frame(width: 6, height: 6)
+                }
+            }
+            .foregroundStyle(needsAttention ? LunaColors.accent : LunaColors.primaryText)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4.5)
+            .background(needsAttention ? LunaColors.accentSoft : LunaColors.surfaceElevated, in: Capsule())
+            .overlay(Capsule().strokeBorder(needsAttention ? LunaColors.accent.opacity(0.42) : LunaColors.separator, lineWidth: 0.5))
+        }
+        .buttonStyle(LunaTactileButtonStyle(scale: 0.95))
+        .accessibilityLabel("打开全屏画布视频工坊")
+    }
+
+    @ViewBuilder
     private var workspaceTopSlot: some View {
         switch workspaceMode {
-        case .standard: EmptyView()
-        case .videoStudio:
-            LunaVideoPipelineProgressBar(
-                currentStage: currentVideoStage,
-                executionMode: videoExecutionModeBinding,
-                isCollapsed: topStripCollapsedBinding(for: .videoStudio), isBusy: isComposerLocked
-            ) { sendVideoStudioQuickCommand($0.quickActionPrompt, attachCreativeParams: true) }
-            .transition(.move(edge: .top).combined(with: .opacity))
+        case .standard, .videoStudio: EmptyView()
         case .businessFinance:
             LunaFinanceFilterHeaderBar(filter: $financeFilter, isCollapsed: topStripCollapsedBinding(for: .businessFinance), isBusy: isComposerLocked) {
                 sendWorkspaceQuickCommand(financeFilter.buildQueryCommand())
@@ -1411,16 +1415,13 @@ public struct LunaMausBotChatView: View {
                 }
             }
             switch res.mode {
-            case .videoStudio:
-                let next = LunaVideoPipelineStage.infer(from: curMsgs)
-                if cachedVideoStage != next { cachedVideoStage = next }
             case .opsConsole:
                 let next = LunaOpsStatusSnapshot.extract(from: curMsgs)
                 if cachedOpsSnapshot != next { cachedOpsSnapshot = next }
             case .releaseDesk:
                 let next = LunaReleaseStatusSnapshot.extract(from: curMsgs)
                 if cachedReleaseSnapshot != next { cachedReleaseSnapshot = next }
-            case .standard, .businessFinance, .meetingMinutes:
+            case .standard, .videoStudio, .businessFinance, .meetingMinutes:
                 break
             }
         }
@@ -1440,8 +1441,7 @@ public struct LunaMausBotChatView: View {
     @ViewBuilder
     private var workspaceEmptyCard: some View {
         switch workspaceMode {
-        case .standard: emptyConversationCard
-        case .videoStudio: LunaVideoStudioEmptyCard(botName: botDisplayName, executionMode: videoExecutionModeBinding) { sendVideoStudioQuickCommand($0, attachCreativeParams: true) }
+        case .standard, .videoStudio: emptyConversationCard
         case .businessFinance: LunaFinanceEmptyCard(botName: botDisplayName, onQuickPrompt: sendWorkspaceQuickCommand)
         case .meetingMinutes:
             LunaMeetingEmptyCard(botName: botDisplayName, isBusy: isComposerLocked, onStartRecording: { Task { await meetingRecorder.startRecording() } }, onQuickPrompt: sendWorkspaceQuickCommand)
@@ -1453,9 +1453,7 @@ public struct LunaMausBotChatView: View {
     @ViewBuilder
     private var workspaceComposerAccessorySlot: some View {
         switch workspaceMode {
-        case .standard: EmptyView()
-        case .videoStudio:
-            LunaVideoComposerAccessoryBar(params: $videoParams, isBusy: isComposerLocked) { sendVideoStudioQuickCommand($0, attachCreativeParams: true) }
+        case .standard, .videoStudio: EmptyView()
         case .businessFinance:
             LunaFinanceComposerAccessoryBar(filter: financeFilter, isBusy: isComposerLocked, onSendCommand: sendWorkspaceQuickCommand)
         case .meetingMinutes:
@@ -1486,21 +1484,13 @@ public struct LunaMausBotChatView: View {
     }
 
     private func sendWorkspaceQuickCommand(_ command: String) {
-        sendVideoStudioQuickCommand(command, attachCreativeParams: false)
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        dispatchWorkspaceMessage(text: trimmed, files: [], errorFallback: "发送失败，请检查网络后重试。")
     }
 
     private func sendWorkspaceAudioAttachment(_ file: LunaPendingChatFile, prompt: String) {
         dispatchWorkspaceMessage(text: prompt, files: [file], errorFallback: "音频发送失败，请检查网络后重试。")
-    }
-
-    private func sendVideoStudioQuickCommand(_ command: String, attachCreativeParams: Bool) {
-        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        let mode: LunaVideoExecutionMode? = (workspaceMode == .videoStudio) ? videoExecutionMode : nil
-        let finalText = attachCreativeParams
-            ? videoParams.decorateMessage(trimmed, executionMode: mode)
-            : trimmed
-        dispatchWorkspaceMessage(text: finalText, files: [], errorFallback: "发送失败，请检查网络后重试。")
     }
 
     private func dispatchWorkspaceMessage(text: String, files: [LunaPendingChatFile], errorFallback: String) {
