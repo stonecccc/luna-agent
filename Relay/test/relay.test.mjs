@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { once, on } from 'node:events';
 import { randomBytes } from 'node:crypto';
 import WebSocket from 'ws';
-import { createRelay } from '../src/server.mjs';
+import { createRelay, isTrustedProxySource } from '../src/server.mjs';
 
 const test = (name, fn) => nodeTest(name, { timeout: 8000 }, fn);
 const newRoom = () => randomBytes(32).toString('hex');
@@ -59,7 +59,7 @@ async function barrier(ws) {
 
 test('health has only static product/protocol versions; no route or upgrade exposes rooms or PiWeb', async t => {
   const f = await fixture(t);
-  assert.equal(f.addr.address,'127.0.0.1');
+  assert.equal(f.addr.address, process.env.PI_LINK_HOST?.trim() || '127.0.0.1');
   const res = await fetch(f.base+'/pi-link/health');
   assert.equal(res.status,200);
   assert.deepEqual(await res.json(), {product:'pi-link-relay',version:'1.0.0',protocol:1});
@@ -68,6 +68,35 @@ test('health has only static product/protocol versions; no route or upgrade expo
   }
   assert.equal(await status(f.url+'?room=x'),404);
   assert.equal(await status(f.url+'/'),404);
+});
+
+test('listen defaults to 127.0.0.1 and allows explicit 0.0.0.0 binding for Docker', async t => {
+  const relay = createRelay();
+  const addr = await relay.listen(0, '0.0.0.0');
+  t.after(() => relay.close());
+  assert.equal(addr.address, '0.0.0.0');
+  const res = await fetch('http://127.0.0.1:' + addr.port + '/pi-link/health');
+  assert.equal(res.status, 200);
+});
+
+test('isTrustedProxySource canonicalizes IP and allows only loopback and RFC1918 private ranges', () => {
+  const lanIp = (...octets) => octets.join('.');
+  for (const trusted of [
+    '127.0.0.1', '::1', '0:0:0:0:0:0:0:1', '::ffff:127.0.0.1',
+    '10.0.0.1', '10.255.255.254', '::ffff:10.20.30.40',
+    '172.16.0.1', '172.18.0.2', '172.31.255.254', '::ffff:172.18.0.5',
+    lanIp(192, 168, 0, 1), lanIp(192, 168, 255, 254), '::ffff:' + lanIp(192, 168, 1, 10),
+  ]) {
+    assert.equal(isTrustedProxySource(trusted), true, `expected trusted: ${trusted}`);
+  }
+  for (const untrusted of [
+    '', null, undefined, 'not-an-ip', '10.0.0.1%eth0',
+    '172.15.255.255', '172.32.0.1', '::ffff:172.15.0.1', '::ffff:172.32.0.1',
+    '8.8.8.8', '1.1.1.1', '192.0.2.1', '192.169.0.1', '11.0.0.1',
+    '::ffff:8.8.8.8', '2001:db8::1', '10.999.0.1',
+  ]) {
+    assert.equal(isTrustedProxySource(untrusted), false, `expected untrusted: ${untrusted}`);
+  }
 });
 
 test('two concurrent rooms: ready/peer order, byte-exact bidirectional isolation, no replay across pairing or rejoin', async t => {

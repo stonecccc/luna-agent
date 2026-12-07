@@ -2,6 +2,7 @@ import { createRelay } from './server.mjs';
 
 async function main() {
   const port = Number(process.env.PI_LINK_PORT ?? 18106);
+  const host = process.env.PI_LINK_HOST?.trim() || '127.0.0.1';
   const proxy = process.env.PI_LINK_PROXY_MODE ?? '0';
   if (!Number.isInteger(port) || port < 1 || port > 65535 || !['0','1'].includes(proxy))
     throw new Error('configuration');
@@ -15,7 +16,7 @@ async function main() {
   }
   const configApi = (configDir || configTokens) ? { dataDir: configDir, tokens: configTokens } : null;
   const relay = createRelay({ proxyMode: proxy === '1', budgets, configApi });
-  await relay.listen(port);
+  await relay.listen(port, host);
   let stopping = false;
   const stop = async () => {
     if (stopping) return;

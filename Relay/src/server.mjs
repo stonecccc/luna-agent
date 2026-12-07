@@ -17,6 +17,20 @@ const control = Object.freeze({
 });
 const opposite = role => role === 'mac' ? 'phone' : 'mac';
 
+export function isTrustedProxySource(source) {
+  const ip = canonicalIp(source);
+  if (!ip) return false;
+  if (ip === '127.0.0.1' || ip === '::1') return true;
+  const parts = ip.split('.');
+  if (parts.length === 4) {
+    const [a, b] = parts.map(Number);
+    if (a === 10) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+  }
+  return false;
+}
+
 export function createRelay({ proxyMode = false, budgets = {}, configApi = null, ...overrides } = {}) {
   for (const [k,v] of Object.entries(overrides)) {
     if (!Object.hasOwn(defaults,k) || !Number.isSafeInteger(v) || v < 1 || v > 2**31-1)
@@ -124,9 +138,9 @@ export function createRelay({ proxyMode = false, budgets = {}, configApi = null,
     const source = socket.remoteAddress;
     let ip = canonicalIp(source);
     if (proxyMode) {
-      // This listener is bound exclusively to IPv4 loopback; only the local TLS proxy may set this.
+      // Only local loopback or private-network reverse proxies (e.g. Docker Caddy/Nginx) may set X-Real-IP.
       ip = canonicalIp(req.headers['x-real-ip']);
-      if (source !== '127.0.0.1' || !ip) return reject(400);
+      if (!isTrustedProxySource(source) || !ip) return reject(400);
     }
     const admission = budget.join(ip);
     if (admission.status !== 101) return reject(admission.status);
@@ -145,8 +159,8 @@ export function createRelay({ proxyMode = false, budgets = {}, configApi = null,
   const reap = setInterval(()=>budget.prune(),budget.interval);
   reap.unref();
   return {
-    async listen(port = 18106) {
-      server.listen(port,'127.0.0.1');
+    async listen(port = 18106, host = process.env.PI_LINK_HOST?.trim() || '127.0.0.1') {
+      server.listen(port, host);
       await once(server,'listening');
       return server.address();
     },
