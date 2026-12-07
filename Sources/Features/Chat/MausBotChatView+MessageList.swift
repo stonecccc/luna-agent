@@ -506,9 +506,7 @@ extension LunaMausBotChatView {
                 }.padding(.horizontal, 12)
             } else if hasVisible {
                 let segments = renderedText.isEmpty ? [] : LunaMarkdownView.parseSegments(renderedText, isStreaming: isStreamingMsg)
-                let mdSplit: (markdownDocs: [LunaMarkdownPreviewReference], otherFiles: [LunaChatAttachmentItem]) = msg.isUser
-                    ? ([], extracted.files)
-                    : LunaMarkdownLinkExtractor.extract(fromText: renderedText, files: extracted.files)
+                let mdSplit = mdSplitForActions
                 #if os(iOS)
                 let visualPad: CGFloat = 4
                 #else
@@ -543,6 +541,7 @@ extension LunaMausBotChatView {
                         HStack {
                             if msg.isUser { Spacer(minLength: 40) }
                             LunaChatBubbleFilesView(files: mdSplit.otherFiles)
+                                .equatable()
                                 .contextMenu {
                                     if !quoteFallbackText.isEmpty {
                                         messageContextMenu(id: msg.id, senderLabel: msg.isUser ? "我" : botDisplayName, text: quoteFallbackText)
@@ -604,6 +603,7 @@ extension LunaMausBotChatView {
 
                     if !mdSplit.markdownDocs.isEmpty {
                         LunaInlineMarkdownPreviewStrip(documents: mdSplit.markdownDocs, isStreamingParent: isStreamingMsg)
+                            .equatable()
                             .padding(.horizontal, 16)
                             .padding(.top, 2)
                     }

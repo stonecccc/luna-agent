@@ -971,7 +971,7 @@ struct LunaMausBoardTaskDetailView: View {
                 let segments = renderedText.isEmpty ? [] : LunaMarkdownView.parseSegments(renderedText, isStreaming: isStreaming)
                 VStack(alignment: msg.isUser ? .trailing : .leading, spacing: 6) {
                     if !extracted.images.isEmpty { HStack { if msg.isUser { Spacer(minLength: 36) }; LunaChatBubbleImagesView(images: extracted.images) } }
-                    if !mdSplit.otherFiles.isEmpty { HStack { if msg.isUser { Spacer(minLength: 36) }; LunaChatBubbleFilesView(files: mdSplit.otherFiles) } }
+                    if !mdSplit.otherFiles.isEmpty { HStack { if msg.isUser { Spacer(minLength: 36) }; LunaChatBubbleFilesView(files: mdSplit.otherFiles).equatable() } }
                     ForEach(segments) { seg in
                         switch seg {
                         case .text(_, let blocks):
@@ -1008,6 +1008,7 @@ struct LunaMausBoardTaskDetailView: View {
                     }
                     if !mdSplit.markdownDocs.isEmpty {
                         LunaInlineMarkdownPreviewStrip(documents: mdSplit.markdownDocs, isStreamingParent: isStreaming)
+                            .equatable()
                             .padding(.top, 2)
                     }
                     if !jumpTargets.isEmpty { LunaBotJumpChipsRow(targets: jumpTargets) { handleJump(to: $0) }.padding(.top, 2) }

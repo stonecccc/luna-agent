@@ -128,14 +128,14 @@ struct LunaInlineVideoPlayerCard: View {
         VStack(alignment: .leading, spacing: 8) {
             if let player, localVideoURL != nil {
                 LunaNativeAVPlayerView(player: showFullScreenPlayer ? nil : player, isFullScreen: false)
-                    .frame(maxWidth: 320).frame(height: 196)
+                    .frame(maxWidth: 300).frame(height: LunaChatFileCardStabilityPolicy.videoCardFixedHeight)
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(LunaColors.separator.opacity(0.6), lineWidth: 0.6))
             } else {
                 Button { Task { await prepareAndPlay() } } label: {
                     ZStack {
-                        if let thumb = thumbnail ?? localThumbnail { Image(uiImage: thumb).resizable().scaledToFill().frame(maxWidth: 300).frame(height: 176).clipped() }
-                        else { RoundedRectangle(cornerRadius: 14, style: .continuous).fill(LunaColors.surfaceRecessed).frame(maxWidth: 300).frame(height: 176) }
+                        if let thumb = thumbnail ?? localThumbnail { Image(uiImage: thumb).resizable().scaledToFill().frame(maxWidth: 300).frame(height: LunaChatFileCardStabilityPolicy.videoCardFixedHeight).clipped() }
+                        else { RoundedRectangle(cornerRadius: 14, style: .continuous).fill(LunaColors.surfaceRecessed).frame(maxWidth: 300).frame(height: LunaChatFileCardStabilityPolicy.videoCardFixedHeight) }
                         Color.black.opacity(0.28)
                         VStack(spacing: 8) {
                             ZStack {
@@ -167,7 +167,7 @@ struct LunaInlineVideoPlayerCard: View {
                             Spacer()
                         }
                     }
-                    .frame(maxWidth: 300).frame(height: 176).clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .frame(maxWidth: 300).frame(height: LunaChatFileCardStabilityPolicy.videoCardFixedHeight).clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(LunaColors.separator.opacity(0.6), lineWidth: 0.6))
                 }.buttonStyle(.plain)
             }
@@ -204,6 +204,7 @@ struct LunaInlineVideoPlayerCard: View {
                         .foregroundStyle(LunaColors.primaryText).padding(.horizontal, 10).padding(.vertical, 6).background(LunaColors.surfaceElevated, in: Capsule())
                 }.buttonStyle(LunaTactileButtonStyle(scale: 0.95)).disabled(isDownloading)
             }
+            .frame(height: 30)
 
             if let toast = saveToast { Text(toast).font(.caption2.weight(.medium)).foregroundStyle(LunaColors.success).padding(.horizontal, 4) }
             if let err = errorMessage {
@@ -213,20 +214,22 @@ struct LunaInlineVideoPlayerCard: View {
                 }.padding(.horizontal, 4)
             }
         }
-        .onAppear {
+        .task(id: file.stableIdentity) {
             let cached = LunaAttachmentDownloader.localCacheURL(for: file)
-            guard FileManager.default.fileExists(atPath: cached.path) else { return }
-            localVideoURL = cached
+            let exists = await Task.detached(priority: .utility) {
+                FileManager.default.fileExists(atPath: cached.path)
+            }.value
+            guard !Task.isCancelled, exists else { return }
+            if localVideoURL != cached { localVideoURL = cached }
             if thumbnail == nil && localThumbnail == nil {
                 if let hit = LunaVideoThumbMetaCache.shared.get(cached.path) {
                     localThumbnail = hit.image; localDurationText = hit.durationText
                 } else {
-                    Task {
-                        let meta = await LunaVideoThumbnailExtractor.extract(from: cached, maxDimension: 480)
-                        let durText = meta.durationSeconds.flatMap { $0 > 0 ? LunaAttachmentFormatters.formatDuration($0) : nil }
-                        LunaVideoThumbMetaCache.shared.set(.init(image: meta.thumbnail, durationText: durText), for: cached.path)
-                        localThumbnail = meta.thumbnail; localDurationText = durText
-                    }
+                    let meta = await LunaVideoThumbnailExtractor.extract(from: cached, maxDimension: 480)
+                    guard !Task.isCancelled else { return }
+                    let durText = meta.durationSeconds.flatMap { $0 > 0 ? LunaAttachmentFormatters.formatDuration($0) : nil }
+                    LunaVideoThumbMetaCache.shared.set(.init(image: meta.thumbnail, durationText: durText), for: cached.path)
+                    localThumbnail = meta.thumbnail; localDurationText = durText
                 }
             }
         }

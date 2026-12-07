@@ -349,7 +349,7 @@ struct CollabMemberDrilldownSheet: View {
                     LunaChatBubbleImagesView(images: extracted.images)
                 }
                 if !mdSplit.otherFiles.isEmpty {
-                    LunaChatBubbleFilesView(files: mdSplit.otherFiles)
+                    LunaChatBubbleFilesView(files: mdSplit.otherFiles).equatable()
                 }
                 if !renderedText.isEmpty {
                     let segments = LunaMarkdownView.parseSegments(renderedText, isStreaming: false)
@@ -379,7 +379,7 @@ struct CollabMemberDrilldownSheet: View {
                     )
                 }
                 if !mdSplit.markdownDocs.isEmpty {
-                    LunaInlineMarkdownPreviewStrip(documents: mdSplit.markdownDocs, isStreamingParent: false)
+                    LunaInlineMarkdownPreviewStrip(documents: mdSplit.markdownDocs, isStreamingParent: false).equatable()
                 }
             }
             let copyText = LunaMessageShareableContentBuilder.build(
