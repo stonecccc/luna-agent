@@ -47,7 +47,7 @@ curl -fsSL https://raw.githubusercontent.com/stonecccc/luna-agent/main/Scripts/i
 ### 第 2 步 · 手机装 Luna，对准屏幕扫一下，3 秒直连
 
 1. 在 iPhone / iPad 安装苹果官方 [TestFlight](https://apps.apple.com/app/testflight/id899247664)，然后点此加入公测：**[安装 Luna Agent 公测版](https://testflight.apple.com/join/XZb7qEkk)**（Mac 预编译安装包可在 **[GitHub Releases](https://github.com/stonecccc/luna-agent/releases/latest)** 获取）。
-2. 打开手机上的 Luna，首屏直接对准电脑屏幕上的二维码一扫。
+2. 打开手机上的 Luna，首屏默认使用**官方中转（`https://llmrelay.ai`）**，直接对准电脑屏幕上的二维码一扫即可；如需自建服务端，可在首屏或「设置 → 服务与接口」一键切换为**私有化部署**并填写自有网关/中转地址。
 3. **3 秒内自动校验连通并直接进入聊天**——在家同 Wi-Fi 毫秒级直连，外出时自动无缝切到加密通道，无需手动切换。
 
 > **Mac 安装包（`.dmg`）小贴士：** 首次双击打开从 [GitHub Releases](https://github.com/stonecccc/luna-agent/releases/latest) 下载的 Mac 安装包时，如果系统提示“无法验证开发者”，只需右键点一下图标选「打开」（或在「系统设置 → 隐私与安全性」点「仍要打开」）即可正常使用；希望离开电脑时手机也一直在线，建议插电并在「系统设置 → 电池 / 节能」开启“防止自动进入睡眠”。
@@ -115,7 +115,7 @@ curl -fsSL https://raw.githubusercontent.com/stonecccc/luna-agent/main/Scripts/i
    curl -fsSL https://raw.githubusercontent.com/stonecccc/luna-agent/main/Scripts/install-mac.sh | bash
    ```
    A high-contrast QR code pops up automatically (with terminal QR fallback). Use `luna-pair` anytime to show a fresh 5-minute single-use QR code, or `luna doctor --fix` for automated health checks.
-2. **Install on iPhone / iPad via [Apple TestFlight](https://testflight.apple.com/join/XZb7qEkk)** (or grab the latest macOS package from [GitHub Releases](https://github.com/stonecccc/luna-agent/releases/latest)), open the app, and scan the QR code — connects in ~3 seconds over local Wi-Fi with automatic fallback to encrypted remote channels (Tailscale / HTTPS tunnel).
+2. **Install on iPhone / iPad via [Apple TestFlight](https://testflight.apple.com/join/XZb7qEkk)** (or grab the latest macOS package from [GitHub Releases](https://github.com/stonecccc/luna-agent/releases/latest)), open the app, and scan the QR code — defaults to the **Official Relay (`https://llmrelay.ai`)** for zero-config setup, or switch to **Self-Hosted (Private Deployment)** right on onboarding or in **Settings → API & Services** to point at your own gateway/relay. Connects in ~3 seconds over local Wi-Fi with automatic fallback to encrypted remote channels.
 
 ---
 
@@ -157,7 +157,7 @@ flowchart LR
 
 ### 2. 公网服务器自托管（Docker Compose）
 
-适合需要独立公网域名、团队看板或自托管中继的进阶用户：
+适合需要独立公网域名、团队看板或自托管中继的进阶用户（部署完成后，在 App 首次引导或「设置 → 服务与接口」切换为**私有化部署**，填入自有网关与私有中转地址即可）：
 
 ```bash
 cd deploy/selfhost

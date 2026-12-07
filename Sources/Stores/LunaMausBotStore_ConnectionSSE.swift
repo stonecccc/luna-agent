@@ -505,7 +505,15 @@ extension LunaMausBotStore {
         }
 
         if ev.isBoardEvent {
-            Task { @MainActor [weak self] in await self?.refreshBoard() }
+            let isWhiteboardEvent = ev.isWhiteboardEvent
+            Task { @MainActor [weak self] in
+                if !isWhiteboardEvent {
+                    await self?.refreshBoard()
+                }
+                if isWhiteboardEvent || LunaWhiteboardStore.shared.hasLoadedLocal {
+                    await LunaWhiteboardStore.shared.pullFromServerIfPossible()
+                }
+            }
             return
         }
 
@@ -712,6 +720,7 @@ struct LunaParsedSSEEvent: Sendable {
     let isContextSummarizing: Bool
     let contextActiveFlag: Bool
     let isBoardEvent: Bool
+    let isWhiteboardEvent: Bool
     let shouldRefreshMessages: Bool
     let isStatusOrRuntimeEvent: Bool
     let activityText: String?
@@ -785,7 +794,8 @@ enum LunaSSEBackgroundParser {
         let isContextSummarizing = rawType == "context.summarizing" || kind == "context.summarizing"
         let isContextEvent = isContextSummarizing || rawType == "context.compacted" || kind == "context.compacted"
         let contextActiveFlag = (nested?["active"] as? Bool) ?? (json["active"] as? Bool) ?? isContextSummarizing
-        let isBoardEvent = !isWidgetEvent && (rawType.contains("board") || rawType.contains("card") || kind.contains("board"))
+        let isWhiteboardEvent = !isWidgetEvent && (rawType.contains("whiteboard") || kind.contains("whiteboard"))
+        let isBoardEvent = isWhiteboardEvent || (!isWidgetEvent && (rawType.contains("board") || rawType.contains("card") || kind.contains("board")))
         let shouldRefreshMessages = LunaStreamBubbleCoordinator.shouldRefreshMessagesForSSE(
             rawType: rawType,
             kind: kind,
@@ -815,6 +825,7 @@ enum LunaSSEBackgroundParser {
             isContextSummarizing: isContextSummarizing,
             contextActiveFlag: contextActiveFlag,
             isBoardEvent: isBoardEvent,
+            isWhiteboardEvent: isWhiteboardEvent,
             shouldRefreshMessages: shouldRefreshMessages,
             isStatusOrRuntimeEvent: isStatusOrRuntimeEvent,
             activityText: activityText

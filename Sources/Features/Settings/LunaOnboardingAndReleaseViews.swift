@@ -273,10 +273,12 @@ struct LunaOnboardingView: View {
     let onFinish: () -> Void
 
     @Environment(\.openURL) private var openURL
+    @State private var deploymentMode: LunaDeploymentMode = .officialRelay
     @State private var showAdvancedSetup = false
     @State private var showMacGuideSheet = false
     @State private var mausBotURL = ""
     @State private var mausBotToken = ""
+    @State private var privateRelayURL = ""
     @State private var showFileImporter = false
     @State private var isTesting = false
     @State private var activeError: LunaUserFacingError? = nil
@@ -412,6 +414,8 @@ struct LunaOnboardingView: View {
                     .foregroundStyle(LunaColors.secondaryText)
             }
             .padding(.top, 8)
+
+            deploymentModePickerCard
 
             if macPairedSuccess {
                 VStack(spacing: 14) {
@@ -594,6 +598,8 @@ struct LunaOnboardingView: View {
             }
             .padding(.top, 4)
 
+            deploymentModePickerCard
+
             if scanPhase == .failed, let err = activeError {
                 LunaFriendlyErrorCard(
                     error: err,
@@ -687,10 +693,43 @@ struct LunaOnboardingView: View {
     }
     #endif
 
+    // MARK: - 服务方式切换卡（默认官方中转 llmrelay.ai / 支持私有化部署）
+
+    private var deploymentModePickerCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Picker("服务方式", selection: $deploymentMode) {
+                ForEach(LunaDeploymentMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            .onChange(of: deploymentMode) { _, nextMode in
+                LunaHaptics.selection()
+                persistDeploymentModeSelection(nextMode)
+                if nextMode == .privateDeployment {
+                    withAnimation(.easeInOut(duration: 0.2)) { showAdvancedSetup = true }
+                }
+            }
+
+            HStack(alignment: .center, spacing: 8) {
+                Image(systemName: deploymentMode == .officialRelay ? "sparkles" : "server.rack")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(LunaColors.accent)
+                Text(deploymentMode.shortDescription)
+                    .font(.caption)
+                    .foregroundStyle(LunaColors.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(12)
+        .background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
     // MARK: - 底部折叠「高级连接」（默认收起，完整保留手动配置与导入文件）
 
     private var advancedFoldout: some View {
-        DisclosureGroup("高级连接", isExpanded: $showAdvancedSetup) {
+        DisclosureGroup(deploymentMode == .privateDeployment ? "手动填写私有服务器" : "高级连接", isExpanded: $showAdvancedSetup) {
             VStack(alignment: .leading, spacing: 12) {
                 if let clip = clipboardPairCode, !clip.isEmpty {
                     Button {
@@ -706,7 +745,25 @@ struct LunaOnboardingView: View {
                     .buttonStyle(.plain)
                 }
 
-                TextField("连接地址（例如 https://你的地址）", text: $mausBotURL)
+                if deploymentMode == .officialRelay {
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.seal.fill")
+                            .font(.caption)
+                            .foregroundStyle(LunaColors.success)
+                        Text("默认官方中转：\(LunaDeploymentMode.officialRelayURL)")
+                            .font(.caption)
+                            .foregroundStyle(LunaColors.secondaryText)
+                        Spacer()
+                    }
+                } else {
+                    TextField("私有中转地址（选填，例如 https://你的中转地址）", text: $privateRelayURL)
+                        .textFieldStyle(.roundedBorder)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+
+                TextField(deploymentMode == .privateDeployment ? "私有网关地址（例如 https://你的服务器地址）" : "连接地址（例如 https://你的地址）", text: $mausBotURL)
                     .textFieldStyle(.roundedBorder)
                     .keyboardType(.URL)
                     .textInputAutocapitalization(.never)
@@ -833,14 +890,47 @@ struct LunaOnboardingView: View {
 
     private func loadDraft() {
         let api = configStore.config.api
+        deploymentMode = api.deploymentMode
         mausBotURL = api.mausBotURL
         mausBotToken = api.mausBotToken.isEmpty ? (LunaKeychain.loadMausBotToken() ?? "") : api.mausBotToken
+        privateRelayURL = LunaDeploymentMode.isOfficialRelayURL(api.relayBaseURL) ? "" : api.relayBaseURL
+    }
+
+    private func persistDeploymentModeSelection(_ mode: LunaDeploymentMode) {
+        let existing = configStore.config.api
+        guard existing.deploymentMode != mode else { return }
+        configStore.updateAPI({ api in
+            _ = api.applyDeploymentModeSwitch(to: mode)
+        }, message: mode == .officialRelay ? "已切换为官方中转服务" : "已切换为私有化部署")
+        if mode == .privateDeployment && LunaDeploymentMode.isOfficialRelayURL(privateRelayURL) {
+            privateRelayURL = ""
+        }
     }
 
     private func saveManualAndVerify() async {
         var api = configStore.config.api
+        let prevMode = api.deploymentMode
+        let prevEffectiveRelay = api.effectiveRelayBaseURL
+        api.deploymentMode = deploymentMode
         api.mausBotURL = mausBotURL
         api.mausBotToken = mausBotToken
+        if deploymentMode == .officialRelay {
+            if api.relayBaseURL.isEmpty || !LunaDeploymentMode.isOfficialRelayURL(api.relayBaseURL) {
+                api.relayBaseURL = LunaDeploymentMode.officialRelayURL
+            }
+        } else {
+            let trimmedPrivateRelay = privateRelayURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            api.relayBaseURL = LunaDeploymentMode.isOfficialRelayURL(trimmedPrivateRelay) ? "" : trimmedPrivateRelay
+        }
+        if LunaDeploymentMode.shouldClearRelayCredential(
+            previousMode: prevMode,
+            previousEffectiveRelayURL: prevEffectiveRelay,
+            nextMode: api.deploymentMode,
+            nextEffectiveRelayURL: api.effectiveRelayBaseURL
+        ) {
+            api.relayAPIKey = ""
+            LunaKeychain.deleteRelayAPIKey()
+        }
         api.normalize()
         store.saveUnifiedAPIConfig(api)
         await verifyAndEnterIfReady()

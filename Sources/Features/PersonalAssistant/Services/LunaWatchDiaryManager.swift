@@ -619,7 +619,7 @@ final class LunaWatchDiaryManager: NSObject {
 
     func resolvedSTTChannel() -> ResolvedSTTChannel {
         let api = AppConfigStore.shared.config.api
-        let globalBase = api.relayBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let globalBase = api.effectiveRelayBaseURL
         let globalKey = (LunaKeychain.loadRelayAPIKey() ?? api.relayAPIKey).trimmingCharacters(in: .whitespacesAndNewlines)
         let legacyBase = settings.apiBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let legacyKey = WatchDiaryKeychain.loadSTTAPIKey().trimmingCharacters(in: .whitespacesAndNewlines)
@@ -750,7 +750,7 @@ final class LunaWatchDiaryManager: NSObject {
         guard !valid.isEmpty else { lastError = "所选录音还没有转写好的文字，请先完成转写。"; return nil }
         await LunaSystemModelTiersStore.shared.refreshIfNeeded()
         let api = AppConfigStore.shared.config.api, rawBase = settings.summaryBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let baseURL = rawBase.isEmpty ? api.relayBaseURL.trimmingCharacters(in: .whitespacesAndNewlines) : rawBase
+        let baseURL = rawBase.isEmpty ? api.effectiveRelayBaseURL : rawBase
         let effectiveKey = [WatchDiaryKeychain.loadSummaryAPIKey(), WatchDiaryKeychain.loadSTTAPIKey(), LunaKeychain.loadRelayAPIKey() ?? api.relayAPIKey]
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""
         guard !baseURL.isEmpty, !effectiveKey.isEmpty else { lastError = "尚未连接助理服务，请先「重新扫码」，或直接把文字「发给 \(LunaMausBotStore.shared.primaryBotName) 跟进」。"; return nil }

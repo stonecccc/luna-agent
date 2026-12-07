@@ -2,10 +2,13 @@ import SwiftUI
 
 struct LunaBoardView: View {
     @Environment(\.lunaLayoutClass) private var layoutClass
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(LunaStore.self) private var appStore
     private var maus = LunaMausBotStore.shared
     @State private var router = AppRouter.shared
 
     @State private var displayMode: LunaBoardDisplayMode = .list
+    @State private var lastAutoRefreshAt: Date = .distantPast
     @State private var whiteboardDetailItem: LunaMausUnifiedBoardItem? = nil
     @State private var whiteboardCollabGroup: LunaBoardCollabGroup? = nil
     @State private var selectedBotId = ""; @State private var selectedColumnFilter: LunaMausBoardColumn? = nil
@@ -71,6 +74,7 @@ struct LunaBoardView: View {
                 NavigationStack {
                     LunaWhiteboardView(
                         displayMode: $displayMode,
+                        includePrimaryBot: includePrimaryBot,
                         boardItems: allItems,
                         collabGroups: allCollabGroups,
                         onOpenTaskDetail: { item in
@@ -102,6 +106,9 @@ struct LunaBoardView: View {
                         },
                         onResumeGroup: { group in
                             triggerResume(items: group.interruptedItems, groupId: group.id, groupTitle: group.title)
+                        },
+                        onRefresh: {
+                            await refreshAll(includeWhiteboard: true, force: true)
                         }
                     )
                     .lunaHideNavigationBar()
@@ -158,15 +165,41 @@ struct LunaBoardView: View {
             LunaMausCreateBoardCardSheet(defaultColumn: createDefaultColumn, defaultBotId: selectedBotId.isEmpty ? (maus.subBots.first?.id ?? "") : selectedBotId)
         }
         .sheet(isPresented: $showSettings) { LunaSettingsView() }
-        .task { maus.reloadConfigFromPersistence(); if maus.isConfigured { await refreshAll() } }
+        .task { maus.reloadConfigFromPersistence(); if maus.isConfigured { await refreshAll(includeWhiteboard: displayMode == .whiteboard, force: true) } }
+        .onChange(of: appStore.selectedTab) { _, next in
+            guard next == .board, maus.isConfigured else { return }
+            Task { await refreshAll(includeWhiteboard: displayMode == .whiteboard, force: false) }
+        }
+        .onChange(of: displayMode) { _, next in
+            guard maus.isConfigured else { return }
+            if next == .whiteboard {
+                Task { await refreshAll(includeWhiteboard: true, force: false) }
+            }
+        }
+        .onChange(of: scenePhase) { _, next in
+            guard next == .active, appStore.selectedTab == .board, maus.isConfigured else { return }
+            Task { await refreshAll(includeWhiteboard: displayMode == .whiteboard, force: false) }
+        }
     }
 
     private func consumePendingRoute() {
         if let pending = router.pendingBoardItem { activeTaskDetail = pending; router.pendingBoardItem = nil }
     }
 
-    private func refreshAll() async {
-        async let b: Void = maus.refreshBots(); async let bd: Void = maus.refreshBoard(); _ = await (b, bd)
+    private func refreshAll(includeWhiteboard: Bool = false, force: Bool = false) async {
+        let now = Date()
+        if !force, now.timeIntervalSince(lastAutoRefreshAt) < 2.0 {
+            return
+        }
+        lastAutoRefreshAt = now
+        async let b: Void = maus.refreshBots()
+        async let bd: Void = maus.refreshBoard()
+        if includeWhiteboard {
+            async let wb: Void = LunaWhiteboardStore.shared.pullFromServerIfPossible()
+            _ = await (b, bd, wb)
+        } else {
+            _ = await (b, bd)
+        }
         await refreshActiveBoardJobs()
     }
 
@@ -202,7 +235,7 @@ struct LunaBoardView: View {
                 }
             }.padding(16)
         }
-        .background(LunaColors.background).refreshable { await refreshAll() }
+        .background(LunaColors.background).refreshable { await refreshAll(includeWhiteboard: false, force: true) }
     }
 
     private func triggerResume(items: [LunaMausUnifiedBoardItem], groupId: String? = nil, groupTitle: String? = nil) {

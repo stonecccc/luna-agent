@@ -61,11 +61,13 @@ struct LunaBoardModeSegmentedSwitch: View {
 
 struct LunaWhiteboardView: View {
     @Binding var displayMode: LunaBoardDisplayMode
+    var includePrimaryBot: Bool = false
     let boardItems: [LunaMausUnifiedBoardItem]
     let collabGroups: [LunaBoardCollabGroup]
     let onOpenTaskDetail: (LunaMausUnifiedBoardItem) -> Void
     var onOpenCollabGroup: ((LunaBoardCollabGroup) -> Void)? = nil
     let onResumeGroup: (LunaBoardCollabGroup) -> Void
+    var onRefresh: (() async -> Void)? = nil
 
     private var maus = LunaMausBotStore.shared
     private var whiteboard = LunaWhiteboardStore.shared
@@ -101,6 +103,7 @@ struct LunaWhiteboardView: View {
     @State private var showImportTaskSheet = false
     @State private var showAIDispatchSheet = false
     @State private var isDispatchingAI = false
+    @State private var isManualRefreshing = false
     @State private var aiDispatchError: String? = nil
     @State private var lastFailedDispatch: (selectedIds: Set<String>, intent: LunaWhiteboardAIDispatchIntent, note: String)? = nil
 
@@ -148,6 +151,12 @@ struct LunaWhiteboardView: View {
 
     private var isCompactSemanticZoom: Bool {
         viewport.zoomScale < 0.60
+    }
+
+    private var boardSyncSignature: String {
+        let itemSig = boardItems.map { "\($0.id)|\($0.column.rawValue)|\($0.isWorking ? 1 : 0)|\($0.needsAttention ? 1 : 0)|\(Int($0.updatedAtMs))" }.joined(separator: ";")
+        let groupSig = collabGroups.map { "\($0.id)|\($0.resolvedColumn.rawValue)|\($0.completedCount)/\($0.totalCount)|\($0.interruptedItems.count)" }.joined(separator: ";")
+        return "\(itemSig)#\(groupSig)"
     }
 
     var body: some View {
@@ -257,6 +266,17 @@ struct LunaWhiteboardView: View {
         .task {
             await whiteboard.loadIfNeeded(boardItems: boardItems, collabGroups: collabGroups)
             fitRequestToken &+= 1
+            if let onRefresh {
+                await onRefresh()
+            }
+        }
+        .onChange(of: boardSyncSignature) { _, _ in
+            guard whiteboard.hasLoadedLocal else { return }
+            let hadOnlyStarter = whiteboard.document.nodes.count <= 1
+            let changed = whiteboard.syncWithBoard(boardItems: boardItems, collabGroups: collabGroups)
+            if changed && hadOnlyStarter {
+                fitRequestToken &+= 1
+            }
         }
         .onDisappear {
             offContentTimerTask?.cancel()
@@ -515,6 +535,27 @@ struct LunaWhiteboardView: View {
             Spacer()
 
             Button {
+                triggerManualRefresh(forceIncludeDismissed: false)
+            } label: {
+                Group {
+                    if isManualRefreshing || whiteboard.syncState == .syncing {
+                        ProgressView()
+                            .controlSize(.mini)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                }
+                .foregroundStyle(LunaColors.primaryText)
+                .frame(width: 34, height: 34)
+                .background(LunaColors.glassSurface, in: Circle())
+                .overlay(Circle().strokeBorder(LunaColors.separator, lineWidth: 0.6))
+            }
+            .buttonStyle(LunaTactileButtonStyle(scale: 0.94))
+            .disabled(isManualRefreshing)
+            .accessibilityLabel("刷新白板")
+
+            Button {
                 LunaHaptics.selection()
                 showReturnToCenterPill = false
                 fitRequestToken &+= 1
@@ -530,6 +571,11 @@ struct LunaWhiteboardView: View {
             .accessibilityLabel("一键居中")
 
             Menu {
+                Button {
+                    triggerManualRefresh(forceIncludeDismissed: true)
+                } label: {
+                    Label("同步最新任务", systemImage: "arrow.triangle.2.circlepath")
+                }
                 Button {
                     showImportTaskSheet = true
                 } label: {
@@ -804,6 +850,33 @@ struct LunaWhiteboardView: View {
     }
 
     // MARK: - Actions
+
+    private func triggerManualRefresh(forceIncludeDismissed: Bool) {
+        guard !isManualRefreshing else { return }
+        LunaHaptics.selection()
+        isManualRefreshing = true
+        Task {
+            if let onRefresh {
+                await onRefresh()
+            } else {
+                await whiteboard.pullFromServerIfPossible()
+            }
+            let latestItems = maus.boardItems(includePrimaryBot: includePrimaryBot)
+            let latestGroups = maus.buildCollabGroups(from: latestItems).groups
+            let added = whiteboard.syncWithBoard(
+                boardItems: latestItems,
+                collabGroups: latestGroups,
+                forceIncludeDismissed: forceIncludeDismissed
+            )
+            isManualRefreshing = false
+            if added {
+                fitRequestToken &+= 1
+                whiteboard.showBanner("白板已同步最新任务")
+            } else {
+                whiteboard.showBanner("白板已是最新状态")
+            }
+        }
+    }
 
     private func handleTap(
         node: JSONCanvasNode,

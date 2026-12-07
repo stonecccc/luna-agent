@@ -150,7 +150,7 @@ extension LunaHealthManager {
         await LunaSystemModelTiersStore.shared.refreshIfNeeded()
         let diarySettings = LunaWatchDiaryManager.shared.settings, api = AppConfigStore.shared.config.api
         let rawBase = diarySettings.summaryBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let baseURL = rawBase.isEmpty ? api.relayBaseURL.trimmingCharacters(in: .whitespacesAndNewlines) : rawBase
+        let baseURL = rawBase.isEmpty ? api.effectiveRelayBaseURL : rawBase
         let apiKey = [WatchDiaryKeychain.loadSummaryAPIKey(), WatchDiaryKeychain.loadSTTAPIKey(), LunaKeychain.loadRelayAPIKey() ?? api.relayAPIKey].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""
         guard !baseURL.isEmpty, !apiKey.isEmpty else { aiAnalysisNotice = force ? "尚未连接助理服务，请先「重新扫码」，连接后即可直接分析今日状态。" : nil; return }
         let chosenModel = LunaPersonalAssistantModelResolver.resolveModelId(localFallback: diarySettings.summaryModel)

@@ -2,6 +2,117 @@ import Foundation
 
 // MARK: - Schema v4 统一配置模型（兼容旧 JSON 解码）
 
+// BEGIN_LUNA_DEPLOYMENT_MODE_CORE
+public enum LunaDeploymentMode: String, Codable, Hashable, CaseIterable, Identifiable, Sendable {
+    case officialRelay = "official-relay"
+    case privateDeployment = "private-deployment"
+
+    public static let officialRelayURL = "https://llmrelay.ai"
+    public static let officialRelayHost = "llmrelay.ai"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .officialRelay: return "官方中转"
+        case .privateDeployment: return "私有化部署"
+        }
+    }
+
+    public var fullTitle: String {
+        switch self {
+        case .officialRelay: return "官方中转服务（LLMRelay）"
+        case .privateDeployment: return "私有化部署（自建服务器）"
+        }
+    }
+
+    public var shortDescription: String {
+        switch self {
+        case .officialRelay: return "默认由官方中转（llmrelay.ai）提供服务，开箱即用、免自建"
+        case .privateDeployment: return "连接企业或个人自建服务器，支持扫码或手动填写地址"
+        }
+    }
+
+    public var badgeText: String {
+        switch self {
+        case .officialRelay: return "官方中转"
+        case .privateDeployment: return "私有部署"
+        }
+    }
+
+    public static func normalizedRelayHost(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return "" }
+        let withScheme = trimmed.contains("://") ? trimmed : "https://\(trimmed)"
+        return URL(string: withScheme)?.host?.lowercased() ?? ""
+    }
+
+    public static func isOfficialRelayURL(_ raw: String) -> Bool {
+        normalizedRelayHost(raw) == officialRelayHost
+    }
+
+    public static func inferred(fromRelayBaseURL raw: String) -> LunaDeploymentMode {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .officialRelay }
+        return isOfficialRelayURL(trimmed) ? .officialRelay : .privateDeployment
+    }
+
+    /// 规范化生效的中转地址：
+    /// - 官方模式：始终解析到官方中转（若显式填了官方域名带路径则保留，否则回落标准官方根地址；不沿用私有地址）
+    /// - 私有模式：严禁回落或沿用官方域名，若已存地址是官方域名则返回空串
+    public static func resolveEffectiveRelayBaseURL(mode: LunaDeploymentMode, relayBaseURL: String) -> String {
+        let trimmed = relayBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch mode {
+        case .officialRelay:
+            return isOfficialRelayURL(trimmed) ? trimmed : officialRelayURL
+        case .privateDeployment:
+            return isOfficialRelayURL(trimmed) ? "" : trimmed
+        }
+    }
+
+    /// 判断部署模式或中转域名变更时，是否必须清空旧的中转口令，防止私有口令发往官方域名或跨域名泄露。
+    public static func shouldClearRelayCredential(
+        previousMode: LunaDeploymentMode,
+        previousEffectiveRelayURL: String,
+        nextMode: LunaDeploymentMode,
+        nextEffectiveRelayURL: String
+    ) -> Bool {
+        if previousMode != nextMode { return true }
+        let prevHost = normalizedRelayHost(previousEffectiveRelayURL)
+        let nextHost = normalizedRelayHost(nextEffectiveRelayURL)
+        if !prevHost.isEmpty && prevHost != nextHost { return true }
+        return false
+    }
+
+    /// 执行部署模式切换时的标准地址与凭据清洗结果（纯函数，便于直接单测）。
+    public static func transitionRelayConfig(
+        previousMode: LunaDeploymentMode,
+        previousRelayBaseURL: String,
+        previousRelayAPIKey: String,
+        to nextMode: LunaDeploymentMode
+    ) -> (relayBaseURL: String, relayAPIKey: String, clearedCredential: Bool) {
+        let prevEffective = resolveEffectiveRelayBaseURL(mode: previousMode, relayBaseURL: previousRelayBaseURL)
+        let trimmed = previousRelayBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nextRelayBaseURL: String
+        switch nextMode {
+        case .officialRelay:
+            nextRelayBaseURL = isOfficialRelayURL(trimmed) ? trimmed : officialRelayURL
+        case .privateDeployment:
+            // 切到私有模式时，必须清掉官方域名，防止私有模式下误发官方
+            nextRelayBaseURL = isOfficialRelayURL(trimmed) ? "" : trimmed
+        }
+        let nextEffective = resolveEffectiveRelayBaseURL(mode: nextMode, relayBaseURL: nextRelayBaseURL)
+        let shouldClear = shouldClearRelayCredential(
+            previousMode: previousMode,
+            previousEffectiveRelayURL: prevEffective,
+            nextMode: nextMode,
+            nextEffectiveRelayURL: nextEffective
+        )
+        return (nextRelayBaseURL, shouldClear ? "" : previousRelayAPIKey, shouldClear)
+    }
+}
+// END_LUNA_DEPLOYMENT_MODE_CORE
+
 public enum LunaChannelRoute: String, Codable, Hashable, CaseIterable, Sendable {
     case mausBot = "mausbot", modelRelay = "model-relay", remoteConfig = "remote-config"
     public var badgeTitle: String { switch self { case .mausBot: return "电脑直连"; case .modelRelay: return "快速对话线路"; case .remoteConfig: return "配置同步" } }
@@ -108,12 +219,14 @@ public struct LunaEnvCustomPaths: Codable, Hashable, Sendable {
 }
 
 public struct LunaAPIConfig: Codable, Hashable, Sendable {
+    public var deploymentMode: LunaDeploymentMode
     public var mausBotURL, mausBotToken, relayBaseURL, relayAPIKey, relayAPIFormat, remoteConfigURL, remoteConfigToken, announcementURL: String
     public var mausBotEndpoints: [LunaEndpointCandidate]
     public var serverEnvironmentId: String
     public var e2eeRelayURL: String
 
     public init(
+        deploymentMode: LunaDeploymentMode = .officialRelay,
         relayBaseURL: String = "",
         relayAPIKey: String = "",
         relayAPIFormat: String = "openai",
@@ -126,12 +239,14 @@ public struct LunaAPIConfig: Codable, Hashable, Sendable {
         serverEnvironmentId: String = "",
         e2eeRelayURL: String = ""
     ) {
+        self.deploymentMode = deploymentMode
         self.mausBotURL = mausBotURL; self.mausBotToken = mausBotToken; self.relayBaseURL = relayBaseURL; self.relayAPIKey = relayAPIKey
         self.relayAPIFormat = relayAPIFormat; self.remoteConfigURL = remoteConfigURL; self.remoteConfigToken = remoteConfigToken; self.announcementURL = announcementURL
         self.mausBotEndpoints = mausBotEndpoints; self.serverEnvironmentId = serverEnvironmentId; self.e2eeRelayURL = e2eeRelayURL
     }
 
     enum CodingKeys: String, CodingKey {
+        case deploymentMode
         case mausBotURL, mausBotToken, relayBaseURL, relayAPIKey, relayAPIFormat, remoteConfigURL, remoteConfigToken, announcementURL
         case mausBotEndpoints, serverEnvironmentId, e2eeRelayURL
     }
@@ -149,6 +264,12 @@ public struct LunaAPIConfig: Codable, Hashable, Sendable {
         mausBotEndpoints = (try? c.decodeIfPresent([LunaEndpointCandidate].self, forKey: .mausBotEndpoints)) ?? []
         serverEnvironmentId = (try? c.decodeIfPresent(String.self, forKey: .serverEnvironmentId)) ?? ""
         e2eeRelayURL = (try? c.decodeIfPresent(String.self, forKey: .e2eeRelayURL)) ?? ""
+        if let rawMode = try? c.decodeIfPresent(String.self, forKey: .deploymentMode),
+           let parsedMode = LunaDeploymentMode(rawValue: rawMode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) {
+            deploymentMode = parsedMode
+        } else {
+            deploymentMode = LunaDeploymentMode.inferred(fromRelayBaseURL: relayBaseURL)
+        }
     }
 
     public mutating func normalize() {
@@ -167,6 +288,23 @@ public struct LunaAPIConfig: Codable, Hashable, Sendable {
         }.sorted { $0.priority < $1.priority }
     }
 
+    public var effectiveRelayBaseURL: String {
+        LunaDeploymentMode.resolveEffectiveRelayBaseURL(mode: deploymentMode, relayBaseURL: relayBaseURL)
+    }
+
+    @discardableResult
+    public mutating func applyDeploymentModeSwitch(to nextMode: LunaDeploymentMode) -> Bool {
+        let result = LunaDeploymentMode.transitionRelayConfig(
+            previousMode: deploymentMode,
+            previousRelayBaseURL: relayBaseURL,
+            previousRelayAPIKey: relayAPIKey,
+            to: nextMode
+        )
+        deploymentMode = nextMode
+        relayBaseURL = result.relayBaseURL
+        relayAPIKey = result.relayAPIKey
+        return result.clearedCredential
+    }
     public var resolvedRemoteConfigBaseURL: String { remoteConfigURL }
     public var resolvedAnnouncementBaseURL: String { !announcementURL.isEmpty ? announcementURL : (!remoteConfigURL.isEmpty ? remoteConfigURL : mausBotURL) }
     public var isConfigured: Bool { !mausBotURL.isEmpty || !relayBaseURL.isEmpty || !remoteConfigURL.isEmpty }
@@ -328,9 +466,10 @@ public struct LunaEndpointProbeResult: Identifiable, Hashable, Sendable {
 
 public enum LunaConnectivityTester {
     public static func probeAll(api: LunaAPIConfig) async -> [LunaEndpointProbeResult] {
+        let relayTitle = api.deploymentMode == .officialRelay ? "官方中转服务（LLMRelay）" : "私有化中转服务"
         let targets: [(Int, String, String, LunaChannelRoute, String, String)] = [
             (0, "mausbot", "电脑直连状态", .mausBot, api.mausBotURL.isEmpty ? "" : api.mausBotURL + "/api/bots?messages=0&compact=1", api.mausBotToken),
-            (1, "model-relay", "快速对话线路", .modelRelay, api.relayBaseURL, ""),
+            (1, "model-relay", relayTitle, .modelRelay, api.effectiveRelayBaseURL, ""),
             (2, "remote-config", "配置同步服务", .remoteConfig, api.remoteConfigURL.isEmpty ? "" : api.remoteConfigURL + "/api/health", "")
         ]
         return await withTaskGroup(of: (Int, LunaEndpointProbeResult).self) { group in

@@ -56,6 +56,7 @@ GENERIC_PATTERNS = [
     (r"\b100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b", "CGNAT / Tailscale IP (100.64-127.x.x)"),
     (r"/Users/(?!you\b|runner\b|example\b)[A-Za-z0-9._-]+(?:/|[\"'\s]|$)", "Hardcoded macOS local user path (/Users/<name>)"),
     (r"DEVELOPMENT_TEAM\s*=\s*[A-Z0-9]{10}\b", "Hardcoded Apple Developer Team ID"),
+    (r"(?<![A-Za-z0-9-])(?!example\.|private\.)[A-Za-z0-9-]+\.llmrelay\.ai\b", "Private llmrelay.ai subdomain (*.llmrelay.ai)"),
     (r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----", "Private key material"),
 ]
 

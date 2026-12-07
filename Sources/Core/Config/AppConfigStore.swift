@@ -24,7 +24,8 @@ public final class AppConfigStore {
         return !mausBotToken.isEmpty || LunaAPIConfig.isLoopbackURL(cleanURL)
     }
 
-    public var relayBaseURL: String { config.api.relayBaseURL }
+    public var deploymentMode: LunaDeploymentMode { config.api.deploymentMode }
+    public var relayBaseURL: String { config.api.effectiveRelayBaseURL }
     public var relayAPIFormat: String { config.api.relayAPIFormat }
     public var relayAPIKey: String { Self.secret(LunaKeychain.loadRelayAPIKey(), fallback: config.api.relayAPIKey) }
 
@@ -104,9 +105,23 @@ public final class AppConfigStore {
     }
 
     public func updateAPI(_ mutate: (inout LunaAPIConfig) -> Void, message: String = "配置已保存") {
-        var next = config.api
+        let previous = config.api
+        var next = previous
         mutate(&next)
         next.normalize()
+        let shouldClearRelayKey = LunaDeploymentMode.shouldClearRelayCredential(
+            previousMode: previous.deploymentMode,
+            previousEffectiveRelayURL: previous.effectiveRelayBaseURL,
+            nextMode: next.deploymentMode,
+            nextEffectiveRelayURL: next.effectiveRelayBaseURL
+        )
+        if shouldClearRelayKey {
+            // 切换部署模式或中转域名变更时，先删除 Keychain 旧中转口令，防止私有口令发往官方或跨域名泄露
+            LunaKeychain.deleteRelayAPIKey()
+            if !previous.relayAPIKey.isEmpty && next.relayAPIKey == previous.relayAPIKey {
+                next.relayAPIKey = ""
+            }
+        }
         Self.persistSecrets(next)
         config.api = next
         save(message: message)
