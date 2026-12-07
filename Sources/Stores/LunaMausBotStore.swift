@@ -457,6 +457,10 @@ public final class LunaMausThreadState {
     public var job: LunaMausJobSnapshot? = nil
     public var isLoading = false
     public var isSending = false
+    public var hasMoreHistory = true
+    public var isLoadingOlderHistory = false
+    public var hasLoadedOlderHistory = false
+    public var nextBeforeId: String? = nil
     public var pendingUploadBatch: LunaPendingUploadBatch? = nil
     public var isCompactingContext = false
     public var autoCompactNotice: String? = nil
@@ -841,7 +845,13 @@ public final class LunaMausBotStore {
         streamIdleSealTasks.removeAll()
         _messagesByThread.removeAll(); _precomputedFilterByThread.removeAll(); pendingWidgetsByThread.removeAll(); pendingWidgetsVersion &+= 1
         _boardSummaryByThread.removeAll(); _jobByThread.removeAll(); _loadingThreadIds.removeAll(); _sendingThreadIds.removeAll()
-        for s in threadStates.values { s.activeStreamBubble.reset(); s.setMessages([]); s.setBoardSummary(nil); s.setJob(nil); s.clearLiveActivity(); s.isLoading = false; s.isSending = false }
+        for s in threadStates.values {
+            s.activeStreamBubble.reset(); s.setMessages([]); s.setBoardSummary(nil); s.setJob(nil); s.clearLiveActivity(); s.isLoading = false; s.isSending = false
+            s.hasMoreHistory = true
+            s.isLoadingOlderHistory = false
+            s.hasLoadedOlderHistory = false
+            s.nextBeforeId = nil
+        }
     }
 
     func setThreadMessages(_ msgs: [LunaMausMessage], for threadId: String, allowEmpty: Bool = false, precomputed: LunaPrecomputedThreadFilterResult? = nil) {

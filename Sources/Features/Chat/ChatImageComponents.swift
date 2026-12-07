@@ -317,7 +317,13 @@ public enum LunaOptimisticMessageMatcher {
     }
 }
 public enum LunaChatFileCardStabilityPolicy {
-    /// 内联 Markdown 预览卡片展开态固定内容区高度（加载中/已加载/失败严格等高，避免 LazyVStack 上下跳动）
+    /// 内联 Markdown 报告预览卡默认折叠为固定高度紧凑条，彻底消除打开/出文件时的高度跳变
+    public static let markdownPreviewDefaultExpanded: Bool = false
+    /// 折叠态紧凑文档条固定高度（pt）
+    public static let markdownPreviewCompactHeight: CGFloat = 54
+    /// 展开态预览内容区固定高度（加载中 / 已加载 / 失败严格等高，避免二次跳动）
+    public static let markdownPreviewExpandedBodyHeight: CGFloat = 220
+    /// 兼容旧常量：内联 Markdown 预览卡片展开态固定内容区高度
     public static let markdownPreviewFixedBodyHeight: CGFloat = 176
     /// 内联 Markdown 预览最多渲染的轻量块数量（跳过 WKWebView/图表重块，防止滚动掉帧）
     public static let maxInlineMarkdownPreviewBlocks: Int = 6
@@ -326,7 +332,7 @@ public enum LunaChatFileCardStabilityPolicy {
     /// 内联视频卡片固定高度（封面态与播放态统一高度，避免点播跳动）
     public static let videoCardFixedHeight: CGFloat = 176
 
-    /// 流式输出期间暂缓自动下载未缓存的 Markdown 预览，避免边打字边拉取撑卡；流式结束后自动加载。
+    /// 仅在用户主动展开且未命中缓存时拉取预览；流式输出期间暂缓自动拉取
     public static func shouldAutoFetchMarkdownPreview(
         isExpanded: Bool,
         isStreamingParent: Bool,
@@ -350,6 +356,215 @@ public enum LunaChatFileCardStabilityPolicy {
         if afterCount != beforeCount || afterLastId != beforeLastId { return true }
         return !isNearBottom
     }
+
+    /// 锁定图片气泡外框尺寸：优先使用服务端宽高元数据，其次使用首帧内存缓存图尺寸，否则锁定占位盒（加载前后 0pt 跳动）
+    public static func lockedImageBoxSize(
+        metadataWidth: CGFloat?,
+        metadataHeight: CGFloat?,
+        cachedImageSize: CGSize?
+    ) -> CGSize {
+        if let w = metadataWidth, let h = metadataHeight, w > 0, h > 0 {
+            return LunaChatImageLayoutMetrics.bubbleSize(pixelWidth: w, pixelHeight: h)
+        }
+        if let s = cachedImageSize, s.width > 0, s.height > 0 {
+            return LunaChatImageLayoutMetrics.bubbleSize(pixelWidth: s.width, pixelHeight: s.height)
+        }
+        return LunaChatImageLayoutMetrics.placeholderSize
+    }
+}
+
+public enum LunaChatPaginationPolicy {
+    public static let defaultPageSize: Int = 40
+    /// 连续拉到全噪声/不可见空页时的自动续拉上限，避免死循环与过度请求
+    public static let maxConsecutiveEmptyPages: Int = 5
+
+    public static func buildInitialMessagesPath(threadId: String, limit: Int = defaultPageSize) -> String {
+        let safeLimit = max(1, limit)
+        var components = URLComponents()
+        components.path = "/api/threads/\(threadId)/messages"
+        components.queryItems = [
+            URLQueryItem(name: "limit", value: "\(safeLimit)"),
+            URLQueryItem(name: "compact", value: "1"),
+            URLQueryItem(name: "tail", value: "\(safeLimit)")
+        ]
+        return components.string ?? "/api/threads/\(threadId)/messages?limit=\(safeLimit)&compact=1&tail=\(safeLimit)"
+    }
+
+    public static func buildOlderMessagesPath(threadId: String, beforeId: String, limit: Int = defaultPageSize) -> String {
+        let safeLimit = max(1, limit)
+        var components = URLComponents()
+        components.path = "/api/threads/\(threadId)/messages"
+        components.queryItems = [
+            URLQueryItem(name: "limit", value: "\(safeLimit)"),
+            URLQueryItem(name: "compact", value: "1"),
+            URLQueryItem(name: "beforeId", value: beforeId)
+        ]
+        return components.string ?? "/api/threads/\(threadId)/messages?limit=\(safeLimit)&compact=1&beforeId=\(beforeId)"
+    }
+
+    public static func isValidCursorId(_ id: String?) -> Bool {
+        guard let raw = id?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return false }
+        return !raw.hasPrefix("local-") && !raw.hasPrefix("stream-") && !raw.hasPrefix("live-")
+    }
+
+    public static func resolveHasMore(
+        responseHasMore: Bool?,
+        receivedCount: Int,
+        requestedLimit: Int,
+        oldestMessageId: String?,
+        previousOldestId: String?,
+        addedCount: Int? = nil,
+        responseNextBeforeId: String? = nil
+    ) -> Bool {
+        // 新契约：若后端显式给出 hasMore == true 且游标单调前移（非空且不等于上次 beforeId），即使本页全为噪声过滤后为空也允许继续翻页
+        if let responseHasMore {
+            if !responseHasMore { return false }
+            if let nextCursor = responseNextBeforeId, isValidCursorId(nextCursor), nextCursor != previousOldestId {
+                return true
+            }
+            if let addedCount, addedCount <= 0 {
+                return false
+            }
+            return true
+        }
+        if let addedCount, addedCount <= 0 {
+            return false
+        }
+        guard receivedCount > 0 else { return false }
+        if let oldest = oldestMessageId, let prev = previousOldestId, !oldest.isEmpty, oldest == prev {
+            return false
+        }
+        return receivedCount >= max(1, requestedLimit)
+    }
+
+    public static func mergeOlderIds<T>(
+        older: [T],
+        existing: [T],
+        idOf: (T) -> String
+    ) -> (merged: [T], addedCount: Int) {
+        var existingIds = Set<String>()
+        existingIds.reserveCapacity(existing.count)
+        for item in existing { existingIds.insert(idOf(item)) }
+        var seenOlder = Set<String>()
+        var uniqueOlder: [T] = []
+        uniqueOlder.reserveCapacity(older.count)
+        for item in older {
+            let key = idOf(item)
+            if !existingIds.contains(key), seenOlder.insert(key).inserted {
+                uniqueOlder.append(item)
+            }
+        }
+        guard !uniqueOlder.isEmpty else { return (existing, 0) }
+        return (uniqueOlder + existing, uniqueOlder.count)
+    }
+
+    /// 后台/首屏刷新合并服务端消息：弃用条数比较，改为按 ID 边界与翻页状态保留更早历史前缀，避免刷新误删已翻历史。
+    public static func mergeLatestPage<T>(
+        existingServer: [T],
+        incoming: [T],
+        hasLoadedOlderHistory: Bool,
+        idOf: (T) -> String
+    ) -> (merged: [T], preservedEarlierPrefix: Bool) {
+        guard !existingServer.isEmpty else { return (incoming, false) }
+        guard !incoming.isEmpty else { return (existingServer, hasLoadedOlderHistory) }
+
+        let incomingIds = Set(incoming.map(idOf))
+        if let firstOverlapIdx = existingServer.firstIndex(where: { incomingIds.contains(idOf($0)) }) {
+            if firstOverlapIdx > 0 {
+                // existingServer[0..<firstOverlapIdx] 位于本次最新页窗口之前，属于更早历史前缀，必须保留
+                var seen = Set<String>()
+                var result: [T] = []
+                result.reserveCapacity(firstOverlapIdx + incoming.count)
+                for item in existingServer[..<firstOverlapIdx] {
+                    let key = idOf(item)
+                    if seen.insert(key).inserted {
+                        result.append(item)
+                    }
+                }
+                for item in incoming {
+                    let key = idOf(item)
+                    if seen.insert(key).inserted {
+                        result.append(item)
+                    }
+                }
+                return (result, true)
+            }
+            // incoming 已从 existingServer 首条起覆盖，直接采用最新服务端快照
+            return (incoming, false)
+        }
+
+        // 无交集且用户此前已向前翻过页：保留更早历史前缀后再接最新页，绝不抹掉已翻历史
+        if hasLoadedOlderHistory {
+            var seen = Set<String>()
+            var result: [T] = []
+            result.reserveCapacity(existingServer.count + incoming.count)
+            for item in existingServer {
+                let key = idOf(item)
+                if seen.insert(key).inserted {
+                    result.append(item)
+                }
+            }
+            for item in incoming {
+                let key = idOf(item)
+                if seen.insert(key).inserted {
+                    result.append(item)
+                }
+            }
+            return (result, true)
+        }
+
+        return (incoming, false)
+    }
+
+    /// 首屏/后台刷新后收敛分页状态：已向前翻页（或保留了更早历史前缀）时绝不倒退 nextBeforeId 或覆盖 hasMoreHistory；
+    /// 未翻页时直接按本次首屏响应同步，确保短会话 hasMoreHistory 及时收敛为 false。
+    public static func reconcilePaginationAfterLatestRefresh(
+        hasLoadedOlderHistory: Bool,
+        preservedEarlierPrefix: Bool,
+        currentHasMore: Bool,
+        currentNextBeforeId: String?,
+        responseHasMore: Bool?,
+        receivedCount: Int,
+        requestedLimit: Int,
+        mergedOldestServerId: String?,
+        responseNextBeforeId: String?
+    ) -> (hasMore: Bool, nextBeforeId: String?) {
+        if hasLoadedOlderHistory || preservedEarlierPrefix {
+            let keptCursor: String?
+            if isValidCursorId(currentNextBeforeId) {
+                keptCursor = currentNextBeforeId
+            } else {
+                keptCursor = isValidCursorId(mergedOldestServerId) ? mergedOldestServerId : nil
+            }
+            return (currentHasMore, keptCursor)
+        }
+
+        let resolvedHasMore = resolveHasMore(
+            responseHasMore: responseHasMore,
+            receivedCount: receivedCount,
+            requestedLimit: requestedLimit,
+            oldestMessageId: mergedOldestServerId,
+            previousOldestId: nil,
+            responseNextBeforeId: responseNextBeforeId
+        )
+        let resolvedCursor = isValidCursorId(responseNextBeforeId) ? responseNextBeforeId : mergedOldestServerId
+        return (resolvedHasMore, resolvedCursor)
+    }
+
+    /// 全噪声/不可见空页自动续拉判定：仅在 addedCount == 0、hasMore == true、游标严格前移且未超上限时继续拉下一页。
+    public static func shouldContinueEmptyOlderPageLoop(
+        addedCount: Int,
+        hasMore: Bool,
+        previousCursor: String,
+        nextCursor: String?,
+        consecutiveEmptyPages: Int,
+        maxEmptyPages: Int = maxConsecutiveEmptyPages
+    ) -> Bool {
+        guard addedCount == 0, hasMore else { return false }
+        guard consecutiveEmptyPages < max(1, maxEmptyPages) else { return false }
+        guard let next = nextCursor, isValidCursorId(next), next != previousCursor else { return false }
+        return true
+    }
 }
 // END_CHAT_IMAGE_SCROLL_STABILITY_CORE
 
@@ -357,10 +572,23 @@ public enum LunaChatFileCardStabilityPolicy {
 
 struct LunaChatAttachmentItem: Identifiable, Equatable {
     let id: String, name: String, isImage: Bool, isVideo: Bool, urlOrPath: String, thumbUrl: String?, mimeType: String, sizeBytes: Int?
+    let pixelWidth: CGFloat?, pixelHeight: CGFloat?
 
-    init(id: String, name: String, isImage: Bool, isVideo: Bool = false, urlOrPath: String, thumbUrl: String? = nil, mimeType: String, sizeBytes: Int?) {
+    init(
+        id: String,
+        name: String,
+        isImage: Bool,
+        isVideo: Bool = false,
+        urlOrPath: String,
+        thumbUrl: String? = nil,
+        mimeType: String,
+        sizeBytes: Int?,
+        pixelWidth: CGFloat? = nil,
+        pixelHeight: CGFloat? = nil
+    ) {
         self.id = id; self.name = name; self.isImage = isImage; self.isVideo = isVideo
         self.urlOrPath = urlOrPath; self.thumbUrl = thumbUrl; self.mimeType = mimeType; self.sizeBytes = sizeBytes
+        self.pixelWidth = pixelWidth; self.pixelHeight = pixelHeight
     }
 
     var cacheKey: String {
@@ -403,7 +631,18 @@ enum LunaMessageAttachmentsExtractor {
 
         for (idx, att) in (msg.attachments ?? []).enumerated() {
             guard let target = att.resolvedRelativeOrFullURL, !target.isEmpty else { continue }
-            appendItem(.init(id: "att-\(idx)-\(att.id)", name: att.resolvedName, isImage: att.resolvedIsImage, isVideo: att.resolvedIsVideo, urlOrPath: target, thumbUrl: att.resolvedThumbURL, mimeType: att.resolvedMime, sizeBytes: att.size))
+            appendItem(.init(
+                id: "att-\(idx)-\(att.id)",
+                name: att.resolvedName,
+                isImage: att.resolvedIsImage,
+                isVideo: att.resolvedIsVideo,
+                urlOrPath: target,
+                thumbUrl: att.resolvedThumbURL,
+                mimeType: att.resolvedMime,
+                sizeBytes: att.size,
+                pixelWidth: att.width.map { CGFloat($0) },
+                pixelHeight: att.height.map { CGFloat($0) }
+            ))
         }
 
         var working = msg.displayTextOverride ?? rawText

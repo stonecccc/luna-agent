@@ -449,6 +449,9 @@ struct LunaActiveStreamingBubbleRow: View {
     let threadId: String
     let isPrimaryBotChat: Bool
     let allowPureEnglish: Bool
+    var onStreamingTick: (() -> Void)? = nil
+
+    @State private var lastScrollCallbackAt: Date = .distantPast
 
     var body: some View {
         let cleaned = bubble.displayedCleanedText
@@ -507,13 +510,28 @@ struct LunaActiveStreamingBubbleRow: View {
                 }
             }
         }
-        // 60/120Hz 屏幕刷新率同步吐字驱动：无积压时自动暂停，零后台耗电
+        // 60/120Hz 屏幕刷新率同步吐字驱动：无积压时自动暂停，零后台耗电；仅在本隔离气泡内 120ms 节流回调贴底，绝不唤醒外层聊天页重算
         .background {
             TimelineView(.animation(paused: !bubble.needsPacingTick)) { timeline in
                 Color.clear
                     .onChange(of: timeline.date) { _, now in
+                        let before = bubble.displayedCharCount
                         bubble.advancePacing(at: now)
+                        if bubble.displayedCharCount != before,
+                           let onStreamingTick,
+                           now.timeIntervalSince(lastScrollCallbackAt) >= 0.12 {
+                            lastScrollCallbackAt = now
+                            onStreamingTick()
+                        }
                     }
+            }
+        }
+        .onChange(of: bubble.displayedCharCount) { _, newCount in
+            guard newCount > 0, let onStreamingTick else { return }
+            let now = Date()
+            if now.timeIntervalSince(lastScrollCallbackAt) >= 0.12 {
+                lastScrollCallbackAt = now
+                onStreamingTick()
             }
         }
     }

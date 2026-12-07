@@ -68,7 +68,13 @@ extension LunaMausBotStore {
         }
     }
 
-    public func loadMessages(threadId: String, limit: Int = 200, tail: Int? = 60, bypassCoalesce: Bool = false, bypassETagCache: Bool = false) async {
+    public func loadMessages(
+        threadId: String,
+        limit: Int = LunaChatPaginationPolicy.defaultPageSize,
+        tail: Int? = LunaChatPaginationPolicy.defaultPageSize,
+        bypassCoalesce: Bool = false,
+        bypassETagCache: Bool = false
+    ) async {
         guard !threadId.isEmpty else { return }
         if (_messagesByThread[threadId] ?? []).isEmpty { await preloadThreadFromDiskAsync(threadId: threadId) }
         guard isConfigured else { return }
@@ -101,11 +107,21 @@ extension LunaMausBotStore {
                 if lastLatencyMs == nil { lastLatencyMs = elapsedMs }
                 consecutiveFailures = 0; isConnected = true; lastSyncAt = Date(); lastError = nil; return
             }
-            let parsed: (valid: Bool, visible: [LunaMausMessage], digests: [String: LunaMausDigest], boardSummary: LunaMausBoardSummary?, precomputed: LunaPrecomputedThreadFilterResult?) = await Task.detached(priority: .userInitiated) {
-                let raw: [LunaMausMessage]; let summary: LunaMausBoardSummary?
-                if let env = try? APIClient.decoder.decode(MausMessagesEnvelope.self, from: res.data), let list = env.messages { raw = list; summary = env.boardSummary }
-                else if let list = try? APIClient.decoder.decode([LunaMausMessage].self, from: res.data) { raw = list; summary = nil }
-                else { return (false, [], [:], nil, nil) }
+            let parsed: (valid: Bool, rawCount: Int, visible: [LunaMausMessage], digests: [String: LunaMausDigest], boardSummary: LunaMausBoardSummary?, precomputed: LunaPrecomputedThreadFilterResult?, hasMore: Bool?, nextBeforeId: String?) = await Task.detached(priority: .userInitiated) {
+                let raw: [LunaMausMessage]; let summary: LunaMausBoardSummary?; let respHasMore: Bool?; let respBeforeId: String?
+                if let env = try? APIClient.decoder.decode(MausMessagesEnvelope.self, from: res.data), let list = env.messages {
+                    raw = list
+                    summary = env.boardSummary
+                    respHasMore = env.hasMore
+                    respBeforeId = env.nextBeforeId ?? env.oldestId
+                } else if let list = try? APIClient.decoder.decode([LunaMausMessage].self, from: res.data) {
+                    raw = list
+                    summary = nil
+                    respHasMore = nil
+                    respBeforeId = nil
+                } else {
+                    return (false, 0, [], [:], nil, nil, nil, nil)
+                }
                 var dMap: [String: LunaMausDigest] = [:]; var visible: [LunaMausMessage] = []; visible.reserveCapacity(raw.count)
                 for msg in raw {
                     if (msg.kind ?? "text").lowercased() == "digest" { if let tid = msg.turnId, let d = msg.digest { dMap[tid] = d } }
@@ -117,7 +133,7 @@ extension LunaMausBotStore {
                         _ = LunaMarkdownView.parseSegments(body, isStreaming: false)
                     }
                 }
-                return (true, visible, dMap, summary, precomputed)
+                return (true, raw.count, visible, dMap, summary, precomputed, respHasMore, respBeforeId)
             }.value
 
             guard parsed.valid else { consecutiveFailures += 1; return }
@@ -143,7 +159,29 @@ extension LunaMausBotStore {
                (parsed.visible.last?.at ?? 0) <= (existingServer.last?.at ?? 0) { return }
             if parsed.visible.isEmpty && !existing.isEmpty { return }
 
-            let mergedVisible = mergeThreadMessages(existing: existing, existingServer: existingServer, incoming: parsed.visible, threadId: threadId)
+            let state = threadState(for: threadId)
+            let mergeOutcome = mergeThreadMessages(
+                existing: existing,
+                existingServer: existingServer,
+                incoming: parsed.visible,
+                threadId: threadId,
+                hasLoadedOlderHistory: state.hasLoadedOlderHistory
+            )
+            let mergedVisible = mergeOutcome.merged
+            let oldestServerId = mergedVisible.first(where: { LunaChatPaginationPolicy.isValidCursorId($0.id) })?.id
+            let reconciled = LunaChatPaginationPolicy.reconcilePaginationAfterLatestRefresh(
+                hasLoadedOlderHistory: state.hasLoadedOlderHistory,
+                preservedEarlierPrefix: mergeOutcome.preservedEarlierPrefix,
+                currentHasMore: state.hasMoreHistory,
+                currentNextBeforeId: state.nextBeforeId,
+                responseHasMore: parsed.hasMore,
+                receivedCount: parsed.rawCount,
+                requestedLimit: tail ?? limit,
+                mergedOldestServerId: oldestServerId,
+                responseNextBeforeId: parsed.nextBeforeId
+            )
+            state.hasMoreHistory = reconciled.hasMore
+            state.nextBeforeId = reconciled.nextBeforeId
             var digestsChanged = false; var nextDigests = digestsByTurnId
             for (k, v) in parsed.digests where nextDigests[k] != v { nextDigests[k] = v; digestsChanged = true }
             if digestsChanged { digestsByTurnId = nextDigests }
@@ -171,14 +209,20 @@ extension LunaMausBotStore {
         }
     }
 
-    private func mergeThreadMessages(existing: [LunaMausMessage], existingServer: [LunaMausMessage], incoming: [LunaMausMessage], threadId: String) -> [LunaMausMessage] {
-        var merged: [LunaMausMessage]
-        if !existingServer.isEmpty && incoming.count < existingServer.count {
-            var byId: [String: LunaMausMessage] = [:]; var ordered: [String] = []
-            for m in existingServer { byId[m.id] = m; ordered.append(m.id) }
-            for m in incoming { if byId[m.id] == nil { ordered.append(m.id) }; byId[m.id] = m }
-            merged = ordered.compactMap { byId[$0] }
-        } else { merged = incoming }
+    private func mergeThreadMessages(
+        existing: [LunaMausMessage],
+        existingServer: [LunaMausMessage],
+        incoming: [LunaMausMessage],
+        threadId: String,
+        hasLoadedOlderHistory: Bool
+    ) -> (merged: [LunaMausMessage], preservedEarlierPrefix: Bool) {
+        let serverMerge = LunaChatPaginationPolicy.mergeLatestPage(
+            existingServer: existingServer,
+            incoming: incoming,
+            hasLoadedOlderHistory: hasLoadedOlderHistory,
+            idOf: \.id
+        )
+        var merged = serverMerge.merged
 
         let nowMs = Date().timeIntervalSince1970 * 1000.0
         let mergedComparables: [LunaOptimisticMessageComparable] = merged.map { Self.optimisticComparable(for: $0) }
@@ -227,10 +271,121 @@ extension LunaMausBotStore {
             bubble.reset()
             cancelStreamIdleSealTimer(for: threadId)
         }
-        return merged
+        return (merged, serverMerge.preservedEarlierPrefix)
     }
 
-    public func loadMessages(for bot: LunaMausBot, limit: Int = 200) async { await loadMessages(threadId: bot.activeThreadId, limit: limit) }
+    public func loadMessages(for bot: LunaMausBot, limit: Int = LunaChatPaginationPolicy.defaultPageSize) async {
+        await loadMessages(threadId: bot.activeThreadId, limit: limit, tail: limit)
+    }
+
+    /// 按 `beforeId` + `limit` 向上游标分页拉取更早历史（默认每页 40 条，向后兼容旧版网关）
+    @discardableResult
+    public func loadOlderMessages(threadId: String, pageSize: Int = LunaChatPaginationPolicy.defaultPageSize) async -> Int {
+        guard !threadId.isEmpty, isConfigured else { return 0 }
+        let state = threadState(for: threadId)
+        guard !state.isLoadingOlderHistory, state.hasMoreHistory else { return 0 }
+        let existing = messagesByThread[threadId] ?? []
+        let oldestServerId = (LunaChatPaginationPolicy.isValidCursorId(state.nextBeforeId) ? state.nextBeforeId : nil)
+            ?? existing.first(where: { LunaChatPaginationPolicy.isValidCursorId($0.id) })?.id
+        guard let initialBeforeId = oldestServerId, !initialBeforeId.isEmpty else {
+            state.hasMoreHistory = false
+            return 0
+        }
+
+        state.isLoadingOlderHistory = true
+        defer { state.isLoadingOlderHistory = false }
+
+        var currentBeforeId = initialBeforeId
+        var consecutiveEmptyPages = 0
+        var totalAdded = 0
+
+        while true {
+            let path = LunaChatPaginationPolicy.buildOlderMessagesPath(threadId: threadId, beforeId: currentBeforeId, limit: pageSize)
+            do {
+                let res = try await APIClient.shared.getDataWithCache(
+                    baseURL: baseURL,
+                    token: resolvedToken,
+                    path: path,
+                    timeout: 18,
+                    coalesce: true,
+                    useETagCache: false
+                )
+                let parsed: (valid: Bool, rawCount: Int, visible: [LunaMausMessage], digests: [String: LunaMausDigest], hasMore: Bool?, nextBeforeId: String?) = await Task.detached(priority: .userInitiated) {
+                    let raw: [LunaMausMessage]; let respHasMore: Bool?; let respBeforeId: String?
+                    if let env = try? APIClient.decoder.decode(MausMessagesEnvelope.self, from: res.data), let list = env.messages {
+                        raw = list
+                        respHasMore = env.hasMore
+                        respBeforeId = env.nextBeforeId ?? env.oldestId
+                    } else if let list = try? APIClient.decoder.decode([LunaMausMessage].self, from: res.data) {
+                        raw = list
+                        respHasMore = nil
+                        respBeforeId = nil
+                    } else {
+                        return (false, 0, [], [:], nil, nil)
+                    }
+                    var dMap: [String: LunaMausDigest] = [:]; var visible: [LunaMausMessage] = []; visible.reserveCapacity(raw.count)
+                    for msg in raw {
+                        if (msg.kind ?? "text").lowercased() == "digest" { if let tid = msg.turnId, let d = msg.digest { dMap[tid] = d } }
+                        else if msg.hasVisibleContent { visible.append(msg) }
+                    }
+                    return (true, raw.count, visible, dMap, respHasMore, respBeforeId)
+                }.value
+
+                guard parsed.valid else { break }
+                let latestExisting = messagesByThread[threadId] ?? []
+                let mergeResult = LunaChatPaginationPolicy.mergeOlderIds(older: parsed.visible, existing: latestExisting, idOf: \.id)
+
+                var digestsChanged = false; var nextDigests = digestsByTurnId
+                for (k, v) in parsed.digests where nextDigests[k] != v { nextDigests[k] = v; digestsChanged = true }
+                if digestsChanged { digestsByTurnId = nextDigests }
+
+                let newOldestId = mergeResult.merged.first(where: { LunaChatPaginationPolicy.isValidCursorId($0.id) })?.id
+                let resolvedHasMore = LunaChatPaginationPolicy.resolveHasMore(
+                    responseHasMore: parsed.hasMore,
+                    receivedCount: parsed.rawCount,
+                    requestedLimit: pageSize,
+                    oldestMessageId: newOldestId,
+                    previousOldestId: currentBeforeId,
+                    addedCount: mergeResult.addedCount,
+                    responseNextBeforeId: parsed.nextBeforeId
+                )
+                let resolvedNextCursor = LunaChatPaginationPolicy.isValidCursorId(parsed.nextBeforeId) ? parsed.nextBeforeId : newOldestId
+                state.hasMoreHistory = resolvedHasMore
+                state.nextBeforeId = resolvedNextCursor
+
+                if mergeResult.addedCount > 0 || (resolvedNextCursor != nil && resolvedNextCursor != currentBeforeId) {
+                    state.hasLoadedOlderHistory = true
+                }
+
+                if mergeResult.addedCount > 0 {
+                    totalAdded += mergeResult.addedCount
+                    setThreadMessages(mergeResult.merged, for: threadId)
+                    localCache.saveThreadAsync(threadId: threadId, messages: mergeResult.merged, digests: digestsByTurnId, boardSummary: _boardSummaryByThread[threadId])
+                    break
+                }
+
+                consecutiveEmptyPages += 1
+                if LunaChatPaginationPolicy.shouldContinueEmptyOlderPageLoop(
+                    addedCount: mergeResult.addedCount,
+                    hasMore: resolvedHasMore,
+                    previousCursor: currentBeforeId,
+                    nextCursor: resolvedNextCursor,
+                    consecutiveEmptyPages: consecutiveEmptyPages
+                ), let nextCursor = resolvedNextCursor {
+                    currentBeforeId = nextCursor
+                    continue
+                }
+                break
+            } catch APIClient.ClientError.httpStatus(404, _) {
+                state.hasMoreHistory = false
+                state.nextBeforeId = nil
+                break
+            } catch {
+                break
+            }
+        }
+        return totalAdded
+    }
 
     public func loadJob(threadId: String) async {
         guard !threadId.isEmpty, isConfigured else { return }
