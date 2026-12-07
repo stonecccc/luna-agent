@@ -388,8 +388,16 @@ public actor LunaMediaCacheService {
         if let existingTask = inFlightDownloads[downloadKey] {
             return try await existingTask.value
         }
+        let preferDirectBulkDownload = Self.shouldUseDirectBulkDownload(filename: filename, urlOrPath: urlOrPath, partURL: partURL)
         let task = Task<(localURL: URL, totalBytes: Int64), Error> {
-            try await self.performRangeDownload(
+            if preferDirectBulkDownload {
+                return try await self.performDirectBulkDownload(
+                    url: url, isGatewayURL: resolved.isGatewayURL, token: token,
+                    finalURL: finalURL, metaFileURL: Self.metaURL(for: finalURL),
+                    onProgress: onProgress
+                )
+            }
+            return try await self.performRangeDownload(
                 url: url, isGatewayURL: resolved.isGatewayURL, token: token,
                 finalURL: finalURL, partURL: partURL, metaFileURL: Self.metaURL(for: finalURL),
                 allowRetryOn416: true, onProgress: onProgress
@@ -398,6 +406,44 @@ public actor LunaMediaCacheService {
         inFlightDownloads[downloadKey] = task
         defer { inFlightDownloads.removeValue(forKey: downloadKey) }
         return try await task.value
+    }
+
+    private static let directBulkDownloadExtensions: Set<String> = [
+        "md", "markdown", "mdown", "mkd", "mkdn"
+    ]
+
+    /// 无 .part 断点文件且为 Markdown 文档附件时直接走整块 data(for:) 拉取，避免几十 MB 的 .log/.json/.csv 整块入内存。
+    static func shouldUseDirectBulkDownload(filename: String, urlOrPath: String, partURL: URL) -> Bool {
+        if FileManager.default.fileExists(atPath: partURL.path) { return false }
+        let nameExt = ((filename as NSString).pathExtension).lowercased()
+        if directBulkDownloadExtensions.contains(nameExt) { return true }
+        let clean = urlOrPath.components(separatedBy: "?").first?.components(separatedBy: "#").first ?? urlOrPath
+        let urlExt = ((clean as NSString).pathExtension).lowercased()
+        return directBulkDownloadExtensions.contains(urlExt)
+    }
+
+    private func performDirectBulkDownload(
+        url: URL,
+        isGatewayURL: Bool,
+        token: String,
+        finalURL: URL,
+        metaFileURL: URL,
+        onProgress: (@Sendable (LunaMediaDownloadProgress) -> Void)?
+    ) async throws -> (localURL: URL, totalBytes: Int64) {
+        onProgress?(LunaMediaDownloadProgress(receivedBytes: 0, totalBytes: 0, isResumed: false))
+        let req = APIClient.makeBearerRequest(url: url, method: "GET", token: isGatewayURL ? token : "", timeout: 60)
+        let (data, resp) = try await session.data(for: req)
+        try Task.checkCancellation()
+        guard let http = resp as? HTTPURLResponse else { throw APIClient.ClientError.invalidResponse }
+        guard (200...299).contains(http.statusCode) else {
+            throw APIClient.ClientError.httpStatus(http.statusCode, String(data: data.prefix(160), encoding: .utf8) ?? "")
+        }
+        try data.write(to: finalURL, options: .atomic)
+        let total = Int64(data.count)
+        let now = Date().timeIntervalSince1970
+        writeMeta(CacheMeta(etag: http.value(forHTTPHeaderField: "ETag"), contentType: http.value(forHTTPHeaderField: "Content-Type"), totalBytes: total, updatedAt: now, lastRevalidatedAt: now), to: metaFileURL)
+        onProgress?(LunaMediaDownloadProgress(receivedBytes: total, totalBytes: total, isResumed: false))
+        return (finalURL, total)
     }
 
     private func fileSize(at url: URL) -> Int64? {

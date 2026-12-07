@@ -143,7 +143,6 @@ struct LunaRootTabView: View {
     private var maus = LunaMausBotStore.shared, router = AppRouter.shared
     @Bindable private var visualPresenter = LunaVisualFullScreenPresenter.shared
     @Bindable private var inAppBrowser = LunaInAppBrowserPresenter.shared
-    @Bindable private var markdownReader = LunaMarkdownReaderPresenter.shared
     private var hapticHub = LunaHapticHub.shared
     @State private var showRootQRScanner = false; @State private var showRootManualConfig = false; @State private var isKeyboardVisible = false
     @State private var isSidebarCollapsed = false; @State private var mountedTabs: Set<LunaTab> = [.inbox]
@@ -218,6 +217,8 @@ struct LunaRootTabView: View {
             LunaChatImageMemoryCache.shared.purgeAll()
             RichMarkdownBlockCache.shared.purgeAll()
             InlineMarkdownCache.shared.purgeAll()
+            LunaParsedDocumentCache.shared.purgeAll()
+            LunaInlineMarkdownPreviewCache.shared.purgeAll()
             LunaBoardDetailSnapshotCache.shared.purgeAll()
             Task { await APIClient.shared.purgeMemoryCache() }
         }
@@ -237,9 +238,7 @@ struct LunaRootTabView: View {
         }
         #endif
         .overlay(alignment: .top) { LunaRootTopBannersOverlay() }
-        .sheet(item: $markdownReader.activeRequest, onDismiss: { isKeyboardVisible = false }) { req in
-            LunaMarkdownDocumentReaderSheet(request: req) { markdownReader.dismiss() }
-        }
+        .background { LunaMarkdownReaderHostOverlay(onDismiss: { isKeyboardVisible = false }) }
         .sheet(item: $announcementCenter.pendingAnnouncement) { LunaAnnouncementSheet(announcement: $0) { announcementCenter.dismissCurrentAnnouncement() } }
         .fullScreenCover(item: $visualPresenter.activeItem, onDismiss: { isKeyboardVisible = false }) { LunaVisualFullScreenView(item: $0) { visualPresenter.dismiss() } }
         .fullScreenCover(isPresented: $onboarding.isPresented) { LunaOnboardingView(store: store, onOpenQRScanner: nil, onFinish: { onboarding.markCompleted() }) }

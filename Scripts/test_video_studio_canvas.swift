@@ -335,7 +335,7 @@ expect(markdownViewSrc.contains(".geometryGroup()") && markdownViewSrc.contains(
 expect(updatedCanvas.contains(".presentationDetents([.large])") && updatedCanvas.contains(".scrollDismissesKeyboard(.interactively)"), "视频工坊剧本全屏 Sheet 与分镜墙滚动容器具备 detent 锁定与交互收键盘")
 expect(updatedCanvas.contains("if projects != decoded.projects") && updatedCanvas.contains("detailsById[projectId] != detail"), "视频项目刷新已去重，数据无变化不触发无谓重绘")
 expect(updatedCanvas.contains("script-\\(fallbackAnchor)") && !updatedCanvas.contains("let rawId = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? UUID().uuidString"), "视频项目缺省 ID 改用确定性稳定兜底，防止刷新丢失 ForEach 身份")
-expect(docReaderSrc.contains("enum LunaMarkdownScrollLayoutPolicy") && docReaderSrc.contains("shouldUseEagerStack(blockCount: blocks.count)"), "Markdown 文档阅读器中等篇幅采用 VStack 一次测算高度，防止 LazyVStack 向上回弹")
+expect(docReaderSrc.contains("LunaMarkdownCollectionView(") && docReaderSrc.contains("LunaPrecomputedMarkdownDocument"), "Markdown 文档阅读器已升级为 UICollectionView 块级真虚拟化与后台预编译，彻底消除回弹与首帧阻塞")
 expect(chatViewSrc.contains(".geometryGroup()") && chatViewSrc.contains(".scrollDismissesKeyboard(.interactively)"), "聊天页消息行具备几何隔离与滚动交互收键盘")
 
 print("▶ 12. 校验视频工坊底部发送键、放行快捷按钮与弹窗发送动作防回归")

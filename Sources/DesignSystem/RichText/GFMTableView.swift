@@ -1,21 +1,96 @@
 import SwiftUI
 
-// MARK: - GFM 横向可滚原生表格组件与流式骨架占位
+// MARK: - GFM 横向可滚原生表格组件、后台列宽预计算与流式骨架占位
 
-struct LunaMarkdownTableView: View {
+public struct LunaPrecomputedTableLayout: Equatable, Sendable {
+    public let columnWidths: [CGFloat]
+    public let headerCells: [AttributedString]
+    public let rowCells: [[AttributedString]]
+
+    public init(columnWidths: [CGFloat], headerCells: [AttributedString], rowCells: [[AttributedString]]) {
+        self.columnWidths = columnWidths
+        self.headerCells = headerCells
+        self.rowCells = rowCells
+    }
+
+    /// 单趟 O(R * C) 预计算所有列宽，彻底消除主线程 body 内 O(R^2 * C) 重复扫描。
+    public nonisolated static func computeColumnWidths(headers: [String], rows: [[String]], isFullScreen: Bool) -> [CGFloat] {
+        let colCount = headers.count
+        guard colCount > 0 else { return [] }
+        var maxLens = headers.map(\.count)
+        for row in rows {
+            let limit = min(colCount, row.count)
+            for idx in 0..<limit {
+                let c = row[idx].count
+                if c > maxLens[idx] { maxLens[idx] = c }
+            }
+        }
+        let charFactor: CGFloat = isFullScreen ? 10.5 : 9.5
+        let minWidth: CGFloat = isFullScreen ? 96 : 82
+        let maxWidth: CGFloat = isFullScreen ? 280 : 210
+        return maxLens.map { len in
+            min(max(CGFloat(len) * charFactor + 24, minWidth), maxWidth)
+        }
+    }
+
+    /// 后台预编译列宽与单元格富文本（不写入全局 600 条聊天缓存）。
+    public nonisolated static func precompute(headers: [String], rows: [[String]], isFullScreen: Bool = false) -> LunaPrecomputedTableLayout {
+        let widths = computeColumnWidths(headers: headers, rows: rows, isFullScreen: isFullScreen)
+        let compiledHeaders = headers.map { raw -> AttributedString in
+            let cleaned = raw.contains("file://") ? LunaMarkdownView.simplifyLocalFileLinks(raw) : raw
+            return InlineMarkdownCache.buildAttributedString(for: cleaned, highlightStatusKeywords: false)
+        }
+        let compiledRows = rows.map { row -> [AttributedString] in
+            row.map { raw -> AttributedString in
+                let cleaned = raw.contains("file://") ? LunaMarkdownView.simplifyLocalFileLinks(raw) : raw
+                return InlineMarkdownCache.buildAttributedString(for: cleaned, highlightStatusKeywords: false)
+            }
+        }
+        return LunaPrecomputedTableLayout(columnWidths: widths, headerCells: compiledHeaders, rowCells: compiledRows)
+    }
+}
+
+struct LunaMarkdownTableView: View, Equatable {
+    nonisolated static let defaultCollapsedRowLimit = 15
+
+    static func == (lhs: LunaMarkdownTableView, rhs: LunaMarkdownTableView) -> Bool {
+        lhs.headers == rhs.headers
+            && lhs.alignments == rhs.alignments
+            && lhs.rows == rhs.rows
+            && lhs.isUser == rhs.isUser
+            && lhs.isFullScreen == rhs.isFullScreen
+            && lhs.precomputedLayout == rhs.precomputedLayout
+    }
+
     let headers: [String]
     let alignments: [LunaTableAlignment]
     let rows: [[String]]
     let isUser: Bool
     var isFullScreen: Bool = false
+    var precomputedLayout: LunaPrecomputedTableLayout? = nil
 
-    private func columnWidth(for index: Int) -> CGFloat {
-        let headerLen = index < headers.count ? headers[index].count : 0
-        let maxLen = rows.reduce(headerLen) { max($0, index < $1.count ? $1[index].count : 0) }
-        return min(max(CGFloat(maxLen) * (isFullScreen ? 10.5 : 9.5) + 24, isFullScreen ? 96 : 82), isFullScreen ? 280 : 210)
+    @State private var isExpandedAllRows = false
+
+    private var resolvedColumnWidths: [CGFloat] {
+        if let pre = precomputedLayout, pre.columnWidths.count == headers.count {
+            return pre.columnWidths
+        }
+        return LunaPrecomputedTableLayout.computeColumnWidths(headers: headers, rows: rows, isFullScreen: isFullScreen)
+    }
+
+    private var shouldCollapseRows: Bool {
+        !isFullScreen && !isExpandedAllRows && rows.count > Self.defaultCollapsedRowLimit
+    }
+
+    private var visibleRowCount: Int {
+        shouldCollapseRows ? Self.defaultCollapsedRowLimit : rows.count
     }
 
     var body: some View {
+        let widths = resolvedColumnWidths
+        let displayCount = visibleRowCount
+        let hiddenCount = max(0, rows.count - displayCount)
+
         VStack(alignment: .leading, spacing: 0) {
             if !isFullScreen && !isUser {
                 HStack(spacing: 6) {
@@ -34,17 +109,73 @@ struct LunaMarkdownTableView: View {
 
             ScrollView(.horizontal, showsIndicators: true) {
                 VStack(alignment: .leading, spacing: 0) {
-                    tableRow(cells: headers, isHeader: true)
-                        .background(isUser ? Color.white.opacity(0.16) : LunaColors.accent.opacity(0.10))
+                    tableRow(
+                        cells: headers,
+                        precomputedCells: precomputedLayout?.headerCells,
+                        widths: widths,
+                        isHeader: true
+                    )
+                    .background(isUser ? Color.white.opacity(0.16) : LunaColors.accent.opacity(0.10))
                     Divider().overlay(isUser ? Color.white.opacity(0.22) : LunaColors.separator)
-                    ForEach(rows.indices, id: \.self) { rIdx in
-                        tableRow(cells: rows[rIdx], isHeader: false)
-                            .background(rIdx % 2 == 1 ? (isUser ? Color.white.opacity(0.06) : LunaColors.background.opacity(0.45)) : .clear)
-                        if rIdx < rows.count - 1 {
+                    ForEach(0..<displayCount, id: \.self) { rIdx in
+                        let preRow = (precomputedLayout != nil && rIdx < precomputedLayout!.rowCells.count)
+                            ? precomputedLayout!.rowCells[rIdx]
+                            : nil
+                        tableRow(
+                            cells: rows[rIdx],
+                            precomputedCells: preRow,
+                            widths: widths,
+                            isHeader: false
+                        )
+                        .background(rIdx % 2 == 1 ? (isUser ? Color.white.opacity(0.06) : LunaColors.background.opacity(0.45)) : .clear)
+                        if rIdx < displayCount - 1 {
                             Divider().overlay(isUser ? Color.white.opacity(0.12) : LunaColors.separator.opacity(0.45))
                         }
                     }
                 }
+            }
+
+            if !isFullScreen && rows.count > Self.defaultCollapsedRowLimit {
+                Divider().overlay(LunaColors.separator.opacity(0.5))
+                HStack(spacing: 8) {
+                    Button {
+                        LunaHaptics.selection()
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            isExpandedAllRows.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: isExpandedAllRows ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text(isExpandedAllRows ? "收起表格" : "展开其余 \(hiddenCount) 行")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .foregroundStyle(LunaColors.accent)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(LunaColors.accentSoft, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer()
+
+                    if !isUser {
+                        Button {
+                            LunaHaptics.light()
+                            LunaVisualFullScreenPresenter.shared.present(
+                                .table(id: "table-\(headers.joined(separator: "|").hashValue)-\(rows.count)", headers: headers, alignments: alignments, rows: rows)
+                            )
+                        } label: {
+                            Text("全屏看完整表格")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(LunaColors.secondaryText)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(LunaColors.surfacePrimary)
             }
         }
         .background(isUser ? Color.black.opacity(0.15) : LunaColors.surfacePrimary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -52,12 +183,15 @@ struct LunaMarkdownTableView: View {
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
-    private func tableRow(cells: [String], isHeader: Bool) -> some View {
+    private func tableRow(cells: [String], precomputedCells: [AttributedString]?, widths: [CGFloat], isHeader: Bool) -> some View {
         HStack(spacing: 0) {
             ForEach(headers.indices, id: \.self) { idx in
-                cellText(idx < cells.count ? cells[idx] : "", isHeader: isHeader)
-                    .multilineTextAlignment(alignments[idx].textAlignment)
-                    .frame(width: columnWidth(for: idx), alignment: alignments[idx].frameAlignment)
+                let preAttr = (precomputedCells != nil && idx < precomputedCells!.count) ? precomputedCells![idx] : nil
+                let width = idx < widths.count ? widths[idx] : (isFullScreen ? 120 : 100)
+                let align = idx < alignments.count ? alignments[idx] : .leading
+                cellText(idx < cells.count ? cells[idx] : "", precomputed: preAttr, isHeader: isHeader)
+                    .multilineTextAlignment(align.textAlignment)
+                    .frame(width: width, alignment: align.frameAlignment)
                     .padding(.horizontal, isFullScreen ? 12 : 10)
                     .padding(.vertical, isFullScreen ? (isHeader ? 10 : 9) : (isHeader ? 8 : 7))
             }
@@ -65,11 +199,15 @@ struct LunaMarkdownTableView: View {
     }
 
     @ViewBuilder
-    private func cellText(_ raw: String, isHeader: Bool) -> some View {
-        let cleaned = LunaMarkdownView.simplifyLocalFileLinks(raw)
+    private func cellText(_ raw: String, precomputed: AttributedString?, isHeader: Bool) -> some View {
         Group {
-            if let attr = InlineMarkdownCache.shared.attributedString(for: cleaned) { Text(attr) }
-            else { Text(InlineMarkdownCache.stripResidualMarkers(cleaned)) }
+            if let precomputed {
+                Text(precomputed)
+            } else {
+                let cleaned = raw.contains("file://") ? LunaMarkdownView.simplifyLocalFileLinks(raw) : raw
+                if let attr = InlineMarkdownCache.shared.attributedString(for: cleaned) { Text(attr) }
+                else { Text(InlineMarkdownCache.stripResidualMarkers(cleaned)) }
+            }
         }
         .font(isHeader ? .caption.weight(.bold) : .caption)
         .foregroundStyle(isUser ? Color.white : LunaColors.primaryText)
