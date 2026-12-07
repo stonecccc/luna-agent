@@ -269,7 +269,8 @@ public final class LunaMausBotStore {
     @ObservationIgnored var lastSSEActivityAt: Date = .distantPast; @ObservationIgnored let sseStaleThresholdSeconds: TimeInterval = 40
     @ObservationIgnored var activeThreadIdForSSE: String?; @ObservationIgnored public internal(set) var lastActiveThreadId: String?
     @ObservationIgnored var lastBotsRefreshAt: Date = .distantPast
-    @ObservationIgnored var pendingDeltaBuffer: [String: String] = [:]; @ObservationIgnored var deltaFlushTask: Task<Void, Never>?
+    @ObservationIgnored var pendingDeltaBuffer: [String: LunaPendingStreamDelta] = [:]; @ObservationIgnored var deltaFlushTask: Task<Void, Never>?
+    @ObservationIgnored var streamNeedsSeparatorThreads: Set<String> = []
     @ObservationIgnored var hydratedDiskThreadIds: Set<String> = []; @ObservationIgnored var inflightDiskHydrationIds: Set<String> = []
     @ObservationIgnored var cachedMausBotToken = ""; @ObservationIgnored var messageFetchGeneration: [String: Int] = [:]
 

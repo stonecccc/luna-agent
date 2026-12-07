@@ -1,0 +1,347 @@
+#!/usr/bin/env swift
+import Foundation
+
+// 回归单测：连续 Assistant 消息防粘连、交互卡片（Widget）防丢失与引用功能判定
+// 直接从生产源码抽取核心逻辑编译执行，确保测试与生产 100% 同源。
+// 运行方式：swift Scripts/test_chat_stream_widget_quote.swift
+
+let fm = FileManager.default
+let scriptURL = URL(fileURLWithPath: #filePath)
+let rootURL = scriptURL.deletingLastPathComponent().deletingLastPathComponent()
+
+func readSource(_ relativePath: String) -> String {
+    let url = rootURL.appendingPathComponent(relativePath)
+    guard let content = try? String(contentsOf: url, encoding: .utf8) else {
+        fputs("❌ 无法读取源码: \(url.path)\n", stderr)
+        exit(1)
+    }
+    return content
+}
+
+func extractMarkedBlock(from source: String, begin: String, end: String, label: String) -> String {
+    guard let s = source.range(of: begin),
+          let e = source.range(of: end),
+          s.upperBound < e.lowerBound else {
+        fputs("❌ 未找到标记 \(begin) ... \(end) (\(label))\n", stderr)
+        exit(1)
+    }
+    return String(source[s.upperBound..<e.lowerBound])
+}
+
+let sseSource = readSource("Sources/Stores/LunaMausBotStore_ConnectionSSE.swift")
+let streamCore = extractMarkedBlock(
+    from: sseSource,
+    begin: "// BEGIN_STREAM_BUBBLE_CORE",
+    end: "// END_STREAM_BUBBLE_CORE",
+    label: "LunaStreamBubbleCoordinator"
+)
+
+let widgetModelsSource = readSource("Sources/Domain/WidgetModels.swift")
+guard let arrangeStart = widgetModelsSource.range(of: "public struct LunaInlineWidgetRow"),
+      let arrangeEnd = widgetModelsSource.range(of: "/// 顶部待确认定位条的目标项") else {
+    fputs("❌ 未在 WidgetModels.swift 中找到 LunaInlineWidgetLayout 定义\n", stderr)
+    exit(1)
+}
+let inlineWidgetCore = String(widgetModelsSource[arrangeStart.lowerBound..<arrangeEnd.lowerBound])
+
+let quoteSource = readSource("Sources/Features/Chat/ChatQuoteComponents.swift")
+guard let quoteStart = quoteSource.range(of: "public struct LunaChatQuoteDraft"),
+      let quoteEnd = quoteSource.range(of: "public struct LunaQuoteSelectionTarget") else {
+    fputs("❌ 未在 ChatQuoteComponents.swift 中找到 LunaChatQuoteDraft 定义\n", stderr)
+    exit(1)
+}
+let quoteCore = String(quoteSource[quoteStart.lowerBound..<quoteEnd.lowerBound])
+
+let harness = """
+import Foundation
+
+// 最小桩类型，用于直接编译生产级 LunaInlineWidgetLayout 与 LunaQuoteParagraphExtractor
+public struct LunaMausAttachment: Hashable, Sendable {
+    public var kind: String?
+    public var name: String?
+    public init(kind: String? = nil, name: String? = nil) { self.kind = kind; self.name = name }
+}
+
+public struct LunaMausMessage: Identifiable, Hashable, Sendable {
+    public var id: String
+    public var at: Double?
+    public var role: String
+    public var kind: String?
+    public var text: String?
+    public var attachments: [LunaMausAttachment]?
+    public var turnId: String?
+    public var turnTerminal: Bool?
+    public var hasWidgetPayload: Bool
+
+    public init(
+        id: String,
+        at: Double? = nil,
+        role: String = "assistant",
+        kind: String? = "text",
+        text: String? = nil,
+        attachments: [LunaMausAttachment]? = nil,
+        turnId: String? = nil,
+        turnTerminal: Bool? = nil,
+        hasWidgetPayload: Bool = false
+    ) {
+        self.id = id
+        self.at = at
+        self.role = role
+        self.kind = kind
+        self.text = text
+        self.attachments = attachments
+        self.turnId = turnId
+        self.turnTerminal = turnTerminal
+        self.hasWidgetPayload = hasWidgetPayload
+    }
+
+    public var isUser: Bool { role == "user" }
+    public var isCompaction: Bool { (kind ?? "").lowercased() == "compaction" }
+    public var isWidget: Bool { (kind ?? "").lowercased() == "widget" || hasWidgetPayload }
+    public var displayText: String { (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+}
+
+public enum LunaMarkdownView {
+    public static func simplifyLocalFileLinks(_ s: String) -> String { s }
+}
+
+\(streamCore)
+
+\(inlineWidgetCore)
+
+\(quoteCore)
+
+var passed = 0
+var failed = 0
+
+func assertTrue(_ name: String, _ cond: Bool) {
+    if cond {
+        print("✅ PASS [\\(name)]")
+        passed += 1
+    } else {
+        fputs("❌ FAIL [\\(name)]\\n", stderr)
+        failed += 1
+    }
+}
+
+func assertEqual<T: Equatable>(_ name: String, _ actual: T, _ expected: T) {
+    if actual == expected {
+        print("✅ PASS [\\(name)]")
+        passed += 1
+    } else {
+        fputs("❌ FAIL [\\(name)]: expected=\\(expected), actual=\\(actual)\\n", stderr)
+        failed += 1
+    }
+}
+
+// MARK: - 1. 连续 Assistant 消息不粘连测试
+
+do {
+    // 1.1 上一轮流式已封口（turnTerminal=true），下一轮新 delta 必须新开独立气泡
+    let sealedPrev = LunaStreamMessageSnapshot(
+        id: "stream-t1-1",
+        text: "第一轮汇报已完成，正在等待后续通知。",
+        turnId: "turn-1",
+        turnTerminal: true,
+        atMs: 1000
+    )
+    let decision = LunaStreamBubbleCoordinator.decideDeltaAction(
+        lastMessage: sealedPrev,
+        incomingDelta: "**已办成：** 第二轮自动唤醒汇报。",
+        incomingTurnId: nil,
+        needsParagraphBreak: false
+    )
+    assertEqual(
+        "01-已封口流式消息不与下一轮粘连",
+        decision,
+        .createNewBubble(text: "**已办成：** 第二轮自动唤醒汇报。", turnId: nil)
+    )
+}
+
+do {
+    // 1.2 不同 turnId 的连续流式 delta 必须独立成气泡
+    let activePrev = LunaStreamMessageSnapshot(
+        id: "stream-t1-2",
+        text: "第一轮回复正文。",
+        turnId: "turn-A",
+        turnTerminal: false,
+        atMs: 1000
+    )
+    let decision = LunaStreamBubbleCoordinator.decideDeltaAction(
+        lastMessage: activePrev,
+        incomingDelta: "第二轮回复正文。",
+        incomingTurnId: "turn-B",
+        needsParagraphBreak: false
+    )
+    assertEqual(
+        "02-不同turnId强制新开独立气泡",
+        decision,
+        .createNewBubble(text: "第二轮回复正文。", turnId: "turn-B")
+    )
+}
+
+do {
+    // 1.3 同轮中间穿插工具调用后继续吐字，自动补空行分段，不无换行粘连
+    let activeSameTurn = LunaStreamMessageSnapshot(
+        id: "stream-t1-3",
+        text: "第一步已完成。",
+        turnId: "turn-C",
+        turnTerminal: false,
+        atMs: 1000
+    )
+    let decision = LunaStreamBubbleCoordinator.decideDeltaAction(
+        lastMessage: activeSameTurn,
+        incomingDelta: "**已办成：** 第二步结果如下。",
+        incomingTurnId: "turn-C",
+        needsParagraphBreak: true
+    )
+    assertEqual(
+        "03-同轮工具调用后自动补段落换行",
+        decision,
+        .appendToLast(mergedText: "第一步已完成。\\n\\n**已办成：** 第二步结果如下。", turnId: "turn-C")
+    )
+}
+
+do {
+    // 1.4 第一轮在 t=10000 落库，第二轮在 t=15000 启动流式输出，不能因 10 秒窗口误判第二轮已落库
+    let serverMsgs: [LunaStreamMessageSnapshot] = [
+        .init(id: "srv-1", text: "第一轮已落库汇报内容，状态一切正常。", turnId: "turn-1", turnTerminal: true, atMs: 10_000)
+    ]
+    let secondStream = LunaStreamMessageSnapshot(
+        id: "stream-t1-second",
+        text: "**已办成：** 第二轮刚吐出的新回复",
+        turnId: "turn-2",
+        turnTerminal: false,
+        atMs: 15_000
+    )
+    assertTrue(
+        "04-第二轮新流式不被第一轮落库消息误吞",
+        LunaStreamBubbleCoordinator.shouldKeepStreamPlaceholder(secondStream, serverMessages: serverMsgs, nowMs: 16_000)
+    )
+
+    // 当第二轮也落库后，占位立即退役
+    let serverMsgsAfter = serverMsgs + [
+        .init(id: "srv-2", text: "**已办成：** 第二轮刚吐出的新回复，附带完整卡片。", turnId: "turn-2", turnTerminal: true, atMs: 17_000)
+    ]
+    assertTrue(
+        "05-第二轮落库后占位准确清除",
+        !LunaStreamBubbleCoordinator.shouldKeepStreamPlaceholder(secondStream, serverMessages: serverMsgsAfter, nowMs: 18_000)
+    )
+}
+
+// MARK: - 2. SSE 刷新与交互卡片（Widget）防丢失测试
+
+do {
+    assertTrue("06-widget事件触发消息刷新", LunaStreamBubbleCoordinator.shouldRefreshMessagesForSSE(rawType: "widget.created", kind: "widget", toolName: nil, isToolDone: false))
+    assertTrue("07-show_widget工具完成触发消息刷新", LunaStreamBubbleCoordinator.shouldRefreshMessagesForSSE(rawType: "tool_result", kind: "runtime", toolName: "show_widget", isToolDone: true))
+    assertTrue("08-attach_file工具完成触发消息刷新", LunaStreamBubbleCoordinator.shouldRefreshMessagesForSSE(rawType: "tool_end", kind: "runtime", toolName: "attach_file", isToolDone: true))
+    assertTrue("09-普通只读工具不盲目触发刷新", !LunaStreamBubbleCoordinator.shouldRefreshMessagesForSSE(rawType: "tool_result", kind: "runtime", toolName: "read_file", isToolDone: true))
+}
+
+do {
+    // 2.1 连续两轮 Assistant 回复，第二轮带图片与纯 widget（先调 show_widget 再发正文），卡片必须绑定到第二轮且两轮独立成行
+    let m1 = LunaMausMessage(id: "a1", at: 1000, role: "assistant", kind: "text", text: "第一轮状态汇总。", turnId: "t1", turnTerminal: true)
+    let w2 = LunaMausMessage(id: "w2", at: 2000, role: "assistant", kind: "widget", text: nil, turnId: "t2", hasWidgetPayload: true)
+    let m2 = LunaMausMessage(id: "a2", at: 2100, role: "assistant", kind: "text", text: "第二轮效果图已完成。", attachments: [.init(kind: "image", name: "preview.png")], turnId: "t2", turnTerminal: true)
+
+    let rows = LunaInlineWidgetLayout.arrange([m1, w2, m2])
+    assertEqual("10-连续两轮独立成两行不合并", rows.count, 2)
+    assertEqual("11-第一轮不误挂第二轮卡片", rows[0].attachedWidgets.count, 0)
+    assertEqual("12-第二轮精准挂载对应交互卡片", rows[1].attachedWidgets.map(\\.id), ["w2"])
+}
+
+do {
+    // 2.2 复合消息（同一条消息同时带图片、正文和 widget）既保留正文气泡，又完整挂出自身 widget
+    let composite = LunaMausMessage(
+        id: "comp-1",
+        at: 3000,
+        role: "assistant",
+        kind: "text",
+        text: "方案已生成，请确认是否进入下一步。",
+        attachments: [.init(kind: "image", name: "grid.png")],
+        turnId: "t3",
+        turnTerminal: true,
+        hasWidgetPayload: true
+    )
+    let rows = LunaInlineWidgetLayout.arrange([composite])
+    assertEqual("13-复合消息保留独立气泡行", rows.count, 1)
+    assertEqual("14-复合消息正文完整保留", rows[0].message.id, "comp-1")
+    assertEqual("15-复合消息自身widget自动挂出不丢失", rows[0].attachedWidgets.map(\\.id), ["comp-1"])
+}
+
+do {
+    // 2.3 无 turnId 时，第一轮的 widget 紧跟第一轮后/前，不跨轮漂移到第二轮
+    let w1 = LunaMausMessage(id: "w1", at: 1000, role: "assistant", kind: "widget", text: nil, turnId: nil, hasWidgetPayload: true)
+    let m1 = LunaMausMessage(id: "a1", at: 1100, role: "assistant", kind: "text", text: "第一轮回复", turnId: nil)
+    let m2 = LunaMausMessage(id: "a2", at: 2000, role: "assistant", kind: "text", text: "第二轮回复", turnId: nil)
+    let rows = LunaInlineWidgetLayout.arrange([w1, m1, m2])
+    assertEqual("16-无turnId卡片绑定紧随其后的第一条原文而非跨越到最后", rows[0].attachedWidgets.map(\\.id), ["w1"])
+    assertEqual("17-第二轮不被抢走卡片", rows[1].attachedWidgets.count, 0)
+}
+
+// MARK: - 3. 引用功能可用性与引用草稿测试
+
+do {
+    // 3.1 后台子任务繁忙但当前线程已完成（turnTerminal 为 nil 或 true）时，已落库消息绝不误判为流式（从而保证引用按钮必现）
+    let activeWhileOtherTaskBusy = LunaStreamBubbleCoordinator.isMessageActivelyStreaming(
+        messageId: "srv-msg-100",
+        isUser: false,
+        turnTerminal: nil,
+        isLatestMessage: true,
+        isCurrentThreadJobActive: true
+    )
+    assertTrue("18-已落库消息turnTerminal为nil时不误判流式", !activeWhileOtherTaskBusy)
+
+    let activeExplicitOpen = LunaStreamBubbleCoordinator.isMessageActivelyStreaming(
+        messageId: "srv-msg-101",
+        isUser: false,
+        turnTerminal: false,
+        isLatestMessage: true,
+        isCurrentThreadJobActive: true
+    )
+    assertTrue("19-服务端显式turnTerminal为false且本线程活跃时识别为流式", activeExplicitOpen)
+
+    let sealedStream = LunaStreamBubbleCoordinator.isMessageActivelyStreaming(
+        messageId: "stream-msg-1",
+        isUser: false,
+        turnTerminal: true,
+        isLatestMessage: true,
+        isCurrentThreadJobActive: false
+    )
+    assertTrue("20-已封口stream占位不再阻断引用按钮", !sealedStream)
+}
+
+do {
+    // 3.2 引用草稿生成与 Markdown 组装
+    let draft = LunaChatQuoteDraft.make(
+        messageId: "a2",
+        senderLabel: "主助手",
+        rawText: "**已办成：** 新版预览图已核验通过。\\n- 细节 1 已对齐",
+        maxQuoteChars: 360
+    )
+    assertTrue("21-引用草稿成功构建", draft != nil)
+    let md = draft?.composeMarkdown(with: "进入下一阶段") ?? ""
+    assertTrue("22-引用Markdown包含引用前缀与回复正文", md.hasPrefix("> ") && md.contains("\\n\\n进入下一阶段"))
+
+    let paras = LunaQuoteParagraphExtractor.extract(from: "> 原引用内容\\n\\n正文结论第一段\\n- 要点一")
+    assertEqual("23-引用段落提取器正确拆出原引用与正文段落", paras.count, 3)
+    assertEqual("24-首段识别为原引用标签", paras.first?.badge, "原引用")
+}
+
+print("\\n总计: \\(passed) 通过, \\(failed) 失败")
+exit(failed == 0 ? 0 : 1)
+"""
+
+let tmpDir = fm.temporaryDirectory.appendingPathComponent("luna-stream-widget-quote-test-\(UUID().uuidString)")
+try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+defer { try? fm.removeItem(at: tmpDir) }
+
+let testFile = tmpDir.appendingPathComponent("main.swift")
+try harness.write(to: testFile, atomically: true, encoding: .utf8)
+
+let proc = Process()
+proc.executableURL = URL(fileURLWithPath: "/usr/bin/swift")
+proc.arguments = [testFile.path]
+try proc.run()
+proc.waitUntilExit()
+exit(proc.terminationStatus)
