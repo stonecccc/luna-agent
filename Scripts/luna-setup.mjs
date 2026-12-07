@@ -21,7 +21,8 @@ import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { renderQRSvg, renderQRTerminal } from './luna-qr-terminal.mjs';
 
@@ -383,10 +384,11 @@ export function findOpenMausBotBinary() {
 
 // MARK: - 内存态高清二维码临时微页（Apple Pro Titanium 暗色规范，零落盘）
 
-export function buildMicroPageHTML({ hostName, safetyCode, initialSvg, expiresAtMs, channelSummary }) {
+export function buildMicroPageHTML({ hostName, safetyCode, initialSvg, expiresAtMs, channelSummary, modelNotice = '' }) {
   const safeHost = String(hostName || '这台电脑').replace(/[<>&"]/g, '');
   const safeCode = String(safetyCode || '').replace(/[<>&"]/g, '');
   const safeSummary = String(channelSummary || '同 Wi-Fi 毫秒级直连').replace(/[<>&"]/g, '');
+  const safeNotice = String(modelNotice || '').replace(/[<>&"]/g, '');
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -560,6 +562,7 @@ export function buildMicroPageHTML({ hostName, safetyCode, initialSvg, expiresAt
       <div class="meta">
         <div>安全码：<strong id="safetyCode">${safeCode}</strong> · <span id="countdown">05:00</span> 后自动换新码</div>
         <div>${safeSummary}</div>
+        ${safeNotice ? `<div style="margin-top:8px;color:var(--amber);">${safeNotice}</div>` : ''}
       </div>
       <div class="actions">
         <button id="refreshBtn" type="button">刷新二维码</button>
@@ -677,6 +680,18 @@ async function runPairFlow(opts) {
   }
 
   const tailscaleDns = detectTailscaleDNSName();
+  const modelStatus = await checkModelsReady(port);
+  if (!modelStatus.ready && !opts.skipModelGuide) {
+    await guideFirstModelSetup({
+      port,
+      bin: findOpenMausBotBinary(),
+      interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY && !opts.once),
+    });
+  }
+  const finalModelStatus = modelStatus.ready ? modelStatus : await checkModelsReady(port);
+  const modelNotice = finalModelStatus.ready
+    ? ''
+    : '小贴士：连上后在设置里登录 1 个 AI 账号或填入 Key，就能马上开聊';
   const baselineSessions = await listSessions(port);
   const baselineIds = new Set(baselineSessions.map((s) => s.id));
 
@@ -753,6 +768,7 @@ async function runPairFlow(opts) {
           initialSvg: currentState.svg,
           expiresAtMs: currentState.expiresAtMs,
           channelSummary: currentState.channelSummary,
+          modelNotice,
         })
       );
       return;
@@ -849,7 +865,123 @@ async function runPairFlow(opts) {
   }, MICRO_PAGE_MAX_LIFETIME_MS);
 }
 
-// MARK: - 7 项一键体检与自愈（doctor [--fix]）
+// MARK: - AI 模型首配检查与 Mac 防休眠检查
+
+export async function checkModelsReady(port = DEFAULT_PORT, fetchImpl = fetchJson) {
+  const inst = await fetchImpl(`http://127.0.0.1:${port}/api/instances`, {}, 2500);
+  if (!inst.ok) return { ready: false, count: 0 };
+  const rawList = Array.isArray(inst.body) ? inst.body : (inst.body?.instances || []);
+  const usable = rawList.filter((item) => item && item.disabled !== true && item.unusable !== true);
+  return { ready: usable.length > 0, count: usable.length };
+}
+
+function askQuestionTTY(promptText) {
+  return new Promise((resolve) => {
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    rl.question(promptText, (answer) => {
+      rl.close();
+      resolve(String(answer || '').trim());
+    });
+  });
+}
+
+export async function guideFirstModelSetup({
+  port = DEFAULT_PORT,
+  bin = null,
+  interactive = false,
+  askFn = askQuestionTTY,
+  runSetupFn = null,
+} = {}) {
+  if (!interactive) {
+    console.log('');
+    console.log('  !  提示：电脑端还没有登录 AI 账号（先继续为你生成手机二维码）。');
+    console.log('     手机扫码连上后，在设置里登录 1 个 AI 账号或粘贴 API Key 就能开始聊天。');
+    return { action: 'skipped-non-tty' };
+  }
+
+  console.log('');
+  console.log('  还差 1 小步：给 Luna Agent 连上 1 个 AI 账号（连上后就能发消息）');
+  console.log('  ──────────────────────────────────────────');
+  console.log('    1. 登录已有 AI 账号（推荐，按提示几秒完成）');
+  console.log('    2. 粘贴 1 个 API Key（支持主流 AI 平台）');
+  console.log('    3. 先跳过，稍后在手机或电脑设置里再配');
+  console.log('');
+
+  const choice = await askFn('  请输入数字（直接回车默认选 3 先跳过）：');
+  if (choice === '1' || choice === '2') {
+    const runner = runSetupFn || ((binary) => {
+      if (!binary) return false;
+      const res = spawnSync(binary, ['setup'], { stdio: 'inherit' });
+      return res.status === 0;
+    });
+    if (choice === '2') {
+      console.log('\n  接下来会打开本机安全配置向导，按提示粘贴你的 API Key 即可（不会保存到任何日志）。\n');
+    } else {
+      console.log('\n  正在为你打开 AI 账号登录向导…\n');
+    }
+    const ok = runner(bin, { mode: choice === '1' ? 'login' : 'apikey', port });
+    if (ok) {
+      console.log('  ✓  AI 账号配置完成，继续为你弹出手机二维码！');
+      return { action: choice === '1' ? 'login' : 'apikey', configured: true };
+    }
+    console.log('  !  暂未完成 AI 账号配置，先继续为你弹出二维码；连上后可随时在设置里补配。');
+    return { action: choice === '1' ? 'login' : 'apikey', configured: false };
+  }
+
+  console.log('  !  已跳过 AI 账号配置：手机扫码连上后，在设置里登录 1 个 AI 账号或填入 Key 就能开始聊天。');
+  return { action: 'skip', configured: false };
+}
+
+export function checkMacSleepPolicy({
+  platform = process.platform,
+  execFn = execFileSync,
+} = {}) {
+  if (platform !== 'darwin') {
+    return {
+      id: 'sleep',
+      status: 'ok',
+      title: '电源防休眠检查已跳过',
+      detail: '如需手机随时连上电脑，请保持电脑不自动休眠',
+    };
+  }
+  try {
+    const out = execFn('pmset', ['-g', 'custom'], {
+      timeout: 2000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+      encoding: 'utf8',
+    });
+    // 解析 AC Power 段的 sleep 数值
+    const acSection = out.split(/AC Power:/i)[1] || out;
+    const match = acSection.match(/^\s*sleep\s+(\d+)/m);
+    const sleepMinutes = match ? Number(match[1]) : null;
+    if (sleepMinutes === 0) {
+      return {
+        id: 'sleep',
+        status: 'ok',
+        title: 'Mac 插电防休眠已开启',
+        detail: '离开电脑或熄屏时，手机也能稳定保持在线',
+      };
+    }
+    if (typeof sleepMinutes === 'number' && sleepMinutes > 0) {
+      return {
+        id: 'sleep',
+        status: 'warn',
+        title: `Mac 插电闲置 ${sleepMinutes} 分钟后会自动休眠`,
+        detail: '休眠后手机会暂时连不上；建议在「系统设置 → 电池 / 节能」开启“显示器关闭时防止自动进入睡眠”',
+      };
+    }
+  } catch {
+    // 忽略 pmset 读取失败
+  }
+  return {
+    id: 'sleep',
+    status: 'warn',
+    title: '建议开启 Mac 插电防休眠',
+    detail: '在「系统设置 → 电池 / 节能」开启“显示器关闭时防止自动进入睡眠”，可避免熄屏后手机断连',
+  };
+}
+
+// MARK: - 8 项一键体检与自愈（doctor [--fix]）
 
 export async function runDoctorChecks({
   port = DEFAULT_PORT,
@@ -861,6 +993,7 @@ export async function runDoctorChecks({
   endpointsFn = collectReachableEndpoints,
   tailscaleFn = detectTailscaleDNSName,
   binaryFn = findOpenMausBotBinary,
+  sleepCheckFn = checkMacSleepPolicy,
 } = {}) {
   const results = [];
 
@@ -920,12 +1053,18 @@ export async function runDoctorChecks({
 
   // 3. AI 模型就绪
   if (probe.running) {
-    const inst = await fetchFn(`http://127.0.0.1:${port}/api/instances`, {}, 2500);
-    const list = Array.isArray(inst.body) ? inst.body : (inst.body?.instances || []);
-    if (inst.ok && list.length > 0) {
-      results.push({ id: 'models', status: 'ok', title: 'AI 账号与模型已就绪', detail: `已配置 ${list.length} 组可用模型通道` });
+    const modelState = await checkModelsReady(port, fetchFn);
+    if (modelState.ready) {
+      results.push({ id: 'models', status: 'ok', title: 'AI 账号与模型已就绪', detail: `已配置 ${modelState.count} 组可用模型通道` });
     } else {
-      results.push({ id: 'models', status: 'warn', title: '还没有连上 AI 账号', detail: '手机扫码连上后，在设置里登录一个 AI 账号即可开始对话' });
+      results.push({
+        id: 'models',
+        status: 'warn',
+        title: '还没有连上 AI 账号（暂无法回复消息）',
+        detail: fix
+          ? '请运行 luna setup 选择「登录已有 AI 账号」或「粘贴 API Key」，也可在手机设置里直接配置'
+          : '运行 luna setup 可 1 步登录 AI 账号或粘贴 API Key，连上即可发消息',
+      });
     }
   } else {
     results.push({ id: 'models', status: 'warn', title: 'AI 账号暂无法检查', detail: '需先启动电脑端助手引擎' });
@@ -987,6 +1126,9 @@ export async function runDoctorChecks({
   } else {
     results.push({ id: 'devices', status: 'warn', title: '设备列表暂无法读取', detail: '需先启动电脑端助手引擎' });
   }
+
+  // 8. Mac 防休眠建议
+  results.push(sleepCheckFn());
 
   return results;
 }
@@ -1139,6 +1281,7 @@ export function parseCLIArgs(argv) {
     noOpen: false,
     noService: false,
     once: false,
+    skipModelGuide: false,
     publicUrl: null,
     revoke: null,
   };
@@ -1152,6 +1295,7 @@ export function parseCLIArgs(argv) {
     else if (a === '--no-open') opts.noOpen = true;
     else if (a === '--no-service' || a === '--skip-service') opts.noService = true;
     else if (a === '--once') opts.once = true;
+    else if (a === '--skip-model-guide') opts.skipModelGuide = true;
     else if (a === '--public-url' && args[i + 1]) opts.publicUrl = args[++i];
     else if (a === '--revoke' && args[i + 1]) opts.revoke = args[++i];
     else if (a === '-h' || a === '--help') opts.command = 'help';
