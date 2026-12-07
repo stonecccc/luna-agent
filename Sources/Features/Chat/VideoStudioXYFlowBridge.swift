@@ -163,8 +163,12 @@ public enum LunaVideoXYFlowGraphBuilder {
                     "shotId": shot.id,
                     "displayName": shot.displayName,
                     "isRevised": shot.isRevised,
-                    "isApproved": shot.isApproved
+                    "isApproved": shot.isApproved,
+                    "isStale": shot.isStale
                 ]
+                if let badge = shot.effectiveStaleBadge {
+                    shotData["staleBadge"] = badge
+                }
                 if let sRef = shot.effectiveStartFrame {
                     shotData["startRef"] = sRef
                     if let t = thumbsByRef[sRef] {

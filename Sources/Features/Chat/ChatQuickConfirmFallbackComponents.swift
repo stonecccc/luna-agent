@@ -241,6 +241,21 @@ public enum LunaQuickConfirmFallbackResolver {
             return Resolution(activeMessageId: nil, nextLatch: updatedLatch)
         }
 
+        // 最新轮次（最后一条用户消息之后）若已存在任何服务端交互卡片（含独立 widget 或已附着 widget），
+        // 立刻让位，彻底杜绝「同一个事在会话里同时出服务端确认卡片 + 客户端兜底确认胶囊」两次按钮的问题。
+        // 历史旧轮次（最后一条用户消息之前）的旧卡片仍不干扰当前轮次。
+        let latestRoundMeaningful: ArraySlice<LunaQuickConfirmRowSnapshot> = {
+            if let lastUserIdx = meaningful.lastIndex(where: { $0.isUser }) {
+                let nextIdx = meaningful.index(after: lastUserIdx)
+                return nextIdx < meaningful.endIndex ? meaningful[nextIdx...] : []
+            }
+            return meaningful[...]
+        }()
+        if latestRoundMeaningful.contains(where: { $0.isWidget || $0.hasAttachedWidget }) {
+            updatedLatch.latchedMessageId = nil
+            return Resolution(activeMessageId: nil, nextLatch: updatedLatch)
+        }
+
         // 1. 先检查当前已锁存的消息是否仍应稳态常驻
         if let latchedId = updatedLatch.latchedMessageId {
             if updatedLatch.dismissedMessageIds.contains(latchedId) {
@@ -601,7 +616,21 @@ extension LunaLatestRoundInteractionResolver {
         )
         guard !eval.activePendingWidgetIds.isEmpty else { return [] }
         let idSet = Set(eval.activePendingWidgetIds)
-        return messages.filter { idSet.contains($0.id) }
+        let matched = messages.filter { idSet.contains($0.id) }
+        // 同 widget_id 严格去重，仅保留最新/最高 rev 的那一条
+        var winnerByKey: [String: Int] = [:]
+        for (idx, msg) in matched.enumerated() {
+            let key = msg.effectiveWidgetDeduplicationKey
+            if let prevIdx = winnerByKey[key] {
+                if msg.effectiveWidgetRevision >= matched[prevIdx].effectiveWidgetRevision {
+                    winnerByKey[key] = idx
+                }
+            } else {
+                winnerByKey[key] = idx
+            }
+        }
+        let winningIndices = Set(winnerByKey.values)
+        return matched.enumerated().compactMap { winningIndices.contains($0.offset) ? $0.element : nil }
     }
 }
 

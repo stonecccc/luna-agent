@@ -12,20 +12,22 @@ public enum LunaServerCapabilityProfile: String, Codable, Sendable, Equatable {
     case companion
 }
 
-/// 兼容服务端能力字段的两种 JSON 表达：布尔值 `true/false` 或对象 `{ "enabled": true, "provider": "...", "endpoint": "..." }`
+/// 兼容服务端能力字段的两种 JSON 表达：布尔值 `true/false` 或对象 `{ "enabled": true, "provider": "...", "endpoint": "...", "scriptEdit": true }`
 public struct LunaCapabilityToggle: Codable, Sendable, Equatable {
     public let enabled: Bool
     public let provider: String?
     public let endpoint: String?
+    public let scriptEdit: Bool?
 
-    public init(enabled: Bool, provider: String? = nil, endpoint: String? = nil) {
+    public init(enabled: Bool, provider: String? = nil, endpoint: String? = nil, scriptEdit: Bool? = nil) {
         self.enabled = enabled
         self.provider = provider
         self.endpoint = endpoint
+        self.scriptEdit = scriptEdit
     }
 
     private enum CodingKeys: String, CodingKey {
-        case enabled, provider, endpoint
+        case enabled, provider, endpoint, scriptEdit
     }
 
     public init(from decoder: Decoder) throws {
@@ -34,12 +36,14 @@ public struct LunaCapabilityToggle: Codable, Sendable, Equatable {
             self.enabled = boolVal
             self.provider = nil
             self.endpoint = nil
+            self.scriptEdit = nil
             return
         }
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? false
         self.provider = try? c.decodeIfPresent(String.self, forKey: .provider)
         self.endpoint = try? c.decodeIfPresent(String.self, forKey: .endpoint)
+        self.scriptEdit = try? c.decodeIfPresent(Bool.self, forKey: .scriptEdit)
     }
 }
 
@@ -90,6 +94,7 @@ public struct LunaServerFeatureFlags: Codable, Sendable, Equatable {
     public let mediaTusUpload: LunaCapabilityToggle?
     public let unifiedNotifications: LunaCapabilityToggle?
     public let clientLogs: LunaCapabilityToggle?
+    public let videoStudio: LunaCapabilityToggle?
 }
 
 public struct LunaWorkbenchSectionsConfig: Codable, Sendable, Equatable {
@@ -258,6 +263,13 @@ public final class ServerCapabilitiesStore {
     public var supportsClientLogs: Bool {
         guard LunaMausBotStore.shared.isConfigured, profile == .companion else { return false }
         return payload?.capabilities?.clientLogs?.enabled ?? true
+    }
+
+    /// 视频工坊是否支持单镜文案手改秒存与一键回退（旧服务端缺省 scriptEdit 时返回 false，优雅降级）
+    public var supportsVideoStudioScriptEdit: Bool {
+        guard isCompanionServer else { return false }
+        guard let vs = payload?.capabilities?.videoStudio else { return false }
+        return vs.enabled && (vs.scriptEdit == true)
     }
 
     /// 服务端显式声明启用的聊天工作台模式（nil 表示服务端未声明，走客户端默认消费级策略）

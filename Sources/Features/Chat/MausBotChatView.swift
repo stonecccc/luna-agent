@@ -362,6 +362,17 @@ public struct LunaMausBotChatView: View {
                 }
 
                 Rectangle().fill(LunaColors.separator).frame(height: 0.5)
+
+                if !pendingTargets.isEmpty, hiddenPendingBannerSignature != pendingBannerSignature {
+                    LunaPinnedWidgetOverlayBar(
+                        targets: pendingTargets,
+                        bot: bot,
+                        currentThreadId: currentThreadId,
+                        onLocate: { locatePendingWidget($0) },
+                        onDismissBanner: { hiddenPendingBannerSignature = pendingBannerSignature }
+                    )
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                }
             }
             .layoutPriority(5)
 
@@ -596,14 +607,6 @@ public struct LunaMausBotChatView: View {
                     LunaContextToastPill(feedback: toast) { withAnimation(.easeOut(duration: 0.18)) { contextToast = nil } }
                         .padding(.top, 10).padding(.horizontal, 16)
                         .transition(.move(edge: .top).combined(with: .opacity)).zIndex(10)
-                } else if !pendingTargets.isEmpty, hiddenPendingBannerSignature != pendingBannerSignature {
-                    LunaPinnedWidgetOverlayBar(
-                        targets: pendingTargets,
-                        onLocate: { locatePendingWidget($0) },
-                        onDismissBanner: { hiddenPendingBannerSignature = pendingBannerSignature }
-                    )
-                    .transition(.opacity)
-                    .zIndex(8)
                 } else if let hint = connectionOverlayHint {
                     HStack(spacing: 8) {
                         if isRetryingConnection {
@@ -1281,12 +1284,17 @@ public struct LunaMausBotChatView: View {
             return .init(steps: steps)
         }()
 
-        let isPureWidget = msg.isWidget && renderedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && extracted.images.isEmpty && extracted.files.isEmpty
+        let isPureWidget = msg.isWidget
+            && extracted.images.isEmpty
+            && extracted.files.isEmpty
+            && ((msg.kind ?? "").lowercased() == "widget" || renderedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         let effectiveAttachedWidgets: [LunaMausMessage] = {
-            if !isPureWidget && msg.isWidget && !attachedWidgets.contains(where: { $0.id == msg.id }) {
-                return [msg] + attachedWidgets
+            var raw = attachedWidgets
+            if !isPureWidget && msg.isWidget && !raw.contains(where: { $0.effectiveWidgetDeduplicationKey == msg.effectiveWidgetDeduplicationKey }) {
+                raw.insert(msg, at: 0)
             }
-            return attachedWidgets
+            var seenKeys = Set<String>()
+            return raw.filter { seenKeys.insert($0.effectiveWidgetDeduplicationKey).inserted }
         }()
         let mdSplitForActions: (markdownDocs: [LunaMarkdownPreviewReference], otherFiles: [LunaChatAttachmentItem]) = msg.isUser
             ? ([], extracted.files)
