@@ -355,6 +355,128 @@ final class LunaChatImageMemoryCache: @unchecked Sendable {
     }
 }
 
+/// 并发限流图片预取器（最多 3 路并行，后台静默填充内存 + 磁盘二级缓存，绝不阻塞文字与交互卡片渲染）
+actor LunaChatImagePrefetcher {
+    static let shared = LunaChatImagePrefetcher()
+    private var activeKeys = Set<String>()
+
+    func prefetch(items: [LunaChatAttachmentItem], maxConcurrent: Int = 3) async {
+        let candidates = items.filter { item in
+            item.isImage && LunaChatImageMemoryCache.shared.image(for: item.cacheKey) == nil
+        }.prefix(8)
+        guard !candidates.isEmpty else { return }
+
+        var toFetch: [LunaChatAttachmentItem] = []
+        for item in candidates {
+            if activeKeys.insert(item.cacheKey).inserted {
+                toFetch.append(item)
+            }
+        }
+        guard !toFetch.isEmpty else { return }
+        defer {
+            for item in toFetch { activeKeys.remove(item.cacheKey) }
+        }
+
+        let limit = max(1, min(maxConcurrent, 4))
+        await withTaskGroup(of: Void.self) { group in
+            var nextIdx = 0
+            func enqueueNext() {
+                guard nextIdx < toFetch.count else { return }
+                let item = toFetch[nextIdx]
+                nextIdx += 1
+                group.addTask(priority: .utility) {
+                    guard let res = try? await LunaAttachmentDownloader.fetchThumbnailData(for: item, width: 480, forceRefresh: false) else { return }
+                    if let thumb = LunaChatImageMemoryCache.downsampledThumbnail(from: res.data, maxPixelSize: 520) {
+                        LunaChatImageMemoryCache.shared.set(thumb, for: item.cacheKey)
+                    }
+                }
+            }
+            for _ in 0..<min(limit, toFetch.count) { enqueueNext() }
+            while await group.next() != nil { enqueueNext() }
+        }
+    }
+}
+
+/// 统一固定比例毛玻璃脉冲骨架（聊天气泡与视频工坊复用，彻底消除空白等待感）
+struct LunaImageSkeletonPlaceholder: View {
+    var caption: String = "正在加载图片…"
+    var cornerRadius: CGFloat = 12
+    @State private var pulse = false
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(.ultraThinMaterial)
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(LunaColors.surfaceSecondary.opacity(pulse ? 0.52 : 0.22))
+            VStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                Text(caption)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(LunaColors.secondaryText)
+                    .lineLimit(1)
+            }
+            .padding(8)
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .strokeBorder(LunaColors.separator.opacity(0.45), lineWidth: 0.5)
+        )
+        .onAppear {
+            withAnimation(.easeInOut(duration: 1.05).repeatForever(autoreverses: true)) {
+                pulse = true
+            }
+        }
+    }
+}
+
+/// 0 延迟三合一呼吸预告卡片（图片 / 操作按键 / MD 方案文档，到达后原地平滑替换）
+struct LunaPendingMediaWidgetPlaceholderBar: View {
+    let expectingImage: Bool
+    let expectingWidget: Bool
+    var pendingMarkdownDocTitle: String? = nil
+    @State private var breathe = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if expectingImage {
+                placeholderRow(icon: "photo.on.rectangle.angled", text: "正在传图片预览…")
+            }
+            if let mdTitle = pendingMarkdownDocTitle, !mdTitle.isEmpty {
+                placeholderRow(icon: "doc.richtext.fill", text: "正在加载方案文档 \(mdTitle)…")
+            }
+            if expectingWidget {
+                placeholderRow(icon: "hand.tap.fill", text: "正在准备操作按键…")
+            }
+        }
+        .onAppear {
+            withAnimation(.easeInOut(duration: 0.95).repeatForever(autoreverses: true)) {
+                breathe = true
+            }
+        }
+        .transition(.opacity.combined(with: .move(edge: .bottom)))
+    }
+
+    private func placeholderRow(icon: String, text: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(LunaColors.accent)
+            Text(text)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(LunaColors.primaryText)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            ProgressView().controlSize(.mini)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(LunaColors.accent.opacity(breathe ? 0.45 : 0.18), lineWidth: 0.8))
+    }
+}
+
 enum LunaAttachmentDownloader {
     static func localCacheURL(for item: LunaChatAttachmentItem) -> URL {
         LunaMediaCacheService.originalCacheURL(urlOrPath: item.urlOrPath, filename: item.name)
@@ -416,6 +538,11 @@ struct LunaChatBubbleImagesView: View {
                     activeIndex = idx
                     Task { await loadFullResolutionImage(for: ref, forceRedownload: false) }
                 }
+            }
+        }
+        .task(id: images.map(\.cacheKey).joined(separator: "|")) {
+            if images.count > 1 {
+                await LunaChatImagePrefetcher.shared.prefetch(items: images, maxConcurrent: 3)
             }
         }
         .fullScreenCover(isPresented: Binding(get: { activeIndex != nil }, set: { if !$0 { resetFullScreen() } })) {
@@ -1285,8 +1412,10 @@ private struct LunaAuthenticatedImageTile: View {
     init(ref: LunaChatAttachmentItem, onTap: @escaping (UIImage) -> Void) {
         self.ref = ref
         self.onTap = onTap
-        // 同步命中内存缓存，避免乐观消息插入或服务端消息替换时从占位塌陷再弹开
-        self._loadedImage = State(initialValue: LunaChatImageMemoryCache.shared.image(for: ref.cacheKey))
+        // 同步命中内存缓存，避免乐观消息插入或服务端消息替换时从占位塌陷再弹开；未命中则首帧直接进入毛玻璃骨架态
+        let hit = LunaChatImageMemoryCache.shared.image(for: ref.cacheKey)
+        self._loadedImage = State(initialValue: hit)
+        self._isLoading = State(initialValue: hit == nil)
     }
 
     var body: some View {
@@ -1304,17 +1433,13 @@ private struct LunaAuthenticatedImageTile: View {
                 }
                 .buttonStyle(.plain)
                 .frame(width: box.width, height: box.height)
+                .transition(.opacity)
             } else if isLoading {
-                VStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text("加载图片…").font(.caption2).foregroundStyle(LunaColors.secondaryText)
-                }
-                .frame(
-                    width: LunaChatImageLayoutMetrics.placeholderSize.width,
-                    height: LunaChatImageLayoutMetrics.placeholderSize.height
-                )
-                .background(LunaColors.surfaceSecondary.opacity(0.75), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(LunaColors.separator.opacity(0.4), lineWidth: 0.5))
+                LunaImageSkeletonPlaceholder(caption: "正在加载图片…", cornerRadius: 12)
+                    .frame(
+                        width: LunaChatImageLayoutMetrics.placeholderSize.width,
+                        height: LunaChatImageLayoutMetrics.placeholderSize.height
+                    )
             } else {
                 Button { Task { await loadIfNeeded(forceRetry: true) } } label: {
                     VStack(spacing: 6) {

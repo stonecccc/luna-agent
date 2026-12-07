@@ -35,7 +35,7 @@ extension LunaMausBotStore {
         }
     }
 
-    public func loadMessages(threadId: String, limit: Int = 80, bypassCoalesce: Bool = false, bypassETagCache: Bool = false) async {
+    public func loadMessages(threadId: String, limit: Int = 200, bypassCoalesce: Bool = false, bypassETagCache: Bool = false) async {
         guard !threadId.isEmpty else { return }
         if (_messagesByThread[threadId] ?? []).isEmpty { await preloadThreadFromDiskAsync(threadId: threadId) }
         guard isConfigured else { return }
@@ -90,8 +90,14 @@ extension LunaMausBotStore {
                 return oldWidgets.map { "\($0.id)|\($0.widget?.rev ?? -1)|\($0.widget?.settled != nil ? 1 : 0)" }
                     != newWidgets.map { "\($0.id)|\($0.widget?.rev ?? -1)|\($0.widget?.settled != nil ? 1 : 0)" }
             }()
+            let hasAttachmentDelta: Bool = {
+                let oldAttIds = existingServer.filter { !($0.attachments ?? []).isEmpty }.map(\.id)
+                let newAttIds = parsed.visible.filter { !($0.attachments ?? []).isEmpty }.map(\.id)
+                return oldAttIds != newAttIds
+            }()
             if (messageFetchGeneration[threadId] ?? myGen) != myGen,
                !hasWidgetDelta,
+               !hasAttachmentDelta,
                parsed.visible.count <= existingServer.count,
                (parsed.visible.last?.at ?? 0) <= (existingServer.last?.at ?? 0) { return }
             if parsed.visible.isEmpty && !existing.isEmpty { return }
@@ -106,6 +112,12 @@ extension LunaMausBotStore {
             if msgsChanged { setThreadMessages(mergedVisible, for: threadId) }
             if msgsChanged || digestsChanged || summaryChanged || !hadCached {
                 localCache.saveThreadAsync(threadId: threadId, messages: mergedVisible, digests: digestsByTurnId, boardSummary: _boardSummaryByThread[threadId])
+            }
+            let prefetchImages: [LunaChatAttachmentItem] = mergedVisible.suffix(12).flatMap { LunaMessageAttachmentsExtractor.extract(from: $0).images }
+            if !prefetchImages.isEmpty {
+                Task.detached(priority: .utility) {
+                    await LunaChatImagePrefetcher.shared.prefetch(items: Array(prefetchImages.suffix(6)), maxConcurrent: 3)
+                }
             }
             if lastLatencyMs == nil { lastLatencyMs = elapsedMs }
             consecutiveFailures = 0; isConnected = true; lastSyncAt = Date(); lastError = nil
@@ -162,7 +174,7 @@ extension LunaMausBotStore {
         return merged
     }
 
-    public func loadMessages(for bot: LunaMausBot, limit: Int = 80) async { await loadMessages(threadId: bot.activeThreadId, limit: limit) }
+    public func loadMessages(for bot: LunaMausBot, limit: Int = 200) async { await loadMessages(threadId: bot.activeThreadId, limit: limit) }
 
     public func loadJob(threadId: String) async {
         guard !threadId.isEmpty, isConfigured else { return }

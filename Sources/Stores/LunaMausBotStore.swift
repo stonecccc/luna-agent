@@ -61,6 +61,10 @@ public final class LunaMausThreadState {
     public private(set) var hiddenProcessMessages: [LunaMausMessage] = []
     public private(set) var latestHiddenProcessSummary: String? = nil
     public var liveActivity: LunaLiveTurnActivity? = nil
+    public var pendingImagePlaceholderAt: Date? = nil
+    public var pendingWidgetPlaceholderAt: Date? = nil
+    public var pendingMarkdownDocAt: Date? = nil
+    public var pendingMarkdownDocName: String? = nil
     public private(set) var completedProcessByMessageId: [String: LunaCompletedProcessRecord] = [:]
     public private(set) var completedProcessByTurnId: [String: LunaCompletedProcessRecord] = [:]
     public var fallbackConfirmLatch = LunaQuickConfirmFallbackLatch()
@@ -70,6 +74,44 @@ public final class LunaMausThreadState {
     public init(threadId: String) { self.threadId = threadId }
     func postAutoCompactNotice(_ text: String) { autoCompactNotice = text; autoCompactNoticeToken &+= 1 }
 
+    public var isExpectingImagePreview: Bool {
+        guard let at = pendingImagePlaceholderAt else { return false }
+        return Date().timeIntervalSince(at) < 18.0
+    }
+
+    public var isExpectingWidgetCard: Bool {
+        guard let at = pendingWidgetPlaceholderAt else { return false }
+        return Date().timeIntervalSince(at) < 18.0
+    }
+
+    public var pendingMarkdownDocTitle: String? {
+        guard let at = pendingMarkdownDocAt, Date().timeIntervalSince(at) < 18.0 else { return nil }
+        let name = (pendingMarkdownDocName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? "方案文档" : name
+    }
+
+    func markExpectingImagePreview() {
+        pendingImagePlaceholderAt = Date()
+    }
+
+    func markExpectingWidgetCard() {
+        pendingWidgetPlaceholderAt = Date()
+    }
+
+    func markExpectingMarkdownDoc(name: String? = nil) {
+        pendingMarkdownDocAt = Date()
+        if let clean = name?.trimmingCharacters(in: .whitespacesAndNewlines), !clean.isEmpty {
+            pendingMarkdownDocName = clean
+        }
+    }
+
+    func clearPendingPlaceholders() {
+        pendingImagePlaceholderAt = nil
+        pendingWidgetPlaceholderAt = nil
+        pendingMarkdownDocAt = nil
+        pendingMarkdownDocName = nil
+    }
+
     func setMessages(_ next: [LunaMausMessage]) {
         guard messages != next else { return }
         messages = next
@@ -78,6 +120,33 @@ public final class LunaMausThreadState {
         let split = LunaWorkNoiseFilter.filterChatDisplayMessages(next)
         chatDisplayMessages = split.visible; hiddenProcessMessages = split.hiddenProcess
         latestHiddenProcessSummary = LunaWorkNoiseFilter.latestProcessSummary(from: split.hiddenProcess)
+        if let imgAt = pendingImagePlaceholderAt {
+            let threshold = imgAt.addingTimeInterval(-6.0)
+            let arrived = split.visible.contains { msg in
+                !msg.isUser && !(msg.attachments ?? []).isEmpty && msg.createdDate >= threshold
+            }
+            if arrived || Date().timeIntervalSince(imgAt) >= 18.0 { pendingImagePlaceholderAt = nil }
+        }
+        if let wAt = pendingWidgetPlaceholderAt {
+            let threshold = wAt.addingTimeInterval(-6.0)
+            let arrived = split.visible.contains { msg in
+                msg.isWidget && msg.createdDate >= threshold
+            }
+            if arrived || Date().timeIntervalSince(wAt) >= 18.0 { pendingWidgetPlaceholderAt = nil }
+        }
+        if let mdAt = pendingMarkdownDocAt {
+            let threshold = mdAt.addingTimeInterval(-6.0)
+            let arrived = split.visible.contains { msg in
+                guard !msg.isUser, !msg.id.hasPrefix("stream-"), msg.createdDate >= threshold else { return false }
+                let hasMdAtt = (msg.attachments ?? []).contains { $0.resolvedName.lowercased().hasSuffix(".md") }
+                let hasMdText = (msg.text ?? "").lowercased().contains(".md")
+                return hasMdAtt || hasMdText
+            }
+            if arrived || Date().timeIntervalSince(mdAt) >= 18.0 {
+                pendingMarkdownDocAt = nil
+                pendingMarkdownDocName = nil
+            }
+        }
         reconcileLiveActivityWithDisplayMessages(split.visible)
         revision &+= 1
     }

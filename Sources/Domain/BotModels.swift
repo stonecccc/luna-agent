@@ -378,27 +378,34 @@ public struct LunaMausCompaction: Codable, Hashable {
 
 public struct LunaMausMessage: Identifiable, Codable, Hashable {
     public var id: String, at: Double?, role: String, kind: String?, text: String?, displayTextOverride: String?
-    public var attachments: [LunaMausAttachment]?, turnId: String?, turnTerminal: Bool?, turnSucceeded: Bool?
+    public var attachments: [LunaMausAttachment]?, turnId: String?, sentInTurn: String?, turnTerminal: Bool?, turnSucceeded: Bool?
     public var digest: LunaMausDigest?, compaction: LunaMausCompaction?, engineCompaction: Bool?, widget: LunaWidgetPayload?
     public var thinking: String?, reasoning: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, at, role, kind, text, attachments, turnId, turnTerminal, turnSucceeded, digest, compaction, engineCompaction, widget, thinking, reasoning
+        case id, at, role, kind, text, attachments, turnId, sentInTurn, turnTerminal, turnSucceeded, digest, compaction, engineCompaction, widget, thinking, reasoning
         case displayTextOverride = "displayText"
     }
 
     public init(
         id: String, at: Double? = nil, role: String, kind: String? = nil, text: String? = nil,
         displayTextOverride: String? = nil, attachments: [LunaMausAttachment]? = nil, turnId: String? = nil,
-        turnTerminal: Bool? = nil, turnSucceeded: Bool? = nil, digest: LunaMausDigest? = nil,
+        sentInTurn: String? = nil, turnTerminal: Bool? = nil, turnSucceeded: Bool? = nil, digest: LunaMausDigest? = nil,
         compaction: LunaMausCompaction? = nil, engineCompaction: Bool? = nil, widget: LunaWidgetPayload? = nil,
         thinking: String? = nil, reasoning: String? = nil
     ) {
         self.id = id; self.at = at; self.role = role; self.kind = kind; self.text = text
         self.displayTextOverride = displayTextOverride; self.attachments = attachments; self.turnId = turnId
-        self.turnTerminal = turnTerminal; self.turnSucceeded = turnSucceeded; self.digest = digest
+        self.sentInTurn = sentInTurn; self.turnTerminal = turnTerminal; self.turnSucceeded = turnSucceeded; self.digest = digest
         self.compaction = compaction; self.engineCompaction = engineCompaction; self.widget = widget
         self.thinking = thinking; self.reasoning = reasoning
+    }
+
+    /// 统一回合标识：attach_file 独立消息在 OpenMausBot 中写入 sentInTurn 而非 turnId
+    public var effectiveTurnId: String? {
+        if let t = turnId?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty { return t }
+        if let s = sentInTurn?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { return s }
+        return nil
     }
 
     public var isUser: Bool { role == "user" }

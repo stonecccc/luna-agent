@@ -70,6 +70,7 @@ public struct LunaMausMessage: Identifiable, Hashable, Sendable {
     public var text: String?
     public var attachments: [LunaMausAttachment]?
     public var turnId: String?
+    public var sentInTurn: String?
     public var turnTerminal: Bool?
     public var hasWidgetPayload: Bool
 
@@ -81,6 +82,7 @@ public struct LunaMausMessage: Identifiable, Hashable, Sendable {
         text: String? = nil,
         attachments: [LunaMausAttachment]? = nil,
         turnId: String? = nil,
+        sentInTurn: String? = nil,
         turnTerminal: Bool? = nil,
         hasWidgetPayload: Bool = false
     ) {
@@ -91,8 +93,15 @@ public struct LunaMausMessage: Identifiable, Hashable, Sendable {
         self.text = text
         self.attachments = attachments
         self.turnId = turnId
+        self.sentInTurn = sentInTurn
         self.turnTerminal = turnTerminal
         self.hasWidgetPayload = hasWidgetPayload
+    }
+
+    public var effectiveTurnId: String? {
+        if let t = turnId?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty { return t }
+        if let s = sentInTurn?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { return s }
+        return nil
     }
 
     public var isUser: Bool { role == "user" }
@@ -326,6 +335,61 @@ do {
     let paras = LunaQuoteParagraphExtractor.extract(from: "> 原引用内容\\n\\n正文结论第一段\\n- 要点一")
     assertEqual("23-引用段落提取器正确拆出原引用与正文段落", paras.count, 3)
     assertEqual("24-首段识别为原引用标签", paras.first?.badge, "原引用")
+}
+
+do {
+    // 3.3 同轮 attach_file（sentInTurn）+ show_widget + 正文完整聚合
+    let img1 = LunaMausMessage(
+        id: "att-1",
+        role: "bot",
+        kind: "text",
+        text: "",
+        attachments: [.init(kind: "image", name: "grid_a.jpg")],
+        turnId: nil,
+        sentInTurn: "turn-ep3"
+    )
+    let img2 = LunaMausMessage(
+        id: "att-2",
+        role: "bot",
+        kind: "text",
+        text: "",
+        attachments: [.init(kind: "image", name: "grid_b.jpg")],
+        turnId: nil,
+        sentInTurn: "turn-ep3"
+    )
+    let widget = LunaMausMessage(
+        id: "w-ep3",
+        role: "bot",
+        kind: "widget",
+        text: "",
+        turnId: nil,
+        hasWidgetPayload: true
+    )
+    let body = LunaMausMessage(
+        id: "body-ep3",
+        role: "bot",
+        kind: "text",
+        text: "新版首尾帧拼图已附在上方，请确认。",
+        turnId: "turn-ep3"
+    )
+    let rows = LunaInlineWidgetLayout.arrange([img1, img2, widget, body])
+    assertEqual("25-同轮两张attach_file图片+卡片+正文聚合为1个完整气泡行", rows.count, 1)
+    assertEqual("26-宿主消息为正文气泡", rows.first?.message.id, "body-ep3")
+    assertEqual("27-两张attach_file图片完整归并至attachedMediaMessages", rows.first?.attachedMediaMessages.map(\\.id), ["att-1", "att-2"])
+    assertEqual("28-确认卡片完整归并至attachedWidgets", rows.first?.attachedWidgets.map(\\.id), ["w-ep3"])
+
+    // 无正文独立 attach_file 图片保留独立展示，不被吞掉
+    let soloImg = LunaMausMessage(
+        id: "solo-img",
+        role: "bot",
+        kind: "text",
+        text: "",
+        attachments: [.init(kind: "image", name: "solo.jpg")],
+        turnId: nil,
+        sentInTurn: "turn-solo"
+    )
+    let soloRows = LunaInlineWidgetLayout.arrange([soloImg])
+    assertEqual("29-无正文独立attach_file图片保留原位独立展示", soloRows.map(\\.message.id), ["solo-img"])
 }
 
 print("\\n总计: \\(passed) 通过, \\(failed) 失败")

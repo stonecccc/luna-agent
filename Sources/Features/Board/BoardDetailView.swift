@@ -328,7 +328,7 @@ struct LunaMausBoardTaskDetailView: View {
 
     private func refreshAll() async {
         guard let tid = threadId, !tid.isEmpty else { await maus.refreshBots(); return }
-        async let b: Void = maus.refreshBots(); async let m: Void = maus.loadMessages(threadId: tid, limit: 80, bypassCoalesce: true); async let j: Void = maus.loadJob(threadId: tid)
+        async let b: Void = maus.refreshBots(); async let m: Void = maus.loadMessages(threadId: tid, limit: 200, bypassCoalesce: true); async let j: Void = maus.loadJob(threadId: tid)
         _ = await (b, m, j)
     }
 
@@ -366,6 +366,14 @@ struct LunaMausBoardTaskDetailView: View {
                 latestWidgetIds: latestWidgetIds,
                 activeFallbackId: activeFallbackId
             )
+            if threadState?.isExpectingImagePreview == true || threadState?.isExpectingWidgetCard == true || threadState?.pendingMarkdownDocTitle != nil {
+                LunaPendingMediaWidgetPlaceholderBar(
+                    expectingImage: threadState?.isExpectingImagePreview == true,
+                    expectingWidget: threadState?.isExpectingWidgetCard == true,
+                    pendingMarkdownDocTitle: threadState?.pendingMarkdownDocTitle
+                )
+                .id("board-pending-media-widget-placeholder")
+            }
             if isWorking {
                 LunaChatWorkingMonitorCard(botName: bot?.name ?? "助手", snapshot: progressSnapshot)
                     .id("board-chat-working")
@@ -396,6 +404,7 @@ struct LunaMausBoardTaskDetailView: View {
                     chatBubbleRow(
                         row.message,
                         attachedWidgets: remainingWidgets,
+                        attachedMediaMessages: row.attachedMediaMessages,
                         showFallbackConfirmBar: activeFallbackId == row.message.id
                     ).id(row.message.id)
                 }
@@ -580,6 +589,36 @@ struct LunaMausBoardTaskDetailView: View {
         }
     }
 
+    /// 提取交付成果中的 attach_file 图片与文件附件（确保看板详情页 03 交付成果直接展示图片，不被吞掉）
+    private var deliverableMediaAttachments: (images: [LunaChatAttachmentItem], files: [LunaChatAttachmentItem]) {
+        let assistantMsgs = visibleMessages.filter { !$0.isUser && !$0.isCompaction }
+        guard !assistantMsgs.isEmpty else { return ([], []) }
+        let latestTurnId = assistantMsgs.last(where: { $0.effectiveTurnId != nil })?.effectiveTurnId
+        var images: [LunaChatAttachmentItem] = []
+        var files: [LunaChatAttachmentItem] = []
+        var seen = Set<String>()
+        func collect(from list: [LunaMausMessage]) {
+            for msg in list {
+                let ext = LunaMessageAttachmentsExtractor.extract(from: msg)
+                for img in ext.images {
+                    if seen.insert("img:\(img.cacheKey.lowercased())").inserted { images.append(img) }
+                }
+                for file in ext.files {
+                    if seen.insert("file:\(file.cacheKey.lowercased())").inserted { files.append(file) }
+                }
+            }
+        }
+        if let latestTurnId {
+            collect(from: assistantMsgs.filter { $0.effectiveTurnId == latestTurnId })
+        }
+        if images.isEmpty && files.isEmpty {
+            let followUpIds = Set(followUpMessages.map(\.id))
+            let primaryAssistant = assistantMsgs.filter { !followUpIds.contains($0.id) }
+            collect(from: primaryAssistant.isEmpty ? assistantMsgs : primaryAssistant)
+        }
+        return (images, files)
+    }
+
     private var unifiedTriSectionPanel: some View {
         let doneCount = planSteps.filter(\.isDone).count
         return VStack(alignment: .leading, spacing: 12) {
@@ -621,6 +660,15 @@ struct LunaMausBoardTaskDetailView: View {
                         }.buttonStyle(.plain)
                     }
                 }
+                let media = deliverableMediaAttachments
+                if !media.images.isEmpty {
+                    LunaChatBubbleImagesView(images: media.images)
+                        .padding(.top, 2)
+                }
+                if !media.files.isEmpty {
+                    LunaChatBubbleFilesView(files: media.files)
+                        .padding(.top, 2)
+                }
                 if let res = deliverableText, !res.isEmpty {
                     let s = LunaStructuredDeliverable.parse(from: res)
                     HStack(alignment: .top, spacing: 10) {
@@ -651,7 +699,7 @@ struct LunaMausBoardTaskDetailView: View {
                                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(LunaColors.separator, lineWidth: 0.5))
                         }
                     }
-                } else {
+                } else if media.images.isEmpty && media.files.isEmpty {
                     Text(isWorking ? "正在产出最终成果…" : "尚未产出结果摘要").font(.footnote).foregroundStyle(LunaColors.secondaryText)
                 }
             }.padding(16).lunaCardSurface(cornerRadius: 22)
@@ -786,9 +834,28 @@ struct LunaMausBoardTaskDetailView: View {
         }.padding(.top, 2)
     }
 
-    private func chatBubbleRow(_ msg: LunaMausMessage, attachedWidgets: [LunaMausMessage] = [], showFallbackConfirmBar: Bool = false) -> some View {
+    private func chatBubbleRow(_ msg: LunaMausMessage, attachedWidgets: [LunaMausMessage] = [], attachedMediaMessages: [LunaMausMessage] = [], showFallbackConfirmBar: Bool = false) -> some View {
         let isStreaming = msg.id.hasPrefix("stream-") || (isWorking && !msg.isUser && msg.id == messages.last?.id)
-        let extracted = LunaMessageAttachmentsExtractor.extract(from: msg)
+        let baseExtracted = LunaMessageAttachmentsExtractor.extract(from: msg)
+        let extracted: (cleanText: String, images: [LunaChatAttachmentItem], files: [LunaChatAttachmentItem]) = {
+            guard !attachedMediaMessages.isEmpty else { return baseExtracted }
+            var images: [LunaChatAttachmentItem] = []
+            var files: [LunaChatAttachmentItem] = []
+            var seen = Set<String>()
+            func append(_ item: LunaChatAttachmentItem) {
+                let dk = "\(item.isImage ? "img" : "file"):\(item.cacheKey.lowercased())"
+                guard seen.insert(dk).inserted else { return }
+                if item.isImage { images.append(item) } else { files.append(item) }
+            }
+            for mediaMsg in attachedMediaMessages {
+                let mExt = LunaMessageAttachmentsExtractor.extract(from: mediaMsg)
+                mExt.images.forEach(append)
+                mExt.files.forEach(append)
+            }
+            baseExtracted.images.forEach(append)
+            baseExtracted.files.forEach(append)
+            return (baseExtracted.cleanText, images, files)
+        }()
         let allowEnglish: Bool = {
             guard let idx = followUpMessages.firstIndex(where: { $0.id == msg.id }), let prev = followUpMessages[..<idx].last(where: { $0.isUser }) else { return false }
             let c = LunaWorkNoiseFilter.scriptCounts(prev.displayText); return c.asciiLetters > 0 && c.cjk == 0
@@ -796,18 +863,41 @@ struct LunaMausBoardTaskDetailView: View {
         let renderedText = msg.isUser ? extracted.cleanText : LunaWorkNoiseFilter.cleanAssistantDisplayText(extracted.cleanText, isStreaming: isStreaming, allowPureEnglish: allowEnglish)
         let jumpTargets = LunaBotLinkResolver.resolveMessageTargets(message: msg, cleanText: renderedText, digest: msg.turnId.flatMap { maus.digestsByTurnId[$0] }, currentBotId: bot?.id ?? "", currentThreadId: threadId ?? "", in: maus)
         let hasBody = msg.isWidget || !attachedWidgets.isEmpty || !renderedText.isEmpty || !extracted.images.isEmpty || !extracted.files.isEmpty || !jumpTargets.isEmpty
+        let mdSplit: (markdownDocs: [LunaMarkdownPreviewReference], otherFiles: [LunaChatAttachmentItem]) = msg.isUser
+            ? ([], extracted.files)
+            : LunaMarkdownLinkExtractor.extract(fromText: renderedText, files: extracted.files)
+        let widgetSummaryText = (msg.widget ?? attachedWidgets.first?.widget)?.root?.firstReadableText
+        let shareableText = LunaMessageShareableContentBuilder.build(
+            renderedText: renderedText,
+            images: extracted.images,
+            markdownDocs: mdSplit.markdownDocs,
+            files: mdSplit.otherFiles,
+            widgetSummary: widgetSummaryText
+        )
+        let actionText = shareableText.isEmpty ? (msg.isWidget ? "[交互卡片]" : "") : shareableText
+        let senderLabel = msg.isUser ? "我" : (bot?.name ?? "助手")
 
         return Group {
             if msg.isWidget, let targetBot = bot {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 5) {
                     LunaWidgetCardView(message: msg, bot: targetBot, threadId: threadId ?? targetBot.activeThreadId)
-                    Text(msg.createdDate.formatted(date: .omitted, time: .shortened)).font(.caption2).foregroundStyle(LunaColors.secondaryText.opacity(0.75)).padding(.leading, 4)
+                    HStack(alignment: .center, spacing: 8) {
+                        Text(msg.createdDate.formatted(date: .omitted, time: .shortened))
+                            .font(.caption2).foregroundStyle(LunaColors.secondaryText.opacity(0.75))
+                        if !actionText.isEmpty {
+                            LunaMessageQuickQuoteButton(isQuoted: pendingQuote?.messageId == msg.id) {
+                                if let draft = LunaChatQuoteDraft.make(messageId: msg.id, senderLabel: senderLabel, rawText: actionText, maxQuoteChars: 360) {
+                                    withAnimation(LunaMotion.snappy) { pendingQuote = draft }
+                                    composerFocusRequestToken &+= 1
+                                }
+                            }
+                            LunaMessageQuickCopyButton(textToCopy: actionText)
+                        }
+                    }
+                    .padding(.leading, 4)
                 }
             } else if hasBody {
                 let segments = renderedText.isEmpty ? [] : LunaMarkdownView.parseSegments(renderedText, isStreaming: isStreaming)
-                let mdSplit: (markdownDocs: [LunaMarkdownPreviewReference], otherFiles: [LunaChatAttachmentItem]) = msg.isUser
-                    ? ([], extracted.files)
-                    : LunaMarkdownLinkExtractor.extract(fromText: renderedText, files: extracted.files)
                 VStack(alignment: msg.isUser ? .trailing : .leading, spacing: 6) {
                     if !extracted.images.isEmpty { HStack { if msg.isUser { Spacer(minLength: 36) }; LunaChatBubbleImagesView(images: extracted.images) } }
                     if !mdSplit.otherFiles.isEmpty { HStack { if msg.isUser { Spacer(minLength: 36) }; LunaChatBubbleFilesView(files: mdSplit.otherFiles) } }
@@ -874,6 +964,22 @@ struct LunaMausBoardTaskDetailView: View {
                             }
                         )
                         .padding(.top, 2)
+                    }
+                    if !isStreaming, !actionText.isEmpty {
+                        HStack(alignment: .center, spacing: 8) {
+                            if msg.isUser { Spacer(minLength: 12) }
+                            Text(msg.createdDate.formatted(date: .omitted, time: .shortened))
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(LunaColors.tertiaryText)
+                            LunaMessageQuickQuoteButton(isQuoted: pendingQuote?.messageId == msg.id) {
+                                if let draft = LunaChatQuoteDraft.make(messageId: msg.id, senderLabel: senderLabel, rawText: actionText, maxQuoteChars: 360) {
+                                    withAnimation(LunaMotion.snappy) { pendingQuote = draft }
+                                    composerFocusRequestToken &+= 1
+                                }
+                            }
+                            LunaMessageQuickCopyButton(textToCopy: actionText)
+                        }
+                        .frame(maxWidth: .infinity, alignment: msg.isUser ? .trailing : .leading)
                     }
                 }
             }
