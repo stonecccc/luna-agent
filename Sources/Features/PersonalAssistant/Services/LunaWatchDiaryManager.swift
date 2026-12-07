@@ -73,7 +73,22 @@ enum LunaWatchDiarySTTSessionPolicy {
         return cfg
     }
 
-    static let sharedSession: URLSession = URLSession(configuration: makeSessionConfiguration())
+    private static let sessionLock = NSLock()
+    private static var _sharedSession: URLSession?
+    static var tlsDelegateFactory: (() -> URLSessionDelegate?)?
+
+    static var sharedSession: URLSession {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        if let existing = _sharedSession { return existing }
+        let created = URLSession(
+            configuration: makeSessionConfiguration(),
+            delegate: tlsDelegateFactory?(),
+            delegateQueue: nil
+        )
+        _sharedSession = created
+        return created
+    }
 
     /// 将全局中转站地址安全归一化为 OpenAI 兼容的 `/v1/audio/transcriptions` 接口地址
     /// 自动清理末尾多余斜杠与误填的聊天后缀（`/chat/completions`、`/responses`、`/messages`）

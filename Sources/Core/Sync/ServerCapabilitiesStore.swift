@@ -255,6 +255,7 @@ public final class ServerCapabilitiesStore {
 
     private struct PersistedCache: Codable {
         let baseURL: String
+        let serverId: String?
         let profile: LunaServerCapabilityProfile
         let payload: LunaServerCapabilitiesPayload?
         let fetchedAt: Date
@@ -266,8 +267,33 @@ public final class ServerCapabilitiesStore {
     public private(set) var profile: LunaServerCapabilityProfile = .unconfigured
     public private(set) var payload: LunaServerCapabilitiesPayload? = nil
     public private(set) var cachedBaseURL: String = ""
+    public private(set) var cachedServerId: String = ""
     public private(set) var lastFetchedAt: Date? = nil
     public private(set) var isRefreshing: Bool = false
+
+    /// 计算当前服务器稳定身份键（优先 serverId / envId，同台电脑切 LAN/IPv6/Relay 不重置能力缓存）
+    public nonisolated static func resolveServerCacheKey(
+        baseURL: String,
+        directConnectServerId: String?,
+        serverEnvironmentId: String?
+    ) -> String {
+        if let srv = directConnectServerId?.trimmingCharacters(in: .whitespacesAndNewlines), !srv.isEmpty {
+            return "srv:\(srv)"
+        }
+        if let env = serverEnvironmentId?.trimmingCharacters(in: .whitespacesAndNewlines), !env.isEmpty {
+            return "env:\(env)"
+        }
+        return "url:\(APIClient.trimBaseURL(baseURL).lowercased())"
+    }
+
+    private func currentServerIdentity(for baseURL: String) -> String {
+        let api = AppConfigStore.shared.config.api
+        return Self.resolveServerCacheKey(
+            baseURL: baseURL,
+            directConnectServerId: payload?.directConnect?.serverId ?? api.directConnectServerId,
+            serverEnvironmentId: api.serverEnvironmentId
+        )
+    }
 
     @ObservationIgnored private var inFlightTask: Task<Void, Never>? = nil
 
@@ -449,12 +475,19 @@ public final class ServerCapabilitiesStore {
             return
         }
 
-        if cachedBaseURL != baseURL {
-            // 切换了服务器地址，重置旧缓存重新探测
+        let serverIdentity = currentServerIdentity(for: baseURL)
+        if !cachedServerId.isEmpty && cachedServerId != serverIdentity {
+            // 真正切换到了另一台服务器，重置旧缓存并清空 Last-Event-ID
+            cachedServerId = serverIdentity
             cachedBaseURL = baseURL
             profile = .coreOnly
             payload = nil
             lastFetchedAt = nil
+            maus.resetLastSSEEventIdForServerChange()
+        } else {
+            // 同一台服务器在 LAN / IPv6 / Relay 之间切换：保留 profile 与 payload，零功能闪烁
+            cachedServerId = serverIdentity
+            cachedBaseURL = baseURL
         }
 
         if !force, let last = lastFetchedAt, Date().timeIntervalSince(last) < refreshTTLSeconds {
@@ -484,6 +517,7 @@ public final class ServerCapabilitiesStore {
         profile = .unconfigured
         payload = nil
         cachedBaseURL = ""
+        cachedServerId = ""
         lastFetchedAt = nil
         UserDefaults.standard.removeObject(forKey: cacheKey)
     }
@@ -517,11 +551,17 @@ public final class ServerCapabilitiesStore {
     }
 
     private func applyResult(baseURL: String, profile: LunaServerCapabilityProfile, payload: LunaServerCapabilitiesPayload?) {
+        let resolvedIdentity = Self.resolveServerCacheKey(
+            baseURL: baseURL,
+            directConnectServerId: payload?.directConnect?.serverId ?? AppConfigStore.shared.config.api.directConnectServerId,
+            serverEnvironmentId: AppConfigStore.shared.config.api.serverEnvironmentId
+        )
         self.cachedBaseURL = baseURL
+        self.cachedServerId = resolvedIdentity
         self.profile = profile
         self.payload = payload
         self.lastFetchedAt = Date()
-        saveCache(PersistedCache(baseURL: baseURL, profile: profile, payload: payload, fetchedAt: Date()))
+        saveCache(PersistedCache(baseURL: baseURL, serverId: resolvedIdentity, profile: profile, payload: payload, fetchedAt: Date()))
         if payload?.directConnect != nil || (payload?.endpoints?.isEmpty == false) {
             LunaEndpointRouter.shared.applyServerDirectConnectCapabilities(
                 directConnect: payload?.directConnect,
@@ -537,15 +577,26 @@ public final class ServerCapabilitiesStore {
             payload = nil
             return
         }
+        let currentId = currentServerIdentity(for: currentURL)
         guard let raw = UserDefaults.standard.data(forKey: cacheKey),
-              let saved = try? LunaJSON.decoder.decode(PersistedCache.self, from: raw),
-              saved.baseURL == currentURL else {
+              let saved = try? LunaJSON.decoder.decode(PersistedCache.self, from: raw) else {
             cachedBaseURL = currentURL
+            cachedServerId = currentId
             profile = .coreOnly
             payload = nil
             return
         }
-        cachedBaseURL = saved.baseURL
+        let matchesServerId = (saved.serverId?.isEmpty == false && saved.serverId == currentId)
+        let matchesBaseURL = (saved.baseURL == currentURL)
+        guard matchesServerId || matchesBaseURL else {
+            cachedBaseURL = currentURL
+            cachedServerId = currentId
+            profile = .coreOnly
+            payload = nil
+            return
+        }
+        cachedBaseURL = currentURL
+        cachedServerId = saved.serverId ?? currentId
         profile = saved.profile
         payload = saved.payload
         lastFetchedAt = saved.fetchedAt

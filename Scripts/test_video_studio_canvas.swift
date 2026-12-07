@@ -331,7 +331,7 @@ let markdownViewSrc = try String(contentsOf: root.appendingPathComponent("Source
 let docReaderSrc = try String(contentsOf: root.appendingPathComponent("Sources/DesignSystem/RichText/LunaMarkdownDocumentReader.swift"), encoding: .utf8)
 let chatViewSrc = try String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/MausBotChatView.swift"), encoding: .utf8)
 
-expect(markdownViewSrc.contains(".geometryGroup()") && markdownViewSrc.contains("#if os(macOS)\n        .textSelection(.enabled)\n        #endif"), "LunaMarkdownView iOS 端已隔离几何重算且不再挂容器级 textSelection")
+expect(markdownViewSrc.contains("#if os(macOS)\n        .textSelection(.enabled)\n        #endif"), "LunaMarkdownView 仅在 macOS 开启容器级 textSelection（iOS 端不挂容器级 textSelection）")
 expect(updatedCanvas.contains(".presentationDetents([.large])") && updatedCanvas.contains(".scrollDismissesKeyboard(.interactively)"), "视频工坊剧本全屏 Sheet 与分镜墙滚动容器具备 detent 锁定与交互收键盘")
 expect(updatedCanvas.contains("if projects != decoded.projects") && updatedCanvas.contains("detailsById[projectId] != detail"), "视频项目刷新已去重，数据无变化不触发无谓重绘")
 expect(updatedCanvas.contains("script-\\(fallbackAnchor)") && !updatedCanvas.contains("let rawId = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? UUID().uuidString"), "视频项目缺省 ID 改用确定性稳定兜底，防止刷新丢失 ForEach 身份")

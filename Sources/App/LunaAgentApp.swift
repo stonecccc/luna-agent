@@ -11,6 +11,7 @@ struct LunaAgentApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @State private var store = LunaStore()
     @State private var didRunColdStart = false
+    @State private var wasInBackground = false
 
     var body: some Scene {
         WindowGroup {
@@ -26,8 +27,13 @@ struct LunaAgentApp: App {
                     await performColdStart()
                 }
                 .onChange(of: scenePhase) { _, newPhase in
-                    if newPhase == .background { LunaMausBotStore.shared.stopEventStream() }
-                    else if newPhase == .active, didRunColdStart { Task { await AppSyncCoordinator.shared.syncAll(trigger: .foreground, store: store) } }
+                    if newPhase == .background {
+                        wasInBackground = true
+                        LunaMausBotStore.shared.stopEventStream()
+                    } else if newPhase == .active, didRunColdStart, wasInBackground {
+                        wasInBackground = false
+                        Task { await AppSyncCoordinator.shared.syncAll(trigger: .foreground, store: store) }
+                    }
                 }
         }
         #if os(macOS)
@@ -50,8 +56,12 @@ struct LunaAgentApp: App {
 
     @MainActor
     private func performColdStart() async {
+        // P1 零竞态自举：首包发出前同步预载 TLS 直连指纹与外围代理工厂
+        LunaWatchDiarySTTSessionPolicy.tlsDelegateFactory = { LunaDirectTLSURLSessionDelegate.shared }
+        LunaEndpointRouter.shared.syncTLSPinsFromConfig()
+
         let envCfg = AppConfigStore.shared.config
-        if envCfg.api.isConfigured { store.applyImportedConfigFile(envCfg) }
+        if envCfg.api.isConfigured { store.applyImportedConfigFile(envCfg, triggerInitialSync: false) }
 
         LunaNotificationManager.shared.onErrorQuickAction = { action, kind, targetId, title, body in
             let isFix = (action == "fix")
@@ -107,28 +117,9 @@ private struct LunaRootTopBannersOverlay: View {
                     AppRouter.shared.openNotificationCenter()
                 }
             )
-            if let hint = endpointRouter.activeNetworkHint, !hint.isEmpty {
-                HStack(spacing: 8) {
-                    Image(systemName: "wifi.exclamationmark").foregroundStyle(LunaColors.warning)
-                    Text(hint).font(.caption.weight(.medium)).foregroundStyle(LunaColors.primaryText).lineLimit(2)
-                    Spacer(minLength: 4)
-                    Button("立即重试") {
-                        Task { await endpointRouter.evaluateBestEndpointIfNeeded(reason: "banner-retry", force: true) }
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(LunaColors.accent)
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 14).padding(.vertical, 10)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(LunaColors.warning.opacity(0.35), lineWidth: 1))
-                .padding(.horizontal, 12).padding(.top, 8)
-                .transition(.move(edge: .top).combined(with: .opacity))
-            }
             LunaConfigSyncBanner(syncService: syncService)
         }
         .animation(.easeInOut(duration: 0.25), value: syncService.bannerMessage)
-        .animation(.easeInOut(duration: 0.25), value: endpointRouter.activeNetworkHint)
         .animation(.spring(response: 0.3, dampingFraction: 0.86), value: notificationManager.activeCompletionBanner)
     }
 }

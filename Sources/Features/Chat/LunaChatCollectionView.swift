@@ -147,12 +147,17 @@ struct LunaChatCollectionEntry {
 final class LunaBottomAnchoredCollectionView: UICollectionView {
     var isPinnedToBottom: Bool = true
     var isApplyingPrependAdjustment: Bool = false
+    private(set) var isAdjustingBottomOffset: Bool = false
     var onLayoutSizeStabilized: (() -> Void)?
 
     private var lastBoundsHeight: CGFloat = 0
     private var lastContentHeight: CGFloat = 0
 
     override func layoutSubviews() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
         let oldHeight = lastBoundsHeight
         let oldContentHeight = lastContentHeight
         super.layoutSubviews()
@@ -161,7 +166,7 @@ final class LunaBottomAnchoredCollectionView: UICollectionView {
         lastBoundsHeight = newHeight
         lastContentHeight = newContentHeight
 
-        guard !isApplyingPrependAdjustment, !isTracking, !isDragging, !isDecelerating else { return }
+        guard !isApplyingPrependAdjustment, !isAdjustingBottomOffset, !isTracking, !isDragging, !isDecelerating else { return }
 
         if oldHeight > 0,
            let targetY = LunaChatCollectionAnchorPolicy.bottomPinnedOffsetAfterBoundsChange(
@@ -172,21 +177,32 @@ final class LunaBottomAnchoredCollectionView: UICollectionView {
                bottomInset: adjustedContentInset.bottom,
                wasPinnedToBottom: isPinnedToBottom
            ) {
-            if abs(contentOffset.y - targetY) > 1 {
-                setContentOffset(CGPoint(x: contentOffset.x, y: targetY), animated: false)
+            if abs(contentOffset.y - targetY) > 0.5 {
+                applyZeroAnimationBottomOffset(targetY)
             }
-        } else if isPinnedToBottom, newContentHeight > oldContentHeight + 0.5, newHeight > 0 {
+        } else if isPinnedToBottom,
+                  newHeight > 0,
+                  (abs(newContentHeight - oldContentHeight) > 0.5 || abs(newHeight - oldHeight) > 0.5) {
             let targetY = LunaChatCollectionAnchorPolicy.maxBottomOffsetY(
                 contentHeight: newContentHeight,
                 viewportHeight: newHeight,
                 topInset: adjustedContentInset.top,
                 bottomInset: adjustedContentInset.bottom
             )
-            if targetY - contentOffset.y > 1 {
-                setContentOffset(CGPoint(x: contentOffset.x, y: targetY), animated: false)
+            if abs(contentOffset.y - targetY) > 0.5 {
+                applyZeroAnimationBottomOffset(targetY)
             }
         }
         onLayoutSizeStabilized?()
+    }
+
+    func applyZeroAnimationBottomOffset(_ targetY: CGFloat) {
+        guard !isAdjustingBottomOffset else { return }
+        isAdjustingBottomOffset = true
+        defer { isAdjustingBottomOffset = false }
+        UIView.performWithoutAnimation {
+            self.contentOffset = CGPoint(x: self.contentOffset.x, y: targetY)
+        }
     }
 }
 
@@ -210,7 +226,7 @@ struct LunaChatCollectionView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> LunaBottomAnchoredCollectionView {
-        let layout = Self.makeCompositionalLayout()
+        let layout = Self.makeCompositionalLayout(coordinator: context.coordinator)
         let cv = LunaBottomAnchoredCollectionView(frame: .zero, collectionViewLayout: layout)
         cv.backgroundColor = .clear
         cv.alwaysBounceVertical = true
@@ -233,21 +249,22 @@ struct LunaChatCollectionView: UIViewRepresentable {
         context.coordinator.applyUpdate(from: self, collectionView: uiView, isInitialMake: false)
     }
 
-    private static func makeCompositionalLayout() -> UICollectionViewCompositionalLayout {
-        UICollectionViewCompositionalLayout { _, env in
+    private static func makeCompositionalLayout(coordinator: Coordinator) -> UICollectionViewCompositionalLayout {
+        UICollectionViewCompositionalLayout { [weak coordinator] _, env in
+            let containerWidth = env.container.effectiveContentSize.width
+            let defaultEstimate = coordinator?.averageMeasuredHeight(forWidth: containerWidth) ?? 88
             let itemSize = NSCollectionLayoutSize(
                 widthDimension: .fractionalWidth(1.0),
-                heightDimension: .estimated(88)
+                heightDimension: .estimated(defaultEstimate)
             )
             let item = NSCollectionLayoutItem(layoutSize: itemSize)
             let groupSize = NSCollectionLayoutSize(
                 widthDimension: .fractionalWidth(1.0),
-                heightDimension: .estimated(88)
+                heightDimension: .estimated(defaultEstimate)
             )
             let group = NSCollectionLayoutGroup.vertical(layoutSize: groupSize, subitems: [item])
             let section = NSCollectionLayoutSection(group: group)
             section.interGroupSpacing = 14
-            let containerWidth = env.container.effectiveContentSize.width
             let horizontalInset: CGFloat = containerWidth > 860 ? floor((containerWidth - 860) / 2.0) : 0
             section.contentInsets = NSDirectionalEdgeInsets(top: 14, leading: horizontalInset, bottom: 14, trailing: horizontalInset)
             return section
@@ -261,6 +278,9 @@ struct LunaChatCollectionView: UIViewRepresentable {
         private var dataSource: UICollectionViewDiffableDataSource<Int, LunaChatCollectionItemID>?
         private var renderers: [LunaChatCollectionItemID: () -> AnyView] = [:]
         private var signatures: [LunaChatCollectionItemID: Int] = [:]
+        private var measuredHeights: [LunaChatCollectionItemID: CGFloat] = [:]
+        private var lastMeasuredWidth: CGFloat = 0
+        private var pendingBottomPinScheduled: Bool = false
         private var currentThreadId: String = ""
         private var lastMessageIds: [String] = []
         private var lastCommandNonce: Int = -1
@@ -272,6 +292,25 @@ struct LunaChatCollectionView: UIViewRepresentable {
             self.parent = parent
         }
 
+        func averageMeasuredHeight(forWidth width: CGFloat) -> CGFloat {
+            if abs(width - lastMeasuredWidth) > 2 {
+                measuredHeights.removeAll(keepingCapacity: true)
+                lastMeasuredWidth = width
+                return 88
+            }
+            guard !measuredHeights.isEmpty else { return 88 }
+            let sum = measuredHeights.values.reduce(0, +)
+            return min(max(sum / CGFloat(measuredHeights.count), 64), 320)
+        }
+
+        func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+            guard let itemId = dataSource?.itemIdentifier(for: indexPath) else { return }
+            let h = cell.bounds.height
+            if h >= 20 {
+                measuredHeights[itemId] = h
+            }
+        }
+
         func attach(to cv: LunaBottomAnchoredCollectionView) {
             self.collectionView = cv
             let registration = UICollectionView.CellRegistration<UICollectionViewCell, LunaChatCollectionItemID> { [weak self] cell, _, itemId in
@@ -280,6 +319,11 @@ struct LunaChatCollectionView: UIViewRepresentable {
                 cell.contentConfiguration = UIHostingConfiguration {
                     builder()
                         .id(itemId)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                        .transaction { tx in
+                            tx.animation = nil
+                            tx.disablesAnimations = true
+                        }
                 }
                 .margins(.all, 0)
                 .background(.clear)
@@ -301,6 +345,9 @@ struct LunaChatCollectionView: UIViewRepresentable {
             }
 
             let threadSwitched = (currentThreadId != view.threadId)
+            if threadSwitched {
+                measuredHeights.removeAll(keepingCapacity: true)
+            }
             let oldMessageIds = threadSwitched ? [] : lastMessageIds
             let newMessageIds = view.messageIds
 
@@ -443,8 +490,28 @@ struct LunaChatCollectionView: UIViewRepresentable {
         }
 
         private func pinToBottomIfPinned(animated: Bool) {
-            guard let cv = collectionView, cv.isPinnedToBottom, !cv.isTracking, !cv.isDragging else { return }
-            scrollToBottom(cv, animated: animated)
+            guard let cv = collectionView, cv.isPinnedToBottom, !cv.isTracking, !cv.isDragging, !cv.isDecelerating else { return }
+            if animated {
+                scrollToBottom(cv, animated: true)
+                return
+            }
+            // P0-1：严禁在 UIHostingConfiguration 回调里同步重入 cv.layoutIfNeeded()，合并到当前 RunLoop 尾零动画校准
+            guard !pendingBottomPinScheduled else { return }
+            pendingBottomPinScheduled = true
+            DispatchQueue.main.async { [weak self, weak cv] in
+                guard let self else { return }
+                self.pendingBottomPinScheduled = false
+                guard let cv, cv.isPinnedToBottom, !cv.isTracking, !cv.isDragging, !cv.isDecelerating else { return }
+                let targetY = LunaChatCollectionAnchorPolicy.maxBottomOffsetY(
+                    contentHeight: cv.contentSize.height,
+                    viewportHeight: cv.bounds.height,
+                    topInset: cv.adjustedContentInset.top,
+                    bottomInset: cv.adjustedContentInset.bottom
+                )
+                if abs(cv.contentOffset.y - targetY) > 0.5 {
+                    cv.applyZeroAnimationBottomOffset(targetY)
+                }
+            }
         }
 
         private func scrollToBottomImmediate(_ cv: LunaBottomAnchoredCollectionView) {
@@ -514,7 +581,7 @@ struct LunaChatCollectionView: UIViewRepresentable {
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
             guard let cv = scrollView as? LunaBottomAnchoredCollectionView else { return }
-            guard !cv.isApplyingPrependAdjustment else { return }
+            guard !cv.isApplyingPrependAdjustment, !cv.isAdjustingBottomOffset else { return }
 
             let userActive = cv.isTracking || cv.isDragging || cv.isDecelerating
             let near = LunaChatCollectionAnchorPolicy.isNearBottom(

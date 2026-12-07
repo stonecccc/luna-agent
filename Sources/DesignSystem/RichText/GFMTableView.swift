@@ -59,6 +59,7 @@ struct LunaMarkdownTableView: View, Equatable {
             && lhs.rows == rhs.rows
             && lhs.isUser == rhs.isUser
             && lhs.isFullScreen == rhs.isFullScreen
+            && lhs.isStreaming == rhs.isStreaming
             && lhs.precomputedLayout == rhs.precomputedLayout
     }
 
@@ -67,11 +68,16 @@ struct LunaMarkdownTableView: View, Equatable {
     let rows: [[String]]
     let isUser: Bool
     var isFullScreen: Bool = false
+    var isStreaming: Bool = false
     var precomputedLayout: LunaPrecomputedTableLayout? = nil
 
     @State private var isExpandedAllRows = false
 
     private var resolvedColumnWidths: [CGFloat] {
+        if isStreaming && !isFullScreen {
+            // P1-1：流式期间锁定固定等宽列宽，彻底根治表格每吐一字左右横向拉扯与频繁重换行
+            return Array(repeating: CGFloat(116), count: headers.count)
+        }
         if let pre = precomputedLayout, pre.columnWidths.count == headers.count {
             return pre.columnWidths
         }

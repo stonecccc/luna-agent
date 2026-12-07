@@ -36,9 +36,32 @@ public final class LunaEndpointRouter {
     public private(set) var isOnWiFi: Bool = false
     public private(set) var isOnCellularOnly: Bool = false
     public private(set) var hasNetworkPath: Bool = true
+    public private(set) var noNetworkSince: Date? = nil
+    public private(set) var isNoNetworkGraceExpired: Bool = false
     public private(set) var activeNetworkHint: String? = nil
-    public private(set) var isSwitchingRoute: Bool = false
+    /// 内部静默探路标记（绝不触发顶部切道横幅）
+    public private(set) var isProbingRoutes: Bool = false
+    /// 仅当前已断连且正在真实切道恢复时为 true，用于 UI 温和提示
+    public private(set) var isActivelyRecoveringRoute: Bool = false
+    /// 兼容既有对外只读属性：仅真实断连恢复切道时为 true，后台静默择优全程 false
+    public var isSwitchingRoute: Bool { isActivelyRecoveringRoute }
     public private(set) var discoveredBonjourEndpoints: [LunaPairEndpointSpec] = []
+
+    /// 当前网络签名（供 IPv6 熔断冷却与回前台冷却绕过判断使用）
+    public var currentNetworkSignature: String {
+        if !hasNetworkPath { return "offline" }
+        if isOnWiFi { return "wifi" }
+        if isOnCellularOnly { return "cellular" }
+        return "other"
+    }
+
+    /// 判断当前是否处于「5G 蜂窝网络但仍绑着局域网地址」的不兼容状态
+    public var isCellularStuckOnLocalEndpoint: Bool {
+        guard isOnCellularOnly && hasNetworkPath else { return false }
+        let currentURL = APIClient.trimBaseURL(LunaMausBotStore.shared.baseURL)
+        guard !currentURL.isEmpty else { return false }
+        return LunaPairPayloadParser.inferEndpointKind(from: currentURL).isLocalNetwork
+    }
 
     /// 当前生效通道类型（若尚未触发竞速，按当前已连 baseURL 推断；Mac 连本机回环归为 .lan，供零黑话状态徽章即时展示）
     public var resolvedActiveEndpointKind: LunaEndpointKind {
@@ -74,14 +97,18 @@ public final class LunaEndpointRouter {
     @ObservationIgnored private var pendingRouteEvaluationAfterStream = false
     @ObservationIgnored private var lastRouteEvaluationAt: Date = .distantPast
     @ObservationIgnored private var serverPingPath: String = "/api/luna/ping"
+    @ObservationIgnored private var ipv6CircuitBreaker = LunaIPv6CircuitBreaker(failureThreshold: 2, cooldownSeconds: 600)
+    @ObservationIgnored private var lastBetterCandidateURL: String? = nil
+    @ObservationIgnored private var consecutiveBetterCandidateCount: Int = 0
+    @ObservationIgnored private var noNetworkGraceTimerTask: Task<Void, Never>? = nil
     @ObservationIgnored private let networkChangeDebounceNs: UInt64 = 1_500_000_000
     @ObservationIgnored private let bonjourDiscoveryWindowNs: UInt64 = 2_500_000_000
     @ObservationIgnored private let probeSession: URLSession
 
     private init() {
         let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 1.6
-        cfg.timeoutIntervalForResource = 2.5
+        cfg.timeoutIntervalForRequest = 5.0
+        cfg.timeoutIntervalForResource = 6.0
         cfg.waitsForConnectivity = false
         cfg.urlCache = nil
         cfg.httpShouldSetCookies = false
@@ -108,20 +135,51 @@ public final class LunaEndpointRouter {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let firstPath = !self.hasReceivedInitialPath
+                let prevSatisfied = self.hasNetworkPath
+                let prevWiFi = self.isOnWiFi
+                let prevCellular = self.isOnCellularOnly
                 self.hasReceivedInitialPath = true
-                let changed = firstPath || (self.hasNetworkPath != satisfied || self.isOnWiFi != wifi || self.isOnCellularOnly != cellular)
+                let changed = firstPath || (prevSatisfied != satisfied || prevWiFi != wifi || prevCellular != cellular)
                 self.hasNetworkPath = satisfied
                 self.isOnWiFi = wifi
                 self.isOnCellularOnly = cellular
+                if !satisfied {
+                    if self.noNetworkSince == nil {
+                        self.noNetworkSince = Date()
+                        self.isNoNetworkGraceExpired = false
+                        self.noNetworkGraceTimerTask?.cancel()
+                        self.noNetworkGraceTimerTask = Task { @MainActor [weak self] in
+                            try? await Task.sleep(for: .milliseconds(1000))
+                            guard let self, !Task.isCancelled, !self.hasNetworkPath else { return }
+                            self.isNoNetworkGraceExpired = true
+                        }
+                    }
+                } else {
+                    self.noNetworkGraceTimerTask?.cancel()
+                    self.noNetworkGraceTimerTask = nil
+                    self.noNetworkSince = nil
+                    self.isNoNetworkGraceExpired = false
+                }
                 if wifi && satisfied {
                     self.startBonjourDiscoveryIfNeeded()
                 } else {
                     self.stopBonjourDiscovery()
                 }
                 if changed {
+                    if !firstPath && (prevWiFi != wifi || prevCellular != cellular) {
+                        self.ipv6CircuitBreaker.reset()
+                        self.lastBetterCandidateURL = nil
+                        self.consecutiveBetterCandidateCount = 0
+                    }
                     if firstPath {
                         await self.evaluateBestEndpointIfNeeded(reason: "initial-network-path")
+                    } else if satisfied && cellular && self.isCellularStuckOnLocalEndpoint {
+                        // 5G 切网且当前仍绑局域网地址：零等待立刻快切中转，不干等 1.5s 防抖
+                        await self.evaluateBestEndpointIfNeeded(reason: "cellular-fast-switch", force: true)
                     } else {
+                        if !prevSatisfied && satisfied {
+                            LunaMausBotStore.shared.wakeSSEIfReconnectingOrStale()
+                        }
                         self.scheduleDebouncedNetworkEvaluation(reason: "network-path-change")
                     }
                 }
@@ -327,6 +385,11 @@ public final class LunaEndpointRouter {
 
         // 先刷新内存 TLS 指纹强校验表（确保后续探测与业务请求立刻认新端口与指纹）
         LunaDirectTLSPinningStore.shared.replacePins(from: mergedSpecs)
+        let oldIPv6URLs = Set(api.mausBotEndpoints.filter { $0.kind == .ipv6Direct }.map { $0.url.lowercased() })
+        let newIPv6URLs = Set(mergedCandidates.filter { $0.kind == .ipv6Direct }.map { $0.url.lowercased() })
+        if oldIPv6URLs != newIPv6URLs {
+            ipv6CircuitBreaker.reset()
+        }
 
         let endpointsChanged = (mergedCandidates != api.mausBotEndpoints)
         let serverIdChanged = !nextServerId.isEmpty && (nextServerId != api.directConnectServerId)
@@ -380,12 +443,13 @@ public final class LunaEndpointRouter {
         }
     }
 
-    /// 三级阶梯竞速（T+0ms LAN 纯 IP → T+200ms IPv6 → T+500ms Relay，5G 自动跳过 LAN，胜出立即 cancelAll）
+    /// 三级阶梯竞速（T+0ms LAN 纯 IP 1.0s → T+200ms IPv6 1.5s → T+500ms Relay 4.5s，5G 自动跳过 LAN，IPv6 熔断跳过 L2）
     public func raceEndpoints(
         _ candidates: [LunaPairEndpointSpec],
         expectedEnvId: String? = nil,
         expectedServerId: String? = nil,
-        timeoutSeconds: TimeInterval = 1.6
+        timeoutSeconds: TimeInterval? = nil,
+        bypassIPv6CircuitBreaker: Bool = false
     ) async -> LunaEndpointProbeOutcome? {
         guard !candidates.isEmpty else { return nil }
         for cand in candidates where cand.kind.isDirectChannel {
@@ -393,6 +457,8 @@ public final class LunaEndpointRouter {
                 LunaDirectTLSPinningStore.shared.registerPin(urlString: cand.url, fingerprint: fp)
             }
         }
+        let netSig = currentNetworkSignature
+        let skipIPv6 = bypassIPv6CircuitBreaker ? false : ipv6CircuitBreaker.isOpen(networkSignature: netSig)
         let session = self.probeSession
         let pingPath = self.serverPingPath
         return await LunaHappyEyeballsRacer.raceStaggered(
@@ -400,10 +466,27 @@ public final class LunaEndpointRouter {
             expectedEnvId: expectedEnvId,
             expectedServerId: expectedServerId,
             isOnCellularOnly: self.isOnCellularOnly,
+            skipIPv6Direct: skipIPv6,
             tier1DelayMs: LunaHappyEyeballsRacer.defaultTier1DelayMs,
             tier2DelayMs: LunaHappyEyeballsRacer.defaultTier2DelayMs,
             tier3DelayMs: LunaHappyEyeballsRacer.defaultTier3DelayMs,
-            timeoutSeconds: timeoutSeconds
+            timeoutSeconds: timeoutSeconds,
+            onProbeCompleted: { [weak self] outcome in
+                guard outcome.endpoint.kind == .ipv6Direct else { return }
+                let ok = LunaHappyEyeballsRacer.isOutcomeAuthorized(
+                    outcome,
+                    expectedEnvId: expectedEnvId,
+                    expectedServerId: expectedServerId
+                )
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if ok {
+                        self.ipv6CircuitBreaker.recordSuccess(networkSignature: netSig)
+                    } else {
+                        self.ipv6CircuitBreaker.recordFailure(networkSignature: netSig)
+                    }
+                }
+            }
         ) { cand, timeout in
             await Self.probeEndpoint(
                 endpoint: cand,
@@ -623,11 +706,11 @@ public final class LunaEndpointRouter {
         }
     }
 
-    /// 判断当前是否正在进行流式对话输出（用于流式期间不打断升级保护）
+    /// 判断当前前台可见会话是否正在流式吐字（严禁检查全团队 trackedActiveTasks，避免后台子 Bot 干活把手机永久拦死在公网中转）
     public func isStreamingConversationActive() -> Bool {
         let maus = LunaMausBotStore.shared
-        if !maus.trackedActiveTasks.isEmpty { return true }
-        return maus.threadStates.values.contains { $0.activeStreamBubble.isActive }
+        guard let activeTid = maus.activeThreadIdForSSE, !activeTid.isEmpty else { return false }
+        return maus.threadStates[activeTid]?.activeStreamBubble.isActive == true
     }
 
     /// 流式对话结束后调用：若期间延后过自动升级切流，此时在空闲期无感触发
@@ -637,6 +720,40 @@ public final class LunaEndpointRouter {
         Task { @MainActor [weak self] in
             await self?.evaluateBestEndpointIfNeeded(reason: "post-stream-upgrade", force: true)
         }
+    }
+
+    /// 5G 蜂窝下当前为 LAN 时的零等待快切中转方法（立刻恢复可用，后台异步探 IPv6）
+    @discardableResult
+    public func fastSwitchToRelayIfCellularOnLAN() -> Bool {
+        guard isCellularStuckOnLocalEndpoint else { return false }
+        let api = AppConfigStore.shared.config.api
+        let persistedSpecs = seededBaselineSpecs(api: api)
+        let allSpecs = LunaEndpointListMerger.merge(existing: persistedSpecs, discovered: discoveredBonjourEndpoints)
+        guard let relaySpec = allSpecs.first(where: { !$0.kind.isDirectChannel }) else { return false }
+        let cleanURL = APIClient.trimBaseURL(relaySpec.url)
+        guard !cleanURL.isEmpty, cleanURL != APIClient.trimBaseURL(LunaMausBotStore.shared.baseURL) else { return false }
+        applySwitchedEndpoint(cleanURL: cleanURL, resolvedKind: LunaEndpointKind(rawValue: relaySpec.kind.rawValue), allSpecs: allSpecs)
+        return true
+    }
+
+    private func applySwitchedEndpoint(
+        cleanURL: String,
+        resolvedKind: LunaEndpointKind?,
+        allSpecs: [LunaPairEndpointSpec]
+    ) {
+        activeEndpointKind = resolvedKind
+        activeNetworkHint = nil
+        let persistedCandidates: [LunaEndpointCandidate] = allSpecs.compactMap { spec in
+            guard let k = LunaEndpointKind(rawValue: spec.kind.rawValue) else { return nil }
+            return LunaEndpointCandidate(kind: k, url: spec.url, priority: spec.priority, certFingerprint: spec.certFingerprint)
+        }
+        AppConfigStore.shared.updateAPI({
+            if !persistedCandidates.isEmpty {
+                $0.mausBotEndpoints = persistedCandidates
+            }
+            $0.mausBotURL = cleanURL
+        }, message: "已自动切换到最优连接通道")
+        LunaMausBotStore.shared.applyConfig(baseURL: cleanURL, token: nil)
     }
 
     /// Wi-Fi ↔ 5G 切流或断连自愈：共享同一把 Keychain Bearer Token 无感切换端点
@@ -661,8 +778,20 @@ public final class LunaEndpointRouter {
             return
         }
 
+        // 手动重连或点击横幅重试时，解除 IPv6 熔断并允许立刻重探
+        if reason == "manualReconnect" || reason == "banner-retry" || reason == AppSyncTrigger.manualReconnect.rawValue {
+            ipv6CircuitBreaker.reset()
+        }
+
+        // 5G 秒切快路径：当前仍是局域网地址时，零等待先切到已知 Relay 恢复可用，再静默探 IPv6
+        let didFastSwitchToRelay = fastSwitchToRelayIfCellularOnLAN()
+
         // 流式对话中不打断保护：当前连接正常且正在流式输出时，非断连/非强制切流延后到本轮结束后再无感升级
-        let isDisconnectRecovery = reason.contains("error") || reason == "manualReconnect"
+        let isDisconnectRecovery = reason.contains("error")
+            || reason == "manualReconnect"
+            || reason == "banner-retry"
+            || reason == AppSyncTrigger.manualReconnect.rawValue
+            || didFastSwitchToRelay
         if !force && !isDisconnectRecovery && LunaMausBotStore.shared.isConnected && isStreamingConversationActive() {
             pendingRouteEvaluationAfterStream = true
             return
@@ -673,20 +802,39 @@ public final class LunaEndpointRouter {
             if let only = allSpecs.first {
                 activeEndpointKind = LunaEndpointKind(rawValue: only.kind.rawValue)
             }
+            LunaMausBotStore.shared.wakeSSEIfReconnectingOrStale()
             return
         }
-        guard !isSwitchingRoute else { return }
-        isSwitchingRoute = true
+        guard !isProbingRoutes else { return }
+        isProbingRoutes = true
+        // P0-5：仅当前已断连或断连恢复时才展示切道提示，后台静默择优全程零横幅打扰
+        let shouldSurfaceRecovering = !LunaMausBotStore.shared.isConnected || isDisconnectRecovery
+        if shouldSurfaceRecovering && !LunaMausBotStore.shared.isWithinDisconnectGracePeriod {
+            isActivelyRecoveringRoute = true
+        }
         lastRouteEvaluationAt = Date()
-        defer { isSwitchingRoute = false }
+        defer {
+            isProbingRoutes = false
+            isActivelyRecoveringRoute = false
+        }
 
         let expectedEnv = api.serverEnvironmentId.trimmingCharacters(in: .whitespacesAndNewlines)
         let expectedSrv = api.directConnectServerId.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 若刚通过 5G 秒切落到 Relay，且无未熔断的 IPv6 候选，无需重复探测
+        if didFastSwitchToRelay {
+            let hasAvailableIPv6 = allSpecs.contains { $0.kind == .ipv6Direct }
+                && !ipv6CircuitBreaker.isOpen(networkSignature: currentNetworkSignature)
+            if !hasAvailableIPv6 {
+                scheduleDirectUpgradeCheckIfNeeded(currentKind: activeEndpointKind, allSpecs: allSpecs)
+                return
+            }
+        }
+
         if let winner = await raceEndpoints(
             allSpecs,
             expectedEnvId: expectedEnv.isEmpty ? nil : expectedEnv,
             expectedServerId: expectedSrv.isEmpty ? nil : expectedSrv,
-            timeoutSeconds: 1.6
+            timeoutSeconds: nil
         ) {
             guard LunaHappyEyeballsRacer.isOutcomeAuthorized(
                 winner,
@@ -700,32 +848,80 @@ public final class LunaEndpointRouter {
             }
             let cleanURL = APIClient.trimBaseURL(winner.endpoint.url)
             let resolvedKind = LunaEndpointKind(rawValue: winner.endpoint.kind.rawValue)
-            activeEndpointKind = resolvedKind
+            let currentBase = APIClient.trimBaseURL(LunaMausBotStore.shared.baseURL)
             activeNetworkHint = nil
+
+            if cleanURL == currentBase {
+                activeEndpointKind = resolvedKind
+                lastBetterCandidateURL = nil
+                consecutiveBetterCandidateCount = 0
+                pendingRouteEvaluationAfterStream = false
+                // P0-3：即使最优端点与当前一致，网络恢复/切网/回前台时也立刻唤醒退避中的 SSE
+                if reason == "network-path-change" || reason == AppSyncTrigger.foreground.rawValue || isDisconnectRecovery {
+                    if reason == "network-path-change" {
+                        await APIClient.shared.resetConnectionsForRouteSwitch()
+                    }
+                    LunaMausBotStore.shared.wakeSSEIfReconnectingOrStale()
+                }
+                scheduleDirectUpgradeCheckIfNeeded(currentKind: resolvedKind, allSpecs: allSpecs)
+                return
+            }
+
             // 再次检查：若竞速期间刚刚开始流式输出且当前连接依然存活，则不打断当前流式，延后切换
-            if !force && !isDisconnectRecovery && LunaMausBotStore.shared.isConnected && isStreamingConversationActive(),
-               cleanURL != APIClient.trimBaseURL(LunaMausBotStore.shared.baseURL) {
+            if !force && !isDisconnectRecovery && LunaMausBotStore.shared.isConnected && isStreamingConversationActive() {
                 pendingRouteEvaluationAfterStream = true
                 return
             }
-            pendingRouteEvaluationAfterStream = false
-            if !cleanURL.isEmpty, cleanURL != APIClient.trimBaseURL(LunaMausBotStore.shared.baseURL) {
-                let persistedCandidates: [LunaEndpointCandidate] = allSpecs.compactMap { spec in
-                    guard let k = LunaEndpointKind(rawValue: spec.kind.rawValue) else { return nil }
-                    return LunaEndpointCandidate(kind: k, url: spec.url, priority: spec.priority, certFingerprint: spec.certFingerprint)
+
+            // P0-4 滞回保护：当前通道健康且非断连恢复时，IPv6 ↔ Relay 需连续 2 次显著更优才切换
+            let currentPairKind = activeEndpointKind.flatMap { LunaPairEndpointKind(rawValue: $0.rawValue) }
+                ?? LunaPairPayloadParser.inferEndpointKind(from: currentBase)
+            let isCurrentHealthy = LunaMausBotStore.shared.isSSEConnected && LunaMausBotStore.shared.isConnected
+            if !force && !isDisconnectRecovery && isCurrentHealthy {
+                if lastBetterCandidateURL == cleanURL {
+                    consecutiveBetterCandidateCount += 1
+                } else {
+                    lastBetterCandidateURL = cleanURL
+                    consecutiveBetterCandidateCount = 1
                 }
-                AppConfigStore.shared.updateAPI({
-                    if !persistedCandidates.isEmpty {
-                        $0.mausBotEndpoints = persistedCandidates
-                    }
-                    $0.mausBotURL = cleanURL
-                }, message: "已自动切换到最优连接通道")
-                LunaMausBotStore.shared.applyConfig(baseURL: cleanURL, token: nil)
-                Task { await APIClient.shared.resetAllBackoff() }
+                let allowSwitch = LunaRouteHysteresisPolicy.shouldSwitchRoute(
+                    currentKind: currentPairKind,
+                    currentLatencyMs: LunaMausBotStore.shared.lastLatencyMs,
+                    isCurrentHealthy: true,
+                    candidateKind: winner.endpoint.kind,
+                    candidateLatencyMs: winner.latencyMs,
+                    consecutiveBetterCount: consecutiveBetterCandidateCount
+                )
+                if !allowSwitch {
+                    scheduleDirectUpgradeCheckIfNeeded(currentKind: activeEndpointKind, allSpecs: allSpecs)
+                    return
+                }
+            }
+
+            pendingRouteEvaluationAfterStream = false
+            lastBetterCandidateURL = nil
+            consecutiveBetterCandidateCount = 0
+            if !cleanURL.isEmpty {
+                applySwitchedEndpoint(cleanURL: cleanURL, resolvedKind: resolvedKind, allSpecs: allSpecs)
             }
             scheduleDirectUpgradeCheckIfNeeded(currentKind: resolvedKind, allSpecs: allSpecs)
-        } else if hasOnlyLocal {
-            activeNetworkHint = "当前不在家里的 Wi-Fi，连回后会自动恢复。"
+        } else {
+            // P0-4 兜底：5G 下若全部探针超时但存在 Relay 候选且当前仍绑着局域网地址，强制回落 Relay，绝不死锁 LAN
+            if isCellularStuckOnLocalEndpoint,
+               let fallbackRelay = allSpecs.first(where: { !$0.kind.isDirectChannel }) {
+                let fallbackURL = APIClient.trimBaseURL(fallbackRelay.url)
+                if !fallbackURL.isEmpty {
+                    applySwitchedEndpoint(
+                        cleanURL: fallbackURL,
+                        resolvedKind: LunaEndpointKind(rawValue: fallbackRelay.kind.rawValue),
+                        allSpecs: allSpecs
+                    )
+                    return
+                }
+            }
+            if hasOnlyLocal {
+                activeNetworkHint = "当前不在家里的 Wi-Fi，连回后会自动恢复。"
+            }
         }
     }
 

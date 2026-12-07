@@ -26,6 +26,7 @@ final class LunaHealthManager {
 
     var dayFormatter: DateFormatter { LunaFormatters.ymd }
     var watchSupplement: LunaWatchHealthSupplement?
+    @ObservationIgnored private var inFlightAuthTask: Task<Error?, Never>? = nil
 
     var healthDirectoryURL: URL {
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("LunaHealth", isDirectory: true)
@@ -62,24 +63,47 @@ final class LunaHealthManager {
     }
 
     func requestAuthorizationResilient() async -> Error? {
-        for set in [coreReadTypes.union(extendedReadTypes), coreReadTypes] {
-            do {
-                try await healthStore.requestAuthorization(toShare: [], read: set)
-                hasRequestedAuthorization = true; defaults.set(true, forKey: authRequestedKey); return nil
-            } catch { if set == coreReadTypes { return error } }
+        if let existing = inFlightAuthTask {
+            return await existing.value
         }
-        return nil
+        let task = Task<Error?, Never> { @MainActor [weak self] in
+            guard let self else { return nil }
+            for set in [self.coreReadTypes.union(self.extendedReadTypes), self.coreReadTypes] {
+                do {
+                    try await self.healthStore.requestAuthorization(toShare: [], read: set)
+                    self.hasRequestedAuthorization = true
+                    self.defaults.set(true, forKey: self.authRequestedKey)
+                    return nil
+                } catch {
+                    if set == self.coreReadTypes { return error }
+                }
+            }
+            return nil
+        }
+        inFlightAuthTask = task
+        let err = await task.value
+        inFlightAuthTask = nil
+        return err
     }
 
     func requestAuthorizationAndRefresh() async {
         guard isAvailable else { lastError = "当前设备不支持 Apple 健康数据"; return }
-        lastError = (await requestAuthorizationResilient()).map { "健康权限请求未完成（\($0.localizedDescription)），请到系统「设置 → 健康 → Luna Agent」开启读取权限" }
+        if let err = await requestAuthorizationResilient() {
+            lastError = "健康权限请求未完成，请到系统「设置 → 健康 → Luna Agent」开启读取权限后重试。"
+        } else {
+            lastError = nil
+        }
         await refreshAll()
     }
 
     func refreshWithAuthorizationEnsure() async {
         guard isAvailable else { lastError = "当前设备不支持 Apple 健康数据"; return }
-        _ = await requestAuthorizationResilient(); await refreshAll()
+        let authErr = await requestAuthorizationResilient()
+        await refreshAll()
+        if let authErr, !snapshot.hasAnyHealthData, (lastError ?? "").isEmpty {
+            lastError = "暂时读不到苹果健康数据，请到系统「设置 → 健康 → Luna Agent」确认已开启读取权限。"
+            _ = authErr
+        }
     }
 
     func recordManualMood(_ option: LunaManualMoodOption) {
@@ -214,11 +238,20 @@ final class LunaHealthManager {
         }
 
         let firstErr = [hrRes.error, rhrRes.error, hrvRes.error, stepsRes.error, spo2Res.error, sleep.error].compactMap { $0 }.first { !Self.isBenignNoDataError($0) }
+        // 同日若本次查询因锁屏/瞬态不可读返回空数据，但本机已有今日有效缓存，严禁用空快照覆盖已有数据
+        if !snap.hasAnyHealthData && snapshot.hasAnyHealthData && snap.dayKey == snapshot.dayKey {
+            if let qErr = firstErr {
+                lastError = "暂时无法刷新苹果健康（已保留今日缓存），请确认手机已解锁并开启健康读取权限。"
+                _ = qErr
+            }
+            return
+        }
         if snap.hasAnyHealthData || (hasRequestedAuthorization && firstErr == nil) { snap.healthRefreshedAt = now }
         recomputeScoresAndBaselineDeltas(for: &snap); snapshot = snap; saveCachedSnapshot(); upsertDailyHistory(from: snap)
 
         if let qErr = firstErr, !snap.hasAnyHealthData {
-            lastError = "暂无法访问苹果健康（\(qErr.localizedDescription)），请确认手机已解锁并已在系统健康里开启读取权限。"
+            lastError = "暂时读不到苹果健康数据，请确认手机已解锁并到系统「设置 → 健康 → Luna Agent」开启读取权限。"
+            _ = qErr
         } else { lastError = nil; if snap.hasAnyHealthData { await analyzeTodayWithFastModel(force: false) } }
     }
 

@@ -54,6 +54,7 @@ public struct LunaMausBotChatView: View {
     @State var hasUserScrolledUpInThread = false
     @State var hasUnreadBelow = false
     @State var wasDisconnected = false
+    @State var disconnectedSince: Date? = nil
     @State var videoParams = LunaVideoCreativeParams()
     @State var showVideoStudioCanvas = false
     @State var showGeminiLiveCall = false
@@ -457,7 +458,7 @@ public struct LunaMausBotChatView: View {
                                     }
 
                                     // 物理隔离的尾流式气泡：流式期间仅本子视图重绘并内部 120ms 节流回调贴底，历史行零重绘
-                                    if threadState.activeStreamBubble.isActive && !threadState.activeStreamBubble.isStale() {
+                                    if threadState.activeStreamBubble.isActive {
                                         LunaActiveStreamingBubbleRow(
                                             bubble: threadState.activeStreamBubble,
                                             bot: bot,
@@ -690,45 +691,6 @@ public struct LunaMausBotChatView: View {
                     LunaContextToastPill(feedback: toast) { withAnimation(.easeOut(duration: 0.18)) { contextToast = nil } }
                         .padding(.top, 10).padding(.horizontal, 16)
                         .transition(.move(edge: .top).combined(with: .opacity)).zIndex(10)
-                } else if let hint = connectionOverlayHint {
-                    HStack(spacing: 8) {
-                        if isRetryingConnection {
-                            ProgressView().controlSize(.mini)
-                        } else {
-                            Circle().fill(hint.isError ? LunaColors.danger : LunaColors.warning).frame(width: 7, height: 7)
-                        }
-                        Text(hint.text)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(LunaColors.primaryText)
-                            .lineLimit(2)
-                        Spacer(minLength: 4)
-                        Button {
-                            guard !isRetryingConnection else { return }
-                            LunaHaptics.light()
-                            isRetryingConnection = true
-                            Task {
-                                await LunaEndpointRouter.shared.evaluateBestEndpointIfNeeded(reason: "chat-banner-retry", force: true)
-                                await maus.reconnectNow()
-                                isRetryingConnection = false
-                            }
-                        } label: {
-                            Text(isRetryingConnection ? "重连中" : "重试")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 4)
-                                .background(LunaColors.accent, in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(isRetryingConnection)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke((hint.isError ? LunaColors.danger : LunaColors.warning).opacity(0.35), lineWidth: 1))
-                    .padding(.horizontal, 12)
-                    .padding(.top, 8)
-                    .zIndex(9)
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
@@ -936,16 +898,21 @@ public struct LunaMausBotChatView: View {
         }
         .onChange(of: maus.connectionHealth) { _, nextHealth in
             switch nextHealth {
-            case .red, .yellow: wasDisconnected = true
+            case .red:
+                wasDisconnected = true
+                if disconnectedSince == nil { disconnectedSince = Date() }
+            case .yellow:
+                break
             case .green:
+                let offlineDuration = disconnectedSince.map { Date().timeIntervalSince($0) } ?? 0
+                disconnectedSince = nil
                 guard wasDisconnected else { return }
                 wasDisconnected = false
+                guard offlineDuration >= 3.0 else { return }
                 let tid = currentThreadId, tb = bot
                 guard !tid.isEmpty else { return }
+                maus.scheduleCoalescedMessageRefresh(threadId: tid, bypassETag: false)
                 Task {
-                    async let m: Void = maus.loadMessages(threadId: tid, bypassCoalesce: true)
-                    async let j: Void = maus.loadJob(threadId: tid)
-                    _ = await (m, j)
                     if let pending = maus.threadState(for: tid).pendingUploadBatch, !pending.isUploading, pending.hasFailure {
                         _ = await maus.retryPendingUpload(to: tb, threadId: tid)
                     }
@@ -1399,7 +1366,7 @@ public struct LunaMausBotChatView: View {
                 })
             }
 
-            if threadState.activeStreamBubble.isActive && !threadState.activeStreamBubble.isStale() {
+            if threadState.activeStreamBubble.isActive {
                 var h = Hasher()
                 h.combine(currentThreadId)
                 h.combine(bot.id)

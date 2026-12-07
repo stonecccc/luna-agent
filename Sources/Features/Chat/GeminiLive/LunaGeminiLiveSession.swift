@@ -105,7 +105,7 @@ public final class LunaGeminiLiveSession {
         cfg.waitsForConnectivity = false
         cfg.timeoutIntervalForRequest = 30
         cfg.timeoutIntervalForResource = 3600
-        let session = URLSession(configuration: cfg)
+        let session = URLSession(configuration: cfg, delegate: LunaDirectTLSURLSessionDelegate.shared, delegateQueue: nil)
         let task = session.webSocketTask(with: request)
         self.wsSession = session
         self.wsTask = task

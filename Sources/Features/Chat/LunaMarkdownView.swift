@@ -46,7 +46,6 @@ public struct LunaMarkdownView: View, Equatable {
             }
         }
         .tint(LunaColors.accent)
-        .geometryGroup()
         #if os(macOS)
         .textSelection(.enabled)
         #endif
@@ -130,8 +129,13 @@ public struct LunaMarkdownView: View, Equatable {
             }
         }
         if let bareRegex = bareFileRegex {
+            let hasUnclosedMarkdownFileLink = text.range(of: #"\]\(file://[^)]*$"#, options: .regularExpression) != nil
             let ns = text as NSString
             for m in bareRegex.matches(in: text, range: NSRange(location: 0, length: ns.length)).reversed() {
+                if hasUnclosedMarkdownFileLink, let r = Range(m.range, in: text) {
+                    let prefixBefore = text[..<r.lowerBound]
+                    if prefixBefore.hasSuffix("](") { continue }
+                }
                 let noFrag = ns.substring(with: m.range).components(separatedBy: "#").first ?? ""
                 let rawBase = (noFrag as NSString).lastPathComponent
                 let base = (rawBase.removingPercentEncoding ?? rawBase).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -164,7 +168,8 @@ public struct LunaMarkdownView: View, Equatable {
         func flushParagraph() {
             let joined = paraBuf.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
             if !joined.isEmpty {
-                if let hit = summaryPrefixes.first(where: { joined.hasPrefix($0.0) }) {
+                let isClosedParagraph = !isStreaming || (idx < lines.count)
+                if isClosedParagraph, let hit = summaryPrefixes.first(where: { joined.hasPrefix($0.0) }) {
                     let body = String(joined.dropFirst(hit.0.count)).trimmingCharacters(in: .whitespacesAndNewlines)
                     result.append(body.isEmpty ? .paragraph(id: nextId, text: joined) : .callout(id: nextId, kind: hit.1, title: hit.2, text: body))
                 } else {
@@ -189,7 +194,10 @@ public struct LunaMarkdownView: View, Equatable {
                     codeLines.append(lines[idx]); idx += 1
                 }
                 let body = codeLines.joined(separator: "\n"), blockStream = !closed && isStreaming
-                if ["chart", "luna-chart", "charts"].contains(lang) {
+                if blockStream && codeLines.isEmpty {
+                    // P1-1：未闭合代码块尚在吐首行语言名时统一按 .code 占位，避免 mer -> mermaid 瞬间切段跳动
+                    result.append(.code(id: nextId, language: lang, code: body, isStreaming: true))
+                } else if ["chart", "luna-chart", "charts"].contains(lang) {
                     result.append(.chart(id: nextId, rawJSON: body, spec: closed ? LunaChartSpec.parse(from: body) : nil, isStreaming: blockStream || !closed))
                 } else if ["html-view", "htmlview", "svg"].contains(lang) || (lang == "html" && LunaHTMLChartBuilder.looksLikeVisualHTML(body)) {
                     result.append(.htmlView(id: nextId, html: body, title: closed ? LunaHTMLChartBuilder.extractTitle(from: body) : nil, isStreaming: blockStream || !closed))
@@ -404,6 +412,7 @@ struct LunaMarkdownBlockRow: View, Equatable {
                 alignments: alignments,
                 rows: rows,
                 isUser: isUser,
+                isStreaming: isStreamingTail,
                 precomputedLayout: precomputedTableLayout
             )
             .equatable()
@@ -414,7 +423,9 @@ struct LunaMarkdownBlockRow: View, Equatable {
                 Text(marker).font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.accent)
                     .frame(minWidth: marker.count > 1 ? 22 : 11, alignment: .leading)
                 inlineText(content).font(.subheadline).lineSpacing(3.5).foregroundStyle(LunaColors.primaryText).fixedSize(horizontal: false, vertical: true)
-            }.padding(.leading, CGFloat(min(level, 4)) * 14)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, CGFloat(min(level, 4)) * 14)
             applyReaderSelection(row, copyableText: content)
         case .checklist(_, let level, let checked, let content):
             let row = HStack(alignment: .firstTextBaseline, spacing: 7) {
@@ -422,7 +433,9 @@ struct LunaMarkdownBlockRow: View, Equatable {
                     .foregroundStyle(checked ? LunaColors.success : LunaColors.secondaryText)
                 inlineText(content).font(.subheadline).strikethrough(checked, color: LunaColors.secondaryText)
                     .foregroundStyle(checked ? LunaColors.secondaryText : LunaColors.primaryText).fixedSize(horizontal: false, vertical: true)
-            }.padding(.leading, CGFloat(min(level, 4)) * 14)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, CGFloat(min(level, 4)) * 14)
             applyReaderSelection(row, copyableText: content)
         case .quote(let id, let content):
             applyReaderSelection(quoteCardView(id: id, content: content), copyableText: content)
@@ -445,6 +458,7 @@ struct LunaMarkdownBlockRow: View, Equatable {
                 .font(.system(size: 15))
                 .lineSpacing(4)
                 .foregroundStyle(LunaColors.primaryText)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
             applyReaderSelection(p, copyableText: content)
         }
@@ -635,13 +649,8 @@ struct LunaMarkdownBlockRow: View, Equatable {
                 cacheResult: !isStreamingTail,
                 isStreamingTail: isStreamingTail
             )
-            if isStreamingTail {
-                LunaMarkdownView.LunaStreamingTailTextView(
-                    attributed: attr,
-                    fallbackPlain: InlineMarkdownCache.stripResidualMarkers(cleaned),
-                    characterCount: cleaned.count
-                )
-            } else if let attr {
+            // P0-3：流式末段直接渲染原生 Text，下线逐帧 130ms withAnimation 频闪，且保持 isStreamingTail 切换零视图重建跳变
+            if let attr {
                 Text(attr)
             } else {
                 Text(InlineMarkdownCache.stripResidualMarkers(cleaned))

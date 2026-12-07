@@ -89,8 +89,8 @@ actor APIClient {
         }
     }
 
-    private let session: URLSession
-    private let sseSession: URLSession
+    private var session: URLSession
+    private var sseSession: URLSession
     private var inFlightGET: [String: Task<CachedResponse, Error>] = [:]
     private var backoffGate = LunaRequestBackoffGate(baseDelaySeconds: 1.0, maxDelaySeconds: 30.0)
     private var knownKeys: Set<String> = []
@@ -102,27 +102,49 @@ actor APIClient {
     }()
     private let cacheDirectoryURL: URL
 
-    init() {
+    private nonisolated static func makeAPISession() -> URLSession {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 18
         cfg.timeoutIntervalForResource = 45
         cfg.httpMaximumConnectionsPerHost = 6
         cfg.waitsForConnectivity = false
         cfg.urlCache = nil
-        self.session = URLSession(configuration: cfg, delegate: LunaDirectTLSURLSessionDelegate.shared, delegateQueue: nil)
+        return URLSession(configuration: cfg, delegate: LunaDirectTLSURLSessionDelegate.shared, delegateQueue: nil)
+    }
 
+    private nonisolated static func makeSSESession() -> URLSession {
         let sseCfg = URLSessionConfiguration.default
         sseCfg.timeoutIntervalForRequest = 50
         sseCfg.timeoutIntervalForResource = 3600
         sseCfg.waitsForConnectivity = false
         sseCfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        self.sseSession = URLSession(configuration: sseCfg, delegate: LunaDirectTLSURLSessionDelegate.shared, delegateQueue: nil)
+        return URLSession(configuration: sseCfg, delegate: LunaDirectTLSURLSessionDelegate.shared, delegateQueue: nil)
+    }
+
+    init() {
+        self.session = Self.makeAPISession()
+        self.sseSession = Self.makeSSESession()
 
         let fm = FileManager.default
         let appSup = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? fm.temporaryDirectory
         let dir = appSup.appendingPathComponent("LunaAgent/HTTPCache", isDirectory: true)
         self.cacheDirectoryURL = dir
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+
+    /// 切道/切网时彻底清空旧 HTTP/2 连接池与在飞 GET 请求，避免陈旧 half-open 套接字拖垮新路由
+    func resetConnectionsForRouteSwitch() {
+        for task in inFlightGET.values {
+            task.cancel()
+        }
+        inFlightGET.removeAll()
+        let oldSession = self.session
+        let oldSSESession = self.sseSession
+        self.session = Self.makeAPISession()
+        self.sseSession = Self.makeSSESession()
+        oldSession.invalidateAndCancel()
+        oldSSESession.invalidateAndCancel()
+        backoffGate.resetAll()
     }
 
     /// 切网或手动重连时重置所有路径的退避冷却状态
@@ -357,9 +379,17 @@ actor APIClient {
         try? FileManager.default.createDirectory(at: cacheDirectoryURL, withIntermediateDirectories: true)
     }
 
-    func openSSEStream(baseURL: String, token: String, path: String = "/api/events") async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
+    func openSSEStream(
+        baseURL: String,
+        token: String,
+        path: String = "/api/events",
+        lastEventId: String? = nil
+    ) async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
         var req = try makeRequest(baseURL: baseURL, token: token, path: path, method: "GET", timeout: 50)
         req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        if let cleanId = lastEventId?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanId.isEmpty {
+            req.setValue(cleanId, forHTTPHeaderField: "Last-Event-ID")
+        }
         let (bytes, resp) = try await sseSession.bytes(for: req)
         guard let http = resp as? HTTPURLResponse else { throw ClientError.invalidResponse }
         return (bytes, http)

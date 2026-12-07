@@ -527,6 +527,9 @@ struct LunaVideoStudioNativePlayerSheet: View {
     @State private var errorMessage: String? = nil
     @State private var isSaving = false
     @State private var saveToast: String? = nil
+    #if os(iOS)
+    private var orientationManager = LunaOrientationManager.shared
+    #endif
 
     var body: some View {
         NavigationStack {
@@ -595,15 +598,44 @@ struct LunaVideoStudioNativePlayerSheet: View {
                     }
                     .disabled(isSaving)
                 }
+                #if os(iOS)
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        LunaHaptics.selection()
+                        orientationManager.toggleLandscape()
+                    } label: {
+                        Label(
+                            orientationManager.isLandscape ? "竖屏" : "横屏",
+                            systemImage: orientationManager.isLandscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate"
+                        )
+                        .labelStyle(.titleAndIcon)
+                    }
+                    .accessibilityLabel(orientationManager.isLandscape ? "切换为竖屏播放" : "切换为横屏全屏播放")
+                }
+                #endif
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") {
                         player?.pause()
+                        #if os(iOS)
+                        orientationManager.restorePortraitAndUnlock()
+                        #endif
                         dismiss()
                     }
                 }
             }
-            .onAppear { setupPlayer() }
-            .onDisappear { player?.pause() }
+            .preferredColorScheme(.dark)
+            .onAppear {
+                #if os(iOS)
+                orientationManager.syncCurrentOrientation()
+                #endif
+                setupPlayer()
+            }
+            .onDisappear {
+                player?.pause()
+                #if os(iOS)
+                orientationManager.restorePortraitAndUnlock()
+                #endif
+            }
         }
     }
 
