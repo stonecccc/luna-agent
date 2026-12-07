@@ -38,3 +38,5 @@ __pycache__/
 lifeos-workbench.json
 lifeos-records.json
 prototype-sample-state.json
+deploy/selfhost/luna.env.generated.json
+deploy/selfhost/Caddyfile
