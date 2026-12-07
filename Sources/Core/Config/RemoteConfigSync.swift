@@ -76,7 +76,10 @@ final class LunaRemoteConfigSyncService {
             guard let http = resp as? HTTPURLResponse else { return false }
             lastSyncAt = Date()
             if http.statusCode == 304 { lastError = nil; return false }
-            guard (200...299).contains(http.statusCode) else { lastError = "远程配置返回状态 \(http.statusCode)"; return false }
+            guard (200...299).contains(http.statusCode) else {
+                lastError = "配置暂时没同步过来，网络恢复后会自动再试。"
+                return false
+            }
             let env = try APIClient.decoder.decode(LunaRemoteConfigEnvelope.self, from: data)
             if let etag = http.value(forHTTPHeaderField: "ETag"), !etag.isEmpty {
                 lastETag = etag; UserDefaults.standard.set(etag, forKey: Self.etagKey)
@@ -108,7 +111,7 @@ final class LunaRemoteConfigSyncService {
             showBanner("\(actor)已为你更新配置：\(env.summary.isEmpty ? "配置已更新至 v\(env.configVersion)" : env.summary)")
             return true
         } catch {
-            lastError = "远程配置同步失败：\(error.localizedDescription)"
+            lastError = "配置暂时没同步过来，网络恢复后会自动再试。"
             return false
         }
     }
@@ -117,7 +120,7 @@ final class LunaRemoteConfigSyncService {
     func pushCurrentConfig(store: LunaStore? = nil, configStore: AppConfigStore? = nil, summary: String = "更新 Agent 与模型配置") async -> (ok: Bool, message: String) {
         let resolvedConfigStore = configStore ?? .shared
         guard let endpoint = resolveEndpoint(configStore: resolvedConfigStore, includeSecrets: false) else {
-            return (false, "未配置云端同步地址或令牌（仅已同步到 MausBot 服务端）")
+            return (false, "未配置云端同步地址或口令（仅已同步到 Luna Agent 电脑端）")
         }
         isSyncing = true
         defer { isSyncing = false }
@@ -138,9 +141,8 @@ final class LunaRemoteConfigSyncService {
             let (data, resp) = try await session.data(for: req)
             guard let http = resp as? HTTPURLResponse else { return (false, "云端无响应") }
             guard (200...299).contains(http.statusCode) else {
-                let snippet = String(data: data.prefix(160), encoding: .utf8) ?? "HTTP \(http.statusCode)"
-                lastError = "推送云端配置失败：\(snippet)"
-                return (false, "云端推送失败（HTTP \(http.statusCode)）")
+                lastError = "配置暂时没同步过去，网络恢复后会自动再试。"
+                return (false, "配置暂时没同步过去，网络恢复后会自动再试。")
             }
             if let env = try? APIClient.decoder.decode(LunaRemoteConfigEnvelope.self, from: data) {
                 configVersion = env.configVersion; UserDefaults.standard.set(env.configVersion, forKey: Self.versionKey)
@@ -152,8 +154,8 @@ final class LunaRemoteConfigSyncService {
             showBanner("已一键同步到云端：\(summary)")
             return (true, "已一键同步到云端（v\(configVersion)），另一端将自动拉取生效")
         } catch {
-            lastError = "推送云端配置失败：\(error.localizedDescription)"
-            return (false, "云端推送失败：\(error.localizedDescription)")
+            lastError = "配置暂时没同步过去，网络恢复后会自动再试。"
+            return (false, "配置暂时没同步过去，网络恢复后会自动再试。")
         }
     }
 

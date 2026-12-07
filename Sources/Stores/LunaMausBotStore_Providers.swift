@@ -215,7 +215,7 @@ extension LunaMausBotStore {
 
     public func updateInstanceCLI(instanceId: String, cli: String) async -> (ok: Bool, message: String) {
         let t = cli.trimmingCharacters(in: .whitespacesAndNewlines)
-        return await performJSONAction(path: "/api/instances/\(instanceId)", method: "PATCH", body: ["cli": t], timeout: 25, errorPrefix: "更新 CLI 路径失败", successMessage: t.isEmpty ? "已恢复默认 CLI 路径" : "已保存 CLI 路径并同步到 MausBot", parseInstancesFromResponse: true)
+        return await performJSONAction(path: "/api/instances/\(instanceId)", method: "PATCH", body: ["cli": t], timeout: 25, errorPrefix: "更新 CLI 路径失败", successMessage: t.isEmpty ? "已恢复默认 CLI 路径" : "已保存 CLI 路径并同步到 Luna Agent", parseInstancesFromResponse: true)
     }
 
     public func effectiveModelOptions(for instanceId: String) -> [String] {
@@ -265,11 +265,11 @@ extension LunaMausBotStore {
             for p in AppConfigStore.shared.config.agentCatalog.customAgents where !p.cliPath.isEmpty && instances.contains(where: { $0.id == p.id }) { _ = await updateInstanceCLI(instanceId: p.id, cli: p.cliPath) }
             let cloudRes = await LunaRemoteConfigSyncService.shared.pushCurrentConfig(store: store, summary: "同步 Agent、CLI 与模型目录配置")
             await refreshInstances(); await refreshServerConfig(); await refreshBots()
-            return (true, cloudRes.ok ? "已一键同步到 MausBot 与云端，手机和电脑均已最新。" : "已实时同步到 MausBot（\(cloudRes.message)）")
+            return (true, cloudRes.ok ? "已一键同步到 Luna Agent 电脑端与云端，手机和电脑均已最新。" : "已实时同步到 Luna Agent 电脑端（\(cloudRes.message)）")
         }
         if let store { _ = await LunaRemoteConfigSyncService.shared.syncIfNeeded(store: store, force: true) }
         await refreshInstances(); await refreshServerConfig(); await refreshBots(); catalogRevision &+= 1
-        return (true, "已从云端与 MausBot 拉取最新 Agent 及模型配置。")
+        return (true, "已从云端与 Luna Agent 电脑端拉取最新助手及模型配置。")
     }
 
     public func addOpenAICompatEndpoint(displayName: String, url: String, key: String, models: [String] = []) async -> (ok: Bool, message: String) {

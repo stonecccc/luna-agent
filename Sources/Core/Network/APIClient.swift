@@ -22,25 +22,34 @@ actor APIClient {
     static let shared = APIClient()
     nonisolated static var decoder: JSONDecoder { LunaJSON.decoder }
 
-    /// Translate raw network/HTTP errors into plain-Chinese user-facing messages.
-    nonisolated static func friendlyErrorMessage(_ error: Error, fallback: String = "连接遇到异常，请稍后重试") -> String {
+    /// Translate raw network/HTTP errors into plain-Chinese user-facing messages (zero HTTP codes or English jargon).
+    nonisolated static func friendlyErrorMessage(_ error: Error, fallback: String = "暂时联系不上你的电脑，请确认电脑端正在运行后重试。") -> String {
         if let urlErr = error as? URLError {
             switch urlErr.code {
-            case .notConnectedToInternet, .networkConnectionLost: return "当前没有网络连接，请检查网络后重试"
-            case .timedOut: return "连接超时了，请确认电脑端在线后重试"
-            case .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed: return "暂时连不上电脑端地址，请确认服务已启动"
-            case .cancelled: return "操作已取消"
-            default: break
+            case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed:
+                return "手机现在没有连上网，请检查 Wi-Fi 或移动网络后再试。"
+            case .timedOut:
+                return "暂时联系不上你的电脑，请确认电脑已开机且 Luna 电脑端正在运行。"
+            case .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed:
+                return "暂时联系不上你的电脑，请确认手机和电脑在同一个网络后重试。"
+            case .appTransportSecurityRequiresSecureConnection, .secureConnectionFailed:
+                return "当前网络通道暂时不可用，请切换到同一 Wi-Fi 或安全远程通道重试。"
+            case .cancelled:
+                return "已取消本次连接。"
+            default:
+                break
             }
         }
-        if case let ClientError.httpStatus(code, detail) = error {
-            if code == 401 || code == 403 { return "连接凭据无效或已过期，请重新扫码配对" }
-            if code == 404 { return "服务端暂未开启该功能，请升级电脑端后重试" }
-            if code >= 500 { return "服务端暂时繁忙，请稍后再试" }
-            if !detail.isEmpty, detail.count <= 80, !detail.contains("{") { return detail }
+        if case let ClientError.httpStatus(code, _) = error {
+            if code == 401 || code == 403 { return "连接口令已经失效，扫一下电脑的新二维码就能立刻恢复。" }
+            if code == 404 { return "电脑端需要更新一下，请升级后再试。" }
+            if code >= 500 { return "刚刚和电脑断了一下线，正在帮你重新接回来。" }
+            return fallback
         }
-        let msg = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (!msg.isEmpty && msg.count <= 80) ? msg : fallback
+        if case ClientError.invalidURL = error {
+            return "连接地址填写有误，请核对后再试。"
+        }
+        return fallback
     }
 
     struct CachedResponse: Sendable {

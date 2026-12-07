@@ -27,11 +27,21 @@ extension LunaMausBotStore {
             lastLatencyMs = elapsedMs; consecutiveFailures = 0; isConnected = true; lastError = nil; lastSyncAt = Date(); lastBotsRefreshAt = Date()
         } catch APIClient.ClientError.httpStatus(let code, _) {
             isConnected = false; consecutiveFailures += 1
-            if code == 401 || code == 403 { lastError = "Bot 会话密钥未生效，请在右上角配置或重新扫码同步。" }
-            else if bots.isEmpty { lastError = "MausBot 服务返回 HTTP \(code)" }
+            if code == 401 || code == 403 {
+                lastError = "连接口令已经失效，扫一下电脑的新二维码就能立刻恢复，聊天记录不会丢。"
+            } else if bots.isEmpty {
+                let mapped = LunaErrorCatalog.map(statusCode: code, isMidChat: true)
+                lastError = "\(mapped.title)，\(mapped.detail)"
+            }
         } catch {
             isConnected = false; consecutiveFailures += 1
-            if bots.isEmpty { lastError = LunaFriendlyActionTranslator.translateErrorMessage(error.localizedDescription, fallback: "暂时连不上服务，请检查网络后重试。") }
+            if consecutiveFailures == 2 {
+                Task { await LunaEndpointRouter.shared.evaluateBestEndpointIfNeeded(reason: "bots-refresh-fail") }
+            }
+            if bots.isEmpty {
+                let mapped = LunaErrorCatalog.map(error: error, isMidChat: true, isOnCellularOnly: LunaEndpointRouter.shared.isOnCellularOnly)
+                lastError = "\(mapped.title)，\(mapped.detail)"
+            }
         }
     }
 

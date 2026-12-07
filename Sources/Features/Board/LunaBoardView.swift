@@ -442,19 +442,12 @@ struct LunaBoardView: View {
     }
 
     private var unconfiguredBanner: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Image(systemName: "rectangle.3.group.bubble.left.fill").font(.title2).foregroundStyle(LunaColors.accent)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("连接服务后查看团队看板").font(.headline).foregroundStyle(LunaColors.primaryText)
-                    Text("扫码或填写服务地址与密钥后，将实时同步各子助手的待办、进行中与已完成任务。").font(.caption).foregroundStyle(LunaColors.secondaryText).fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            HStack(spacing: 10) {
-                Button { LunaOnboardingState.shared.reopen() } label: { Label("30 秒快速配置", systemImage: "qrcode.viewfinder").font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent)
-                Button { showSettings = true } label: { Label("打开设置", systemImage: "slider.horizontal.3").font(.subheadline.weight(.medium)).frame(maxWidth: .infinity) }.buttonStyle(.bordered)
-            }
-        }.frame(maxWidth: .infinity, alignment: .leading).padding(16).background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        LunaUnpairedHeroCard(
+            title: "扫码直连电脑，查看任务进度",
+            subtitle: "连上后，所有助手正在干的活都会实时同步在这里。",
+            showAdvancedEntry: false,
+            onPrimaryScan: { LunaOnboardingState.shared.reopen() }
+        )
     }
 }
 

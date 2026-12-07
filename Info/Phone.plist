@@ -24,6 +24,31 @@
 	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>com.lunaagent.pair</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>luna-agent</string>
+			</array>
+		</dict>
+	</array>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>用于在同一 Wi-Fi 下自动发现并直连你的电脑，让手机与电脑之间的对话速度更快、更稳定。</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_luna-agent._tcp</string>
+		<string>_openmausbot._tcp</string>
+	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>用于扫描电脑端配对二维码，以及拍摄病历、体检报告或化验单上传保存。</string>
 	<key>NSFaceIDUsageDescription</key>

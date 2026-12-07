@@ -216,26 +216,35 @@ struct LunaResultsView: View {
         }.wbSectionCard()
     }
 
+    @ViewBuilder
     private var workbenchEmptyGuideCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Image(systemName: maus.isConfigured ? "arrow.triangle.2.circlepath.circle.fill" : "desktopcomputer.and.arrow.down").font(.title2).foregroundStyle(LunaColors.accent)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(maus.isConfigured ? "等待电脑端工作台快照" : "连接电脑后自动同步你的工作台").font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText)
-                    Text(maus.isConfigured ? "当前连接的电脑服务尚未返回工作台快照，你可以点击下方重新拉取，或直接前往「智能助理」与 AI 助手协作。" : "扫描电脑端配对二维码或填写服务地址与密钥后，将自动同步你的模型配置、技能库与知识台账。")
-                        .font(.caption).foregroundStyle(LunaColors.secondaryText).fixedSize(horizontal: false, vertical: true)
+        if !maus.isConfigured {
+            LunaUnpairedHeroCard(
+                title: "扫码直连电脑，管理你的工作区",
+                subtitle: "连上后，自动同步你的电脑状态、常用文件夹和助手设置。",
+                showAdvancedEntry: false,
+                onPrimaryScan: { LunaOnboardingState.shared.reopen() }
+            )
+        } else {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    Image(systemName: "arrow.triangle.2.circlepath.circle.fill").font(.title2).foregroundStyle(LunaColors.accent)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("正在同步电脑工作区").font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText)
+                        Text("如果刚刚连上电脑，点下方按钮立即刷新一次，或直接去「智能助理」开始聊天。")
+                            .font(.caption).foregroundStyle(LunaColors.secondaryText).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
+                Button {
+                    Task { isSyncingSnapshot = true; _ = await store.fetchWorkbenchSnapshotFromServer(force: true); await maus.refreshBots(); isSyncingSnapshot = false }
+                } label: {
+                    Label(isSyncingSnapshot ? "正在刷新…" : "立即同步工作区", systemImage: "arrow.clockwise")
+                        .font(.caption.weight(.semibold)).frame(maxWidth: .infinity).padding(.vertical, 8)
+                }.buttonStyle(.borderedProminent).tint(LunaColors.accent).disabled(isSyncingSnapshot)
             }
-            Button {
-                if !maus.isConfigured { LunaOnboardingState.shared.reopen() }
-                else { Task { isSyncingSnapshot = true; _ = await store.fetchWorkbenchSnapshotFromServer(force: true); await maus.refreshBots(); isSyncingSnapshot = false } }
-            } label: {
-                Label(maus.isConfigured ? (isSyncingSnapshot ? "正在拉取…" : "立即从电脑端拉取") : "连接我的 AI 电脑", systemImage: maus.isConfigured ? "arrow.clockwise" : "qrcode.viewfinder")
-                    .font(.caption.weight(.semibold)).frame(maxWidth: .infinity).padding(.vertical, 8)
-            }.buttonStyle(.borderedProminent).tint(LunaColors.accent).disabled(maus.isConfigured && isSyncingSnapshot)
+            .padding(14).background(LunaColors.background, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(LunaColors.separator.opacity(0.6), lineWidth: 0.75))
         }
-        .padding(14).background(LunaColors.background, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(LunaColors.separator.opacity(0.6), lineWidth: 0.75))
     }
 }
 

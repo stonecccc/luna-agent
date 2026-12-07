@@ -506,7 +506,11 @@ public final class LunaMausBotStore {
         return cachedMausBotToken
     }
     public var hasStoredToken: Bool { !resolvedToken.isEmpty }
-    public var isConfigured: Bool { !baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && hasStoredToken }
+    public var isConfigured: Bool {
+        let cleanURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanURL.isEmpty else { return false }
+        return hasStoredToken || LunaAPIConfig.isLoopbackURL(cleanURL)
+    }
 
     public func reloadConfigFromPersistence() {
         let envAPI = AppConfigStore.shared.config.api
@@ -523,7 +527,7 @@ public final class LunaMausBotStore {
         stopEventStream(); baseURL = ""; cachedMausBotToken = ""; hydratedDiskThreadIds.removeAll(); inflightDiskHydrationIds.removeAll()
         defaults.removeObject(forKey: baseURLKey); LunaKeychain.saveMausBotToken("")
         AppConfigStore.shared.config.api.mausBotURL = ""; AppConfigStore.shared.config.api.mausBotToken = ""
-        _ = AppConfigStore.shared.save(message: "已清空 MausBot 配置")
+        _ = AppConfigStore.shared.save(message: "已清空 Luna Agent 连接配置")
         bots = []; resetAllThreadStates(); digestsByTurnId = [:]; isConnected = false; lastError = nil
         Task { await APIClient.shared.clearAllETagCache() }
     }
@@ -531,15 +535,23 @@ public final class LunaMausBotStore {
     public func testConnection(baseURL rawURL: String, token rawToken: String) async -> (ok: Bool, message: String) {
         let root = APIClient.trimBaseURL(LunaAPIConfig.migrateLegacyCloudServerURL(rawURL))
         let tok = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !root.isEmpty, URL(string: root + "/api/bots?messages=0&compact=1") != nil else { return (false, "请输入有效的 Bot 会话地址（如 https://your-agent-server.example.com）") }
-        guard !tok.isEmpty else { return (false, "请输入 MausBot 访问密钥") }
+        guard !root.isEmpty, URL(string: root + "/api/bots?messages=0&compact=1") != nil else {
+            return (false, "连接地址填写有误，请检查后重试。")
+        }
+        if tok.isEmpty && !LunaAPIConfig.isLoopbackURL(root) {
+            return (false, "请填写连接口令，或直接扫描电脑上的二维码。")
+        }
         do {
-            let res = try await APIClient.shared.getDataWithCache(baseURL: root, token: tok, path: "/api/bots?messages=0&compact=1", timeout: 15, coalesce: false, useETagCache: false)
+            let res = try await APIClient.shared.getDataWithCache(baseURL: root, token: tok, path: "/api/bots?messages=0&compact=1", timeout: 10, coalesce: false, useETagCache: false)
             let count = await Task.detached(priority: .userInitiated) { (try? APIClient.decoder.decode(MausBotsEnvelope.self, from: res.data))?.bots?.count }.value
-            return (true, count.map { "连接成功，检测到 \($0) 个助手" } ?? "连接成功")
+            return (true, count.map { "直连成功，已同步 \($0) 位助手" } ?? "直连成功")
         } catch APIClient.ClientError.httpStatus(let code, _) {
-            return (false, (code == 401 || code == 403) ? "密钥无效或无权限（HTTP \(code)）" : "服务返回 HTTP \(code)")
-        } catch { return (false, "连接失败：\(error.localizedDescription)") }
+            let mapped = LunaErrorCatalog.map(statusCode: code)
+            return (false, "\(mapped.title)，\(mapped.detail)")
+        } catch {
+            let mapped = LunaErrorCatalog.map(error: error, hasOnlyLocalEndpoints: LunaAPIConfig.isLocalNetworkHost(URL(string: root)?.host ?? ""), isOnCellularOnly: LunaEndpointRouter.shared.isOnCellularOnly)
+            return (false, "\(mapped.title)，\(mapped.detail)")
+        }
     }
 
     public func applyConfig(baseURL rawURL: String, token rawToken: String?) {

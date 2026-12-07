@@ -81,7 +81,7 @@ final class LunaStore: ObservableObject {
 
     var currentOffice: LunaOffice? { selectedOfficeId.flatMap { id in offices.first(where: { $0.id == id }) } }
     func office(for id: String) -> LunaOffice? { offices.first(where: { $0.id == id }) }
-    var footerCaption: String { LunaMausBotStore.shared.isConnected ? "已连接 OpenMausBot · 实时同步" : "Luna Agent · OpenMausBot 原生客户端" }
+    var footerCaption: String { LunaMausBotStore.shared.isConnected ? "已连接 Luna Agent · 实时同步" : "Luna Agent · 原生智能助手" }
 
     func applyOfficeOverrides(to office: LunaOffice) -> LunaOffice {
         var copy = office
@@ -147,77 +147,149 @@ final class LunaStore: ObservableObject {
         keys.compactMap { (obj[$0] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""
     }
 
+    struct PairApplyOutcome {
+        let ok: Bool
+        let message: String
+        let userError: LunaUserFacingError?
+        let hostName: String?
+        let fingerprint: String?
+    }
+
+    enum PairStage {
+        case recognized(hostName: String?)
+        case handshaking
+        case succeeded(fingerprint: String?)
+    }
+
     func applyUnifiedPairQRCode(_ raw: String) async -> (ok: Bool, message: String) {
+        let outcome = await applyUnifiedPairQRCodeDetailed(raw)
+        return (outcome.ok, outcome.message)
+    }
+
+    func applyUnifiedPairQRCodeDetailed(
+        _ raw: String,
+        onStage: ((PairStage) -> Void)? = nil
+    ) async -> PairApplyOutcome {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return (false, "配对码为空，请重试。") }
-        var nextAPI = AppConfigStore.shared.config.api; var matched = false
-        if let p = LunaMulticaPairPayload.parse(raw: trimmed) {
-            if let v = p.mausBotURL, !v.isEmpty { nextAPI.mausBotURL = v; matched = true }
-            if let v = p.mausBotToken, !v.isEmpty { nextAPI.mausBotToken = v }
-            if let v = p.relayBaseURL, !v.isEmpty { nextAPI.relayBaseURL = v }
-            if let v = p.relayAPIKey, !v.isEmpty { nextAPI.relayAPIKey = v }
-            if let v = p.remoteConfigURL, !v.isEmpty { nextAPI.remoteConfigURL = v }
-            if let v = p.remoteConfigToken, !v.isEmpty { nextAPI.remoteConfigToken = v }
-            if let v = p.announcementURL, !v.isEmpty { nextAPI.announcementURL = v }
+        guard !trimmed.isEmpty else {
+            let err = LunaErrorCatalog.error(for: .unrecognizedQR)
+            return PairApplyOutcome(ok: false, message: "\(err.title)，\(err.detail)", userError: err, hostName: nil, fingerprint: nil)
         }
-        let jsonObj: [String: Any]? = {
-            if let d = trimmed.data(using: .utf8), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] { return o }
-            if let url = URL(string: trimmed), let b64 = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "data" })?.value {
-                var std = b64.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
-                while std.count % 4 != 0 { std.append("=") }
-                if let d = Data(base64Encoded: std), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] { return o }
+
+        // 优先使用统一的四格式解析器（v3 > openmausbot://pair > v2 > v1）
+        guard let parsed = LunaPairPayloadParser.parse(raw: trimmed) else {
+            let err = LunaErrorCatalog.error(for: .unrecognizedQR)
+            return PairApplyOutcome(ok: false, message: "\(err.title)，\(err.detail)", userError: err, hostName: nil, fingerprint: nil)
+        }
+
+        if parsed.isExpired() {
+            let err = LunaErrorCatalog.error(for: .expiredQR)
+            return PairApplyOutcome(ok: false, message: "\(err.title)，\(err.detail)", userError: err, hostName: parsed.hostName, fingerprint: nil)
+        }
+        if parsed.filteredLoopbackOnly || parsed.endpoints.isEmpty {
+            let err = LunaErrorCatalog.error(for: .differentNetwork)
+            return PairApplyOutcome(ok: false, message: "\(err.title)，\(err.detail)", userError: err, hostName: parsed.hostName, fingerprint: nil)
+        }
+
+        onStage?(.recognized(hostName: parsed.hostName))
+
+        var nextAPI = AppConfigStore.shared.config.api
+        var resolvedHostName = parsed.hostName
+
+        if parsed.requiresOneTimeRedemption {
+            onStage?(.handshaking)
+            #if os(iOS)
+            let deviceLabel = "iPhone · Luna Agent"
+            #else
+            let deviceLabel = "Mac · Luna Agent"
+            #endif
+            let redeemed = await LunaEndpointRouter.shared.raceAndRedeem(payload: parsed, deviceLabel: deviceLabel)
+            switch redeemed {
+            case .success(let result):
+                nextAPI.mausBotURL = result.endpointURL
+                nextAPI.mausBotToken = result.token
+                nextAPI.mausBotEndpoints = parsed.endpoints.compactMap { ep in
+                    guard let k = LunaEndpointKind(rawValue: ep.kind.rawValue) else { return nil }
+                    return LunaEndpointCandidate(kind: k, url: ep.url, priority: ep.priority)
+                }
+                if let envId = result.envId, !envId.isEmpty { nextAPI.serverEnvironmentId = envId }
+                if let h = result.hostName, !h.isEmpty { resolvedHostName = h }
+            case .failure(let userErr):
+                return PairApplyOutcome(ok: false, message: "\(userErr.title)，\(userErr.detail)", userError: userErr, hostName: parsed.hostName, fingerprint: nil)
             }
-            return nil
-        }()
-        var kDirs: [String] = [], pDirs: [String] = []
-        var e2eePeerPubKey = "", e2eeRoomID = "", e2eeRelayWSURL = ""
-        if let p = LunaMulticaPairPayload.parse(raw: trimmed) {
-            if let v = p.e2eeMacPubKey, !v.isEmpty { e2eePeerPubKey = v }
-            if let v = p.e2eeRoomId, !v.isEmpty { e2eeRoomID = v }
-            if let v = p.e2eeRelayURL ?? p.relayWebSocketURL, !v.isEmpty { e2eeRelayWSURL = v }
+        } else {
+            // 100% 向下兼容 v2 / v1 既有配对码
+            onStage?(.handshaking)
+            if let first = parsed.endpoints.first {
+                nextAPI.mausBotURL = first.url
+            }
+            if let tok = parsed.legacyToken, !tok.isEmpty {
+                nextAPI.mausBotToken = tok
+            }
+            let validCandidates = parsed.endpoints.compactMap { ep -> LunaEndpointCandidate? in
+                guard let k = LunaEndpointKind(rawValue: ep.kind.rawValue),
+                      LunaAPIConfig.isAllowedEndpointURL(ep.url, kind: k) else { return nil }
+                return LunaEndpointCandidate(kind: k, url: ep.url, priority: ep.priority)
+            }
+            if !validCandidates.isEmpty {
+                nextAPI.mausBotEndpoints = validCandidates
+            }
         }
-        if let obj = jsonObj {
-            let mURL = Self.firstString(in: obj, keys: ["mausBotURL", "baseURL", "baseUrl", "serverURL", "url"])
-            let mTok = Self.firstString(in: obj, keys: ["mausBotToken", "token", "bearerToken", "apiKey"])
-            if !mURL.isEmpty { nextAPI.mausBotURL = mURL; matched = true }
-            if !mTok.isEmpty { nextAPI.mausBotToken = mTok }
-            for (keys, kp) in [
-                (["relayBaseURL"], \LunaAPIConfig.relayBaseURL), (["relayAPIKey"], \.relayAPIKey), (["relayAPIFormat"], \.relayAPIFormat),
-                (["remoteConfigURL", "groupBoardURL"], \.remoteConfigURL), (["remoteConfigToken", "groupBoardToken"], \.remoteConfigToken), (["announcementURL"], \.announcementURL)
-            ] { let v = Self.firstString(in: obj, keys: keys); if !v.isEmpty { nextAPI[keyPath: kp] = v } }
-            let qrPub = Self.firstString(in: obj, keys: ["e2eeMacPubKey", "mac_pub_key", "e2eePeerPubKey"])
-            let qrRoom = Self.firstString(in: obj, keys: ["e2eeRoomId", "room_id", "roomId"])
-            let qrRelay = Self.firstString(in: obj, keys: ["e2eeRelayURL", "relay_url", "relayWebSocketURL"])
-            if !qrPub.isEmpty { e2eePeerPubKey = qrPub }
-            if !qrRoom.isEmpty { e2eeRoomID = qrRoom }
-            if !qrRelay.isEmpty { e2eeRelayWSURL = qrRelay }
-            if let arr = obj["knowledgeDirs"] as? [String] { kDirs = arr.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty } }
-            let vr = Self.firstString(in: obj, keys: ["vaultRoot"]); if !vr.isEmpty && !kDirs.contains(vr) { kDirs.insert(vr, at: 0) }
-            if let arr = obj["projectDirs"] as? [String] { pDirs = arr.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty } }
-        }
-        guard matched else { return (false, "这个二维码没认出来，请对准电脑上显示的配对二维码再扫一次。") }
-        nextAPI.normalize(); saveUnifiedAPIConfig(nextAPI)
+
+        if let v = parsed.relayBaseURL, !v.isEmpty { nextAPI.relayBaseURL = v }
+        if let v = parsed.relayAPIKey, !v.isEmpty { nextAPI.relayAPIKey = v }
+        if let v = parsed.relayAPIFormat, !v.isEmpty { nextAPI.relayAPIFormat = v }
+        if let v = parsed.remoteConfigURL, !v.isEmpty { nextAPI.remoteConfigURL = v }
+        if let v = parsed.remoteConfigToken, !v.isEmpty { nextAPI.remoteConfigToken = v }
+        if let v = parsed.announcementURL, !v.isEmpty { nextAPI.announcementURL = v }
+        if let v = parsed.e2eeRelayURL, !v.isEmpty { nextAPI.e2eeRelayURL = v }
+
+        nextAPI.normalize()
+        saveUnifiedAPIConfig(nextAPI)
+
         var e2eePinnedFingerprint: String? = nil
-        if !e2eePeerPubKey.isEmpty {
+        if let pub = parsed.e2eePubKey, !pub.isEmpty {
             e2eePinnedFingerprint = try? LunaE2EEIdentityStore.shared.pinPeer(
-                publicKeyBase64: e2eePeerPubKey,
-                roomID: e2eeRoomID.isEmpty ? nil : e2eeRoomID,
-                relayWSURL: e2eeRelayWSURL.isEmpty ? nil : e2eeRelayWSURL
+                publicKeyBase64: pub,
+                roomID: parsed.e2eeRoomId,
+                relayWSURL: parsed.e2eeRelayURL
             )
         }
-        if !kDirs.isEmpty || !pDirs.isEmpty {
-            AppConfigStore.shared.updateWorkspacePaths(knowledgeDirs: kDirs.isEmpty ? nil : kDirs, projectDirs: pDirs.isEmpty ? nil : pDirs, message: "已同步电脑端知识库与项目目录")
+        if !parsed.knowledgeDirs.isEmpty || !parsed.projectDirs.isEmpty {
+            AppConfigStore.shared.updateWorkspacePaths(
+                knowledgeDirs: parsed.knowledgeDirs.isEmpty ? nil : parsed.knowledgeDirs,
+                projectDirs: parsed.projectDirs.isEmpty ? nil : parsed.projectDirs,
+                message: "已同步电脑端知识库与项目目录"
+            )
         }
+
+        if parsed.requiresOneTimeRedemption {
+            // v3 / openmausbot 已经由 /api/auth/pair 实时验证并换得单设备长期 Token，直接触发后台同步并秒进主界面
+            onStage?(.succeeded(fingerprint: e2eePinnedFingerprint))
+            LunaEndpointRouter.shared.startMonitoringIfNeeded()
+            Task { await AppSyncCoordinator.shared.syncAll(trigger: .manualReconnect, store: self) }
+            LunaOnboardingState.shared.markCompleted()
+            selectedTab = .inbox
+            let msg = e2eePinnedFingerprint.map { "直连成功！已启用端到端加密（安全码 \($0)）。" } ?? "直连成功！现在可以直接和助手聊天了。"
+            return PairApplyOutcome(ok: true, message: msg, userError: nil, hostName: resolvedHostName, fingerprint: e2eePinnedFingerprint)
+        }
+
         let tok = nextAPI.mausBotToken.isEmpty ? LunaMausBotStore.shared.resolvedToken : nextAPI.mausBotToken
-        if (await LunaMausBotStore.shared.testConnection(baseURL: nextAPI.mausBotURL, token: tok)).ok {
-            await AppSyncCoordinator.shared.syncAll(trigger: .manualReconnect, store: self)
-            LunaOnboardingState.shared.markCompleted(); selectedTab = .inbox
-            if let fp = e2eePinnedFingerprint {
-                return (true, "连接成功！已启用端到端加密（安全码 \(fp)）。")
-            }
-            return (true, "连接成功！现在可以直接和助手聊天了。")
+        let testRes = await LunaMausBotStore.shared.testConnection(baseURL: nextAPI.mausBotURL, token: tok)
+        if testRes.ok {
+            onStage?(.succeeded(fingerprint: e2eePinnedFingerprint))
+            LunaEndpointRouter.shared.startMonitoringIfNeeded()
+            Task { await AppSyncCoordinator.shared.syncAll(trigger: .manualReconnect, store: self) }
+            LunaOnboardingState.shared.markCompleted()
+            selectedTab = .inbox
+            let msg = e2eePinnedFingerprint.map { "直连成功！已启用端到端加密（安全码 \($0)）。" } ?? "直连成功！现在可以直接和助手聊天了。"
+            return PairApplyOutcome(ok: true, message: msg, userError: nil, hostName: resolvedHostName, fingerprint: e2eePinnedFingerprint)
         }
-        return (false, "暂时没连上电脑，请确认电脑端已打开且网络通畅后重试。")
+        let fallbackErr = LunaErrorCatalog.map(
+            hasOnlyLocalEndpoints: parsed.endpoints.allSatisfy { $0.kind.isLocalNetwork },
+            isOnCellularOnly: LunaEndpointRouter.shared.isOnCellularOnly
+        )
+        return PairApplyOutcome(ok: false, message: "\(fallbackErr.title)，\(fallbackErr.detail)", userError: fallbackErr, hostName: resolvedHostName, fingerprint: nil)
     }
 
     var workbenchLastSyncedDisplay: String {
@@ -237,7 +309,7 @@ final class LunaStore: ObservableObject {
     func fetchWorkbenchSnapshotFromServer(force: Bool = false) async -> Bool {
         if !force, let last = lastWorkbenchFetchAt, Date().timeIntervalSince(last) < 30 { return false }
         let maus = LunaMausBotStore.shared, base = APIClient.trimBaseURL(maus.baseURL), token = maus.resolvedToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !base.isEmpty, !token.isEmpty else { return false }
+        guard !base.isEmpty, (!token.isEmpty || LunaAPIConfig.isLoopbackURL(base)) else { return false }
         if force { await APIClient.shared.invalidateCache(matchingPathSubstring: "/api/workbench/snapshot") }
         do {
             let res = try await APIClient.shared.getDataWithCache(baseURL: base, token: token, path: "/api/workbench/snapshot", timeout: 15, coalesce: !force)
@@ -296,8 +368,8 @@ final class LunaStore: ObservableObject {
         do {
             let (_, resp) = try await URLSession.shared.data(for: req)
             let ms = max(1, Int(Date().timeIntervalSince(start) * 1000)), code = (resp as? HTTPURLResponse)?.statusCode ?? 0, ok = (200..<500).contains(code)
-            recordEndpointTest(key: targetKey, label: targetLabel, endpoint: trimmed, outcome: ok ? .ok : .failed, latencyMs: ms, statusCode: code, summary: ok ? "通道可达（\(ms)ms，HTTP \(code)）。" : "服务端异常（HTTP \(code)）。")
-        } catch { recordEndpointTest(key: targetKey, label: targetLabel, endpoint: trimmed, outcome: .failed, summary: "连接失败：\(error.localizedDescription)") }
+            recordEndpointTest(key: targetKey, label: targetLabel, endpoint: trimmed, outcome: ok ? .ok : .failed, latencyMs: ms, statusCode: code, summary: ok ? "通道可达（响应约 \(ms)ms）。" : "电脑端暂时繁忙，请稍后再试。")
+        } catch { recordEndpointTest(key: targetKey, label: targetLabel, endpoint: trimmed, outcome: .failed, summary: APIClient.friendlyErrorMessage(error, fallback: "暂时连不上这条线路，请稍后再试。")) }
     }
 
     func requestServerRealModelTest(targetKey: String, targetLabel: String, channelName: String, endpoint: String, authRef: String = "", modelName: String? = nil) async {
@@ -315,7 +387,7 @@ final class LunaStore: ObservableObject {
         let focus = focusNote.trimmingCharacters(in: .whitespacesAndNewlines)
         let ok = await sendWorkbenchPromptToPrimaryBot(title: generateNewVaultTemplate ? "【新库配置生成】\(itemTitle)" : "【AI 只读优化建议】\(moduleTitle) · \(itemTitle)", body: "重要红线：本次仅做只读分析并给出具体方案，在用户明确回复确认前严禁修改任何文件！\n所属模块：\(moduleTitle)\n检查对象：\(itemTitle)\n路径：\(sourcePath)\n补充关注点：\(focus.isEmpty ? "全面检查并给出可落地建议" : focus)\n当前内容：\n\(String(currentContent.prefix(2000)))", switchToInbox: false)
         let now = wbNowString()
-        let record = LunaWBAdviceRecord(id: "adv-\(UUID().uuidString.prefix(8))", moduleKey: moduleKey, moduleTitle: moduleTitle, itemKey: itemKey, itemTitle: itemTitle, sourcePath: sourcePath, focusNote: focus, issueId: LunaMausBotStore.shared.primaryBot?.activeThreadId ?? "", issueIdentifier: LunaMausBotStore.shared.primaryBot?.name, status: ok ? .pendingConfirm : .dismissed, latestAdviceText: ok ? "已发给主 Bot 进行只读分析，可前往「智能助理」页查看完整回复并确认执行。" : "发送失败，请先连接 MausBot。", createdAt: now, updatedAt: now, userDecisionNote: nil)
+        let record = LunaWBAdviceRecord(id: "adv-\(UUID().uuidString.prefix(8))", moduleKey: moduleKey, moduleTitle: moduleTitle, itemKey: itemKey, itemTitle: itemTitle, sourcePath: sourcePath, focusNote: focus, issueId: LunaMausBotStore.shared.primaryBot?.activeThreadId ?? "", issueIdentifier: LunaMausBotStore.shared.primaryBot?.name, status: ok ? .pendingConfirm : .dismissed, latestAdviceText: ok ? "已发给主助手进行只读分析，可前往「智能助理」页查看完整回复并确认执行。" : "发送失败，请先连接 Luna Agent 电脑端。", createdAt: now, updatedAt: now, userDecisionNote: nil)
         if ok { workbenchAdvices.insert(record, at: 0); saveWorkbenchAdvices() }
         return ok ? record : nil
     }
@@ -360,7 +432,7 @@ final class LunaStore: ObservableObject {
 
     @discardableResult
     private func sendWorkbenchPromptToPrimaryBot(title: String, body: String, switchToInbox: Bool = true) async -> Bool {
-        guard let primary = LunaMausBotStore.shared.primaryBot else { actionNotice = "尚未连接 MausBot，请先扫码配对"; return false }
+        guard let primary = LunaMausBotStore.shared.primaryBot else { actionNotice = "尚未连接 Luna Agent 电脑端，请先扫码直连"; return false }
         let ok = await LunaMausBotStore.shared.sendMessage(to: primary, threadId: nil, text: "\(title)\n\n\(body)")
         if ok && switchToInbox { selectedTab = .inbox }
         return ok

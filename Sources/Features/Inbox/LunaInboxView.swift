@@ -144,44 +144,22 @@ struct LunaInboxView: View {
     }
 
     private var unconfiguredCard: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(spacing: 12) {
-                LunaBrandMark(size: 46)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("开始使用 Luna").font(.title3.weight(.bold)).foregroundStyle(LunaColors.primaryText)
-                    #if os(macOS)
-                    Text("选好常用文件夹，手机扫码就能一起用").font(.caption).foregroundStyle(LunaColors.secondaryText)
-                    #else
-                    Text("扫一下电脑上的二维码，就能直接和助手聊天").font(.caption).foregroundStyle(LunaColors.secondaryText)
-                    #endif
-                }
-            }
+        VStack(alignment: .leading, spacing: 12) {
             if let hint = autoSyncHint, !hint.isEmpty { LunaNoticeBanner(title: "连接提示", message: hint, tone: .accent) }
-            #if os(macOS)
-            Button { LunaOnboardingState.shared.reopen() } label: {
-                Label("选好文件夹并连接手机", systemImage: "folder.badge.plus").font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity).padding(.vertical, 12)
-                    .background(LunaColors.accent, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).foregroundStyle(.white)
-            }.buttonStyle(.plain)
-            #else
-            Button { showQRScanner = true } label: {
-                Label("扫码连接电脑", systemImage: "qrcode.viewfinder").font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity).padding(.vertical, 12)
-                    .background(LunaColors.accent, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).foregroundStyle(.white)
-            }.buttonStyle(.plain)
-            Button { LunaOnboardingState.shared.markCompleted(); showLocalHealthAssistant = true } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "heart.text.square.fill").foregroundStyle(.pink)
-                    Text("先看看本地健康助理").font(.subheadline.weight(.medium)).foregroundStyle(LunaColors.primaryText); Spacer()
-                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(LunaColors.secondaryText)
-                }.padding(12).background(LunaColors.background, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            }.buttonStyle(.plain)
-            #endif
-            Button { showMausConfig = true } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "network").font(.caption); Text("高级选项：手动填写服务地址与口令").font(.caption.weight(.medium)); Spacer()
-                    Image(systemName: "chevron.right").font(.caption2)
-                }.foregroundStyle(LunaColors.secondaryText).padding(.top, 4)
-            }.buttonStyle(.plain)
-        }.padding(16).background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            LunaUnpairedHeroCard(
+                title: "扫码直连电脑，马上开始聊天",
+                subtitle: "对准电脑屏幕二维码，3 秒建立加密直连，手机电脑同步对话。",
+                showAdvancedEntry: true,
+                onPrimaryScan: {
+                    #if os(macOS)
+                    LunaOnboardingState.shared.reopen()
+                    #else
+                    showQRScanner = true
+                    #endif
+                },
+                onOpenAdvanced: { showMausConfig = true }
+            )
+        }
     }
 
     private func ensureMausConnected() async {

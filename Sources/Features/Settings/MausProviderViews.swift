@@ -10,7 +10,11 @@ public struct LunaMausBotConfigSheet: View {
     @State private var testStatus: String? = nil; @State private var testSucceeded = false
 
     public init(onSaved: (() -> Void)? = nil, onScanQR: (() -> Void)? = nil) { self.onSaved = onSaved; self.onScanQR = onScanQR }
-    private var hasInput: Bool { !urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !tokenText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var hasInput: Bool {
+        let cleanURL = urlText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanURL.isEmpty else { return false }
+        return !tokenText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || LunaAPIConfig.isLoopbackURL(cleanURL)
+    }
 
     public var body: some View {
         NavigationStack {
@@ -43,9 +47,9 @@ public struct LunaMausBotConfigSheet: View {
 
     private func saveAndClose() {
         let cleanURL = APIClient.trimBaseURL(LunaAPIConfig.migrateLegacyCloudServerURL(urlText)), cleanTok = tokenText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanURL.isEmpty, !cleanTok.isEmpty else { return }
+        guard !cleanURL.isEmpty, (!cleanTok.isEmpty || LunaAPIConfig.isLoopbackURL(cleanURL)) else { return }
         AppConfigStore.shared.config.api.mausBotURL = cleanURL; AppConfigStore.shared.config.api.mausBotToken = cleanTok
-        _ = AppConfigStore.shared.save(message: "已保存服务连接"); maus.applyConfig(baseURL: cleanURL, token: cleanTok); onSaved?(); dismiss()
+        _ = AppConfigStore.shared.save(message: "已保存连接信息"); maus.applyConfig(baseURL: cleanURL, token: cleanTok.isEmpty ? nil : cleanTok); onSaved?(); dismiss()
     }
 }
 

@@ -379,7 +379,7 @@ struct LunaMedicalUploadContentView: View {
     private func performUpload() async {
         guard !pendingItems.isEmpty else { return }
         let maus = LunaMausBotStore.shared
-        guard let primary = maus.primaryBot else { errorMessage = "尚未连接 MausBot，请先在设置中扫码配对后再上传。"; return }
+        guard let primary = maus.primaryBot else { errorMessage = "尚未连接 Luna Agent 电脑端，请先扫码直连后再上传。"; return }
         isUploading = true; errorMessage = nil; successMessage = nil; defer { isUploading = false; uploadProgressText = "" }
         let dateStr = LunaContextManager.dayKey(for: recordDate), cleanNote = noteText.trimmingCharacters(in: .whitespacesAndNewlines)
         uploadProgressText = "正在上传 \(pendingItems.count) 份真实文件给 \(primary.name)..."
@@ -387,9 +387,9 @@ struct LunaMedicalUploadContentView: View {
         let healthDir = root.isEmpty ? "03-健康/个人病历与体检/" : "\(root)/03-健康/个人病历与体检/"
         let desc = "【个人健康资料归档】\(selectedCategory.rawValue) · \(dateStr)（\(pendingItems.count) 份）\n请将上方附带的真实文件按私密边界归档到 `\(healthDir)`，并帮我提炼关键异常指标与复查建议：\n- 分类：\(selectedCategory.rawValue)\n- 报告日期：\(dateStr)\n- 备注：\(cleanNote.isEmpty ? "无" : cleanNote)\n- 文件清单：\n" + pendingItems.map { "- \($0.filename)（\($0.mimeType)，约 \(max(1, $0.data.count / 1024)) KB）" }.joined(separator: "\n")
         let ok = await maus.sendMessageWithAttachments(to: primary, threadId: nil, text: desc, attachments: pendingItems.map { ($0.filename, $0.mimeType, $0.data, $0.isImage) })
-        uploadStore.add(LunaMedicalUploadRecord(uploadedAt: Date(), recordDate: dateStr, category: selectedCategory.rawValue, filenames: pendingItems.map(\.filename), note: cleanNote, issueIdentifier: ok ? primary.name : nil, statusText: ok ? "已真实上传 \(pendingItems.count) 份附件并发送给 \(primary.name) 归档" : (maus.lastError ?? "上传失败，请检查 MausBot 连接")))
+        uploadStore.add(LunaMedicalUploadRecord(uploadedAt: Date(), recordDate: dateStr, category: selectedCategory.rawValue, filenames: pendingItems.map(\.filename), note: cleanNote, issueIdentifier: ok ? primary.name : nil, statusText: ok ? "已真实上传 \(pendingItems.count) 份附件并发送给 \(primary.name) 归档" : (maus.lastError ?? "上传失败，请检查 Luna Agent 连接状态")))
         if ok { successMessage = "已真实上传 \(pendingItems.count) 份病历/报告并发送给 \(primary.name) 归档解读。"; pendingItems = []; noteText = "" }
-        else { errorMessage = maus.lastError ?? "上传失败，请确认 MausBot 连接状态。" }
+        else { errorMessage = maus.lastError ?? "上传失败，请确认 Luna Agent 连接状态。" }
     }
 
     private nonisolated static func mimeType(for ext: String) -> String {

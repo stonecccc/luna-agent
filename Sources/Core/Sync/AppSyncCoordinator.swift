@@ -54,6 +54,9 @@ public final class AppSyncCoordinator {
             let maus = LunaMausBotStore.shared
             let caps = ServerCapabilitiesStore.shared
             maus.reloadConfigFromPersistence()
+            if trigger == .foreground || trigger == .manualReconnect {
+                await LunaEndpointRouter.shared.evaluateBestEndpointIfNeeded(reason: trigger.rawValue, force: trigger == .manualReconnect)
+            }
             self.currentWaveLabel = "同步核心会话与服务能力…"
             if trigger == .manualReconnect {
                 async let reconnect: Void = maus.reconnectNow()

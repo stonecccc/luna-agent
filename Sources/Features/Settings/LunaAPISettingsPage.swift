@@ -22,11 +22,11 @@ struct LunaAPISettingsPage: View {
     var body: some View {
         Form {
             Section("当前连接") {
-                LunaSettingsStatusRow(title: "主服务连接", badgeText: mausBot.isConnected ? "已连通" : (mausBot.isConfigured ? "已配置" : "未配置"), tone: mausBot.isConnected ? .success : (mausBot.isConfigured ? .warning : .neutral))
-                LunaSettingsStatusRow(title: "模型中转站", badgeText: hasRelayConfigured ? "已配置" : "未配置", tone: hasRelayConfigured ? .success : .neutral)
+                LunaSettingsStatusRow(title: "电脑直连状态", badgeText: mausBot.isConnected ? "已直连" : (mausBot.isConfigured ? "已配置" : "未连接"), tone: mausBot.isConnected ? .success : (mausBot.isConfigured ? .warning : .neutral))
+                LunaSettingsStatusRow(title: "快速对话线路", badgeText: hasRelayConfigured ? "已配置" : "未配置", tone: hasRelayConfigured ? .success : .neutral)
                 Button { Task { await runConnectivityTest() } } label: {
                     HStack {
-                        Label(isTesting ? "正在检查连接…" : "检查连接", systemImage: "antenna.radiowaves.left.and.right")
+                        Label(isTesting ? "正在体检连接…" : "连接体检", systemImage: "antenna.radiowaves.left.and.right")
                         Spacer()
                         if isTesting { ProgressView() }
                     }
@@ -56,21 +56,21 @@ struct LunaAPISettingsPage: View {
 
             Section {
                 DisclosureGroup("手动修改地址与口令", isExpanded: $showManualEdit) {
-                    Text("主服务连接").font(.caption.weight(.semibold)).foregroundStyle(LunaColors.secondaryText)
-                    TextField("服务地址（如 https://your-agent-server.example.com）", text: $mausBotURL)
+                    Text("电脑连接地址").font(.caption.weight(.semibold)).foregroundStyle(LunaColors.secondaryText)
+                    TextField("连接地址（如 https://你的地址）", text: $mausBotURL)
                         .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                    SecureField(mausBot.hasStoredToken ? "已保存连接口令（留空不变）" : "连接口令", text: $mausBotTokenInput)
+                    SecureField(mausBot.hasStoredToken ? "已保存连接口令（留空不变）" : "连接口令（本机直连可留空）", text: $mausBotTokenInput)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
 
-                    Text("模型中转站（可选，用于个人助理快模型）").font(.caption.weight(.semibold)).foregroundStyle(LunaColors.secondaryText)
-                    TextField("中转站地址", text: $relayBaseURL)
+                    Text("快速对话线路（可选，用于本机健康打分）").font(.caption.weight(.semibold)).foregroundStyle(LunaColors.secondaryText)
+                    TextField("线路地址", text: $relayBaseURL)
                         .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                    SecureField(hasStoredRelayAPIKey ? "已保存连接密钥（留空不变）" : "连接密钥", text: $relayAPIKeyInput)
+                    SecureField(hasStoredRelayAPIKey ? "已保存连接口令（留空不变）" : "连接口令", text: $relayAPIKeyInput)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
 
-                    DisclosureGroup("接口协议（默认兼容格式）", isExpanded: $showRelayProtocolOptions) {
-                        Picker("接口协议", selection: $relayAPIFormat) {
-                            Text("兼容格式（默认）").tag("openai")
+                    DisclosureGroup("连接格式（默认通用格式）", isExpanded: $showRelayProtocolOptions) {
+                        Picker("连接格式", selection: $relayAPIFormat) {
+                            Text("通用兼容（默认）").tag("openai")
                             Text("原生格式").tag("anthropic")
                         }
                         .pickerStyle(.segmented)
@@ -80,11 +80,11 @@ struct LunaAPISettingsPage: View {
                     Button { saveAPIConfig() } label: { Label("保存并刷新", systemImage: "checkmark.circle.fill") }
                 }
             } footer: {
-                Text("通常扫码即可自动同步，无需手动填写。")
+                Text("通常扫码即可自动直连，无需手动填写。")
             }
         }
         .lunaReadableWidth(780)
-        .navigationTitle("连接地址与中转站")
+        .navigationTitle("手动填写连接信息")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear(perform: loadFromStore)
     }

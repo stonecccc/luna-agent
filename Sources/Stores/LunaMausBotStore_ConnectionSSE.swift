@@ -237,6 +237,9 @@ extension LunaMausBotStore {
                     guard self.sseGeneration == myGen, !Task.isCancelled else { break }
                     guard (200...299).contains(http.statusCode) else {
                         self.isSSEConnected = false; self.consecutiveFailures += 1; self.isReconnecting = self.consecutiveFailures < 2
+                        if self.consecutiveFailures == 2 {
+                            Task { await LunaEndpointRouter.shared.evaluateBestEndpointIfNeeded(reason: "sse-http-error") }
+                        }
                         try? await Task.sleep(nanoseconds: backoffSec * 1_000_000_000)
                         backoffSec = min(backoffSec * 2, 20)
                         continue
@@ -290,6 +293,9 @@ extension LunaMausBotStore {
                     self.isSSEConnected = false
                     if Task.isCancelled { break }
                     self.consecutiveFailures += 1; self.isReconnecting = self.consecutiveFailures < 2
+                    if self.consecutiveFailures == 2 {
+                        Task { await LunaEndpointRouter.shared.evaluateBestEndpointIfNeeded(reason: "sse-transport-error") }
+                    }
                     try? await Task.sleep(nanoseconds: backoffSec * 1_000_000_000)
                     backoffSec = min(backoffSec * 2, 20)
                 }
