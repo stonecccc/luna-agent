@@ -14,7 +14,9 @@
     # Luna Relay（配对中继 WebSocket、健康检查与可选远程配置 API，优先于 /api/* 匹配）
     @relay path /pi-link/* /api/luna-config /api/luna-config/* /api/luna-announcements
     handle @relay {
-        reverse_proxy relay:18106
+        reverse_proxy relay:18106 {
+            header_up X-Real-IP {remote_host}
+        }
     }
 
     # 后端 API、WebSocket、图片/附件静态访问、健康检查直连后端，不经过前端代理
