@@ -35,20 +35,29 @@ extension LunaMausBotStore {
         }
     }
 
-    public func loadMessages(threadId: String, limit: Int = 80, bypassCoalesce: Bool = false) async {
+    public func loadMessages(threadId: String, limit: Int = 80, bypassCoalesce: Bool = false, bypassETagCache: Bool = false) async {
         guard !threadId.isEmpty else { return }
         if (_messagesByThread[threadId] ?? []).isEmpty { await preloadThreadFromDiskAsync(threadId: threadId) }
         guard isConfigured else { return }
 
         let myGen = bumpMessageGeneration(for: threadId)
-        let hadCached = !(_messagesByThread[threadId] ?? []).isEmpty
+        let currentCached = _messagesByThread[threadId] ?? []
+        let hadCached = !currentCached.isEmpty
+        let hasActiveStreamPlaceholder = currentCached.contains { $0.id.hasPrefix("stream-") }
         if !hadCached { setThreadLoading(true, for: threadId) }
         defer { setThreadLoading(false, for: threadId) }
         let reqStart = Date()
         do {
-            let res = try await APIClient.shared.getDataWithCache(baseURL: baseURL, token: resolvedToken, path: "/api/threads/\(threadId)/messages?limit=\(limit)", timeout: 18, coalesce: !bypassCoalesce)
+            let res = try await APIClient.shared.getDataWithCache(
+                baseURL: baseURL,
+                token: resolvedToken,
+                path: "/api/threads/\(threadId)/messages?limit=\(limit)",
+                timeout: 18,
+                coalesce: !bypassCoalesce,
+                useETagCache: !(bypassETagCache || hasActiveStreamPlaceholder)
+            )
             let elapsedMs = max(1, Int(Date().timeIntervalSince(reqStart) * 1000))
-            if res.notModified && !(_messagesByThread[threadId] ?? []).isEmpty {
+            if res.notModified && !(_messagesByThread[threadId] ?? []).isEmpty && !hasActiveStreamPlaceholder {
                 if lastLatencyMs == nil { lastLatencyMs = elapsedMs }
                 consecutiveFailures = 0; isConnected = true; lastSyncAt = Date(); lastError = nil; return
             }
@@ -74,7 +83,17 @@ extension LunaMausBotStore {
             guard parsed.valid else { consecutiveFailures += 1; return }
             let existing = messagesByThread[threadId] ?? []
             let existingServer = existing.filter { !$0.id.hasPrefix("local-") && !$0.id.hasPrefix("stream-") }
-            if (messageFetchGeneration[threadId] ?? myGen) != myGen, parsed.visible.count <= existingServer.count, (parsed.visible.last?.at ?? 0) <= (existingServer.last?.at ?? 0) { return }
+            let hasWidgetDelta: Bool = {
+                let oldWidgets = existingServer.filter(\.isWidget)
+                let newWidgets = parsed.visible.filter(\.isWidget)
+                if oldWidgets.count != newWidgets.count { return true }
+                return oldWidgets.map { "\($0.id)|\($0.widget?.rev ?? -1)|\($0.widget?.settled != nil ? 1 : 0)" }
+                    != newWidgets.map { "\($0.id)|\($0.widget?.rev ?? -1)|\($0.widget?.settled != nil ? 1 : 0)" }
+            }()
+            if (messageFetchGeneration[threadId] ?? myGen) != myGen,
+               !hasWidgetDelta,
+               parsed.visible.count <= existingServer.count,
+               (parsed.visible.last?.at ?? 0) <= (existingServer.last?.at ?? 0) { return }
             if parsed.visible.isEmpty && !existing.isEmpty { return }
 
             let mergedVisible = mergeThreadMessages(existing: existing, existingServer: existingServer, incoming: parsed.visible, threadId: threadId)
@@ -115,17 +134,30 @@ extension LunaMausBotStore {
                 merged.append(p)
             }
         }
+        let serverSnapshots: [LunaStreamMessageSnapshot] = merged.map {
+            LunaStreamMessageSnapshot(
+                id: $0.id,
+                isUser: $0.isUser,
+                isWidget: $0.isWidget,
+                text: $0.displayText,
+                turnId: $0.turnId,
+                turnTerminal: $0.turnTerminal,
+                atMs: $0.at
+            )
+        }
         for s in existing where s.id.hasPrefix("stream-") {
-            let age = nowMs - (s.at ?? 0)
-            guard age >= -5_000 && age < 120_000 else { continue }
-            let sAt = s.at ?? 0, prefix = String(s.displayText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(24))
-            let persisted = merged.contains { r in
-                guard !r.isUser, !r.id.hasPrefix("stream-") else { return false }
-                if let rAt = r.at, sAt > 0, rAt >= sAt - 10_000 { return true }
-                if !prefix.isEmpty { let rt = r.displayText.trimmingCharacters(in: .whitespacesAndNewlines); return rt.hasPrefix(prefix) || rt.contains(prefix) }
-                return false
+            let streamSnapshot = LunaStreamMessageSnapshot(
+                id: s.id,
+                isUser: s.isUser,
+                isWidget: s.isWidget,
+                text: s.displayText,
+                turnId: s.turnId,
+                turnTerminal: s.turnTerminal,
+                atMs: s.at
+            )
+            if LunaStreamBubbleCoordinator.shouldKeepStreamPlaceholder(streamSnapshot, serverMessages: serverSnapshots, nowMs: nowMs) {
+                merged.append(s)
             }
-            if !persisted { merged.append(s) }
         }
         return merged
     }

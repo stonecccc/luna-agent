@@ -1079,7 +1079,13 @@ public struct LunaMausBotChatView: View {
     private func messageRow(_ msg: LunaMausMessage, attachedWidgets: [LunaMausMessage], allowPureEnglish: Bool, activeWorkspaceMode: LunaChatWorkspaceMode, latestAssistantId: String?, activeFallbackConfirmMessageId: String?) -> some View {
         let baseRecord = msg.isCompaction ? nil : threadState.completedProcessRecord(for: msg, digestsByTurnId: maus.digestsByTurnId)
         let isExpanded = expandedDigestIds.contains(msg.id)
-        let isStreamingMsg = msg.id.hasPrefix("stream-") || (isThreadBusy && !msg.isUser && msg.id == messages.last?.id && msg.turnTerminal != true)
+        let isStreamingMsg = LunaStreamBubbleCoordinator.isMessageActivelyStreaming(
+            messageId: msg.id,
+            isUser: msg.isUser,
+            turnTerminal: msg.turnTerminal,
+            isLatestMessage: msg.id == messages.last?.id,
+            isCurrentThreadJobActive: currentJob?.isActive == true
+        )
         let extracted = LunaMessageAttachmentsExtractor.extract(from: msg)
         let cleaned = msg.isUser ? (extracted.cleanText, [String]())
             : LunaWorkNoiseFilter.extractReasoningAndCleanAssistantText(extracted.cleanText, isStreaming: isStreamingMsg, allowPureEnglish: allowPureEnglish)
@@ -1093,11 +1099,35 @@ public struct LunaMausBotChatView: View {
             return .init(steps: steps)
         }()
 
-        let hasVisible = msg.isWidget || !attachedWidgets.isEmpty || !renderedText.isEmpty || !extracted.images.isEmpty || !extracted.files.isEmpty
+        let isPureWidget = msg.isWidget && renderedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && extracted.images.isEmpty && extracted.files.isEmpty
+        let effectiveAttachedWidgets: [LunaMausMessage] = {
+            if !isPureWidget && msg.isWidget && !attachedWidgets.contains(where: { $0.id == msg.id }) {
+                return [msg] + attachedWidgets
+            }
+            return attachedWidgets
+        }()
+        let quoteFallbackText: String = {
+            let trimmed = renderedText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+            if !extracted.images.isEmpty {
+                let names = extracted.images.prefix(2).map(\.name).filter { !$0.isEmpty }.joined(separator: "、")
+                return names.isEmpty ? "[图片]" : "[图片] \(names)"
+            }
+            if !extracted.files.isEmpty {
+                let names = extracted.files.prefix(2).map(\.name).filter { !$0.isEmpty }.joined(separator: "、")
+                return names.isEmpty ? "[文件]" : "[文件] \(names)"
+            }
+            if let widgetSummary = msg.widget?.root?.firstReadableText?.trimmingCharacters(in: .whitespacesAndNewlines), !widgetSummary.isEmpty {
+                return widgetSummary
+            }
+            return ""
+        }()
+
+        let hasVisible = msg.isWidget || !effectiveAttachedWidgets.isEmpty || !renderedText.isEmpty || !extracted.images.isEmpty || !extracted.files.isEmpty
         return Group {
             if msg.isCompaction {
                 LunaCompactionDividerRow(message: msg).padding(.horizontal, 16)
-            } else if msg.isWidget {
+            } else if isPureWidget {
                 VStack(alignment: .leading, spacing: 5) {
                     LunaWidgetCardView(
                         message: msg,
@@ -1106,8 +1136,16 @@ public struct LunaMausBotChatView: View {
                         isHighlighted: highlightedWidgetId == msg.id
                     )
                     .id(LunaInlineWidgetLayout.widgetAnchorId(for: msg.id))
-                    Text(msg.createdDate.formatted(date: .omitted, time: .shortened))
-                        .font(.system(size: 11, design: .monospaced)).foregroundStyle(LunaColors.tertiaryText).padding(.leading, 10)
+                    HStack(alignment: .center, spacing: 8) {
+                        Text(msg.createdDate.formatted(date: .omitted, time: .shortened))
+                            .font(.system(size: 11, design: .monospaced)).foregroundStyle(LunaColors.tertiaryText)
+                        if !quoteFallbackText.isEmpty {
+                            LunaMessageQuickQuoteButton(isQuoted: pendingQuote?.messageId == msg.id) {
+                                triggerQuickQuote(id: msg.id, senderLabel: botDisplayName, text: quoteFallbackText)
+                            }
+                        }
+                    }
+                    .padding(.leading, 10)
                 }.padding(.horizontal, 12)
             } else if hasVisible {
                 let segments = renderedText.isEmpty ? [] : LunaMarkdownView.parseSegments(renderedText, isStreaming: isStreamingMsg)
@@ -1136,6 +1174,11 @@ public struct LunaMausBotChatView: View {
                             HStack {
                                 if msg.isUser { Spacer(minLength: 40) }
                                 LunaChatBubbleImagesView(images: extracted.images, onQuickFaceReply: enableFace ? { sendVideoStudioQuickCommand($0, attachCreativeParams: false) } : nil)
+                                    .contextMenu {
+                                        if !quoteFallbackText.isEmpty {
+                                            messageContextMenu(id: msg.id, senderLabel: msg.isUser ? "我" : botDisplayName, text: quoteFallbackText)
+                                        }
+                                    }
                             }
                             if enableFace {
                                 LunaFacePickQuickReplyBar(
@@ -1148,7 +1191,15 @@ public struct LunaMausBotChatView: View {
                     }
 
                     if !mdSplit.otherFiles.isEmpty {
-                        HStack { if msg.isUser { Spacer(minLength: 40) }; LunaChatBubbleFilesView(files: mdSplit.otherFiles) }.padding(.horizontal, 16)
+                        HStack {
+                            if msg.isUser { Spacer(minLength: 40) }
+                            LunaChatBubbleFilesView(files: mdSplit.otherFiles)
+                                .contextMenu {
+                                    if !quoteFallbackText.isEmpty {
+                                        messageContextMenu(id: msg.id, senderLabel: msg.isUser ? "我" : botDisplayName, text: quoteFallbackText)
+                                    }
+                                }
+                        }.padding(.horizontal, 16)
                     }
 
                     if !msg.isUser, !isStreamingMsg, activeWorkspaceMode == .businessFinance, let fs = LunaFinanceReplyParser.parse(text: renderedText) {
@@ -1216,9 +1267,9 @@ public struct LunaMausBotChatView: View {
                         }.padding(.horizontal, 16)
                     }
 
-                    if !attachedWidgets.isEmpty {
+                    if !effectiveAttachedWidgets.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
-                            ForEach(attachedWidgets) { widgetMsg in
+                            ForEach(effectiveAttachedWidgets) { widgetMsg in
                                 LunaWidgetCardView(
                                     message: widgetMsg,
                                     bot: bot,
@@ -1253,7 +1304,7 @@ public struct LunaMausBotChatView: View {
                         .padding(.top, 2)
                     }
 
-                    let canQuickQuote = !isStreamingMsg && !renderedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    let canQuickQuote = !isStreamingMsg && !quoteFallbackText.isEmpty
                     HStack(alignment: .center, spacing: 8) {
                         if msg.isUser { Spacer(minLength: 12) }
                         Text(msg.createdDate.formatted(date: .omitted, time: .shortened))
@@ -1263,7 +1314,7 @@ public struct LunaMausBotChatView: View {
                             .fixedSize(horizontal: true, vertical: false)
                         if canQuickQuote {
                             LunaMessageQuickQuoteButton(isQuoted: pendingQuote?.messageId == msg.id) {
-                                triggerQuickQuote(id: msg.id, senderLabel: msg.isUser ? "我" : botDisplayName, text: renderedText)
+                                triggerQuickQuote(id: msg.id, senderLabel: msg.isUser ? "我" : botDisplayName, text: quoteFallbackText)
                             }
                         }
                         if copiedMessageId == msg.id {
@@ -1285,6 +1336,7 @@ public struct LunaMausBotChatView: View {
     private func triggerQuickQuote(id: String, senderLabel: String, text: String) {
         guard let draft = LunaChatQuoteDraft.make(messageId: id, senderLabel: senderLabel, rawText: text, maxQuoteChars: 360) else { return }
         withAnimation(LunaMotion.snappy) { pendingQuote = draft }
+        composerFocusRequestToken &+= 1
     }
 
     private func messageContextMenu(id: String, senderLabel: String, text: String) -> some View {

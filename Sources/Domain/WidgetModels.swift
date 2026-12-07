@@ -574,6 +574,14 @@ public enum LunaInlineWidgetLayout {
         let msgs = Array(slice)
         guard !msgs.isEmpty else { return [] }
 
+        func isPureWidgetMessage(_ msg: LunaMausMessage) -> Bool {
+            guard msg.isWidget else { return false }
+            let hasAttachments = !(msg.attachments ?? []).isEmpty
+                || (msg.text ?? "").contains("<attached-image")
+                || (msg.text ?? "").contains("<attached-file")
+            return msg.displayText.isEmpty && !hasAttachments
+        }
+
         var attachedByHostIndex: [Int: [LunaMausMessage]] = [:]
         var consumedWidgetIndices = Set<Int>()
 
@@ -591,23 +599,30 @@ public enum LunaInlineWidgetLayout {
             }
             let blockEnd = idx
 
-            let hostIndices = (blockStart..<blockEnd).filter { !msgs[$0].isWidget }
+            // 非纯卡片消息（包括普通正文/附件消息，以及同时携带正文/附件与 widget 的复合消息）均可作为宿主气泡
+            let hostIndices = (blockStart..<blockEnd).filter { !isPureWidgetMessage(msgs[$0]) }
             guard !hostIndices.isEmpty else { continue }
 
-            for wIdx in blockStart..<blockEnd where msgs[wIdx].isWidget {
+            for wIdx in blockStart..<blockEnd where isPureWidgetMessage(msgs[wIdx]) {
                 let widgetMsg = msgs[wIdx]
+                let widgetTurn = widgetMsg.turnId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                func turnCompatible(_ hostIdx: Int) -> Bool {
+                    let hostTurn = msgs[hostIdx].turnId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    return widgetTurn.isEmpty || hostTurn.isEmpty || widgetTurn == hostTurn
+                }
+
                 let targetHostIndex: Int? = {
                     // 1. 优先匹配同 turnId 的最后一条机器人原文消息
-                    if let tid = widgetMsg.turnId?.trimmingCharacters(in: .whitespacesAndNewlines), !tid.isEmpty,
-                       let sameTurnHost = hostIndices.last(where: { msgs[$0].turnId?.trimmingCharacters(in: .whitespacesAndNewlines) == tid }) {
+                    if !widgetTurn.isEmpty,
+                       let sameTurnHost = hostIndices.last(where: { msgs[$0].turnId?.trimmingCharacters(in: .whitespacesAndNewlines) == widgetTurn }) {
                         return sameTurnHost
                     }
-                    // 2. 其次匹配紧随其后的最后一条机器人原文消息（常见：先调工具生成卡片，再输出解释正文）
-                    if let afterHost = hostIndices.last(where: { $0 > wIdx }) {
+                    // 2. 其次匹配紧随其后的第一条兼容原文消息（常见：先调 show_widget，再输出本轮正文；不跨越到下一轮）
+                    if let afterHost = hostIndices.first(where: { $0 > wIdx && turnCompatible($0) }) {
                         return afterHost
                     }
-                    // 3. 再次匹配紧挨在前面的最近一条机器人原文消息
-                    if let beforeHost = hostIndices.last(where: { $0 < wIdx }) {
+                    // 3. 再次匹配紧挨在前面的最近一条兼容原文消息
+                    if let beforeHost = hostIndices.last(where: { $0 < wIdx && turnCompatible($0) }) {
                         return beforeHost
                     }
                     return nil
@@ -624,7 +639,12 @@ public enum LunaInlineWidgetLayout {
         rows.reserveCapacity(msgs.count - consumedWidgetIndices.count)
         for i in msgs.indices {
             if consumedWidgetIndices.contains(i) { continue }
-            rows.append(LunaInlineWidgetRow(message: msgs[i], attachedWidgets: attachedByHostIndex[i] ?? []))
+            var attached = attachedByHostIndex[i] ?? []
+            // 复合消息（正文/附件 + 自身携带 widget）：保留正文气泡，同时将其自身 widget 稳妥挂载在正下方
+            if msgs[i].isWidget && !isPureWidgetMessage(msgs[i]) && !attached.contains(where: { $0.id == msgs[i].id }) {
+                attached.insert(msgs[i], at: 0)
+            }
+            rows.append(LunaInlineWidgetRow(message: msgs[i], attachedWidgets: attached))
         }
         return rows
     }
