@@ -344,8 +344,8 @@ public final class LunaNetworkTransport: @unchecked Sendable {
             cfg.urlCache = nil
         case .probe:
             cfg = .ephemeral
-            cfg.timeoutIntervalForRequest = 5.0
-            cfg.timeoutIntervalForResource = 6.0
+            cfg.timeoutIntervalForRequest = 8.0
+            cfg.timeoutIntervalForResource = 10.0
             cfg.waitsForConnectivity = false
             cfg.urlCache = nil
             cfg.httpShouldSetCookies = false

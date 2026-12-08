@@ -33,7 +33,7 @@ public enum LunaNetworkPathClassifier {
         )
     }
 
-    /// 统一判定触发路由重评的原因是否应立即复位 IPv6 熔断器（含切网、关 VPN、回前台、中转态周期恢复与手动重连）。
+    /// 统一判定触发路由重评的原因是否应立即复位 IPv6 熔断器（含切网、开关 VPN、回前台、中转态周期恢复与手动重连）。
     public static func shouldResetIPv6CircuitBreaker(forReason reason: String) -> Bool {
         switch reason {
         case "manualReconnect",
@@ -44,6 +44,7 @@ public enum LunaNetworkPathClassifier {
              "回前台同步",
              "app-became-active",
              "network-path-change",
+             "vpn-state-change",
              "cellular-ipv6-followup",
              "idle-direct-upgrade",
              "relay-ipv6-recovery",
@@ -55,25 +56,137 @@ public enum LunaNetworkPathClassifier {
         }
     }
 
-    public static func vpnInterfaceSignature(from path: NWPath) -> String {
-        path.availableInterfaces
+    public struct ClassifiedNetworkPath: Equatable, Sendable {
+        public let isSatisfied: Bool
+        public let isOnWiredEthernet: Bool
+        public let isOnWiFi: Bool
+        public let isOnCellularOnly: Bool
+        public let supportsIPv6: Bool
+        public let vpnSignature: String
+        public let proxySignature: String
+        public let isVPNOrProxyActive: Bool
+        public let fingerprint: String
+
+        public init(
+            isSatisfied: Bool,
+            isOnWiredEthernet: Bool,
+            isOnWiFi: Bool,
+            isOnCellularOnly: Bool,
+            supportsIPv6: Bool,
+            vpnSignature: String,
+            proxySignature: String,
+            isVPNOrProxyActive: Bool,
+            fingerprint: String
+        ) {
+            self.isSatisfied = isSatisfied
+            self.isOnWiredEthernet = isOnWiredEthernet
+            self.isOnWiFi = isOnWiFi
+            self.isOnCellularOnly = isOnCellularOnly
+            self.supportsIPv6 = supportsIPv6
+            self.vpnSignature = vpnSignature
+            self.proxySignature = proxySignature
+            self.isVPNOrProxyActive = isVPNOrProxyActive
+            self.fingerprint = fingerprint
+        }
+    }
+
+    /// 统一解析物理网络形态：仅在系统默认路由未报告任何物理接口（例如全局 VPN 接管默认路由导致
+    /// `usesInterfaceType(.wiredEthernet/.wifi/.cellular)` 均为 false）时，才回看 `availableInterfaces`；
+    /// 避免 Wi-Fi Assist（默认路由已切蜂窝、但 `availableInterfaces` 仍含 `.wifi`）误判为仍在 Wi-Fi。
+    public static func classifyNetworkFlags(
+        usesWired: Bool,
+        usesWiFi: Bool,
+        usesCellular: Bool,
+        availableHasWired: Bool,
+        availableHasWiFi: Bool,
+        availableHasCellular: Bool
+    ) -> (isOnWiredEthernet: Bool, isOnWiFi: Bool, isOnCellularOnly: Bool) {
+        let usesAnyPhysical = usesWired || usesWiFi || usesCellular
+        let effectiveWired = usesAnyPhysical ? usesWired : availableHasWired
+        let effectiveWiFi = (usesAnyPhysical ? usesWiFi : availableHasWiFi) || effectiveWired
+        let effectiveCellular = usesAnyPhysical ? usesCellular : availableHasCellular
+        let cellularOnly = effectiveCellular && !effectiveWiFi
+        return (effectiveWired, effectiveWiFi, cellularOnly)
+    }
+
+    /// 统一解析 `NWPath`：当全局 VPN (`utun` / `.other`) 接管默认路由时，
+    /// `path.usesInterfaceType(.wifi/.cellular)` 可能均为 false，此时回看 `availableInterfaces` 准确识别底层网络形态。
+    public static func classifyPath(
+        from path: NWPath,
+        proxySignature: String = systemProxySignature()
+    ) -> ClassifiedNetworkPath {
+        let satisfied = (path.status == .satisfied)
+        let flags = classifyNetworkFlags(
+            usesWired: path.usesInterfaceType(.wiredEthernet),
+            usesWiFi: path.usesInterfaceType(.wifi),
+            usesCellular: path.usesInterfaceType(.cellular),
+            availableHasWired: path.availableInterfaces.contains { $0.type == .wiredEthernet },
+            availableHasWiFi: path.availableInterfaces.contains { $0.type == .wifi },
+            availableHasCellular: path.availableInterfaces.contains { $0.type == .cellular }
+        )
+        let vpnSig = vpnInterfaceSignature(from: path)
+        let vpnOrProxy = isVPNOrProxyActive(vpnSignature: vpnSig, proxySignature: proxySignature)
+        let fp = pathTransitionFingerprint(from: path, proxySignature: proxySignature)
+        return ClassifiedNetworkPath(
+            isSatisfied: satisfied,
+            isOnWiredEthernet: flags.isOnWiredEthernet,
+            isOnWiFi: flags.isOnWiFi,
+            isOnCellularOnly: flags.isOnCellularOnly,
+            supportsIPv6: path.supportsIPv6,
+            vpnSignature: vpnSig,
+            proxySignature: proxySignature,
+            isVPNOrProxyActive: vpnOrProxy,
+            fingerprint: fp
+        )
+    }
+
+    /// 仅当默认路由实际走隧道接口（`usesInterfaceType(.other) == true`）时才视为 VPN 隧道激活；
+    /// 非全局内网隧道（如 Tailscale 未开 Exit Node 时仅在 `availableInterfaces` 出现 `utun*`，但 `usesInterfaceType(.other) == false`）
+    /// 不应触发全局 VPN 降级，仅保留在 `pathTransitionFingerprint` 用于感知接口变化。
+    public static func vpnInterfaceSignature(
+        usesOtherInterface: Bool,
+        availableInterfaceNamesAndTypes: [(name: String, isOther: Bool)]
+    ) -> String {
+        guard usesOtherInterface else { return "" }
+        let matched = availableInterfaceNamesAndTypes
             .filter { iface in
-                iface.type == .other
+                iface.isOther
                     || iface.name.hasPrefix("utun")
                     || iface.name.hasPrefix("ipsec")
                     || iface.name.hasPrefix("ppp")
             }
             .map(\.name)
             .sorted()
-            .joined(separator: ",")
+        return matched.isEmpty ? "other" : matched.joined(separator: ",")
     }
 
-    /// 提取当前系统代理/VPN Scoped 代理特征（覆盖仅修改 HTTP/SOCKS/PAC 代理而不增删 utun 网卡的代理客户端）。
-    public static func systemProxySignature() -> String {
-        #if canImport(CFNetwork)
-        guard let rawDict = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any] else {
-            return ""
+    public static func vpnInterfaceSignature(from path: NWPath) -> String {
+        vpnInterfaceSignature(
+            usesOtherInterface: path.usesInterfaceType(.other),
+            availableInterfaceNamesAndTypes: path.availableInterfaces.map { ($0.name, $0.type == .other) }
+        )
+    }
+
+    private static func isProxyFlagEnabled(_ value: Any?) -> Bool {
+        if let num = value as? NSNumber {
+            return num.intValue == 1
         }
+        if let intVal = value as? Int {
+            return intVal == 1
+        }
+        if let boolVal = value as? Bool {
+            return boolVal
+        }
+        if let str = value as? String {
+            return str.trimmingCharacters(in: .whitespacesAndNewlines) == "1"
+        }
+        return false
+    }
+
+    /// 从 `CFNetworkCopySystemProxySettings` 字典提取系统代理特征（供生产与单元测试共用）。
+    /// 对 `__SCOPED__` 中的隧道接口子字典，仅在其内部 HTTP/HTTPS/SOCKS/PAC 代理开关明确为 1 时才计入 `scoped=`，
+    /// 避免无代理的常驻内网 `utun`（如 Tailscale）被误判为代理启用。
+    public static func systemProxySignature(from rawDict: [String: Any]) -> String {
         var parts: [String] = []
         let scalarKeys = [
             "HTTPEnable", "HTTPProxy", "HTTPPort",
@@ -86,15 +199,35 @@ public enum LunaNetworkPathClassifier {
                 parts.append("\(key)=\(val)")
             }
         }
+        let scopedEnableKeys = ["HTTPEnable", "HTTPSEnable", "SOCKSEnable", "ProxyAutoConfigEnable"]
         if let scoped = rawDict["__SCOPED__"] as? [String: Any] {
-            let scopedKeys = scoped.keys
-                .filter { $0.hasPrefix("utun") || $0.hasPrefix("ipsec") || $0.hasPrefix("ppp") || $0.hasPrefix("tap") || $0.hasPrefix("tun") }
+            let activeScopedKeys = scoped.keys
+                .filter { key in
+                    guard key.hasPrefix("utun")
+                        || key.hasPrefix("ipsec")
+                        || key.hasPrefix("ppp")
+                        || key.hasPrefix("tap")
+                        || key.hasPrefix("tun") else {
+                        return false
+                    }
+                    guard let subDict = scoped[key] as? [String: Any] else { return false }
+                    return scopedEnableKeys.contains { isProxyFlagEnabled(subDict[$0]) }
+                }
                 .sorted()
-            if !scopedKeys.isEmpty {
-                parts.append("scoped=\(scopedKeys.joined(separator: ","))")
+            if !activeScopedKeys.isEmpty {
+                parts.append("scoped=\(activeScopedKeys.joined(separator: ","))")
             }
         }
         return parts.joined(separator: ";")
+    }
+
+    /// 提取当前系统代理/VPN Scoped 代理特征（覆盖仅修改 HTTP/SOCKS/PAC 代理而不增删 utun 网卡的代理客户端）。
+    public static func systemProxySignature() -> String {
+        #if canImport(CFNetwork)
+        guard let rawDict = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any] else {
+            return ""
+        }
+        return systemProxySignature(from: rawDict)
         #else
         return ""
         #endif
@@ -163,7 +296,8 @@ public enum LunaNetworkPathClassifier {
         isOnWiFi: Bool,
         isOnCellularOnly: Bool,
         supportsIPv6: Bool,
-        vpnSignature: String
+        vpnSignature: String,
+        proxySignature: String = ""
     ) -> String {
         let link: String
         if !isSatisfied {
@@ -175,7 +309,11 @@ public enum LunaNetworkPathClassifier {
         } else {
             link = "other"
         }
-        return "\(link)|v6=\(supportsIPv6 ? 1 : 0)|vpn=\(vpnSignature)"
+        let trimmedProxy = proxySignature.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedProxy.isEmpty {
+            return "\(link)|v6=\(supportsIPv6 ? 1 : 0)|vpn=\(vpnSignature)"
+        }
+        return "\(link)|v6=\(supportsIPv6 ? 1 : 0)|vpn=\(vpnSignature)|proxy=\(trimmedProxy)"
     }
 }
 
@@ -631,22 +769,16 @@ public actor LunaGatewayClient {
             self.pathMonitor = monitor
             self.monitorQueue = queue
             monitor.pathUpdateHandler = { [weak self] path in
-                let satisfied = (path.status == .satisfied)
-                let wifi = path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)
-                let cellular = path.usesInterfaceType(.cellular) && !wifi
-                let supportsIPv6 = path.supportsIPv6
-                let vpnSig = LunaNetworkPathClassifier.vpnInterfaceSignature(from: path)
-                let proxySig = LunaNetworkPathClassifier.systemProxySignature()
-                let fingerprint = LunaNetworkPathClassifier.pathTransitionFingerprint(from: path, proxySignature: proxySig)
+                let classified = LunaNetworkPathClassifier.classifyPath(from: path)
                 Task {
                     await self?.receiveNetworkPathEvent(
-                        isSatisfied: satisfied,
-                        isOnWiFi: wifi,
-                        isOnCellularOnly: cellular,
-                        supportsIPv6: supportsIPv6,
-                        vpnSignature: vpnSig,
-                        proxySignature: proxySig,
-                        pathFingerprint: fingerprint,
+                        isSatisfied: classified.isSatisfied,
+                        isOnWiFi: classified.isOnWiFi,
+                        isOnCellularOnly: classified.isOnCellularOnly,
+                        supportsIPv6: classified.supportsIPv6,
+                        vpnSignature: classified.vpnSignature,
+                        proxySignature: classified.proxySignature,
+                        pathFingerprint: classified.fingerprint,
                         triggerReprobe: true,
                         now: Date()
                     )
@@ -811,8 +943,20 @@ public actor LunaGatewayClient {
             isOnWiFi: isOnWiFi,
             isOnCellularOnly: isOnCellularOnly,
             supportsIPv6: pathSupportsIPv6,
-            vpnSignature: pathVPNInterfaceSignature
+            vpnSignature: pathVPNInterfaceSignature,
+            proxySignature: pathProxySignature
         )
+    }
+
+    private var isVPNOrProxyActive: Bool {
+        LunaNetworkPathClassifier.isVPNOrProxyActive(
+            vpnSignature: pathVPNInterfaceSignature,
+            proxySignature: pathProxySignature
+        )
+    }
+
+    private var shouldSkipLAN: Bool {
+        isOnCellularOnly || (isVPNOrProxyActive && !isOnWiFi)
     }
 
     public func circuitBreakerSnapshot(now: Date = Date()) -> LunaGatewayCircuitSnapshot {
@@ -908,10 +1052,19 @@ public actor LunaGatewayClient {
         triggerReprobe: Bool = true,
         now: Date = Date()
     ) {
+        let prevVPNActive = isVPNOrProxyActive
+        let nextVPNActive = LunaNetworkPathClassifier.isVPNOrProxyActive(
+            vpnSignature: vpnSignature,
+            proxySignature: proxySignature
+        )
+        let vpnChanged = prevVPNActive != nextVPNActive
+            || pathVPNInterfaceSignature != vpnSignature
+            || pathProxySignature != proxySignature
         let isCriticalFastPath = !hasReceivedInitialPath
             || (!isNetworkSatisfied && isSatisfied)
             || (isNetworkSatisfied && !isSatisfied)
             || (isOnCellularOnly && activeEndpoint?.tier == .lan)
+            || vpnChanged
 
         if isCriticalFastPath || pathUpdateDebounceMs == 0 {
             pendingPathDebounceTask?.cancel()
@@ -1008,10 +1161,25 @@ public actor LunaGatewayClient {
         ipv6CircuitBreaker.markNetworkTransition(networkSignature: sig, now: now)
         cancelRelayDirectRecoveryTask()
 
+        let prevVPNActive = LunaNetworkPathClassifier.isVPNOrProxyActive(
+            vpnSignature: prevVPNSig,
+            proxySignature: prevProxySig
+        )
+        let nextVPNActive = LunaNetworkPathClassifier.isVPNOrProxyActive(
+            vpnSignature: vpnSignature,
+            proxySignature: proxySignature
+        )
+        let vpnChanged = prevVPNActive != nextVPNActive
+            || prevVPNSig != vpnSignature
+            || prevProxySig != proxySignature
+
         let isDeadLANOnCellular = isOnCellularOnly && prevActiveTier == .lan
-        let isPositiveUpgradeToWiFi = isSatisfied && isOnWiFi && !isOnCellularOnly && prevActiveTier != .lan
+        let isDeadDirectOnVPN = nextVPNActive && (prevActiveTier == .lan || prevActiveTier == .ipv6Domain || prevActiveTier == .ipv6Literal)
+        let isPositiveUpgradeToWiFi = isSatisfied && isOnWiFi && !isOnCellularOnly && !nextVPNActive && prevActiveTier != .lan
         let resetMode: LunaSessionResetMode
-        if (!isSatisfied && activeStreamCount == 0) || isDeadLANOnCellular {
+        if (!isSatisfied && activeStreamCount == 0)
+            || isDeadLANOnCellular
+            || (vpnChanged && (activeStreamCount == 0 || isDeadDirectOnVPN)) {
             resetMode = .forceCancel
         } else {
             // 正向升级、温和切网或存在活跃 SSE/AI 流时一律软排空，绝不腰斩在途流
@@ -1054,17 +1222,18 @@ public actor LunaGatewayClient {
     /// - 在家连 LAN 锁屏出门切 5G：立即作废 `.lan` 并重探可用外网通道。
     public func notifyAppDidBecomeActive(triggerProbe: Bool = true) {
         if let monitor = pathMonitor {
-            let path = monitor.currentPath
-            let satisfied = (path.status == .satisfied)
-            let wifi = path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)
-            let cellular = path.usesInterfaceType(.cellular) && !wifi
-            let supportsIPv6 = path.supportsIPv6
-            let vpnSig = LunaNetworkPathClassifier.vpnInterfaceSignature(from: path)
-            let proxySig = LunaNetworkPathClassifier.systemProxySignature()
-            let fp = LunaNetworkPathClassifier.pathTransitionFingerprint(from: path, proxySignature: proxySig)
+            let classified = LunaNetworkPathClassifier.classifyPath(from: monitor.currentPath)
             applyAppDidBecomeActive(
                 triggerProbe: triggerProbe,
-                observedPath: (satisfied, wifi, cellular, supportsIPv6, vpnSig, proxySig, fp)
+                observedPath: (
+                    classified.isSatisfied,
+                    classified.isOnWiFi,
+                    classified.isOnCellularOnly,
+                    classified.supportsIPv6,
+                    classified.vpnSignature,
+                    classified.proxySignature,
+                    classified.fingerprint
+                )
             )
         } else {
             applyAppDidBecomeActive(triggerProbe: triggerProbe, observedPath: nil)
@@ -1114,16 +1283,24 @@ public actor LunaGatewayClient {
     ) {
         isAppActive = true
         var networkChanged = false
+        var vpnChanged = false
         let prevActiveTier = activeEndpoint?.tier
+        let prevVPNActive = isVPNOrProxyActive
 
         if let obs = observedPath {
             let fingerprintChanged = !pathTransitionFingerprint.isEmpty && pathTransitionFingerprint != obs.fingerprint
+            let nextVPNActive = LunaNetworkPathClassifier.isVPNOrProxyActive(
+                vpnSignature: obs.vpnSig,
+                proxySignature: obs.proxySig
+            )
+            vpnChanged = (prevVPNActive != nextVPNActive)
+                || (pathVPNInterfaceSignature != obs.vpnSig)
+                || (pathProxySignature != obs.proxySig)
             networkChanged = (isNetworkSatisfied != obs.satisfied)
                 || (isOnWiFi != obs.wifi)
                 || (isOnCellularOnly != obs.cellular)
                 || (pathSupportsIPv6 != obs.supportsIPv6)
-                || (pathVPNInterfaceSignature != obs.vpnSig)
-                || (pathProxySignature != obs.proxySig)
+                || vpnChanged
                 || fingerprintChanged
             hasReceivedInitialPath = true
             isNetworkSatisfied = obs.satisfied
@@ -1153,16 +1330,20 @@ public actor LunaGatewayClient {
 
         if networkChanged {
             let isStaleLANOnNetworkChange = (prevActiveTier == .lan)
-            let mode: LunaSessionResetMode = ((!isNetworkSatisfied && activeStreamCount == 0) || isStaleLANOnNetworkChange)
-                ? .forceCancel
-                : .gracefulDrain
+            let isDeadDirectOnVPN = isVPNOrProxyActive && (prevActiveTier == .lan || prevActiveTier == .ipv6Domain || prevActiveTier == .ipv6Literal)
+            let mode: LunaSessionResetMode = (
+                (!isNetworkSatisfied && activeStreamCount == 0)
+                || isStaleLANOnNetworkChange
+                || (vpnChanged && (activeStreamCount == 0 || isDeadDirectOnVPN))
+            ) ? .forceCancel : .gracefulDrain
             lastSessionResetMode = mode
             if usesSharedTransport {
                 LunaNetworkTransport.shared.resetNodePoolForRouteSwitch(nodeId: transportPoolId, mode: mode)
             }
-            if isStaleLANOnNetworkChange {
+            if isStaleLANOnNetworkChange || vpnChanged {
                 invalidateActiveRoute()
-                appendEvent(action: "foreground_lan_invalidated_on_network_change", tier: .lan, detail: "mode=\(mode.rawValue)|sig=\(currentNetworkSignature)")
+                let actionName = vpnChanged ? "foreground_vpn_changed" : "foreground_lan_invalidated_on_network_change"
+                appendEvent(action: actionName, tier: prevActiveTier, detail: "mode=\(mode.rawValue)|sig=\(currentNetworkSignature)")
                 if triggerProbe && isNetworkSatisfied {
                     scheduleBackgroundReprobe()
                 }
@@ -1639,8 +1820,9 @@ public actor LunaGatewayClient {
             candidates: specs,
             expectedEnvId: nil,
             expectedServerId: expectedServerId,
-            isOnCellularOnly: isOnCellularOnly,
+            isOnCellularOnly: shouldSkipLAN,
             skipIPv6Direct: skipIPv6,
+            isVPNOrProxyActive: isVPNOrProxyActive,
             onProbeCompleted: { outcome in
                 collector.append(outcome)
             },
@@ -1749,8 +1931,15 @@ public actor LunaGatewayClient {
             return matched
         }
 
-        // 全部探测失败时回落最后一个可用端点（通常为云端中转兜底），但绝不伪装成已验证 180s
-        let fallbackCandidates = isOnCellularOnly ? candidates.filter { $0.tier != .lan } : candidates
+        // 全部探测失败时回落最后一个可用端点（VPN 态优先云端中转兜底），绝不伪装成已验证 180s
+        let fallbackCandidates: [LunaDirectRouteEndpoint]
+        if isVPNOrProxyActive, let relayOnly = candidates.last(where: { $0.tier == .relay }) {
+            fallbackCandidates = [relayOnly]
+        } else if shouldSkipLAN {
+            fallbackCandidates = candidates.filter { $0.tier != .lan }
+        } else {
+            fallbackCandidates = candidates
+        }
         if let fallback = fallbackCandidates.last ?? candidates.last {
             activeEndpoint = fallback
             lastVerifiedAt = nil
@@ -2186,10 +2375,11 @@ public actor LunaGatewayClient {
         candidates: [LunaDirectRouteEndpoint],
         now: Date = Date()
     ) -> [LunaDirectRouteEndpoint] {
+        let skipLAN = shouldSkipLAN
         let skipIPv6 = !pathSupportsIPv6 || ipv6CircuitBreaker.isOpen(networkSignature: currentNetworkSignature, now: now)
 
         func isEligible(_ ep: LunaDirectRouteEndpoint) -> Bool {
-            if isOnCellularOnly && ep.tier == .lan {
+            if skipLAN && ep.tier == .lan {
                 return false
             }
             if skipIPv6 && (ep.tier == .ipv6Domain || ep.tier == .ipv6Literal) {
@@ -2206,9 +2396,9 @@ public actor LunaGatewayClient {
             ordered.append(ep)
         }
 
-        // 若全部被过滤（例如仅配置了 IPv6 且正好熔断），保底保留非 LAN 候选（蜂窝下仍严禁 LAN）
+        // 若全部被过滤（例如仅配置了 IPv6 且正好熔断），保底保留非 LAN 候选（蜂窝/非 Wi-Fi VPN 下仍严禁 LAN）
         if ordered.isEmpty {
-            let nonLAN = isOnCellularOnly ? candidates.filter { $0.tier != .lan } : candidates
+            let nonLAN = skipLAN ? candidates.filter { $0.tier != .lan } : candidates
             if let preferred, nonLAN.contains(preferred) {
                 ordered.append(preferred)
             }

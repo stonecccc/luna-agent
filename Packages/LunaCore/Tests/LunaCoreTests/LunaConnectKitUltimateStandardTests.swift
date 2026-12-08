@@ -887,4 +887,364 @@ struct LunaConnectKitUltimateStandardTests {
         _ = await upgradeTask.value
         #expect(await client.currentTier != .lan)
     }
+
+    // 13. 手机开启 VPN（utun / 系统代理）零等待快切、强杀旧直连连接池并降级公网中转
+    @Test("13. 手机开 VPN 零防抖硬重置旧直连连接池，直连黑洞时自动降级公网中转")
+    func enablingVPNFastResetsStaleDirectRouteAndFallsBackToRelay() async throws {
+        UltimateMockURLProtocol.reset()
+        let lan = LunaDirectRouteEndpoint(tier: .lan, baseURL: URL(string: "https://lan.home.local:46619")!, certFingerprint: sampleFP)
+        let ipv6 = LunaDirectRouteEndpoint(tier: .ipv6Domain, baseURL: URL(string: "https://v6.example.test:46619")!)
+        let relay = LunaDirectRouteEndpoint(tier: .relay, baseURL: URL(string: "https://relay.example.test")!)
+        let defaults = LunaDirectEndpointDefaults(endpoints: [lan, ipv6, relay], expectedServerId: "srv-1")
+
+        final class VPNNetworkMock: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _directBlocked = false
+            private var _allBlocked = false
+            func set(directBlocked: Bool, allBlocked: Bool = false) {
+                lock.lock()
+                _directBlocked = directBlocked
+                _allBlocked = allBlocked
+                lock.unlock()
+            }
+            var snapshot: (directBlocked: Bool, allBlocked: Bool) {
+                lock.lock()
+                defer { lock.unlock() }
+                return (_directBlocked, _allBlocked)
+            }
+        }
+        let mock = VPNNetworkMock()
+
+        UltimateMockURLProtocol.handler = { req in
+            let url = req.url!
+            let st = mock.snapshot
+            if st.allBlocked {
+                throw URLError(.timedOut)
+            }
+            if st.directBlocked && (url.host == "lan.home.local" || url.host == "v6.example.test") {
+                throw URLError(.cannotConnectToHost)
+            }
+            return (
+                HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+                Data("{\"ok\":true,\"serverId\":\"srv-1\"}".utf8)
+            )
+        }
+
+        // 故意配置 900ms 防抖，验证 VPN 开启必须走零等待快路径而非干等 900ms
+        let client = LunaGatewayClient(
+            defaults: defaults,
+            nodeId: "vpn-fast-fallback-test",
+            session: makeMockSession(),
+            startNetworkMonitor: false,
+            observeAppLifecycle: false,
+            pathUpdateDebounceMs: 900,
+            cellularFollowUpDelayMs: 0,
+            directRecoveryProbeIntervalSeconds: 0
+        )
+
+        // 先在家 Wi-Fi 选通 LAN
+        await client.receiveNetworkPathEvent(
+            isSatisfied: true,
+            isOnWiFi: true,
+            isOnCellularOnly: false,
+            supportsIPv6: true,
+            vpnSignature: "",
+            proxySignature: "",
+            pathFingerprint: "wifi-no-vpn",
+            triggerReprobe: false
+        )
+        let initial = try await client.resolveBestEndpoint(forceRefresh: true)
+        #expect(initial?.tier == .lan)
+
+        // 模拟在 Wi-Fi 下开启 VPN（utun3 接管路由，LAN/IPv6 被 VPN 黑洞）
+        mock.set(directBlocked: true)
+        await client.receiveNetworkPathEvent(
+            isSatisfied: true,
+            isOnWiFi: true,
+            isOnCellularOnly: false,
+            supportsIPv6: true,
+            vpnSignature: "utun3",
+            proxySignature: "HTTPEnable=1;scoped=utun3",
+            pathFingerprint: "wifi-with-vpn",
+            triggerReprobe: false
+        )
+        // 零等待快路径：立刻作废旧 .lan 并采用 .forceCancel 丢弃旧 TCP 连接池
+        #expect(await client.currentTier == nil)
+        #expect(await client.lastTransportResetMode == .forceCancel)
+
+        let afterVPN = try await client.resolveBestEndpoint(forceRefresh: true)
+        #expect(afterVPN?.tier == .relay)
+        let diag = await client.diagnosticsSnapshot()
+        #expect(diag.isVPNOrProxyActive == true)
+        #expect(diag.activeTier == .relay)
+
+        // 模拟在外部网络开 VPN 且 VPN 隐藏底层接口（isOnWiFi=false, isOnCellularOnly=false, vpn=utun4）+ 全探针瞬时超时
+        mock.set(directBlocked: true, allBlocked: true)
+        await client.receiveNetworkPathEvent(
+            isSatisfied: true,
+            isOnWiFi: false,
+            isOnCellularOnly: false,
+            supportsIPv6: false,
+            vpnSignature: "utun4",
+            proxySignature: "",
+            pathFingerprint: "other-vpn-only",
+            triggerReprobe: false
+        )
+        let failoverList = await client.orderedFailoverEndpoints(preferred: nil, candidates: defaults.endpoints)
+        #expect(!failoverList.contains(where: { $0.tier == .lan }))
+        #expect(failoverList.contains(where: { $0.tier == .relay }))
+
+        let allFailedFallback = try await client.resolveBestEndpoint(forceRefresh: true)
+        #expect(allFailedFallback?.tier == .relay)
+        #expect(await client.hasVerifiedRouteTimestamp == false)
+    }
+
+    // 14. VPN 态下三级竞速：Relay 零延迟并发起跑 + 7.5s 超时 + 550ms 快速胜出；若 VPN 绕过局域网仍保持 LAN 秒连
+    @Test("14. VPN 态 raceStaggered 立即并发拉起公网中转并在黑洞直连下快速降级，绕过局域网时仍优先 LAN")
+    func vpnRaceStaggeredStartsRelayImmediatelyAndPreservesLANWhenBypassed() async {
+        let lanSpec = LunaPairEndpointSpec(kind: .lan, url: "https://lan.home.local:46619", priority: 10)
+        let ipv6Spec = LunaPairEndpointSpec(kind: .ipv6Direct, url: "https://v6.example.test:46619", priority: 20)
+        let relaySpec = LunaPairEndpointSpec(kind: .tunnel, url: "https://relay.example.test", priority: 40)
+
+        final class TimeoutRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _relayTimeout: TimeInterval?
+            private var _relayStartedOffsetMs: Int?
+            func recordRelay(timeout: TimeInterval, offsetMs: Int) {
+                lock.lock()
+                _relayTimeout = timeout
+                _relayStartedOffsetMs = offsetMs
+                lock.unlock()
+            }
+            var snapshot: (timeout: TimeInterval?, offsetMs: Int?) {
+                lock.lock()
+                defer { lock.unlock() }
+                return (_relayTimeout, _relayStartedOffsetMs)
+            }
+        }
+
+        // 14a. VPN 态下 LAN 与 IPv6 黑洞卡住（1.2s），Relay 80ms 返回 -> Relay 零延迟启动并拿到 7.5s 超时，在 ~550ms 窗内胜出
+        let recorder = TimeoutRecorder()
+        let start = Date()
+        let winner = await LunaHappyEyeballsRacer.raceStaggered(
+            candidates: [lanSpec, ipv6Spec, relaySpec],
+            isOnCellularOnly: false,
+            skipIPv6Direct: false,
+            isVPNOrProxyActive: true,
+            probe: { spec, timeout in
+                if spec.kind.raceTier >= 3 {
+                    let offsetMs = Int(Date().timeIntervalSince(start) * 1000)
+                    recorder.recordRelay(timeout: timeout, offsetMs: offsetMs)
+                    try? await Task.sleep(for: .milliseconds(60))
+                    return LunaEndpointProbeOutcome(endpoint: spec, reachable: true, latencyMs: 60)
+                }
+                // 模拟 VPN 黑洞直连慢超时
+                try? await Task.sleep(for: .milliseconds(1200))
+                return LunaEndpointProbeOutcome(endpoint: spec, reachable: false, latencyMs: 1200)
+            }
+        )
+        let elapsedMs = Int(Date().timeIntervalSince(start) * 1000)
+        let recorded = recorder.snapshot
+        #expect(winner?.endpoint.url == relaySpec.url)
+        #expect(recorded.timeout == LunaHappyEyeballsRacer.tier3VPNTimeoutSeconds)
+        #expect((recorded.offsetMs ?? 999) < 200)
+        #expect(elapsedMs < 950)
+
+        // 14b. 若用户 VPN 开启了「绕过局域网」，LAN 30ms 秒通 -> 依然优先选 LAN，不破坏家内秒连体验
+        let lanWinner = await LunaHappyEyeballsRacer.raceStaggered(
+            candidates: [lanSpec, ipv6Spec, relaySpec],
+            isOnCellularOnly: false,
+            skipIPv6Direct: false,
+            isVPNOrProxyActive: true,
+            probe: { spec, _ in
+                if spec.kind == .lan {
+                    try? await Task.sleep(for: .milliseconds(30))
+                    return LunaEndpointProbeOutcome(endpoint: spec, reachable: true, latencyMs: 30)
+                }
+                try? await Task.sleep(for: .milliseconds(120))
+                return LunaEndpointProbeOutcome(endpoint: spec, reachable: true, latencyMs: 120)
+            }
+        )
+        #expect(lanWinner?.endpoint.url == lanSpec.url)
+    }
+
+    // 15. 切后台/控制中心开启 VPN 后回到前台：立刻 .forceCancel 重置连接池并作废旧 IPv6 直连切中转
+    @Test("15. 后台开启 VPN 回前台立即强杀旧连接池、作废旧 IPv6 路由并切到公网中转")
+    func foregroundResumeAfterEnablingVPNInvalidatesStaleIPv6AndSwitchesToRelay() async throws {
+        UltimateMockURLProtocol.reset()
+        let ipv6 = LunaDirectRouteEndpoint(tier: .ipv6Domain, baseURL: URL(string: "https://v6.example.test:46619")!)
+        let relay = LunaDirectRouteEndpoint(tier: .relay, baseURL: URL(string: "https://relay.example.test")!)
+        let defaults = LunaDirectEndpointDefaults(endpoints: [ipv6, relay], expectedServerId: "srv-1")
+
+        final class IPv6Flag: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _ipv6Reachable = true
+            func set(_ v: Bool) {
+                lock.lock()
+                _ipv6Reachable = v
+                lock.unlock()
+            }
+            var isReachable: Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                return _ipv6Reachable
+            }
+        }
+        let flag = IPv6Flag()
+
+        UltimateMockURLProtocol.handler = { req in
+            let url = req.url!
+            if url.host == "v6.example.test" && !flag.isReachable {
+                throw URLError(.cannotConnectToHost)
+            }
+            return (
+                HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+                Data("{\"ok\":true,\"serverId\":\"srv-1\"}".utf8)
+            )
+        }
+
+        let client = LunaGatewayClient(
+            defaults: defaults,
+            nodeId: "foreground-vpn-test",
+            session: makeMockSession(),
+            startNetworkMonitor: false,
+            observeAppLifecycle: false,
+            cellularFollowUpDelayMs: 0,
+            directRecoveryProbeIntervalSeconds: 0
+        )
+
+        // 先在 5G 选通 IPv6 直连
+        await client.handleNetworkPathUpdateForTesting(
+            isSatisfied: true,
+            isOnWiFi: false,
+            isOnCellularOnly: true,
+            supportsIPv6: true,
+            vpnSignature: "",
+            proxySignature: "",
+            pathFingerprint: "5g-no-vpn"
+        )
+        let first = try await client.resolveBestEndpoint(forceRefresh: true)
+        #expect(first?.tier == .ipv6Domain)
+
+        // 用户切去 VPN App 打开 VPN 再切回 Luna Agent，IPv6 被 VPN 阻断
+        flag.set(false)
+        await client.notifyAppDidBecomeActiveForTesting(
+            triggerProbe: false,
+            isSatisfied: true,
+            isOnWiFi: false,
+            isOnCellularOnly: true,
+            supportsIPv6: true,
+            vpnSignature: "utun5",
+            proxySignature: "SOCKSEnable=1",
+            pathFingerprint: "5g-with-vpn"
+        )
+        #expect(await client.currentTier == nil)
+        #expect(await client.lastTransportResetMode == .forceCancel)
+
+        let next = try await client.resolveBestEndpoint(forceRefresh: true)
+        #expect(next?.tier == .relay)
+    }
+
+    // 16. 无代理常驻 utun（如 Tailscale 非 Exit Node）绝不误判 VPN；Wi-Fi Assist 绝不误判仍在 Wi-Fi
+    @Test("16. 无代理 utun 不误判为 VPN、scoped 代理正确识别、Wi-Fi Assist 不误判 Wi-Fi")
+    func nonProxyUtunAndWifiAssistClassificationAccuracy() {
+        // 16a. Tailscale 非全局 Exit Node：usesInterfaceType(.other) == false，但 availableInterfaces 含 utun4
+        let tailscaleVpnSig = LunaNetworkPathClassifier.vpnInterfaceSignature(
+            usesOtherInterface: false,
+            availableInterfaceNamesAndTypes: [
+                (name: "en0", isOther: false),
+                (name: "utun4", isOther: true)
+            ]
+        )
+        #expect(tailscaleVpnSig.isEmpty)
+
+        // __SCOPED__ 含 utun8 但内部代理开关全为 0 -> 不视为代理启用
+        let tailscaleProxyDict: [String: Any] = [
+            "HTTPEnable": 0,
+            "HTTPSEnable": 0,
+            "SOCKSEnable": 0,
+            "ProxyAutoConfigEnable": 0,
+            "__SCOPED__": [
+                "utun8": [
+                    "HTTPEnable": 0,
+                    "HTTPSEnable": 0,
+                    "SOCKSEnable": 0,
+                    "ProxyAutoConfigEnable": 0
+                ]
+            ]
+        ]
+        let tailscaleProxySig = LunaNetworkPathClassifier.systemProxySignature(from: tailscaleProxyDict)
+        #expect(!tailscaleProxySig.contains("scoped="))
+        #expect(LunaNetworkPathClassifier.isSystemProxyEnabled(proxySignature: tailscaleProxySig) == false)
+        #expect(
+            LunaNetworkPathClassifier.isVPNOrProxyActive(
+                vpnSignature: tailscaleVpnSig,
+                proxySignature: tailscaleProxySig
+            ) == false
+        )
+
+        // 16b. 真实全局 VPN（默认路由走 .other）或 __SCOPED__["utun3"] 开了 HTTP 代理 -> 准确识别为 VPN/代理激活
+        let globalVpnSig = LunaNetworkPathClassifier.vpnInterfaceSignature(
+            usesOtherInterface: true,
+            availableInterfaceNamesAndTypes: [
+                (name: "en0", isOther: false),
+                (name: "utun3", isOther: true)
+            ]
+        )
+        #expect(globalVpnSig == "utun3")
+        #expect(
+            LunaNetworkPathClassifier.isVPNOrProxyActive(
+                vpnSignature: globalVpnSig,
+                proxySignature: ""
+            ) == true
+        )
+
+        let scopedProxyDict: [String: Any] = [
+            "HTTPEnable": 0,
+            "__SCOPED__": [
+                "utun3": [
+                    "HTTPEnable": 1,
+                    "HTTPProxy": "127.0.0.1",
+                    "HTTPPort": 7890
+                ],
+                "utun8": [
+                    "HTTPEnable": 0
+                ]
+            ]
+        ]
+        let scopedProxySig = LunaNetworkPathClassifier.systemProxySignature(from: scopedProxyDict)
+        #expect(scopedProxySig.contains("scoped=utun3"))
+        #expect(!scopedProxySig.contains("utun8"))
+        #expect(LunaNetworkPathClassifier.isSystemProxyEnabled(proxySignature: scopedProxySig) == true)
+        #expect(
+            LunaNetworkPathClassifier.isVPNOrProxyActive(
+                vpnSignature: "",
+                proxySignature: scopedProxySig
+            ) == true
+        )
+
+        // 16c. Wi-Fi Assist：系统切走蜂窝（usesCellular == true, usesWiFi == false），但 availableInterfaces 仍含 wifi
+        let wifiAssist = LunaNetworkPathClassifier.classifyNetworkFlags(
+            usesWired: false,
+            usesWiFi: false,
+            usesCellular: true,
+            availableHasWired: false,
+            availableHasWiFi: true,
+            availableHasCellular: true
+        )
+        #expect(wifiAssist.isOnWiFi == false)
+        #expect(wifiAssist.isOnCellularOnly == true)
+
+        // 16d. 全局 VPN 接管默认路由隐藏所有物理接口类型：回看 availableInterfaces 准确识别底层 Wi-Fi
+        let globalVpnOverWiFi = LunaNetworkPathClassifier.classifyNetworkFlags(
+            usesWired: false,
+            usesWiFi: false,
+            usesCellular: false,
+            availableHasWired: false,
+            availableHasWiFi: true,
+            availableHasCellular: false
+        )
+        #expect(globalVpnOverWiFi.isOnWiFi == true)
+        #expect(globalVpnOverWiFi.isOnCellularOnly == false)
+    }
 }

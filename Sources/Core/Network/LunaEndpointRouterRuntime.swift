@@ -100,12 +100,18 @@ public final class LunaEndpointRouter {
 
     /// 当前网络签名（供 IPv6 熔断冷却与回前台冷却绕过判断使用）
     public var currentNetworkSignature: String {
-        if !hasNetworkPath { return "offline" }
-        let base: String
-        if isOnWiFi { base = "wifi" }
-        else if isOnCellularOnly { base = "cellular" }
-        else { base = "other" }
-        return "\(base)|v6=\(pathSupportsIPv6 ? 1 : 0)|vpn=\(pathVPNInterfaceSignature)"
+        LunaNetworkPathClassifier.networkSignature(
+            isSatisfied: hasNetworkPath,
+            isOnWiFi: isOnWiFi,
+            isOnCellularOnly: isOnCellularOnly,
+            supportsIPv6: pathSupportsIPv6,
+            vpnSignature: pathVPNInterfaceSignature,
+            proxySignature: pathProxySignature
+        )
+    }
+
+    private var shouldSkipLANForCurrentNetwork: Bool {
+        isOnCellularOnly || (isVPNActive && !isOnWiFi)
     }
 
     /// 判断当前是否处于「5G 蜂窝网络但仍绑着局域网地址」的不兼容状态
@@ -157,11 +163,13 @@ public final class LunaEndpointRouter {
     @ObservationIgnored private var pendingRouteEvaluationAfterStream = false
     @ObservationIgnored private var pendingForcedReevaluationReason: String? = nil
     @ObservationIgnored private var pendingForcedReevaluationIsForce: Bool = false
+    @ObservationIgnored private var routeStateGeneration: UInt64 = 0
     @ObservationIgnored private var isAppActive: Bool = true
     @ObservationIgnored private var lastRouteEvaluationAt: Date = .distantPast
     @ObservationIgnored private var serverPingPath: String = "/api/luna/ping"
     @ObservationIgnored private var pathSupportsIPv6: Bool = true
     @ObservationIgnored private var pathVPNInterfaceSignature: String = ""
+    @ObservationIgnored private var pathProxySignature: String = ""
     @ObservationIgnored private var pathTransitionFingerprint: String = ""
     @ObservationIgnored private var lastRelayCapabilityRefreshAt: Date = .distantPast
     @ObservationIgnored private var ipv6CircuitBreaker = LunaNetworkPathClassifier.makeStandardIPv6CircuitBreaker()
@@ -188,13 +196,7 @@ public final class LunaEndpointRouter {
         monitorStarted = true
         syncTLSPinsFromConfig()
         monitor.pathUpdateHandler = { [weak self] path in
-            let satisfied = (path.status == .satisfied)
-            let wired = path.usesInterfaceType(.wiredEthernet)
-            let wifi = path.usesInterfaceType(.wifi) || wired
-            let cellular = path.usesInterfaceType(.cellular) && !wifi
-            let supportsIPv6 = path.supportsIPv6
-            let vpnSig = LunaNetworkPathClassifier.vpnInterfaceSignature(from: path)
-            let pathFingerprint = LunaNetworkPathClassifier.pathTransitionFingerprint(from: path)
+            let classified = LunaNetworkPathClassifier.classifyPath(from: path)
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let firstPath = !self.hasReceivedInitialPath
@@ -203,25 +205,33 @@ public final class LunaEndpointRouter {
                 let prevCellular = self.isOnCellularOnly
                 let prevSupportsIPv6 = self.pathSupportsIPv6
                 let prevVPNSig = self.pathVPNInterfaceSignature
+                let prevProxySig = self.pathProxySignature
+                let prevVPNActive = self.isVPNActive
                 let prevPathFingerprint = self.pathTransitionFingerprint
                 self.hasReceivedInitialPath = true
+                let vpnChanged = !firstPath && (
+                    prevVPNActive != classified.isVPNOrProxyActive
+                    || prevVPNSig != classified.vpnSignature
+                    || prevProxySig != classified.proxySignature
+                )
                 let changed = firstPath
-                    || prevSatisfied != satisfied
-                    || prevWiFi != wifi
-                    || prevCellular != cellular
-                    || prevSupportsIPv6 != supportsIPv6
-                    || prevVPNSig != vpnSig
-                    || (!prevPathFingerprint.isEmpty && prevPathFingerprint != pathFingerprint)
-                self.hasNetworkPath = satisfied
-                self.isOnWiredEthernet = wired
-                self.isOnWiFi = wifi
-                self.isOnCellularOnly = cellular
-                self.pathSupportsIPv6 = supportsIPv6
-                self.isPathIPv6Supported = supportsIPv6
-                self.pathVPNInterfaceSignature = vpnSig
-                self.pathTransitionFingerprint = pathFingerprint
-                self.isVPNActive = !vpnSig.isEmpty
-                if !satisfied {
+                    || prevSatisfied != classified.isSatisfied
+                    || prevWiFi != classified.isOnWiFi
+                    || prevCellular != classified.isOnCellularOnly
+                    || prevSupportsIPv6 != classified.supportsIPv6
+                    || vpnChanged
+                    || (!prevPathFingerprint.isEmpty && prevPathFingerprint != classified.fingerprint)
+                self.hasNetworkPath = classified.isSatisfied
+                self.isOnWiredEthernet = classified.isOnWiredEthernet
+                self.isOnWiFi = classified.isOnWiFi
+                self.isOnCellularOnly = classified.isOnCellularOnly
+                self.pathSupportsIPv6 = classified.supportsIPv6
+                self.isPathIPv6Supported = classified.supportsIPv6
+                self.pathVPNInterfaceSignature = classified.vpnSignature
+                self.pathProxySignature = classified.proxySignature
+                self.pathTransitionFingerprint = classified.fingerprint
+                self.isVPNActive = classified.isVPNOrProxyActive
+                if !classified.isSatisfied {
                     if self.noNetworkSince == nil {
                         self.noNetworkSince = Date()
                         self.isNoNetworkGraceExpired = false
@@ -238,31 +248,42 @@ public final class LunaEndpointRouter {
                     self.noNetworkSince = nil
                     self.isNoNetworkGraceExpired = false
                 }
-                if wifi && satisfied {
+                if classified.isOnWiFi && classified.isSatisfied {
                     self.startBonjourDiscoveryIfNeeded()
                 } else {
                     self.stopBonjourDiscovery()
                 }
                 if changed {
                     if !firstPath {
+                        self.routeStateGeneration &+= 1
                         self.ipv6CircuitBreaker.markNetworkTransition(networkSignature: self.currentNetworkSignature)
                         self.ipv6CooldownUntil = self.ipv6CircuitBreaker.openUntil
                         self.lastIPv6ProbeStatus = .untested
                         self.lastBetterCandidateURL = nil
                         self.consecutiveBetterCandidateCount = 0
+                        // 切网或 VPN 变化后立即刷新探活连接池，避免探测复用旧网卡/旧 utun 半开套接字
+                        LunaNetworkTransport.shared.refreshProbeSession()
                     }
                     if firstPath {
                         await self.evaluateBestEndpointIfNeeded(reason: "initial-network-path")
-                    } else if satisfied && cellular && self.isCellularStuckOnLocalEndpoint {
+                    } else if vpnChanged && classified.isSatisfied {
+                        // VPN 开启或关闭：取消防抖，立即丢弃旧 TCP/SSE 连接池并零延迟重探（确保开 VPN 后秒切公网中转）
+                        self.networkDebounceTask?.cancel()
+                        self.networkDebounceTask = nil
+                        if classified.isVPNOrProxyActive && self.resolvedActiveEndpointKind.isDirectChannel {
+                            await APIClient.shared.resetConnectionsForRouteSwitch()
+                        }
+                        await self.evaluateBestEndpointIfNeeded(reason: "vpn-state-change", force: true, bypassThrottle: true)
+                    } else if classified.isSatisfied && classified.isOnCellularOnly && self.isCellularStuckOnLocalEndpoint {
                         // 5G 切网且当前仍绑局域网地址：零等待立刻快切中转，不干等 1.5s 防抖；并安排 1.8s 后补探 IPv6 直连
                         await self.evaluateBestEndpointIfNeeded(reason: "cellular-fast-switch", force: true)
                         self.scheduleCellularIPv6FollowUpProbeIfNeeded()
                     } else {
-                        if !prevSatisfied && satisfied {
+                        if !prevSatisfied && classified.isSatisfied {
                             LunaMausBotStore.shared.wakeSSEIfReconnectingOrStale()
                         }
                         self.scheduleDebouncedNetworkEvaluation(reason: "network-path-change")
-                        if satisfied && cellular {
+                        if classified.isSatisfied && classified.isOnCellularOnly {
                             self.scheduleCellularIPv6FollowUpProbeIfNeeded()
                         }
                     }
@@ -284,39 +305,44 @@ public final class LunaEndpointRouter {
     }
 
     /// App 回到前台或从控制中心恢复活跃（`.inactive -> .active`）时调用：
-    /// 立刻核对最新系统网络与代理指纹（补齐后台/控制中心关 VPN 未触发 NWPathMonitor 的盲区），
-    /// 若网络变化或当前处于公网中转且存在直连候选，立即清空 IPv6 熔断并触发重新竞速。
-    public func handleAppBecameActive(fromBackground: Bool) {
+    /// 立刻核对最新系统网络与代理指纹（补齐后台/控制中心开关 VPN 未触发 NWPathMonitor 的盲区），
+    /// 若 VPN 状态变化，串行完成连接池重置与旧 SSE 停止，再返回 `vpnChanged` 供上层协调器按 `"vpn-state-change"` 接管重连；
+    /// 若是从控制中心恢复活跃（`fromBackground == false`），由路由器直接串行触发重新竞速。
+    @discardableResult
+    public func handleAppBecameActive(fromBackground: Bool) async -> Bool {
         isAppActive = true
         var networkChanged = false
+        var vpnChanged = false
         if monitorStarted {
-            let path = monitor.currentPath
-            let satisfied = (path.status == .satisfied)
-            let wired = path.usesInterfaceType(.wiredEthernet)
-            let wifi = path.usesInterfaceType(.wifi) || wired
-            let cellular = path.usesInterfaceType(.cellular) && !wifi
-            let supportsIPv6 = path.supportsIPv6
-            let vpnSig = LunaNetworkPathClassifier.vpnInterfaceSignature(from: path)
-            let nextFingerprint = LunaNetworkPathClassifier.pathTransitionFingerprint(from: path)
-
+            let classified = LunaNetworkPathClassifier.classifyPath(from: monitor.currentPath)
+            vpnChanged = hasReceivedInitialPath && (
+                isVPNActive != classified.isVPNOrProxyActive
+                || pathVPNInterfaceSignature != classified.vpnSignature
+                || pathProxySignature != classified.proxySignature
+            )
             networkChanged = hasReceivedInitialPath && (
-                hasNetworkPath != satisfied
-                || isOnWiFi != wifi
-                || isOnCellularOnly != cellular
-                || pathSupportsIPv6 != supportsIPv6
-                || pathVPNInterfaceSignature != vpnSig
-                || (!pathTransitionFingerprint.isEmpty && pathTransitionFingerprint != nextFingerprint)
+                hasNetworkPath != classified.isSatisfied
+                || isOnWiFi != classified.isOnWiFi
+                || isOnCellularOnly != classified.isOnCellularOnly
+                || pathSupportsIPv6 != classified.supportsIPv6
+                || vpnChanged
+                || (!pathTransitionFingerprint.isEmpty && pathTransitionFingerprint != classified.fingerprint)
             )
             hasReceivedInitialPath = true
-            hasNetworkPath = satisfied
-            isOnWiredEthernet = wired
-            isOnWiFi = wifi
-            isOnCellularOnly = cellular
-            pathSupportsIPv6 = supportsIPv6
-            isPathIPv6Supported = supportsIPv6
-            pathVPNInterfaceSignature = vpnSig
-            pathTransitionFingerprint = nextFingerprint
-            isVPNActive = !vpnSig.isEmpty
+            hasNetworkPath = classified.isSatisfied
+            isOnWiredEthernet = classified.isOnWiredEthernet
+            isOnWiFi = classified.isOnWiFi
+            isOnCellularOnly = classified.isOnCellularOnly
+            pathSupportsIPv6 = classified.supportsIPv6
+            isPathIPv6Supported = classified.supportsIPv6
+            pathVPNInterfaceSignature = classified.vpnSignature
+            pathProxySignature = classified.proxySignature
+            pathTransitionFingerprint = classified.fingerprint
+            isVPNActive = classified.isVPNOrProxyActive
+        }
+
+        if networkChanged || vpnChanged {
+            routeStateGeneration &+= 1
         }
 
         let isOnRelay = !resolvedActiveEndpointKind.isDirectChannel
@@ -327,15 +353,19 @@ public final class LunaEndpointRouter {
                 lastIPv6ProbeStatus = .untested
                 lastBetterCandidateURL = nil
                 consecutiveBetterCandidateCount = 0
+                LunaNetworkTransport.shared.refreshProbeSession()
+            }
+            if vpnChanged && hasNetworkPath {
+                // 串行等待连接池复位与旧 SSE 停止，彻底杜绝与 AppSyncCoordinator.syncAll 并发竞态及半开死 SSE 残留
+                await APIClient.shared.resetConnectionsForRouteSwitch()
+                LunaMausBotStore.shared.stopEventStream()
             }
             if !fromBackground && hasNetworkPath {
-                // `.inactive -> .active`（如拉控制中心关 VPN）不走 AppSyncCoordinator.foreground，由路由器直接触发重评；
+                // `.inactive -> .active`（如拉控制中心开关 VPN）不走 AppSyncCoordinator.foreground，由路由器直接串行重评；
                 // 未检测到网络路径变化时仅跳过 2 秒节流，保留流式防打断与滞回门控。
-                let reason = networkChanged ? "network-path-change" : "app-became-active"
-                let shouldForce = networkChanged
-                Task { @MainActor [weak self] in
-                    await self?.evaluateBestEndpointIfNeeded(reason: reason, force: shouldForce, bypassThrottle: true)
-                }
+                let reason = vpnChanged ? "vpn-state-change" : (networkChanged ? "network-path-change" : "app-became-active")
+                let shouldForce = networkChanged || vpnChanged
+                await evaluateBestEndpointIfNeeded(reason: reason, force: shouldForce, bypassThrottle: true)
             }
         }
         // 确保中转态回到前台后恢复周期轻探
@@ -347,6 +377,7 @@ public final class LunaEndpointRouter {
             )
             scheduleDirectUpgradeCheckIfNeeded(currentKind: resolvedActiveEndpointKind, allSpecs: allSpecs)
         }
+        return vpnChanged
     }
 
     /// App 进入后台时暂停中转态后台周期轻探省电
@@ -646,8 +677,9 @@ public final class LunaEndpointRouter {
             candidates: candidates,
             expectedEnvId: expectedEnvId,
             expectedServerId: expectedServerId,
-            isOnCellularOnly: self.isOnCellularOnly,
+            isOnCellularOnly: self.shouldSkipLANForCurrentNetwork,
             skipIPv6Direct: skipIPv6,
+            isVPNOrProxyActive: self.isVPNActive,
             tier1DelayMs: LunaHappyEyeballsRacer.defaultTier1DelayMs,
             tier2DelayMs: LunaHappyEyeballsRacer.defaultTier2DelayMs,
             tier3DelayMs: LunaHappyEyeballsRacer.defaultTier3DelayMs,
@@ -1105,6 +1137,11 @@ public final class LunaEndpointRouter {
             }
         }
 
+        if reason == "vpn-state-change" || reason == "network-path-change" {
+            LunaNetworkTransport.shared.refreshProbeSession()
+        }
+
+        let startGeneration = routeStateGeneration
         if let winner = await raceEndpoints(
             allSpecs,
             expectedEnvId: expectedEnv.isEmpty ? nil : expectedEnv,
@@ -1112,6 +1149,8 @@ public final class LunaEndpointRouter {
             timeoutSeconds: nil,
             bypassIPv6CircuitBreaker: shouldResetIPv6Breaker
         ) {
+            // 代数防写回：竞速期间若网络或 VPN 状态再次变化，丢弃过期探针结果，交由 defer 补跑最新一代探测
+            guard startGeneration == routeStateGeneration else { return }
             guard LunaHappyEyeballsRacer.isOutcomeAuthorized(
                 winner,
                 expectedEnvId: expectedEnv.isEmpty ? nil : expectedEnv,
@@ -1132,12 +1171,17 @@ public final class LunaEndpointRouter {
                 lastBetterCandidateURL = nil
                 consecutiveBetterCandidateCount = 0
                 pendingRouteEvaluationAfterStream = false
-                // P0-3：即使最优端点与当前一致，网络恢复/切网/回前台时也立刻唤醒退避中的 SSE
-                if reason == "network-path-change" || reason == AppSyncTrigger.foreground.rawValue || isDisconnectRecovery {
-                    if reason == "network-path-change" {
+                // P0-3：即使最优端点与当前一致，网络恢复/切网/VPN切换/回前台时也立刻重置连接池并唤醒 SSE
+                if reason == "vpn-state-change" || reason == "network-path-change" || reason == AppSyncTrigger.foreground.rawValue || isDisconnectRecovery {
+                    if reason == "vpn-state-change" || reason == "network-path-change" {
                         await APIClient.shared.resetConnectionsForRouteSwitch()
                     }
-                    LunaMausBotStore.shared.wakeSSEIfReconnectingOrStale()
+                    if reason == "vpn-state-change" {
+                        LunaMausBotStore.shared.stopEventStream()
+                        LunaMausBotStore.shared.startEventStreamIfNeeded(forceRestartIfStale: true)
+                    } else {
+                        LunaMausBotStore.shared.wakeSSEIfReconnectingOrStale()
+                    }
                 }
                 scheduleDirectUpgradeCheckIfNeeded(currentKind: resolvedKind, allSpecs: allSpecs)
                 return
@@ -1182,8 +1226,10 @@ public final class LunaEndpointRouter {
             }
             scheduleDirectUpgradeCheckIfNeeded(currentKind: resolvedKind, allSpecs: allSpecs)
         } else {
-            // P0-4 兜底：5G 下若全部探针超时但存在 Relay 候选且当前仍绑着局域网地址，强制回落 Relay，绝不死锁 LAN
-            if isCellularStuckOnLocalEndpoint,
+            // P0-4 兜底：5G 绑 LAN 或开启 VPN 仍绑直连（LAN / IPv6）时，若全部探针超时且存在 Relay 候选，强制回落 Relay，绝不死锁旧直连
+            let shouldForceRelayFallback = isCellularStuckOnLocalEndpoint
+                || (isVPNActive && resolvedActiveEndpointKind.isDirectChannel)
+            if shouldForceRelayFallback,
                let fallbackRelay = allSpecs.first(where: { !$0.kind.isDirectChannel }) {
                 let fallbackURL = APIClient.trimBaseURL(fallbackRelay.url)
                 if !fallbackURL.isEmpty {

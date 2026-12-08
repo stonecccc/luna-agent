@@ -60,13 +60,18 @@ public final class AppSyncCoordinator {
         }
     }
 
-    func syncAll(trigger: AppSyncTrigger, store: LunaStore? = nil) async {
+    func syncAll(
+        trigger: AppSyncTrigger,
+        store: LunaStore? = nil,
+        vpnStateChanged: Bool = false
+    ) async {
         let router = LunaEndpointRouter.shared
         let currentNetSig = router.currentNetworkSignature
         let networkChangedSinceLastSync = !lastSyncNetworkSignature.isEmpty && lastSyncNetworkSignature != currentNetSig
         let stuckOnLanUnderCellular = router.isCellularStuckOnLocalEndpoint
 
         if trigger == .foreground,
+           !vpnStateChanged,
            !networkChangedSinceLastSync,
            !stuckOnLanUnderCellular,
            let last = lastFullSyncAt,
@@ -103,16 +108,26 @@ public final class AppSyncCoordinator {
             if trigger == .manualReconnect {
                 await router.forceRetestDirectConnection()
             } else if trigger == .foreground {
-                // P0-4 回前台「先连后探」零阻塞：若 5G 下仍绑 LAN 则 0ms 秒切中转，否则先连当前兼容通道，后台异步静默择优
-                _ = router.fastSwitchToRelayIfCellularOnLAN()
-                let shouldForceDirectProbe = networkChangedSinceLastSync
-                    || stuckOnLanUnderCellular
-                    || (!router.resolvedActiveEndpointKind.isDirectChannel && router.hasIPv6Candidate)
-                Task { @MainActor in
+                if vpnStateChanged {
+                    // 后台开关 VPN 回前台：先串行完成 "vpn-state-change" 重选路由并强重启同端点半开 SSE，
+                    // 再启动 Wave 1 业务同步，彻底消除与连接池复位的竞态
                     await router.evaluateBestEndpointIfNeeded(
-                        reason: trigger.rawValue,
-                        force: shouldForceDirectProbe
+                        reason: "vpn-state-change",
+                        force: true,
+                        bypassThrottle: true
                     )
+                } else {
+                    // P0-4 回前台「先连后探」零阻塞：若 5G 下仍绑 LAN 则 0ms 秒切中转，否则先连当前兼容通道，后台异步静默择优
+                    _ = router.fastSwitchToRelayIfCellularOnLAN()
+                    let shouldForceDirectProbe = networkChangedSinceLastSync
+                        || stuckOnLanUnderCellular
+                        || (!router.resolvedActiveEndpointKind.isDirectChannel && router.hasIPv6Candidate)
+                    Task { @MainActor in
+                        await router.evaluateBestEndpointIfNeeded(
+                            reason: trigger.rawValue,
+                            force: shouldForceDirectProbe
+                        )
+                    }
                 }
             }
 

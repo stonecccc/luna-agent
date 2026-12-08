@@ -50,15 +50,29 @@ struct LunaAgentApp: App {
                     didRunColdStart = true
                     await performColdStart()
                 }
-                .onChange(of: scenePhase) { _, newPhase in
+                .onChange(of: scenePhase) { oldPhase, newPhase in
                     if newPhase == .background {
                         wasInBackground = true
+                        LunaEndpointRouter.shared.handleAppEnteredBackground()
                         LunaMausBotStore.shared.stopEventStream()
                         LunaClientDiagnosticsBridge.shared.stopStreamForBackground()
-                    } else if newPhase == .active, didRunColdStart, wasInBackground {
-                        wasInBackground = false
-                        Task { await AppSyncCoordinator.shared.syncAll(trigger: .foreground, store: store) }
-                        LunaClientDiagnosticsBridge.shared.resumeIfEnabled()
+                    } else if newPhase == .active, didRunColdStart {
+                        if wasInBackground {
+                            wasInBackground = false
+                            Task {
+                                let vpnChanged = await LunaEndpointRouter.shared.handleAppBecameActive(fromBackground: true)
+                                await AppSyncCoordinator.shared.syncAll(
+                                    trigger: .foreground,
+                                    store: store,
+                                    vpnStateChanged: vpnChanged
+                                )
+                                LunaClientDiagnosticsBridge.shared.resumeIfEnabled()
+                            }
+                        } else if oldPhase == .inactive {
+                            Task {
+                                _ = await LunaEndpointRouter.shared.handleAppBecameActive(fromBackground: false)
+                            }
+                        }
                     }
                 }
         }
