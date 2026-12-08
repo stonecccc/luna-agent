@@ -432,7 +432,13 @@ public struct LunaMausBotChatView: View {
                                     let latestAssistantId = layout.latestAssistantId
                                     let activeFallbackConfirmMessageId = fallbackResolution.activeMessageId
                                     let supersededWidgetIds = LunaWidgetSupersedePolicy.supersededWidgetIds(in: messages)
-                                    ForEach(displayRows) { row in
+                                    let streamPartition = LunaInlineWidgetLayout.partitionForActiveStream(
+                                        rows: displayRows,
+                                        activeStreamTurnId: threadState.activeStreamBubble.turnId,
+                                        activeStreamStartedAtMs: threadState.activeStreamBubble.atMs,
+                                        isActiveStreamVisible: threadState.activeStreamBubble.isActive && threadState.activeStreamBubble.hasVisibleStreamingText
+                                    )
+                                    ForEach(streamPartition.rows) { row in
                                         messageRow(
                                             row.message,
                                             attachedWidgets: row.attachedWidgets,
@@ -459,6 +465,23 @@ public struct LunaMausBotChatView: View {
                                             }
                                         )
                                         .id("maus-active-stream-bubble")
+                                    }
+
+                                    // 属于当前流式回合的纯交互卡片固定锚定在活跃流式正文正下方，杜绝流式→落盘上下跳动
+                                    if !streamPartition.trailingWidgets.isEmpty {
+                                        ForEach(streamPartition.trailingWidgets) { widgetMsg in
+                                            messageRow(
+                                                widgetMsg,
+                                                attachedWidgets: [],
+                                                attachedMediaMessages: [],
+                                                allowPureEnglish: layout.lastUserWasPureEnglish,
+                                                latestAssistantId: latestAssistantId,
+                                                activeFallbackConfirmMessageId: nil,
+                                                supersededWidgetIds: supersededWidgetIds
+                                            )
+                                            .geometryGroup()
+                                            .id(widgetMsg.id)
+                                        }
                                     }
                                 }
 
@@ -655,8 +678,18 @@ public struct LunaMausBotChatView: View {
                                     }
                                 }
 
-                                let currentRows = LunaInlineWidgetLayout.arrange(displayedMessages)
-                                let hostId = LunaInlineWidgetLayout.hostMessageId(forWidgetId: widgetId, in: currentRows) ?? widgetId
+                                let rawRows = LunaInlineWidgetLayout.arrange(displayedMessages)
+                                let streamPart = LunaInlineWidgetLayout.partitionForActiveStream(
+                                    rows: rawRows,
+                                    activeStreamTurnId: threadState.activeStreamBubble.turnId,
+                                    activeStreamStartedAtMs: threadState.activeStreamBubble.atMs,
+                                    isActiveStreamVisible: threadState.activeStreamBubble.isActive && threadState.activeStreamBubble.hasVisibleStreamingText
+                                )
+                                let hostId = LunaInlineWidgetLayout.hostMessageId(
+                                    forWidgetId: widgetId,
+                                    in: streamPart.rows,
+                                    trailingWidgets: streamPart.trailingWidgets
+                                ) ?? widgetId
                                 let anchorId = LunaInlineWidgetLayout.widgetAnchorId(for: widgetId)
 
                                 // 阶段 1：先滚到 LazyVStack 的直接子视图宿主 ID，强制实例化宿主行及其内部卡片锚点
@@ -1196,8 +1229,18 @@ public struct LunaMausBotChatView: View {
                             guard !Task.isCancelled else { return }
                         }
                     }
-                    let currentRows = LunaInlineWidgetLayout.arrange(displayedMessages)
-                    let hostId = LunaInlineWidgetLayout.hostMessageId(forWidgetId: widgetId, in: currentRows) ?? widgetId
+                    let rawRows = LunaInlineWidgetLayout.arrange(displayedMessages)
+                    let streamPart = LunaInlineWidgetLayout.partitionForActiveStream(
+                        rows: rawRows,
+                        activeStreamTurnId: threadState.activeStreamBubble.turnId,
+                        activeStreamStartedAtMs: threadState.activeStreamBubble.atMs,
+                        isActiveStreamVisible: threadState.activeStreamBubble.isActive && threadState.activeStreamBubble.hasVisibleStreamingText
+                    )
+                    let hostId = LunaInlineWidgetLayout.hostMessageId(
+                        forWidgetId: widgetId,
+                        in: streamPart.rows,
+                        trailingWidgets: streamPart.trailingWidgets
+                    ) ?? widgetId
                     issueCollectionScroll(.item(id: .message(hostId), animated: true))
                     flashWidgetHighlight(widgetId)
                 }
@@ -1319,7 +1362,13 @@ public struct LunaMausBotChatView: View {
             let lastMsgId = messages.last?.id
             let jobActive = currentJob?.isActive == true
             let supersededWidgetIds = LunaWidgetSupersedePolicy.supersededWidgetIds(in: messages)
-            for row in displayRows {
+            let streamPartition = LunaInlineWidgetLayout.partitionForActiveStream(
+                rows: displayRows,
+                activeStreamTurnId: threadState.activeStreamBubble.turnId,
+                activeStreamStartedAtMs: threadState.activeStreamBubble.atMs,
+                isActiveStreamVisible: threadState.activeStreamBubble.isActive && threadState.activeStreamBubble.hasVisibleStreamingText
+            )
+            for row in streamPartition.rows {
                 let msg = row.message
                 let isStreamingMsg = LunaStreamBubbleCoordinator.isMessageActivelyStreaming(
                     messageId: msg.id,
@@ -1418,6 +1467,32 @@ public struct LunaMausBotChatView: View {
                             }
                         )
                     
+                })
+            }
+
+            // 属于当前流式回合的纯交互卡片固定锚定在活跃流式正文正下方，杜绝流式→落盘上下跳动
+            for widgetMsg in streamPartition.trailingWidgets {
+                let isQuoted = pendingQuote?.messageId == widgetMsg.id
+                let isCopied = copiedMessageId == widgetMsg.id
+                let activeHighlight: String? = (highlightedWidgetId == widgetMsg.id) ? widgetMsg.id : nil
+                let isSuperseded = supersededWidgetIds.contains(widgetMsg.id)
+                var h = Hasher()
+                h.combine(widgetMsg)
+                h.combine(isQuoted)
+                h.combine(isCopied)
+                h.combine(activeHighlight)
+                h.combine(isSuperseded)
+                let widgetRowSuperseded: Set<String> = isSuperseded ? [widgetMsg.id] : []
+                entries.append(LunaChatCollectionEntry(id: .message(widgetMsg.id), signature: h.finalize()) {
+                    messageRow(
+                        widgetMsg,
+                        attachedWidgets: [],
+                        attachedMediaMessages: [],
+                        allowPureEnglish: layout.lastUserWasPureEnglish,
+                        latestAssistantId: latestAssistantId,
+                        activeFallbackConfirmMessageId: nil,
+                        supersededWidgetIds: widgetRowSuperseded
+                    )
                 })
             }
         }

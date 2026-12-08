@@ -111,8 +111,10 @@ public enum LunaStreamBubbleCoordinator {
                rTurn == streamTurn {
                 return true
             }
-            // 2. 已封口流式占位：只要服务端已存在不早于它发起时间的助手消息，即可安全退役
+            // 2. 已封口流式占位：只要服务端已存在不早于它发起时间的非 widget 正文/附件助手消息，即可安全退役
+            // （注意：纯 widget 卡片落库不代表正文已落库，严禁据此误删已封口的流式正文占位）
             if stream.turnTerminal == true,
+               !r.isWidget,
                let rAt = r.atMs, sAt > 0, rAt >= sAt - 2_000 {
                 return true
             }
@@ -204,6 +206,29 @@ public enum LunaStreamBubbleCoordinator {
             || low.contains("reply")
             || low == "done"
             || low == "completed"
+    }
+
+    /// 判断触发消息同步的 SSE 事件是否应立即封口当前活跃尾流式气泡：
+    /// 当仅因 `show_widget` / `attach_file` 工具完成触发拉取（且非轮次终止事件）时，
+    /// 不应提前封口，避免把同一回合正文切成两段导致交互卡片在文字中间或上方跳动。
+    public static func shouldSealActiveStreamBubbleForSSE(
+        rawType: String,
+        kind: String,
+        isWidgetTool: Bool,
+        isAttachTool: Bool
+    ) -> Bool {
+        if isTurnTerminalSSEEvent(rawType: rawType) {
+            return true
+        }
+        let lowerKind = kind.lowercased()
+        let lowerRaw = rawType.lowercased()
+        if lowerKind == "message.patch" || lowerKind.contains("widget") || lowerRaw.contains("widget") {
+            return false
+        }
+        if isWidgetTool || isAttachTool {
+            return false
+        }
+        return true
     }
 
     /// 判断当前线程消息是否应被视为“仍在流式输出”（仅未封口的 stream- 占位，或服务端显式标 turnTerminal==false 且本线程正在执行）

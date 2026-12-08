@@ -29,6 +29,7 @@ func extractMarkedBlock(from source: String, begin: String, end: String, label: 
 }
 
 let streamCore = readSource("Packages/LunaCore/Sources/LunaCore/LunaStreamBubbleCore.swift")
+let widgetOrderCore = readSource("Packages/LunaCore/Sources/LunaCore/LunaInlineWidgetOrderCore.swift")
 
 let widgetModelsSource = readSource("Sources/Domain/WidgetModels.swift")
 guard let arrangeStart = widgetModelsSource.range(of: "public struct LunaInlineWidgetRow"),
@@ -124,6 +125,8 @@ public enum LunaMarkdownView {
 }
 
 \(streamCore)
+
+\(widgetOrderCore)
 
 \(inlineWidgetCore)
 

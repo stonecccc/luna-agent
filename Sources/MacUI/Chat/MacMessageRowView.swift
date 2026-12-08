@@ -5,12 +5,14 @@ import SwiftUI
 
 struct MacMessageRowView: View {
     let message: LunaMausMessage
+    let attachedWidgets: [LunaMausMessage]
+    let attachedMediaMessages: [LunaMausMessage]
     let bot: LunaMausBot
     let botDisplayName: String
     let threadId: String
     let allowPureEnglish: Bool
-    let isHighlightedWidget: Bool
-    let isSupersededWidget: Bool
+    let highlightedWidgetId: String?
+    let supersededWidgetIds: Set<String>
     let isCopied: Bool
     let fontScale: Double
     let onCopy: () -> Void
@@ -21,7 +23,36 @@ struct MacMessageRowView: View {
     @State private var isHovered = false
 
     private var extractedAttachments: (cleanText: String, images: [LunaChatAttachmentItem], files: [LunaChatAttachmentItem]) {
-        LunaMessageAttachmentsExtractor.extract(from: message)
+        let base = LunaMessageAttachmentsExtractor.extract(from: message)
+        guard !attachedMediaMessages.isEmpty else { return base }
+        var images: [LunaChatAttachmentItem] = []
+        var files: [LunaChatAttachmentItem] = []
+        var seenImg = Set<String>()
+        var seenFile = Set<String>()
+        for mediaMsg in attachedMediaMessages {
+            let ex = LunaMessageAttachmentsExtractor.extract(from: mediaMsg)
+            for img in ex.images where seenImg.insert(img.id).inserted { images.append(img) }
+            for f in ex.files where seenFile.insert(f.id).inserted { files.append(f) }
+        }
+        for img in base.images where seenImg.insert(img.id).inserted { images.append(img) }
+        for f in base.files where seenFile.insert(f.id).inserted { files.append(f) }
+        return (base.cleanText, images, files)
+    }
+
+    private var effectiveWidgets: [LunaMausMessage] {
+        var raw = attachedWidgets
+        if message.isWidget && !raw.contains(where: { $0.effectiveWidgetDeduplicationKey == message.effectiveWidgetDeduplicationKey }) {
+            raw.insert(message, at: 0)
+        }
+        var seen = Set<String>()
+        return raw.filter { seen.insert($0.effectiveWidgetDeduplicationKey).inserted }
+    }
+
+    private var isPureWidgetMessage: Bool {
+        message.isWidget
+            && imageAttachments.isEmpty
+            && otherAttachments.isEmpty
+            && ((message.kind ?? "").lowercased() == "widget" || !hasText)
     }
 
     private var cleanedText: String {
@@ -132,7 +163,7 @@ struct MacMessageRowView: View {
                     .equatable()
             }
 
-            if hasText {
+            if !isPureWidgetMessage && hasText {
                 MacMarkdownView(
                     text: cleanedText,
                     isUser: false,
@@ -142,15 +173,20 @@ struct MacMessageRowView: View {
                 .equatable()
             }
 
-            if message.widget != nil {
-                LunaWidgetCardView(
-                    message: message,
-                    bot: bot,
-                    threadId: threadId,
-                    compact: false,
-                    isHighlighted: isHighlightedWidget,
-                    isSuperseded: isSupersededWidget
-                )
+            if !effectiveWidgets.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(effectiveWidgets) { widgetMsg in
+                        LunaWidgetCardView(
+                            message: widgetMsg,
+                            bot: bot,
+                            threadId: threadId,
+                            compact: false,
+                            isHighlighted: highlightedWidgetId == widgetMsg.id,
+                            isSuperseded: supersededWidgetIds.contains(widgetMsg.id)
+                        )
+                        .id(LunaInlineWidgetLayout.widgetAnchorId(for: widgetMsg.id))
+                    }
+                }
                 .padding(.top, 2)
             }
 
