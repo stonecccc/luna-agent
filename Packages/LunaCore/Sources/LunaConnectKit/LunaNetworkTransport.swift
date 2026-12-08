@@ -217,6 +217,14 @@ public final class LunaNetworkTransport: @unchecked Sendable {
         removed?.invalidateAll()
     }
 
+    internal func hasNodePool(for nodeId: String) -> Bool {
+        let key = nodeId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return false }
+        lock.lock()
+        defer { lock.unlock() }
+        return nodePools[key] != nil
+    }
+
     // MARK: - 统一便捷请求入口
 
     public func data(
@@ -274,7 +282,10 @@ public final class LunaNetworkTransport: @unchecked Sendable {
 
     // MARK: - 统一会话配置工厂
 
-    static func makeSession(_ kind: PoolKind) -> URLSession {
+    static func makeSession(
+        _ kind: PoolKind,
+        delegate: URLSessionDelegate = LunaDirectTLSURLSessionDelegate.shared
+    ) -> URLSession {
         let cfg: URLSessionConfiguration
         switch kind {
         case .api:
@@ -350,15 +361,17 @@ public final class LunaNetworkTransport: @unchecked Sendable {
         }
         return URLSession(
             configuration: cfg,
-            delegate: LunaDirectTLSURLSessionDelegate.shared,
+            delegate: delegate,
             delegateQueue: nil
         )
     }
 }
 
-/// 单节点专属网络连接池（仅持有该节点的路由敏感会话与探活会话，切网或下线时与其他节点完全隔离）。
+/// 单节点专属网络连接池（独立持有路由敏感会话、探活会话、专属 TLS SPKI 钉扎表与 Delegate，切网或下线时与其他节点完全隔离）。
 public final class LunaNodeTransportPool: @unchecked Sendable {
     public let nodeId: String
+    public let pinStore: LunaDirectTLSPinningStore
+    public let tlsDelegate: LunaDirectTLSURLSessionDelegate
     private let lock = NSLock()
     private var _routeGeneration: UInt64 = 0
     private var _lastResetMode: LunaSessionResetMode?
@@ -372,13 +385,17 @@ public final class LunaNodeTransportPool: @unchecked Sendable {
 
     init(nodeId: String) {
         self.nodeId = nodeId
-        self._apiSession = LunaNetworkTransport.makeSession(.api)
-        self._gatewayRPCSession = LunaNetworkTransport.makeSession(.gatewayRPC)
-        self._gatewayLongAISession = LunaNetworkTransport.makeSession(.gatewayLongAI)
-        self._sseSession = LunaNetworkTransport.makeSession(.sse)
-        self._mediaSession = LunaNetworkTransport.makeSession(.media)
-        self._uploadSession = LunaNetworkTransport.makeSession(.upload)
-        self._probeSession = LunaNetworkTransport.makeSession(.probe)
+        let store = LunaDirectTLSPinningStore(userDefaults: nil)
+        let delegate = LunaDirectTLSURLSessionDelegate(pinStore: store)
+        self.pinStore = store
+        self.tlsDelegate = delegate
+        self._apiSession = LunaNetworkTransport.makeSession(.api, delegate: delegate)
+        self._gatewayRPCSession = LunaNetworkTransport.makeSession(.gatewayRPC, delegate: delegate)
+        self._gatewayLongAISession = LunaNetworkTransport.makeSession(.gatewayLongAI, delegate: delegate)
+        self._sseSession = LunaNetworkTransport.makeSession(.sse, delegate: delegate)
+        self._mediaSession = LunaNetworkTransport.makeSession(.media, delegate: delegate)
+        self._uploadSession = LunaNetworkTransport.makeSession(.upload, delegate: delegate)
+        self._probeSession = LunaNetworkTransport.makeSession(.probe, delegate: delegate)
     }
 
     public var routeGeneration: UInt64 {
@@ -448,13 +465,13 @@ public final class LunaNodeTransportPool: @unchecked Sendable {
             _uploadSession
         ]
         let oldProbe = _probeSession
-        _apiSession = LunaNetworkTransport.makeSession(.api)
-        _gatewayRPCSession = LunaNetworkTransport.makeSession(.gatewayRPC)
-        _gatewayLongAISession = LunaNetworkTransport.makeSession(.gatewayLongAI)
-        _sseSession = LunaNetworkTransport.makeSession(.sse)
-        _mediaSession = LunaNetworkTransport.makeSession(.media)
-        _uploadSession = LunaNetworkTransport.makeSession(.upload)
-        _probeSession = LunaNetworkTransport.makeSession(.probe)
+        _apiSession = LunaNetworkTransport.makeSession(.api, delegate: tlsDelegate)
+        _gatewayRPCSession = LunaNetworkTransport.makeSession(.gatewayRPC, delegate: tlsDelegate)
+        _gatewayLongAISession = LunaNetworkTransport.makeSession(.gatewayLongAI, delegate: tlsDelegate)
+        _sseSession = LunaNetworkTransport.makeSession(.sse, delegate: tlsDelegate)
+        _mediaSession = LunaNetworkTransport.makeSession(.media, delegate: tlsDelegate)
+        _uploadSession = LunaNetworkTransport.makeSession(.upload, delegate: tlsDelegate)
+        _probeSession = LunaNetworkTransport.makeSession(.probe, delegate: tlsDelegate)
         _routeGeneration &+= 1
         _lastResetMode = mode
         let gen = _routeGeneration
@@ -487,5 +504,6 @@ public final class LunaNodeTransportPool: @unchecked Sendable {
         for old in oldSessions {
             old.invalidateAndCancel()
         }
+        pinStore.clearAll()
     }
 }
