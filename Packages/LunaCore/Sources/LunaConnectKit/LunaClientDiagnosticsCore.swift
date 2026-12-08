@@ -268,27 +268,78 @@ public enum LunaClientDiagnosticsDNSResolver {
 }
 
 public enum LunaClientDiagnosticsErrorClassifier {
+    public static let passiveFullProbeThrottleSeconds: TimeInterval = 60.0
+
     public static func classify(error: Error) -> (code: String, message: String) {
         let ns = error as NSError
         if ns.domain == NSURLErrorDomain {
-            let name: String
             switch ns.code {
-            case NSURLErrorTimedOut: name = "NSURLErrorTimedOut"
-            case NSURLErrorCannotFindHost: name = "NSURLErrorCannotFindHost"
-            case NSURLErrorCannotConnectToHost: name = "NSURLErrorCannotConnectToHost"
-            case NSURLErrorNetworkConnectionLost: name = "NSURLErrorNetworkConnectionLost"
-            case NSURLErrorNotConnectedToInternet: name = "NSURLErrorNotConnectedToInternet"
-            case NSURLErrorDNSLookupFailed: name = "NSURLErrorDNSLookupFailed"
-            case NSURLErrorSecureConnectionFailed: name = "NSURLErrorSecureConnectionFailed"
-            case NSURLErrorServerCertificateUntrusted: name = "NSURLErrorServerCertificateUntrusted"
-            case NSURLErrorServerCertificateHasBadDate: name = "NSURLErrorServerCertificateHasBadDate"
-            case NSURLErrorServerCertificateHasUnknownRoot: name = "NSURLErrorServerCertificateHasUnknownRoot"
-            case NSURLErrorCancelled: name = "NSURLErrorCancelled"
-            default: name = "NSURLError_\(ns.code)"
+            case NSURLErrorSecureConnectionFailed,
+                 NSURLErrorServerCertificateUntrusted,
+                 NSURLErrorServerCertificateHasBadDate,
+                 NSURLErrorServerCertificateHasUnknownRoot,
+                 NSURLErrorServerCertificateNotYetValid,
+                 NSURLErrorClientCertificateRejected,
+                 NSURLErrorClientCertificateRequired:
+                return ("TLS_ERROR(URLError_\(ns.code))", ns.localizedDescription)
+            default:
+                return ("URLError_\(ns.code)", ns.localizedDescription)
             }
-            return (name, ns.localizedDescription)
         }
         return ("\(ns.domain)_\(ns.code)", ns.localizedDescription)
+    }
+
+    /// 决定被动上报是否应执行一次全量三路探测（开启联调 / IPv6 失败态 / 冷启回前台首探，带 60s 节流防高频打满）
+    public static func shouldRunPassiveFullProbes(
+        reason: String,
+        isIPv6Failed: Bool,
+        lastFullProbeAt: Date,
+        now: Date = Date(),
+        throttleSeconds: TimeInterval = passiveFullProbeThrottleSeconds
+    ) -> Bool {
+        guard now.timeIntervalSince(lastFullProbeAt) >= throttleSeconds else {
+            return false
+        }
+        if isIPv6Failed { return true }
+        switch reason.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "enabled", "cold-start", "foreground":
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// 组装诊断上报的 `ipv6Error`：始终保留底层真实 `URLError_-xxxx` / `TLS_ERROR` / `HTTP_xxx`，不再被单一折叠原因吞掉
+    public static func formatIPv6DiagnosticError(
+        probe: LunaClientDiagnosticProbe?,
+        fallbackReasonRaw: String?,
+        rawErrorCode: String?,
+        rawErrorDetail: String?
+    ) -> String? {
+        if let probe {
+            if probe.ok { return nil }
+            let code = probe.errorCode?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let msg = probe.error?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !code.isEmpty && !msg.isEmpty && !msg.contains(code) {
+                return "\(code): \(msg)"
+            }
+            if !code.isEmpty { return code }
+            if !msg.isEmpty { return msg }
+            return "UNKNOWN_PROBE_FAILURE"
+        }
+
+        let cleanReason = fallbackReasonRaw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let cleanCode = rawErrorCode?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let cleanDetail = rawErrorDetail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+        if !cleanCode.isEmpty {
+            let reasonPrefix = cleanReason.isEmpty ? "" : "\(cleanReason) | "
+            if !cleanDetail.isEmpty && !cleanDetail.contains(cleanCode) {
+                return "\(reasonPrefix)\(cleanCode): \(cleanDetail)"
+            }
+            return "\(reasonPrefix)\(cleanCode)"
+        }
+        return cleanReason.isEmpty ? nil : cleanReason
     }
 
     public static func routeLabel(for kindRaw: String) -> String {

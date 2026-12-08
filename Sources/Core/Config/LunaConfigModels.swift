@@ -251,6 +251,29 @@ public struct LunaAPIConfig: Codable, Hashable, Sendable {
         relayAPIKey = result.relayAPIKey
         return result.clearedCredential
     }
+
+    /// 改连本机助手时彻底清空旧远端主控机状态（Token、端点列表、直连身份、证书指纹与旧环境 ID）再写入本机配置。
+    public mutating func resetForLocalHost(baseURL: String, envId: String?) {
+        let previous = LunaLocalHostSwitchState<LunaEndpointCandidate>(
+            mausBotURL: mausBotURL,
+            mausBotToken: mausBotToken,
+            mausBotEndpoints: mausBotEndpoints,
+            directConnectServerId: directConnectServerId,
+            directConnectCertFingerprint: directConnectCertFingerprint,
+            serverEnvironmentId: serverEnvironmentId
+        )
+        let reset = LunaMacConnectionModeResolver.resetRemoteConfigForLocalHost(
+            localBaseURL: baseURL,
+            localEnvId: envId,
+            previous: previous
+        )
+        mausBotURL = reset.mausBotURL
+        mausBotToken = reset.mausBotToken
+        mausBotEndpoints = reset.mausBotEndpoints
+        directConnectServerId = reset.directConnectServerId
+        directConnectCertFingerprint = reset.directConnectCertFingerprint
+        serverEnvironmentId = reset.serverEnvironmentId
+    }
     public var resolvedRemoteConfigBaseURL: String { remoteConfigURL }
     public var resolvedAnnouncementBaseURL: String { !announcementURL.isEmpty ? announcementURL : (!remoteConfigURL.isEmpty ? remoteConfigURL : mausBotURL) }
     public var isConfigured: Bool { !mausBotURL.isEmpty || !relayBaseURL.isEmpty || !remoteConfigURL.isEmpty }

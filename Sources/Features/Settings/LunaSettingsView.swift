@@ -36,7 +36,7 @@ struct LunaSettingsView: View {
     private var directConnectSettings = LunaDirectConnectSettingsStore.shared
     #endif
 
-    @State private var showAvatarSkinPicker = false; @State private var showQRScanner = false; @State private var showManualConnectSheet = false; @State private var showPairQRCode = false
+    @State private var showAvatarSkinPicker = false; @State private var showQRScanner = false; @State private var showManualConnectSheet = false; @State private var showPairQRCode = false; @State private var showPastePairKeySheet = false
     @State private var showAdvancedOptions = false; @State private var isManualSyncing = false
     @State private var syncResultMessage: String? = nil; @State private var syncResultIsError = false
 
@@ -62,6 +62,11 @@ struct LunaSettingsView: View {
 
                     #if os(macOS)
                     Button { showPairQRCode = true } label: { Label("手机扫码直连", systemImage: "qrcode") }.accessibilityIdentifier("settings.generatePairQR")
+
+                    Button { showPastePairKeySheet = true } label: {
+                        Label("粘贴连接密钥", systemImage: "key.horizontal")
+                    }
+                    .accessibilityIdentifier("settings.pastePairKey")
 
                     if isUnifiedPaired && directConnectSettings.isSupported {
                         VStack(alignment: .leading, spacing: 6) {
@@ -126,11 +131,15 @@ struct LunaSettingsView: View {
                         .padding(.vertical, 2)
                     }
                     #else
-                    if isUnifiedPaired {
-                        Button { showPairQRCode = true } label: { Label("配对新设备", systemImage: "qrcode") }.accessibilityIdentifier("settings.showPairQR")
-                    } else {
-                        Button { showQRScanner = true } label: { Label("扫码直连电脑", systemImage: "qrcode.viewfinder") }.accessibilityIdentifier("settings.scanQR")
+                    Button { showQRScanner = true } label: {
+                        Label(isUnifiedPaired ? "重新扫码配对" : "扫码配对", systemImage: "qrcode.viewfinder")
                     }
+                    .accessibilityIdentifier("settings.scanQR")
+
+                    Button { showPastePairKeySheet = true } label: {
+                        Label("粘贴连接密钥", systemImage: "key.horizontal")
+                    }
+                    .accessibilityIdentifier("settings.pastePairKey")
                     #endif
 
                     LunaSettingsNavRow(title: "连接与中转服务", subtitle: connectionSummaryText, icon: "network") { LunaAPISettingsPage() }
@@ -268,11 +277,6 @@ struct LunaSettingsView: View {
                             }
                         }
                         .padding(.vertical, 2)
-                        #if !os(macOS)
-                        if isUnifiedPaired {
-                            Button { showQRScanner = true } label: { Label("重新扫码切换电脑", systemImage: "qrcode.viewfinder") }
-                        }
-                        #endif
                     }
                 } footer: { Text("默认已自动配好，一般不用动这里。") }
 
@@ -301,7 +305,24 @@ struct LunaSettingsView: View {
             #if !os(macOS)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
             #endif
+            #if os(macOS)
             .sheet(isPresented: $showPairQRCode) { LunaPairQRCodeSheet() }
+            #endif
+            .sheet(isPresented: $showPastePairKeySheet) {
+                #if os(macOS)
+                LunaPastePairKeySheet(
+                    onSwitchToScan: nil,
+                    onConnected: { dismiss() }
+                )
+                .environment(store)
+                #else
+                LunaPastePairKeySheet(
+                    onSwitchToScan: { showQRScanner = true },
+                    onConnected: { dismiss() }
+                )
+                .environment(store)
+                #endif
+            }
             .sheet(isPresented: $showAvatarSkinPicker) { LunaAvatarSkinPickerSheet() }
             .sheet(isPresented: $showQRScanner) {
                 NavigationStack {
@@ -359,9 +380,9 @@ struct LunaSettingsView: View {
     private var connectionSubtitle: String {
         if !isUnifiedPaired {
             #if os(macOS)
-            return "连好后生成二维码，手机一扫即用"
+            return "连好后生成二维码与连接密钥，手机一扫或粘贴即用"
             #else
-            return "扫一下电脑上的二维码就能连上"
+            return "扫电脑二维码或粘贴连接密钥即可连上"
             #endif
         }
         return mausBot.bots.isEmpty ? "可以直接开始聊天" : "已同步 \(mausBot.bots.count) 位助手，手机电脑通用"

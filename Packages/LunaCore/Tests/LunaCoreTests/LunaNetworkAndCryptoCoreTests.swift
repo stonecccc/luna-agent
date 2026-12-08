@@ -256,4 +256,231 @@ struct LunaNetworkAndCryptoCoreTests {
         #expect(freshFailureApplied == true)
         #expect(breaker.consecutiveFailures == 1)
     }
+
+    @Test("连接密钥（配对口令）编解码往返、混杂聊天文本提取与旧格式向后兼容")
+    func connectionKeyEncodeAndParseRoundTrip() {
+        let lanEndpoint = LunaPairEndpointSpec(kind: .bonjour, url: "http://luna-studio.local:8799", priority: 10)
+        let relayEndpoint = LunaPairEndpointSpec(kind: .publicEndpoint, url: "https://relay.example.com", priority: 50)
+        let exp = Date().timeIntervalSince1970 + 300
+
+        let qrURL = LunaPairPayloadParser.buildV3PairURL(
+            pairCode: "PAIR-998877",
+            expiresAtEpochSeconds: exp,
+            envId: "env-mac-studio",
+            hostName: "Studio",
+            endpoints: [lanEndpoint, relayEndpoint],
+            e2eePubKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            e2eeRoomId: "room-001"
+        )
+        #expect(qrURL != nil)
+
+        // 1. 生成紧凑 LUNA-KEY-3 连接密钥，不含 URL 特殊符号，防止聊天折断
+        let key = LunaPairPayloadParser.makeConnectionKey(from: qrURL!)
+        #expect(key != nil)
+        #expect(key!.hasPrefix(LunaPairPayloadParser.connectionKeyV3Prefix))
+        #expect(!key!.contains("://"))
+        #expect(!key!.contains("?"))
+        #expect(!key!.contains("&"))
+
+        // 2. 直接粘贴连接密钥可完整还原全部字段
+        let parsedDirect = LunaPairPayloadParser.parse(raw: key!)
+        #expect(parsedDirect != nil)
+        #expect(parsedDirect?.format == .lunaPairV3)
+        #expect(parsedDirect?.pairCode == "PAIR-998877")
+        #expect(parsedDirect?.envId == "env-mac-studio")
+        #expect(parsedDirect?.endpoints.count == 2)
+        #expect(parsedDirect?.endpoints.first?.kind == .bonjour)
+
+        // 3. 混杂中文说明文字与换行时仍可精准提取并解析
+        let messyText = "这是我的电脑连接密钥，复制到手机设置里粘贴：\n  \(key!)  \n5分钟内有效"
+        let parsedMessy = LunaPairPayloadParser.parse(raw: messyText)
+        #expect(parsedMessy != nil)
+        #expect(parsedMessy?.pairCode == "PAIR-998877")
+        #expect(parsedMessy?.endpoints.count == 2)
+
+        // 4. 混杂文字包裹原 luna-agent://pair 链接也可兜底解析
+        let messyURLText = "请打开：\(qrURL!) 完成配对"
+        let parsedMessyURL = LunaPairPayloadParser.parse(raw: messyURLText)
+        #expect(parsedMessyURL != nil)
+        #expect(parsedMessyURL?.pairCode == "PAIR-998877")
+
+        // 5. 默认严禁静默降级把含永久凭据的 v2 JSON 编码为连接密钥；仅显式 allowLegacyV2 时编码，解析侧 100% 向后兼容 LUNA-KEY-2 与原始 v2 JSON
+        let v2JSON = #"{"v":2,"type":"luna-unified-pair","mausBotURL":"https://demo.example.com","mausBotToken":"tok-abc","relayAPIKey":"sk-secret"}"#
+        #expect(LunaPairPayloadParser.makeConnectionKey(from: v2JSON) == nil)
+        let v2Key = LunaPairPayloadParser.makeConnectionKey(from: v2JSON, allowLegacyV2: true)
+        #expect(v2Key != nil)
+        #expect(v2Key!.hasPrefix(LunaPairPayloadParser.connectionKeyV2Prefix))
+        let parsedV2 = LunaPairPayloadParser.parse(raw: v2Key!)
+        #expect(parsedV2 != nil)
+        #expect(parsedV2?.legacyToken == "tok-abc")
+        #expect(parsedV2?.endpoints.first?.url == "https://demo.example.com")
+        let parsedV2Raw = LunaPairPayloadParser.parse(raw: v2JSON)
+        #expect(parsedV2Raw != nil)
+        #expect(parsedV2Raw?.legacyToken == "tok-abc")
+
+        // 6. 非法随机文本返回 nil
+        #expect(LunaPairPayloadParser.parse(raw: "LUNA-KEY-3.!!!invalid!!!") == nil)
+        #expect(LunaPairPayloadParser.makeConnectionKey(from: "not-a-valid-pair-payload") == nil)
+    }
+
+    @Test("远程联调被动上报 60s 节流首探与 IPv6 底层 URLError / TLS_ERROR 透传")
+    func passiveDiagnosticsFullProbeThrottleAndIPv6RawErrorRetention() {
+        let t0 = Date(timeIntervalSince1970: 1_760_000_000)
+
+        // 1. 开启联调首次上报应跑全量探测；60s 内再次触发必须节流跳过
+        #expect(LunaClientDiagnosticsErrorClassifier.shouldRunPassiveFullProbes(
+            reason: "enabled",
+            isIPv6Failed: false,
+            lastFullProbeAt: .distantPast,
+            now: t0
+        ) == true)
+        #expect(LunaClientDiagnosticsErrorClassifier.shouldRunPassiveFullProbes(
+            reason: "route-switch",
+            isIPv6Failed: true,
+            lastFullProbeAt: t0,
+            now: t0.addingTimeInterval(30)
+        ) == false)
+        // 超过 60s 后，IPv6 失败态的路由切换上报自动触发一次全量探测
+        #expect(LunaClientDiagnosticsErrorClassifier.shouldRunPassiveFullProbes(
+            reason: "route-switch",
+            isIPv6Failed: true,
+            lastFullProbeAt: t0,
+            now: t0.addingTimeInterval(61)
+        ) == true)
+        // 正常态的普通 route-switch 不触发额外全量探测
+        #expect(LunaClientDiagnosticsErrorClassifier.shouldRunPassiveFullProbes(
+            reason: "route-switch",
+            isIPv6Failed: false,
+            lastFullProbeAt: t0,
+            now: t0.addingTimeInterval(120)
+        ) == false)
+
+        // 2. 分类器必须输出带精确数字码的 URLError_-1004 / URLError_-1009 / TLS_ERROR
+        let connErr = NSError(domain: NSURLErrorDomain, code: NSURLErrorCannotConnectToHost, userInfo: [NSLocalizedDescriptionKey: "Could not connect to the server."])
+        let offlineErr = NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet, userInfo: [NSLocalizedDescriptionKey: "The Internet connection appears to be offline."])
+        let tlsErr = NSError(domain: NSURLErrorDomain, code: NSURLErrorServerCertificateUntrusted, userInfo: [NSLocalizedDescriptionKey: "Certificate untrusted"])
+
+        #expect(LunaClientDiagnosticsErrorClassifier.classify(error: connErr).code == "URLError_-1004")
+        #expect(LunaClientDiagnosticsErrorClassifier.classify(error: offlineErr).code == "URLError_-1009")
+        #expect(LunaClientDiagnosticsErrorClassifier.classify(error: tlsErr).code.hasPrefix("TLS_ERROR"))
+
+        // 3. IPv6 诊断格式化不得吞掉底层真实错误码
+        let formattedFallback = LunaClientDiagnosticsErrorClassifier.formatIPv6DiagnosticError(
+            probe: nil,
+            fallbackReasonRaw: "blocked_or_unreachable",
+            rawErrorCode: "URLError_-1004",
+            rawErrorDetail: "Could not connect to the server."
+        )
+        #expect(formattedFallback?.contains("URLError_-1004") == true)
+        #expect(formattedFallback?.contains("blocked_or_unreachable") == true)
+
+        let failedProbe = LunaClientDiagnosticProbe(
+            route: "ipv6_direct",
+            target: "https://v6.example.com:8799",
+            ok: false,
+            latencyMs: 180,
+            errorCode: "TLS_ERROR(URLError_-1202)",
+            error: "Certificate untrusted"
+        )
+        let formattedProbe = LunaClientDiagnosticsErrorClassifier.formatIPv6DiagnosticError(
+            probe: failedProbe,
+            fallbackReasonRaw: "blocked_or_unreachable",
+            rawErrorCode: nil,
+            rawErrorDetail: nil
+        )
+        #expect(formattedProbe?.contains("TLS_ERROR(URLError_-1202)") == true)
+    }
+
+    @Test("Mac 端首次引导与设置页模式判定：非主控机不报本机错误，准确区分本机与远端主控")
+    func macOnboardingAndHostRelationResolution() {
+        // 1. 首次引导模式：仅本机发现服务且签发成功时亮码，其余一律进入远端客户端模式
+        #expect(LunaMacConnectionModeResolver.resolveOnboardingMode(localServerFound: true, hasMintedTicket: true) == .localHostReady)
+        #expect(LunaMacConnectionModeResolver.resolveOnboardingMode(localServerFound: false, hasMintedTicket: false) == .remoteClient)
+        #expect(LunaMacConnectionModeResolver.resolveOnboardingMode(localServerFound: true, hasMintedTicket: false) == .remoteClient)
+        #expect(LunaMacConnectionModeResolver.resolveOnboardingMode(localServerFound: false, hasMintedTicket: true) == .remoteClient)
+
+        // 2. 设置页主控关系判定：准确区分未配对、本机回环、非回环切流同 envId（仍为本机）、远端不同 envId
+        #expect(LunaMacConnectionModeResolver.resolveHostRelation(baseURL: "", isConfigured: false) == .unpaired)
+        #expect(LunaMacConnectionModeResolver.resolveHostRelation(baseURL: "http://127.0.0.1:8799", isConfigured: false) == .unpaired)
+        #expect(LunaMacConnectionModeResolver.resolveHostRelation(baseURL: "http://127.0.0.1:8799", isConfigured: true) == .localHost)
+        #expect(LunaMacConnectionModeResolver.resolveHostRelation(baseURL: "http://localhost:8799", isConfigured: true) == .localHost)
+        #expect(LunaMacConnectionModeResolver.resolveHostRelation(baseURL: "http://[::1]:8799", isConfigured: true) == .localHost)
+        #expect(LunaMacConnectionModeResolver.resolveHostRelation(baseURL: "http://198.51.100.20:8799", isConfigured: true) == .remoteClient)
+        #expect(LunaMacConnectionModeResolver.resolveHostRelation(baseURL: "https://host.example.com", isConfigured: true) == .remoteClient)
+        #expect(LunaMacConnectionModeResolver.resolveHostRelation(
+            baseURL: "http://198.51.100.20:8799",
+            isConfigured: true,
+            serverEnvironmentId: "env-host-alpha",
+            localServerEnvId: "env-host-alpha"
+        ) == .localHost)
+        #expect(LunaMacConnectionModeResolver.resolveHostRelation(
+            baseURL: "https://relay.example.com",
+            isConfigured: true,
+            serverEnvironmentId: "env-host-alpha",
+            localServerEnvId: "env-host-alpha"
+        ) == .localHost)
+        #expect(LunaMacConnectionModeResolver.resolveHostRelation(
+            baseURL: "http://198.51.100.20:8799",
+            isConfigured: true,
+            serverEnvironmentId: "env-host-alpha",
+            localServerEnvId: "env-host-beta"
+        ) == .remoteClient)
+        #expect(LunaMacConnectionModeResolver.resolveHostRelation(
+            baseURL: "https://relay.example.com",
+            isConfigured: true,
+            serverEnvironmentId: "env-host-alpha",
+            localServerEnvId: nil
+        ) == .remoteClient)
+
+        // 3. 粘贴连接远端密钥或已成功时，必须暂停本机静默轮询防止干扰
+        #expect(LunaMacConnectionModeResolver.shouldPollLocalHost(mode: .remoteClient, isConnectingRemoteKey: false, isPairedSuccess: false) == true)
+        #expect(LunaMacConnectionModeResolver.shouldPollLocalHost(mode: .remoteClient, isConnectingRemoteKey: true, isPairedSuccess: false) == false)
+        #expect(LunaMacConnectionModeResolver.shouldPollLocalHost(mode: .remoteClient, isConnectingRemoteKey: false, isPairedSuccess: true) == false)
+        #expect(LunaMacConnectionModeResolver.shouldPollLocalHost(mode: .localHostReady, isConnectingRemoteKey: false, isPairedSuccess: false) == false)
+    }
+
+    @Test("改连本机助手：彻底清空旧远端 Token、端点列表、直连身份、证书指纹与残留 envId")
+    func switchToLocalHostResetsRemoteCredentialsAndIdentity() {
+        let previousRemote = LunaLocalHostSwitchState<String>(
+            mausBotURL: "https://remote-host.example.com:8799",
+            mausBotToken: "remote-secret-token-sample",
+            mausBotEndpoints: ["https://remote-host.example.com:8799", "http://198.51.100.20:8799"],
+            directConnectServerId: "srv-remote-01",
+            directConnectCertFingerprint: "aa11bb22cc33dd44ee55ff6600112233445566778899aabbccddeeff00112233",
+            serverEnvironmentId: "env-remote-alpha"
+        )
+
+        // 1. 本机返回明确 envId 时：所有旧远端字段清零，写入本机地址与新 envId
+        let switchedWithEnv = LunaMacConnectionModeResolver.resetRemoteConfigForLocalHost(
+            localBaseURL: " http://127.0.0.1:8799 ",
+            localEnvId: " env-local-beta ",
+            previous: previousRemote
+        )
+        #expect(switchedWithEnv.mausBotURL == "http://127.0.0.1:8799")
+        #expect(switchedWithEnv.mausBotToken.isEmpty)
+        #expect(switchedWithEnv.mausBotEndpoints.isEmpty)
+        #expect(switchedWithEnv.directConnectServerId.isEmpty)
+        #expect(switchedWithEnv.directConnectCertFingerprint.isEmpty)
+        #expect(switchedWithEnv.serverEnvironmentId == "env-local-beta")
+
+        // 2. 本机无 envId（nil 或纯空白）时：旧远端 serverEnvironmentId 必须同步清零，绝不残留异机身份
+        let switchedWithoutEnv = LunaMacConnectionModeResolver.resetRemoteConfigForLocalHost(
+            localBaseURL: "http://127.0.0.1:8799",
+            localEnvId: nil,
+            previous: previousRemote
+        )
+        #expect(switchedWithoutEnv.mausBotURL == "http://127.0.0.1:8799")
+        #expect(switchedWithoutEnv.mausBotToken.isEmpty)
+        #expect(switchedWithoutEnv.mausBotEndpoints.isEmpty)
+        #expect(switchedWithoutEnv.directConnectServerId.isEmpty)
+        #expect(switchedWithoutEnv.directConnectCertFingerprint.isEmpty)
+        #expect(switchedWithoutEnv.serverEnvironmentId.isEmpty)
+
+        let switchedBlankEnv = LunaMacConnectionModeResolver.resetRemoteConfigForLocalHost(
+            localBaseURL: "http://127.0.0.1:8799",
+            localEnvId: "   ",
+            previous: previousRemote
+        )
+        #expect(switchedBlankEnv.serverEnvironmentId.isEmpty)
+    }
 }

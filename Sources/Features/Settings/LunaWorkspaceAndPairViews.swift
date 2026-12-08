@@ -236,16 +236,29 @@ struct LunaWorkspaceDirectoriesPage: View {
 // MARK: - 5. 极简高清手机配对二维码弹窗（优先 v3 一次性动态安全码，零 127.0.0.1 死码）
 
 struct LunaPairQRCodeSheet: View {
+    var preferredLocalBaseURL: String? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var overrideURL: String = ""
     @State private var includeRelay: Bool = true
     @State private var showAdvanced: Bool = false
     @State private var copiedFeedback: Bool = false
     @State private var v3Ticket: LunaLocalPairingTicket? = nil
-    @State private var isLoadingTicket = false
+    @State private var isLoadingTicket = true
     @State private var isPairedSuccess = false
     @State private var remainingSeconds: Int = 300
     @State private var repairHint: String? = nil
+    @State private var repairedLocalBaseURL: String? = nil
+
+    private var effectiveLocalBaseURL: String {
+        if let repaired = repairedLocalBaseURL?.trimmingCharacters(in: .whitespacesAndNewlines), !repaired.isEmpty {
+            return repaired
+        }
+        if let preferred = preferredLocalBaseURL?.trimmingCharacters(in: .whitespacesAndNewlines), !preferred.isEmpty {
+            return preferred
+        }
+        let current = LunaMausBotStore.shared.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        return current.isEmpty ? "http://127.0.0.1:8799" : current
+    }
 
     private var fallbackSummary: LunaPairQRCodeGenerator.PayloadSummary? {
         LunaPairQRCodeGenerator.buildPayload(overrideGatewayURL: overrideURL, includeRelay: includeRelay)
@@ -253,12 +266,19 @@ struct LunaPairQRCodeSheet: View {
 
     private var activeQRString: String? {
         if let ticket = v3Ticket { return ticket.qrURL }
+        if isLoadingTicket { return nil }
         if let summary = fallbackSummary, !summary.isLocalLoopback { return summary.jsonString }
         return nil
     }
 
     private var activeFingerprint: String {
         v3Ticket?.e2eeFingerprint ?? fallbackSummary?.e2eeFingerprint ?? LunaE2EEIdentityStore.shared.localFingerprint
+    }
+
+    /// 仅放行 5 分钟一次性 v3 票据（LUNA-KEY-3），绝不把包含永久凭据的 v2 静态载荷编码成可复制连接密钥
+    private var activeConnectionKey: String? {
+        guard let ticket = v3Ticket else { return nil }
+        return LunaPairPayloadParser.makeConnectionKey(from: ticket.qrURL)
     }
 
     var body: some View {
@@ -279,44 +299,35 @@ struct LunaPairQRCodeSheet: View {
                         }
                         .padding(32)
                         .frame(maxWidth: .infinity)
-                        .background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                    } else if let qrString = activeQRString, let cgImage = LunaPairQRCodeGenerator.renderCGImage(from: qrString, dimension: 560) {
-                        VStack(spacing: 14) {
-                            if let summary = fallbackSummary, summary.knowledgeCount > 0 || summary.projectCount > 0 {
-                                Label("扫码会自动带上你选好的 \(summary.knowledgeCount) 个知识库、\(summary.projectCount) 个项目文件夹", systemImage: "folder.fill")
-                                    .font(.caption).foregroundStyle(LunaColors.accent)
-                            }
-                            Image(decorative: cgImage, scale: 1.0).interpolation(.none).resizable().scaledToFit()
-                                .frame(width: 240, height: 240).padding(20)
-                                .background(Color.white, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                                .shadow(color: .black.opacity(0.08), radius: 10, y: 4)
-                            Text("打开手机或 iPad 上的 Luna Agent，对准下方二维码，3 秒建立加密直连。")
-                                .font(.subheadline).foregroundStyle(LunaColors.primaryText).multilineTextAlignment(.center)
-                            HStack(spacing: 8) {
-                                Circle().fill(LunaColors.success).frame(width: 8, height: 8)
-                                Text(v3Ticket != nil ? "等待手机 / iPad 扫码直连…（\(max(1, remainingSeconds)) 秒后自动换新码）" : "等待手机 / iPad 扫码直连…")
-                                    .font(.caption).foregroundStyle(LunaColors.secondaryText)
-                            }
-                            Label("端到端加密 · 安全码 \(activeFingerprint)", systemImage: "lock.shield.fill")
-                                .font(.caption2.monospaced()).foregroundStyle(LunaColors.success)
+                        .background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    } else if isLoadingTicket && v3Ticket == nil {
+                        VStack(spacing: 12) {
+                            ProgressView()
+                            Text("正在生成 5 分钟一次性安全二维码与连接密钥…").font(.subheadline).foregroundStyle(LunaColors.secondaryText)
                         }
-                        .padding(20).frame(maxWidth: .infinity)
-                        .background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .padding(36)
+                    } else if let qrString = activeQRString, let cgImage = LunaPairQRCodeGenerator.renderCGImage(from: qrString, dimension: 560) {
+                        #if os(macOS)
+                        HStack(alignment: .top, spacing: 16) {
+                            qrCodePanel(cgImage: cgImage)
+                                .frame(maxWidth: .infinity)
+                            connectionKeyPanel(connectionKey: activeConnectionKey)
+                                .frame(width: 248)
+                        }
+                        #else
+                        VStack(spacing: 14) {
+                            qrCodePanel(cgImage: cgImage)
+                            connectionKeyPanel(connectionKey: activeConnectionKey)
+                        }
+                        #endif
 
                         DisclosureGroup("高级连接", isExpanded: $showAdvanced) {
                             VStack(alignment: .leading, spacing: 10) {
                                 Text("自定义手机访问地址（一般不用填）").font(.caption).foregroundStyle(LunaColors.secondaryText)
                                 TextField("留空自动使用当前网络直连", text: $overrideURL).textFieldStyle(.roundedBorder).autocorrectionDisabled()
                                 HStack(spacing: 10) {
-                                    Button {
-                                        LunaClipboard.copy(qrString); copiedFeedback = true
-                                        Task { try? await Task.sleep(for: .seconds(2)); copiedFeedback = false }
-                                    } label: {
-                                        Label(copiedFeedback ? "已复制" : "复制配对码备用", systemImage: copiedFeedback ? "checkmark" : "doc.on.doc").font(.caption)
-                                    }
-                                    .buttonStyle(.bordered)
                                     Button { Task { await refreshPairingTicket() } } label: {
-                                        Label("刷新二维码", systemImage: "arrow.clockwise").font(.caption)
+                                        Label("刷新二维码与密钥", systemImage: "arrow.clockwise").font(.caption)
                                     }
                                     .buttonStyle(.bordered)
                                 }
@@ -324,13 +335,8 @@ struct LunaPairQRCodeSheet: View {
                             .padding(.top, 8)
                         }
                         .font(.caption.weight(.medium)).foregroundStyle(LunaColors.secondaryText)
-                        .padding(14).background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    } else if isLoadingTicket {
-                        VStack(spacing: 12) {
-                            ProgressView()
-                            Text("正在生成安全直连二维码…").font(.subheadline).foregroundStyle(LunaColors.secondaryText)
-                        }
-                        .padding(36)
+                        .padding(12)
+                        .background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     } else {
                         VStack(spacing: 12) {
                             Image(systemName: "wifi.exclamationmark").font(.largeTitle).foregroundStyle(LunaColors.warning)
@@ -347,13 +353,136 @@ struct LunaPairQRCodeSheet: View {
                 }
                 .padding(20)
             }
+            #if !os(macOS)
             .background(LunaColors.background)
-            .navigationTitle("手机扫码直连")
+            #endif
+            .navigationTitle("手机扫码或密钥直连")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
             .task { await startPairingLifecycle() }
         }
-        .lunaAdaptiveSheetFrame(minWidth: 440, minHeight: 520)
+        #if os(macOS)
+        .lunaAdaptiveSheetFrame(minWidth: 620, minHeight: 460)
+        #else
+        .lunaAdaptiveSheetFrame(minWidth: 440, minHeight: 540)
+        #endif
+    }
+
+    @ViewBuilder
+    private func qrCodePanel(cgImage: CGImage) -> some View {
+        VStack(spacing: 12) {
+            if let summary = fallbackSummary, summary.knowledgeCount > 0 || summary.projectCount > 0 {
+                Label("会自动带上 \(summary.knowledgeCount) 个知识库、\(summary.projectCount) 个项目文件夹", systemImage: "folder.fill")
+                    .font(.caption).foregroundStyle(LunaColors.accent)
+            }
+            Image(decorative: cgImage, scale: 1.0).interpolation(.none).resizable().scaledToFit()
+                .frame(width: 210, height: 210).padding(16)
+                .background(Color.white, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(LunaColors.separator, lineWidth: 0.5))
+            Text("打开手机或 iPad 上的 Luna Agent 扫一扫，3 秒建立加密直连。")
+                .font(.caption).foregroundStyle(LunaColors.primaryText).multilineTextAlignment(.center)
+            HStack(spacing: 6) {
+                Circle().fill(LunaColors.success).frame(width: 7, height: 7)
+                Text(v3Ticket != nil ? "等待连接…（\(max(1, remainingSeconds)) 秒后自动换新）" : "等待手机 / iPad 连接…")
+                    .font(.caption2).foregroundStyle(LunaColors.secondaryText)
+            }
+            Label("端到端加密 · 安全码 \(activeFingerprint)", systemImage: "lock.shield.fill")
+                .font(.caption2.monospaced()).foregroundStyle(LunaColors.success)
+        }
+        .padding(16).frame(maxWidth: .infinity)
+        .background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(LunaColors.separator, lineWidth: 0.5))
+    }
+
+    @ViewBuilder
+    private func connectionKeyPanel(connectionKey: String?) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 6) {
+                Image(systemName: "key.horizontal.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(connectionKey != nil ? LunaColors.accent : LunaColors.warning)
+                Text("连接密钥（一次性配对口令）")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(LunaColors.primaryText)
+            }
+
+            if let connectionKey {
+                Text("5 分钟内有效，不方便扫码时复制到手机「设置 → 粘贴连接密钥」即可安全直连。")
+                    .font(.caption)
+                    .foregroundStyle(LunaColors.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Text(connectionKey)
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundStyle(LunaColors.primaryText)
+                    .lineLimit(4)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(LunaColors.background, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(LunaColors.separator, lineWidth: 0.5))
+                    .accessibilityIdentifier("pair.connectionKeyValue")
+
+                Button {
+                    LunaClipboard.copy(connectionKey)
+                    LunaHaptics.success()
+                    copiedFeedback = true
+                    Task {
+                        try? await Task.sleep(for: .seconds(2))
+                        copiedFeedback = false
+                    }
+                } label: {
+                    Label(copiedFeedback ? "已复制安全密钥" : "一键复制连接密钥", systemImage: copiedFeedback ? "checkmark.circle.fill" : "doc.on.doc")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(copiedFeedback ? LunaColors.success : LunaColors.accent)
+                .disabled(isLoadingTicket)
+                .accessibilityIdentifier("pair.copyConnectionKey")
+
+                Button {
+                    Task { await refreshPairingTicket() }
+                } label: {
+                    Label("换一组新码与密钥", systemImage: "arrow.clockwise")
+                        .font(.caption.weight(.medium))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .disabled(isLoadingTicket)
+            } else {
+                Text("暂未生成 5 分钟一次性动态密钥。为保护你的永久账号凭据，已禁止复制静态密钥，请先刷新或一键修复直连。")
+                    .font(.caption)
+                    .foregroundStyle(LunaColors.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Button {
+                    Task { await refreshPairingTicket() }
+                } label: {
+                    Label("刷新一次性动态密钥", systemImage: "arrow.clockwise")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(LunaColors.accent)
+                .disabled(isLoadingTicket)
+
+                Button {
+                    Task { await autoRepairAndMint() }
+                } label: {
+                    Label("一键修复直连", systemImage: "wand.and.stars")
+                        .font(.caption.weight(.medium))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .disabled(isLoadingTicket)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(LunaColors.separator, lineWidth: 0.5))
     }
 
     private func startPairingLifecycle() async {
@@ -364,7 +493,7 @@ struct LunaPairQRCodeSheet: View {
             if let ticket = v3Ticket {
                 let left = Int(ticket.expiresAt.timeIntervalSinceNow)
                 remainingSeconds = max(0, left)
-                let base = LunaMausBotStore.shared.baseURL.isEmpty ? "http://127.0.0.1:8799" : LunaMausBotStore.shared.baseURL
+                let base = effectiveLocalBaseURL
                 if await LunaEndpointRouter.shared.checkLocalPairingRedeemed(localBaseURL: base, pairingId: ticket.pairingId) {
                     LunaHaptics.success()
                     withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) { isPairedSuccess = true }
@@ -381,7 +510,7 @@ struct LunaPairQRCodeSheet: View {
 
     private func refreshPairingTicket() async {
         isLoadingTicket = true; defer { isLoadingTicket = false }
-        let base = LunaMausBotStore.shared.baseURL.isEmpty ? "http://127.0.0.1:8799" : LunaMausBotStore.shared.baseURL
+        let base = effectiveLocalBaseURL
         let cleanOverride = overrideURL.trimmingCharacters(in: .whitespacesAndNewlines)
         if let ticket = await LunaEndpointRouter.shared.mintLocalV3PairingTicket(
             localBaseURL: base,
@@ -397,17 +526,217 @@ struct LunaPairQRCodeSheet: View {
     private func autoRepairAndMint() async {
         isLoadingTicket = true; defer { isLoadingTicket = false }
         if let found = await LunaEndpointRouter.shared.discoverLocalMacServer(timeoutSeconds: 1.5) {
+            repairedLocalBaseURL = found.baseURL
+            LunaDirectTLSPinningStore.shared.replacePins(from: [])
             AppConfigStore.shared.updateAPI({ api in
-                api.mausBotURL = found.baseURL
-                if let envId = found.envId, !envId.isEmpty { api.serverEnvironmentId = envId }
+                api.resetForLocalHost(baseURL: found.baseURL, envId: found.envId)
             }, message: "已自动连上本机助手")
-            LunaMausBotStore.shared.applyConfig(baseURL: found.baseURL, token: nil)
+            LunaMausBotStore.shared.applyConfig(baseURL: found.baseURL, token: nil, clearToken: true)
             await refreshPairingTicket()
             if v3Ticket == nil {
                 repairHint = "已找到本机助手，但当前未连上局域网 Wi-Fi。连上 Wi-Fi 后再点一次即可。"
             }
         } else {
             repairHint = "本机助手尚未启动，请先在终端运行一键安装命令或启动电脑端。"
+        }
+    }
+}
+
+// MARK: - 6. 手机 / iPad 粘贴连接密钥一键直连弹窗
+
+struct LunaPastePairKeySheet: View {
+    @Environment(LunaStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    var onSwitchToScan: (() -> Void)? = nil
+    var onConnected: (() -> Void)? = nil
+
+    @State private var rawKeyText: String = ""
+    @State private var isConnecting = false
+    @State private var errorMessage: String? = nil
+    @State private var clipboardHint: String? = nil
+    @FocusState private var isInputFocused: Bool
+
+    private var trimmedInput: String {
+        rawKeyText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var isParsedValid: Bool {
+        !trimmedInput.isEmpty && LunaPairPayloadParser.parse(raw: trimmedInput) != nil
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    if let clip = clipboardHint, !clip.isEmpty {
+                        Button {
+                            rawKeyText = clip
+                            errorMessage = nil
+                            Task { await connectNow() }
+                        } label: {
+                            Label("检测到剪贴板里的连接密钥，点这里一键直连", systemImage: "doc.on.clipboard.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(LunaColors.accent)
+                        }
+                        .disabled(isConnecting)
+                        .accessibilityIdentifier("pair.pasteKey.clipboardOneTap")
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("连接密钥")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(LunaColors.primaryText)
+                            Spacer()
+                            Button {
+                                if let str = LunaClipboard.readString()?.trimmingCharacters(in: .whitespacesAndNewlines), !str.isEmpty {
+                                    rawKeyText = str
+                                    errorMessage = nil
+                                } else {
+                                    errorMessage = "剪贴板里暂时没有内容，请先在电脑端点击「一键复制连接密钥」。"
+                                }
+                            } label: {
+                                Label("粘贴", systemImage: "doc.on.clipboard")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+
+                        TextEditor(text: $rawKeyText)
+                            .font(.system(.caption, design: .monospaced))
+                            .frame(minHeight: 110, maxHeight: 160)
+                            .padding(8)
+                            .background(LunaColors.surfacePrimary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(isParsedValid ? LunaColors.success.opacity(0.6) : LunaColors.separator, lineWidth: 0.8)
+                            )
+                            .focused($isInputFocused)
+                            .autocorrectionDisabled()
+                            #if os(iOS)
+                            .textInputAutocapitalization(.never)
+                            #endif
+                            .accessibilityIdentifier("pair.pasteKey.input")
+
+                        if isParsedValid {
+                            Label("已识别有效连接密钥，点下方按钮立即连接", systemImage: "checkmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(LunaColors.success)
+                        }
+                    }
+                    .padding(.vertical, 4)
+
+                    if let errorMessage, !errorMessage.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption)
+                                .foregroundStyle(LunaColors.danger)
+                            HStack(spacing: 10) {
+                                Button("重试连接") {
+                                    Task { await connectNow() }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                if let onSwitchToScan {
+                                    Button("改用扫码配对") {
+                                        dismiss()
+                                        Task { @MainActor in
+                                            try? await Task.sleep(for: .milliseconds(250))
+                                            onSwitchToScan()
+                                        }
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                } header: {
+                    Text("用主控电脑生成的连接密钥配对")
+                } footer: {
+                    #if os(macOS)
+                    Text("在主控电脑打开「设置 → 一键复制密钥」，粘贴到这里即可立即连上该主控电脑。")
+                    #else
+                    Text("在电脑端打开「设置 → 显示二维码与连接密钥」，点击「一键复制连接密钥」发到手机后粘贴即可。")
+                    #endif
+                }
+
+                Section {
+                    Button {
+                        Task { await connectNow() }
+                    } label: {
+                        HStack {
+                            Spacer()
+                            if isConnecting {
+                                ProgressView().controlSize(.small)
+                                Text("正在建立加密直连…")
+                            } else {
+                                Image(systemName: "bolt.shield.fill")
+                                #if os(macOS)
+                                Text("立即连上主控电脑")
+                                #else
+                                Text("立即连接电脑")
+                                #endif
+                            }
+                            Spacer()
+                        }
+                        .font(.subheadline.weight(.semibold))
+                    }
+                    .disabled(trimmedInput.isEmpty || isConnecting)
+                    .accessibilityIdentifier("pair.pasteKey.connectButton")
+
+                    if let onSwitchToScan {
+                        Button {
+                            dismiss()
+                            Task { @MainActor in
+                                try? await Task.sleep(for: .milliseconds(250))
+                                onSwitchToScan()
+                            }
+                        } label: {
+                            Label("电脑就在旁边？改为扫码配对", systemImage: "qrcode.viewfinder")
+                                .font(.subheadline)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("粘贴连接密钥")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+            }
+            .onAppear {
+                if let clip = LunaClipboard.readString()?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !clip.isEmpty,
+                   LunaPairPayloadParser.parse(raw: clip) != nil {
+                    clipboardHint = clip
+                }
+            }
+        }
+        .lunaAdaptiveSheetFrame(minWidth: 440, minHeight: 420)
+    }
+
+    private func connectNow() async {
+        let candidate = trimmedInput
+        guard !candidate.isEmpty else { return }
+        guard LunaPairPayloadParser.parse(raw: candidate) != nil else {
+            errorMessage = "这串内容不是有效的连接密钥。请回到电脑端重新点「一键复制连接密钥」后再粘贴。"
+            return
+        }
+        isConnecting = true
+        errorMessage = nil
+        defer { isConnecting = false }
+        let res = await store.applyUnifiedPairQRCodeDetailed(candidate)
+        if res.ok {
+            LunaHaptics.success()
+            onConnected?()
+            dismiss()
+        } else {
+            LunaHaptics.error()
+            errorMessage = res.message.isEmpty ? "没连上电脑，请确认电脑端正在运行且网络畅通后重试。" : res.message
         }
     }
 }

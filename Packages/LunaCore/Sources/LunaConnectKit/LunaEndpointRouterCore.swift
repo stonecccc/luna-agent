@@ -523,10 +523,77 @@ public enum LunaPairPayloadParser {
         return "luna-agent://pair?v=3&d=\(encodeBase64URL(data))"
     }
 
-    /// 统一四格式解析：v3 > openmausbot://pair > v2 > v1
+    public static let connectionKeyV3Prefix = "LUNA-KEY-3."
+    public static let connectionKeyV2Prefix = "LUNA-KEY-2."
+
+    /// 将配对二维码内容编码为适合微信/飞书/短信复制粘贴的紧凑连接密钥（不含 URL 特殊符号，避免折断）
+    /// 默认仅放行 5 分钟一次性 v3 票据（`LUNA-KEY-3.`），禁止静默把包含永久凭据的 v2 静态载荷编码进剪贴板。
+    /// 若调用方明确需要向后兼容旧版 v2 编码，须显式传 `allowLegacyV2: true`。
+    public static func makeConnectionKey(from rawPairString: String, allowLegacyV2: Bool = false) -> String? {
+        let trimmed = rawPairString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let comps = URLComponents(string: trimmed),
+           comps.scheme?.lowercased() == "luna-agent",
+           (comps.host?.lowercased() == "pair" || comps.path.lowercased().contains("pair")),
+           let dVal = comps.queryItems?.first(where: { $0.name == "d" || $0.name == "data" })?.value?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !dVal.isEmpty,
+           parseV3(trimmed) != nil {
+            return "\(connectionKeyV3Prefix)\(dVal)"
+        }
+        guard allowLegacyV2, parse(raw: trimmed) != nil, let data = trimmed.data(using: .utf8) else { return nil }
+        return "\(connectionKeyV2Prefix)\(encodeBase64URL(data))"
+    }
+
+    private static func extractEmbeddedToken(in text: String, prefix: String) -> String? {
+        guard let range = text.range(of: prefix, options: [.caseInsensitive]) else { return nil }
+        let tail = text[range.upperBound...]
+        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_=")
+        var result = ""
+        for scalar in tail.unicodeScalars {
+            if allowed.contains(scalar) {
+                result.unicodeScalars.append(scalar)
+            } else {
+                break
+            }
+        }
+        return result.isEmpty ? nil : result
+    }
+
+    private static func extractEmbeddedPairURL(in text: String) -> String? {
+        for scheme in ["luna-agent://pair", "openmausbot://pair"] {
+            if let range = text.range(of: scheme, options: [.caseInsensitive]) {
+                let tail = text[range.lowerBound...]
+                let token = tail.prefix { ch in
+                    !ch.isWhitespace && ch != "\"" && ch != "'" && ch != "`" && ch != "）" && ch != ")" && ch != ">"
+                }
+                if !token.isEmpty { return String(token) }
+            }
+        }
+        return nil
+    }
+
+    /// 统一多格式解析：LUNA-KEY 连接密钥 > v3 > openmausbot://pair > v2 > v1
     public static func parse(raw: String) -> LunaParsedPairPayload? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "\"'`"))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+
+        // 0. 优先识别电脑端复制的 LUNA-KEY-3.<b64> / LUNA-KEY-2.<b64> 连接密钥（容忍前后附带文字）
+        if let v3Body = extractEmbeddedToken(in: trimmed, prefix: connectionKeyV3Prefix) {
+            if let parsed = parseV3("luna-agent://pair?v=3&d=\(v3Body)") {
+                return parsed
+            }
+        }
+        if let v2Body = extractEmbeddedToken(in: trimmed, prefix: connectionKeyV2Prefix),
+           let decodedData = decodeBase64URL(v2Body),
+           let decodedText = String(data: decodedData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !decodedText.isEmpty {
+            if let v3 = parseV3(decodedText) { return v3 }
+            if let omb = parseOpenMausBotURL(decodedText) { return omb }
+            if let v2 = parseLegacyJSONOrURL(decodedText) { return v2 }
+        }
 
         // 1. 优先解析 luna-agent://pair?v=3&d=... 或直接 JSON v3
         if let v3 = parseV3(trimmed) { return v3 }
@@ -534,6 +601,12 @@ public enum LunaPairPayloadParser {
         if let omb = parseOpenMausBotURL(trimmed) { return omb }
         // 3. 旧版 luna-unified-pair v2 JSON 或 ?data=<base64url>
         if let v2 = parseLegacyJSONOrURL(trimmed) { return v2 }
+        // 4. 兜底：若粘贴了一整段带说明文字的配对链接，提取其中链接重试
+        if let embeddedURL = extractEmbeddedPairURL(in: trimmed), embeddedURL != trimmed {
+            if let v3 = parseV3(embeddedURL) { return v3 }
+            if let omb = parseOpenMausBotURL(embeddedURL) { return omb }
+            if let v2 = parseLegacyJSONOrURL(embeddedURL) { return v2 }
+        }
         return nil
     }
 
@@ -1029,6 +1102,8 @@ public struct LunaEndpointProbeOutcome: Equatable, Sendable {
     public let returnedEnvId: String?
     public let returnedServerId: String?
     public let hostName: String?
+    public let errorCode: String?
+    public let errorDetail: String?
 
     public init(
         endpoint: LunaPairEndpointSpec,
@@ -1036,7 +1111,9 @@ public struct LunaEndpointProbeOutcome: Equatable, Sendable {
         latencyMs: Int,
         returnedEnvId: String? = nil,
         returnedServerId: String? = nil,
-        hostName: String? = nil
+        hostName: String? = nil,
+        errorCode: String? = nil,
+        errorDetail: String? = nil
     ) {
         self.endpoint = endpoint
         self.reachable = reachable
@@ -1044,6 +1121,8 @@ public struct LunaEndpointProbeOutcome: Equatable, Sendable {
         self.returnedEnvId = returnedEnvId
         self.returnedServerId = returnedServerId
         self.hostName = hostName
+        self.errorCode = errorCode
+        self.errorDetail = errorDetail
     }
 }
 
