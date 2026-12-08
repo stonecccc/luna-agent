@@ -58,7 +58,8 @@ staticExpect("Markdown 报告卡默认状态接入策略折叠值", mdReaderSour
 staticExpect("P1-1 UIHostingConfiguration 绑定 .id(itemId) 防止复用串状态", collectionSource.contains("builder()\n                        .id(itemId)"))
 staticExpect("P1-2 activeStream 按会话 ID 隔离防止跨会话流式串台", collectionSource.contains("case activeStream(String)") && chatViewSource.contains("id: .activeStream(tidSnap)"))
 staticExpect("P1-3 命中顶部插历史立即解除贴底锁与近底态", collectionSource.contains("if let anchorId = prependAnchorId {\n                    // 只要命中顶部插入更早历史（含 oldAttrs 缺失回退分支），立刻解除贴底锁，防止 layoutSubviews 把视口拽回底部\n                    hasPerformedInitialPin = true\n                    cv.isPinnedToBottom = false\n                    updateNearBottomIfNeeded(false)"))
-staticExpect("P2-1 消息 signature 补齐 isComposerLocked 与 progressSnapshot", chatViewSource.contains("h.combine(isComposerLocked)") && chatViewSource.contains("h.combine(progressSnapshot)"))
+staticExpect("P2-1 消息 signature 补齐 progressSnapshot", chatViewSource.contains("h.combine(progressSnapshot)"))
+staticExpect("自动跟随场景功能已彻底移除", !chatViewSource.contains("LunaChatWorkspaceMode") && !chatViewSource.contains("workspaceRefreshTask"))
 staticExpect("P2-3 语音通话结束刷新回调统一使用 defaultPageSize", !chatViewSource.contains("limit: 200, tail: 60"))
 
 if staticFailed > 0 {

@@ -7,7 +7,6 @@ public struct LunaMausBotChatView: View {
     let onOpenSettings: (() -> Void)?, onOpenBoardTask: ((LunaMausUnifiedBoardItem) -> Void)?
 
     var maus = LunaMausBotStore.shared
-    var workspaceModeStore = LunaChatWorkspaceModeStore.shared
     var videoStudioStore = LunaVideoStudioModeStore.shared
     var videoProjectStore = LunaVideoProjectStore.shared
     @Environment(\.scenePhase) var scenePhase
@@ -59,25 +58,15 @@ public struct LunaMausBotChatView: View {
     @State var disconnectedSince: Date? = nil
     @State var videoParams = LunaVideoCreativeParams()
     @State var showGeminiLiveCall = false
-    @State var financeFilter = LunaFinanceFilterState()
-    @State var meetingRecorder = LunaMeetingAudioRecorder()
-    @State var releaseSkipTestFlightPush = false
     @State var pendingQuote: LunaChatQuoteDraft? = nil
     @State var quoteSelectionTarget: LunaQuoteSelectionTarget? = nil
     @State var showAvatarSkinPicker = false
-    @State var cachedWorkspaceMode: LunaChatWorkspaceMode
-    @State var cachedWorkspaceIsAuto: Bool
-    @State var cachedOpsSnapshot: LunaOpsStatusSnapshot = .empty
-    @State var cachedReleaseSnapshot: LunaReleaseStatusSnapshot = .empty
-    @State var workspaceRefreshTask: Task<Void, Never>? = nil
 
     public init(bot: LunaMausBot, threadId: String? = nil, embedded: Bool = false, onOpenSettings: (() -> Void)? = nil, onOpenBoardTask: ((LunaMausUnifiedBoardItem) -> Void)? = nil) {
         self.initialBot = bot; self.initialThreadId = threadId; self.embedded = embedded
         self.onOpenSettings = onOpenSettings; self.onOpenBoardTask = onOpenBoardTask
         let resolvedTid = (threadId?.isEmpty == false ? threadId! : bot.activeThreadId)
         self._selectedThreadId = State(initialValue: resolvedTid)
-        self._cachedWorkspaceMode = State(initialValue: LunaChatWorkspaceModeStore.shared.recommendedMode(for: bot))
-        self._cachedWorkspaceIsAuto = State(initialValue: true)
     }
 
     var bot: LunaMausBot { maus.bots.first { $0.id == initialBot.id } ?? initialBot }
@@ -103,15 +92,8 @@ public struct LunaMausBotChatView: View {
     var currentJob: LunaMausJobSnapshot? { threadState.job }
     var isThreadBusy: Bool { currentJob?.isActive == true || (currentThreadId == bot.activeThreadId && bot.isBusy) }
     var isComposerLocked: Bool { isThreadBusy || threadState.isSending }
-    var workspaceMode: LunaChatWorkspaceMode { cachedWorkspaceMode }
-    var isWorkspaceModeAuto: Bool { cachedWorkspaceIsAuto }
     var scrollBottomWatchKey: String {
         "\(messages.count)|\(messages.last?.id ?? "")|\(threadState.activeStreamBubble.isActive ? 1 : 0)|\(threadState.pendingUploadBatch?.id ?? "")"
-    }
-    var workspaceEventKey: String {
-        let caps = ServerCapabilitiesStore.shared
-        let enabledSig = LunaChatWorkspaceMode.specializedModes.map { workspaceModeStore.isModeEnabled($0) ? "1" : "0" }.joined()
-        return "\(bot.id)|\(currentThreadId)|\(currentTask?.displayTitle ?? "")|\(messages.count)|\(messages.last?.id ?? "")|\(isThreadBusy ? 1 : 0)|\(workspaceModeStore.sessionOverrides[currentThreadId]?.rawValue ?? "auto")|\(caps.profile.rawValue)|\(enabledSig)"
     }
     var videoExecutionMode: LunaVideoExecutionMode { videoStudioStore.executionMode(for: bot.id) }
     var videoExecutionModeBinding: Binding<LunaVideoExecutionMode> {
@@ -334,18 +316,15 @@ public struct LunaMausBotChatView: View {
         let interruptedItems = chatInterruptedItems
         let interruptedSignature = interruptedItems.map(\.id).sorted().joined(separator: "|")
         let displayRows = layout.displayRows
-        let activeMode = cachedWorkspaceMode
         let fallbackResolution = resolveFallbackConfirm(
             displayRows: displayRows,
-            englishMap: englishMap,
-            activeMode: activeMode
+            englishMap: englishMap
         )
         VStack(spacing: 0) {
             VStack(spacing: 0) {
                 #if !os(macOS)
                 compactHeaderBar
                 #endif
-                workspaceTopSlot
 
                 LunaGlobalInFlightTaskBarSlot(
                     bot: bot, currentThreadId: currentThreadId, currentThreadTitle: currentThreadTitle,
@@ -392,7 +371,6 @@ public struct LunaMausBotChatView: View {
                 iosChatCollectionContainer(
                     layout: layout,
                     englishMap: englishMap,
-                    activeMode: activeMode,
                     activeFallbackConfirmMessageId: fallbackResolution.activeMessageId
                 )
                 #else
@@ -448,7 +426,7 @@ public struct LunaMausBotChatView: View {
                                             Text("正在同步历史对话…").font(.subheadline).foregroundStyle(LunaColors.secondaryText)
                                         }.frame(maxWidth: .infinity).padding(32)
                                     } else {
-                                        workspaceEmptyCard.padding(.horizontal, 16)
+                                        emptyConversationCard.padding(.horizontal, 16)
                                     }
                                 } else {
                                     let latestAssistantId = layout.latestAssistantId
@@ -460,7 +438,6 @@ public struct LunaMausBotChatView: View {
                                             attachedWidgets: row.attachedWidgets,
                                             attachedMediaMessages: row.attachedMediaMessages,
                                             allowPureEnglish: englishMap[row.message.id] ?? false,
-                                            activeWorkspaceMode: activeMode,
                                             latestAssistantId: latestAssistantId,
                                             activeFallbackConfirmMessageId: activeFallbackConfirmMessageId,
                                             supersededWidgetIds: supersededWidgetIds
@@ -724,14 +701,8 @@ public struct LunaMausBotChatView: View {
             .layoutPriority(0)
 
             VStack(spacing: 0) {
-                #if os(macOS)
-                workspaceComposerAccessorySlot.lunaReadableWidth(840)
-                #else
-                workspaceComposerAccessorySlot.lunaReadableWidth(860)
-                #endif
-
                 LunaChatComposerBar(
-                    placeholder: workspaceMode.composerPlaceholder(botName: botDisplayName),
+                    placeholder: "给 \(botDisplayName) 发消息…",
                     isBusy: isThreadBusy, isSending: threadState.isSending, photoPickerRequestToken: composerPhotoPickerToken,
                     focusRequestToken: composerFocusRequestToken,
                     pendingQuote: $pendingQuote,
@@ -739,9 +710,8 @@ public struct LunaMausBotChatView: View {
                     onStartVoiceCall: ServerCapabilitiesStore.shared.supportsGeminiLive ? { showGeminiLiveCall = true } : nil,
                     onInterrupt: { LunaHaptics.light(); Task { await maus.interrupt(bot: bot, threadId: currentThreadId) } },
                     onSend: { text, imagesToSend, filesToSend in
-                        var finalText = text
-                        if workspaceMode == .releaseDesk { finalText = LunaReleasePrompts.decorate(finalText, skipTestFlightPush: releaseSkipTestFlightPush) }
-                        let silentContext: [String: Any]? = (workspaceMode == .videoStudio || videoProjectStore.activeProject != nil)
+                        let finalText = text
+                        let silentContext: [String: Any]? = videoProjectStore.activeProject != nil
                             ? LunaVideoClientContextBuilder.build(preferences: videoParams, executionMode: videoExecutionMode)
                             : nil
                         let tid = currentThreadId, tb = bot
@@ -977,7 +947,6 @@ public struct LunaMausBotChatView: View {
         }
         .onAppear {
             maus.preloadThreadFromDiskIfNeeded(threadId: currentThreadId)
-            refreshWorkspaceState(immediate: true)
             threadState.syncFallbackConfirmLatch(fallbackResolution.nextLatch)
             if maus.isPrimaryBot(bot) {
                 consumePendingIntentComposerAction()
@@ -987,15 +956,10 @@ public struct LunaMausBotChatView: View {
         .onChange(of: fallbackResolution.nextLatch) { _, nextLatch in
             threadState.syncFallbackConfirmLatch(nextLatch)
         }
-        .onChange(of: workspaceEventKey) { _, _ in
-            refreshWorkspaceState(immediate: false)
-        }
         .onDisappear {
             contextToastDismissTask?.cancel()
             highlightDismissTask?.cancel()
-            workspaceRefreshTask?.cancel()
             bottomRecenterTask?.cancel()
-            if meetingRecorder.isRecording { meetingRecorder.cancelRecording() }
             maus.clearActiveThreadForLiveUpdates(ifMatching: currentThreadId)
         }
         .userActivity(LunaHandoffActivityType.chat, element: activeHandoffPayload) { payload, activity in
@@ -1081,14 +1045,12 @@ public struct LunaMausBotChatView: View {
     func iosChatCollectionContainer(
         layout: LunaChatLayoutSnapshot,
         englishMap: [String: Bool],
-        activeMode: LunaChatWorkspaceMode,
         activeFallbackConfirmMessageId: String?
     ) -> some View {
         let canLoadMoreOlder = layout.earlierHiddenCount > 0 || (threadState.hasMoreHistory && !messages.isEmpty)
         let collectionEntries = buildCollectionEntries(
             layout: layout,
             englishMap: englishMap,
-            activeMode: activeMode,
             activeFallbackConfirmMessageId: activeFallbackConfirmMessageId,
             canLoadMoreOlder: canLoadMoreOlder
         )
@@ -1265,7 +1227,6 @@ public struct LunaMausBotChatView: View {
     func buildCollectionEntries(
         layout: LunaChatLayoutSnapshot,
         englishMap: [String: Bool],
-        activeMode: LunaChatWorkspaceMode,
         activeFallbackConfirmMessageId: String?,
         canLoadMoreOlder: Bool
     ) -> [LunaChatCollectionEntry] {
@@ -1335,7 +1296,6 @@ public struct LunaMausBotChatView: View {
             let isLoadingNow = threadState.isLoading
             var h = Hasher()
             h.combine(isLoadingNow)
-            h.combine(activeMode.rawValue)
             h.combine(bot.id)
             h.combine(currentThreadId)
             entries.append(LunaChatCollectionEntry(id: .emptyState, signature: h.finalize()) {
@@ -1349,7 +1309,7 @@ public struct LunaMausBotChatView: View {
                             .frame(maxWidth: .infinity)
                             .padding(32)
                         } else {
-                            workspaceEmptyCard.padding(.horizontal, 16)
+                            emptyConversationCard.padding(.horizontal, 16)
                         }
                     }
                 
@@ -1385,7 +1345,6 @@ public struct LunaMausBotChatView: View {
                 h.combine(row.attachedWidgets)
                 h.combine(row.attachedMediaMessages)
                 h.combine(englishMap[msg.id] ?? false)
-                h.combine(activeMode)
                 h.combine(isLatestAssistant)
                 h.combine(isStreamingMsg)
                 h.combine(isFallbackActive)
@@ -1398,9 +1357,6 @@ public struct LunaMausBotChatView: View {
                 h.combine(baseRecord?.steps.last?.title)
                 if isStreamingMsg || isLatestAssistant {
                     h.combine(primaryAvatarLiveState)
-                }
-                if activeMode == .meetingMinutes {
-                    h.combine(isComposerLocked)
                 }
                 if isStreamingMsg {
                     h.combine(progressSnapshot)
@@ -1430,7 +1386,6 @@ public struct LunaMausBotChatView: View {
                             attachedWidgets: row.attachedWidgets,
                             attachedMediaMessages: row.attachedMediaMessages,
                             allowPureEnglish: englishMap[msg.id] ?? false,
-                            activeWorkspaceMode: activeMode,
                             latestAssistantId: latestAssistantId,
                             activeFallbackConfirmMessageId: activeFallbackConfirmMessageId,
                             supersededWidgetIds: rowSupersededWidgets
