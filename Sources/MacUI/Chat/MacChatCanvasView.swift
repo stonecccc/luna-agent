@@ -268,6 +268,15 @@ struct MacChatCanvasView: View {
                 selectedThreadId = bot.activeThreadId
             }
         }
+        .onChange(of: router.macBotSessionNonce) { _, _ in
+            if router.selectedMacBotId == bot.id {
+                if let tid = router.pendingMacBotThreadId, !tid.isEmpty {
+                    selectedThreadId = tid
+                } else {
+                    selectedThreadId = bot.activeThreadId
+                }
+            }
+        }
         .sheet(isPresented: $showModelEditor) {
             LunaMausBotModelEditorSheet(bot: bot) { msg in
                 showToast(msg, isError: false)

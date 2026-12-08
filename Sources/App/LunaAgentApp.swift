@@ -108,11 +108,23 @@ struct LunaAgentApp: App {
                 Button("通知中心") { AppRouter.shared.toggleNotificationCenter() }.keyboardShortcut("4", modifiers: .command)
                 Divider()
                 Button("快速跳转…") { AppRouter.shared.showQuickSwitcher.toggle() }.keyboardShortcut("k", modifiers: .command)
+                Button("搜索看板任务…") {
+                    store.selectedTab = .board
+                    AppRouter.shared.selectedTab = .board
+                    AppRouter.shared.macBoardSearchFocusNonce &+= 1
+                }.keyboardShortcut("f", modifiers: .command)
                 Button("立即刷新同步") {
+                    if store.selectedTab == .board {
+                        AppRouter.shared.macBoardRefreshNonce &+= 1
+                    }
                     Task { await AppSyncCoordinator.shared.syncAll(trigger: .manualReconnect, store: store) }
                 }.keyboardShortcut("r", modifiers: .command)
-                Button("展开 / 收起右侧双栏") {
-                    withAnimation(LunaMotion.snappy) { AppRouter.shared.showChatInspector.toggle() }
+                Button("展开 / 收起右侧面板") {
+                    if store.selectedTab == .board {
+                        AppRouter.shared.macBoardToggleDetailNonce &+= 1
+                    } else {
+                        withAnimation(LunaMotion.snappy) { AppRouter.shared.showChatInspector.toggle() }
+                    }
                 }.keyboardShortcut("\\", modifiers: .command)
                 #else
                 Button("工作台") { store.selectedTab = .results }.keyboardShortcut("1", modifiers: .command)
@@ -140,6 +152,30 @@ struct LunaAgentApp: App {
                     AppRouter.shared.resetMacFontScale()
                 }
                 .keyboardShortcut("0", modifiers: .command)
+
+                Divider()
+
+                Button("切换四列看板 / 紧凑清单") {
+                    store.selectedTab = .board
+                    AppRouter.shared.selectedTab = .board
+                    AppRouter.shared.macBoardLayoutToggleNonce &+= 1
+                }
+                .keyboardShortcut("l", modifiers: [.command, .option])
+
+                Button("看板视图：看板") {
+                    AppRouter.shared.selectMacBoardDisplayMode(.list, store: store)
+                }
+                .keyboardShortcut("1", modifiers: [.command, .option])
+
+                Button("看板视图：白板") {
+                    AppRouter.shared.selectMacBoardDisplayMode(.whiteboard, store: store)
+                }
+                .keyboardShortcut("2", modifiers: [.command, .option])
+
+                Button("看板视图：视频工坊") {
+                    AppRouter.shared.selectMacBoardDisplayMode(.videoStudio, store: store)
+                }
+                .keyboardShortcut("3", modifiers: [.command, .option])
             }
             #endif
         }

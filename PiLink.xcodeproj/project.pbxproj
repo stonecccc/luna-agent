@@ -312,6 +312,12 @@
 		F615A66B2CAD15D48512D35C /* Features/Workbench/LunaWorkbenchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F8C9872A46AC7647DA41B17 /* Features/Workbench/LunaWorkbenchView.swift */; };
 		33BCA466D132B5AF3146D123 /* Features/Workbench/WorkbenchLedgerViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A957686777590B41DE52644 /* Features/Workbench/WorkbenchLedgerViews.swift */; };
 		4955B2CB5C3C6530B329D7F1 /* Features/Workbench/WorkbenchLedgerViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A957686777590B41DE52644 /* Features/Workbench/WorkbenchLedgerViews.swift */; };
+		E968284C913363A4262A052D /* MacUI/Board/MacBoardCards.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E4EF596C95C9C1DACD6E963 /* MacUI/Board/MacBoardCards.swift */; };
+		D24A4815033A706C9B5A81EA /* MacUI/Board/MacBoardCards.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E4EF596C95C9C1DACD6E963 /* MacUI/Board/MacBoardCards.swift */; };
+		C2145AEB47FABCE8D78C2864 /* MacUI/Board/MacBoardColumnView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB0FC9A83EF589C533DA258D /* MacUI/Board/MacBoardColumnView.swift */; };
+		873DCA2A08E104C8C924CDB9 /* MacUI/Board/MacBoardColumnView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB0FC9A83EF589C533DA258D /* MacUI/Board/MacBoardColumnView.swift */; };
+		0521979361EDD07D6423FCCE /* MacUI/Board/MacBoardTaskDetailPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F374FA6340BEF7A7644AF7CD /* MacUI/Board/MacBoardTaskDetailPanel.swift */; };
+		AF6AB5258B1BDC1EA4FAE3D3 /* MacUI/Board/MacBoardTaskDetailPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F374FA6340BEF7A7644AF7CD /* MacUI/Board/MacBoardTaskDetailPanel.swift */; };
 		3A3F3937473ACD002E7B04A5 /* MacUI/Board/MacBoardWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11591378BB76749C891E49C3 /* MacUI/Board/MacBoardWorkspaceView.swift */; };
 		63E1C8940046EAAF28840F80 /* MacUI/Board/MacBoardWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11591378BB76749C891E49C3 /* MacUI/Board/MacBoardWorkspaceView.swift */; };
 		547EE7FF8B3028111F264453 /* MacUI/Chat/MacChatCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 632DCCAE517166BCBC98A5FE /* MacUI/Chat/MacChatCanvasView.swift */; };
@@ -603,6 +609,9 @@
 		CBA6FCEEE687B07A6BE4F52E /* Features/Workbench/LunaVaultwardenViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Workbench/LunaVaultwardenViews.swift"; sourceTree = "<group>"; };
 		7F8C9872A46AC7647DA41B17 /* Features/Workbench/LunaWorkbenchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Workbench/LunaWorkbenchView.swift"; sourceTree = "<group>"; };
 		7A957686777590B41DE52644 /* Features/Workbench/WorkbenchLedgerViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Workbench/WorkbenchLedgerViews.swift"; sourceTree = "<group>"; };
+		4E4EF596C95C9C1DACD6E963 /* MacUI/Board/MacBoardCards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Board/MacBoardCards.swift"; sourceTree = "<group>"; };
+		DB0FC9A83EF589C533DA258D /* MacUI/Board/MacBoardColumnView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Board/MacBoardColumnView.swift"; sourceTree = "<group>"; };
+		F374FA6340BEF7A7644AF7CD /* MacUI/Board/MacBoardTaskDetailPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Board/MacBoardTaskDetailPanel.swift"; sourceTree = "<group>"; };
 		11591378BB76749C891E49C3 /* MacUI/Board/MacBoardWorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Board/MacBoardWorkspaceView.swift"; sourceTree = "<group>"; };
 		632DCCAE517166BCBC98A5FE /* MacUI/Chat/MacChatCanvasView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Chat/MacChatCanvasView.swift"; sourceTree = "<group>"; };
 		447812979DBAA6902A9FE19C /* MacUI/Chat/MacFloatingComposerDock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Chat/MacFloatingComposerDock.swift"; sourceTree = "<group>"; };
@@ -927,6 +936,9 @@
 				CBA6FCEEE687B07A6BE4F52E /* Features/Workbench/LunaVaultwardenViews.swift */,
 				7F8C9872A46AC7647DA41B17 /* Features/Workbench/LunaWorkbenchView.swift */,
 				7A957686777590B41DE52644 /* Features/Workbench/WorkbenchLedgerViews.swift */,
+				4E4EF596C95C9C1DACD6E963 /* MacUI/Board/MacBoardCards.swift */,
+				DB0FC9A83EF589C533DA258D /* MacUI/Board/MacBoardColumnView.swift */,
+				F374FA6340BEF7A7644AF7CD /* MacUI/Board/MacBoardTaskDetailPanel.swift */,
 				11591378BB76749C891E49C3 /* MacUI/Board/MacBoardWorkspaceView.swift */,
 				632DCCAE517166BCBC98A5FE /* MacUI/Chat/MacChatCanvasView.swift */,
 				447812979DBAA6902A9FE19C /* MacUI/Chat/MacFloatingComposerDock.swift */,
@@ -1355,6 +1367,9 @@
 				26DBCA122FA9EDA97CF492DC /* Features/Workbench/LunaVaultwardenViews.swift in Sources */,
 				5E967CB231FDDC117C98A862 /* Features/Workbench/LunaWorkbenchView.swift in Sources */,
 				33BCA466D132B5AF3146D123 /* Features/Workbench/WorkbenchLedgerViews.swift in Sources */,
+				E968284C913363A4262A052D /* MacUI/Board/MacBoardCards.swift in Sources */,
+				C2145AEB47FABCE8D78C2864 /* MacUI/Board/MacBoardColumnView.swift in Sources */,
+				0521979361EDD07D6423FCCE /* MacUI/Board/MacBoardTaskDetailPanel.swift in Sources */,
 				3A3F3937473ACD002E7B04A5 /* MacUI/Board/MacBoardWorkspaceView.swift in Sources */,
 				547EE7FF8B3028111F264453 /* MacUI/Chat/MacChatCanvasView.swift in Sources */,
 				7A7B5A306495099D25FC41DD /* MacUI/Chat/MacFloatingComposerDock.swift in Sources */,
@@ -1553,6 +1568,9 @@
 				6A630A950E47935C25C115A7 /* Features/Workbench/LunaVaultwardenViews.swift in Sources */,
 				F615A66B2CAD15D48512D35C /* Features/Workbench/LunaWorkbenchView.swift in Sources */,
 				4955B2CB5C3C6530B329D7F1 /* Features/Workbench/WorkbenchLedgerViews.swift in Sources */,
+				D24A4815033A706C9B5A81EA /* MacUI/Board/MacBoardCards.swift in Sources */,
+				873DCA2A08E104C8C924CDB9 /* MacUI/Board/MacBoardColumnView.swift in Sources */,
+				AF6AB5258B1BDC1EA4FAE3D3 /* MacUI/Board/MacBoardTaskDetailPanel.swift in Sources */,
 				63E1C8940046EAAF28840F80 /* MacUI/Board/MacBoardWorkspaceView.swift in Sources */,
 				07D20CB650C26A3747A44D6E /* MacUI/Chat/MacChatCanvasView.swift in Sources */,
 				3E56A92085C6B07098E79975 /* MacUI/Chat/MacFloatingComposerDock.swift in Sources */,
@@ -1759,7 +1777,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = LunaAppIcon;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2026120833;
+				CURRENT_PROJECT_VERSION = 2026120834;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -1781,7 +1799,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = LunaAppIcon;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2026120833;
+				CURRENT_PROJECT_VERSION = 2026120834;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = NO;

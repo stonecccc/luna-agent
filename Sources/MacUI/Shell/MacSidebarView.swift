@@ -26,6 +26,11 @@ struct MacSidebarView: View {
 
     private var primaryBotId: String? { maus.primaryBot?.id }
 
+    private var boardBadgeCount: Int {
+        let items = maus.boardItems(includePrimaryBot: false)
+        return items.filter { $0.isWorking || $0.needsAttention || $0.column == .inProgress || $0.column == .inReview }.count
+    }
+
     private var sortedBots: [LunaMausBot] {
         let primaryId = primaryBotId
         return maus.bots.sorted { lhs, rhs in
@@ -63,10 +68,10 @@ struct MacSidebarView: View {
         let visibleBots = (showAllBots || allBots.count <= 8) ? allBots : Array(allBots.prefix(8))
 
         List(selection: $selection) {
-            Section("工作区") {
-                Label("任务看板", systemImage: "rectangle.3.group")
+            Section("全局") {
+                Label("任务看板", systemImage: "rectangle.3.group.fill")
                     .font(MacTypography.sidebarRow)
-                    .badge(maus.workingSubBotsCount)
+                    .badge(boardBadgeCount)
                     .tag(MacSidebarDestination.board)
 
                 Label("工作台", systemImage: "square.grid.2x2")

@@ -49,7 +49,23 @@ public struct LunaMausCreateBoardCardSheet: View {
                     }
                     if !selectedBotId.isEmpty { Toggle("立即派给助手执行", isOn: $dispatchNow) }
                 }
-                if let notice { Section { Text(notice).font(.footnote).foregroundStyle(.secondary) } }
+                if let notice {
+                    Section {
+                        HStack(spacing: 8) {
+                            Text(notice)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            if !isSaving {
+                                Button("重试") {
+                                    submitCreateCard()
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        }
+                    }
+                }
             }
             .navigationTitle("新建看板任务")
             .navigationBarTitleDisplayMode(.inline)
@@ -57,16 +73,7 @@ public struct LunaMausCreateBoardCardSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(isSaving ? "创建中…" : "创建") {
-                        Task {
-                            isSaving = true
-                            let res = await maus.createBoardCard(
-                                title: title, description: descriptionText, column: column, priority: priority,
-                                botId: selectedBotId.isEmpty ? nil : selectedBotId,
-                                dispatchNow: dispatchNow && !selectedBotId.isEmpty
-                            )
-                            isSaving = false; notice = res.message
-                            if res.ok { dismiss() }
-                        }
+                        submitCreateCard()
                     }
                     .disabled(isSaving || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
@@ -76,6 +83,20 @@ public struct LunaMausCreateBoardCardSheet: View {
             }
         }
         .lunaAdaptiveSheetFrame(minWidth: 440, minHeight: 400)
+    }
+
+    private func submitCreateCard() {
+        Task {
+            isSaving = true
+            let res = await maus.createBoardCard(
+                title: title, description: descriptionText, column: column, priority: priority,
+                botId: selectedBotId.isEmpty ? nil : selectedBotId,
+                dispatchNow: dispatchNow && !selectedBotId.isEmpty
+            )
+            isSaving = false
+            notice = res.message
+            if res.ok { dismiss() }
+        }
     }
 }
 

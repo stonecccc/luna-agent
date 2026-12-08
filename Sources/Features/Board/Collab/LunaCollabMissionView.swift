@@ -5,6 +5,9 @@ import SwiftUI
 struct LunaCollabMissionView: View {
     let initialGroup: LunaBoardCollabGroup
     var showInlineBackButton: Bool = false
+    var isEmbeddedInMacInspector: Bool = false
+    var onCloseInspector: (() -> Void)? = nil
+    var onOpenMemberTask: ((LunaMausUnifiedBoardItem) -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.lunaLayoutClass) private var layoutClass
@@ -30,9 +33,18 @@ struct LunaCollabMissionView: View {
     @State private var toastBanner: (text: String, isError: Bool)? = nil
     @State private var toastTask: Task<Void, Never>? = nil
 
-    init(group: LunaBoardCollabGroup, showInlineBackButton: Bool = false) {
+    init(
+        group: LunaBoardCollabGroup,
+        showInlineBackButton: Bool = false,
+        isEmbeddedInMacInspector: Bool = false,
+        onCloseInspector: (() -> Void)? = nil,
+        onOpenMemberTask: ((LunaMausUnifiedBoardItem) -> Void)? = nil
+    ) {
         self.initialGroup = group
         self.showInlineBackButton = showInlineBackButton
+        self.isEmbeddedInMacInspector = isEmbeddedInMacInspector
+        self.onCloseInspector = onCloseInspector
+        self.onOpenMemberTask = onOpenMemberTask
         self._store = State(initialValue: LunaCollabSessionStore(group: group))
     }
 
@@ -59,21 +71,25 @@ struct LunaCollabMissionView: View {
         }
 
         VStack(spacing: 0) {
-            topNavigationBar(title: plan.cleanGroupTitle)
+            if isEmbeddedInMacInspector {
+                macInspectorHeaderBar(title: plan.cleanGroupTitle, interruptedCount: plan.interruptedMembers.count)
+            } else {
+                topNavigationBar(title: plan.cleanGroupTitle)
+            }
 
-            if layoutClass.isRegular {
+            if layoutClass.isRegular && !isEmbeddedInMacInspector {
                 regularSplitBody(plan: plan, selectedSnapshot: selectedSnap)
             } else {
                 compactSingleColumnBody(plan: plan)
             }
         }
-        .background(LunaColors.background)
+        .background(embeddedBackgroundColor)
         .lunaHideNavigationBar()
         .navigationDestination(item: $drilldownBoardItem) { item in
             LunaMausBoardTaskDetailView(item: item)
         }
         .sheet(isPresented: Binding(
-            get: { !layoutClass.isRegular && activeDrilldownMemberId != nil && selectedSnap != nil },
+            get: { (!layoutClass.isRegular || isEmbeddedInMacInspector) && onOpenMemberTask == nil && activeDrilldownMemberId != nil && selectedSnap != nil },
             set: { if !$0 { activeDrilldownMemberId = nil } }
         )) {
             if let snap = selectedSnap {
@@ -118,7 +134,88 @@ struct LunaCollabMissionView: View {
         }
     }
 
+    private var embeddedBackgroundColor: Color {
+        #if os(macOS)
+        if isEmbeddedInMacInspector { return MacNativeColors.canvasBackground }
+        #endif
+        return LunaColors.background
+    }
+
     // MARK: - 1. 顶部极简导航栏（44pt，左侧原生返回 + 中间大白话标题，零多余按钮）
+
+    private func macInspectorHeaderBar(title: String, interruptedCount: Int) -> some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(LunaColors.primaryText)
+                    .lineLimit(1)
+                    .help(title)
+                Text("多人协作态势 · \(store.group.distinctSpecialistCount) 人协作")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(LunaColors.secondaryText)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 6)
+
+            if interruptedCount > 0 {
+                Button {
+                    handleResumeAllInterrupted()
+                } label: {
+                    HStack(spacing: 4) {
+                        if isResumingInterrupted {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "play.fill").font(.system(size: 9.5, weight: .bold))
+                        }
+                        Text(isResumingInterrupted ? "续跑中…" : "一键续跑")
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(LunaColors.warning)
+                .controlSize(.small)
+                .disabled(isResumingInterrupted)
+            }
+
+            Button {
+                Task { await performManualRefresh() }
+            } label: {
+                if isManualRefreshing {
+                    ProgressView().controlSize(.mini).frame(width: 24, height: 24)
+                } else {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(LunaColors.secondaryText)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+            }
+            .buttonStyle(.plain)
+            .help("刷新协作态势")
+            .accessibilityLabel("刷新协作态势")
+
+            if let onCloseInspector {
+                Button(action: onCloseInspector) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(LunaColors.secondaryText)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("收起详情面板 (Esc)")
+                .accessibilityLabel("收起详情面板")
+            }
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 52)
+        .background(embeddedBackgroundColor)
+        .overlay(alignment: .bottom) {
+            Divider().opacity(0.45)
+        }
+    }
 
     private func topNavigationBar(title: String) -> some View {
         HStack(spacing: 10) {
@@ -208,7 +305,11 @@ struct LunaCollabMissionView: View {
                             selectedMemberId: nil,
                             resolveBot: { store.resolveBot(for: $0) },
                             onTapMember: { snap in
-                                activeDrilldownMemberId = snap.id
+                                if isEmbeddedInMacInspector, let onOpenMemberTask, let item = snap.member.boardItem {
+                                    onOpenMemberTask(item)
+                                } else {
+                                    activeDrilldownMemberId = snap.id
+                                }
                             },
                             onOpenArtifact: handleOpenArtifact,
                             onJumpToDecision: { dec in

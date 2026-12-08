@@ -20,7 +20,15 @@ final class AppRouter {
     // MARK: - macOS 原生桌面交互路由状态
     var showQuickSwitcher: Bool = false
     var selectedMacBotId: String? = nil
+    var pendingMacBotThreadId: String? = nil
+    var macBotSessionNonce: Int = 0
     var showChatInspector: Bool = false
+    var macBoardSearchFocusNonce: Int = 0
+    var macBoardRefreshNonce: Int = 0
+    var macBoardToggleDetailNonce: Int = 0
+    var macBoardLayoutToggleNonce: Int = 0
+    var pendingMacBoardDisplayMode: LunaBoardDisplayMode? = nil
+    var macBoardDisplayModeNonce: Int = 0
     private static let macReturnSendsKey = "luna.mac.returnSendsMessage.v1"
     var macReturnSendsMessage: Bool = {
         if UserDefaults.standard.object(forKey: "luna.mac.returnSendsMessage.v1") == nil {
@@ -81,6 +89,27 @@ final class AppRouter {
         selectedMacBotId = botId
         selectedTab = .inbox
         (store ?? boundStore)?.selectedTab = .inbox
+    }
+
+    func openMacBotSession(botId: String, threadId: String?, store: LunaStore? = nil) {
+        let cleaned = threadId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetTid = (cleaned?.isEmpty == false) ? cleaned : nil
+        selectedMacBotId = botId
+        pendingMacBotThreadId = targetTid
+        if let primaryId = LunaMausBotStore.shared.primaryBot?.id, primaryId == botId {
+            pendingPrimaryThreadId = targetTid
+            primaryNavigationNonce &+= 1
+        }
+        macBotSessionNonce &+= 1
+        selectedTab = .inbox
+        (store ?? boundStore)?.selectedTab = .inbox
+    }
+
+    func selectMacBoardDisplayMode(_ mode: LunaBoardDisplayMode, store: LunaStore? = nil) {
+        pendingMacBoardDisplayMode = mode
+        macBoardDisplayModeNonce &+= 1
+        selectedTab = .board
+        (store ?? boundStore)?.selectedTab = .board
     }
 
     var pendingPrimaryThreadId: String? = nil

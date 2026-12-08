@@ -18,9 +18,15 @@ enum MacNativeColors {
     static let secondaryLabel = Color(nsColor: .secondaryLabelColor)
     static let tertiaryLabel = Color(nsColor: .tertiaryLabelColor)
 
+    static let systemBlue = Color(nsColor: .systemBlue)
     static let systemGreen = Color(nsColor: .systemGreen)
     static let systemOrange = Color(nsColor: .systemOrange)
     static let systemRed = Color(nsColor: .systemRed)
+
+    /// 看板泳道列槽底色（浅色极浅雾灰、深色微亮槽面）
+    static func boardLaneFill(_ scheme: ColorScheme) -> Color {
+        Color.primary.opacity(scheme == .dark ? 0.036 : 0.028)
+    }
 
     /// 用户消息气泡底色（绝对零描边、零阴影）
     static func userBubbleFill(_ scheme: ColorScheme) -> Color {

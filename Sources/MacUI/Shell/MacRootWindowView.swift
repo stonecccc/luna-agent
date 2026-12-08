@@ -216,7 +216,9 @@ struct MacRootWindowView: View {
             } else if let bot = resolvedBot(for: botId) {
                 MacChatCanvasView(
                     bot: bot,
-                    threadId: maus.isPrimaryBot(bot) ? router.pendingPrimaryThreadId : nil,
+                    threadId: maus.isPrimaryBot(bot)
+                        ? (router.pendingPrimaryThreadId ?? router.pendingMacBotThreadId)
+                        : router.pendingMacBotThreadId,
                     showsToolbar: true,
                     onOpenBoardTask: { item in
                         router.openBoardTask(item, store: store)
