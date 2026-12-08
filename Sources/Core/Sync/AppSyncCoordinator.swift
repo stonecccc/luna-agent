@@ -77,6 +77,12 @@ public final class AppSyncCoordinator {
             if maus.isConfigured, let tid = maus.currentLiveThreadId, !tid.isEmpty {
                 maus.scheduleCoalescedMessageRefresh(threadId: tid, bypassETag: false)
             }
+            // 中转态每次回前台均静默探活一次直连（不因冷却期跳过，连上即无感切回 IPv6/局域网直连）
+            if !router.resolvedActiveEndpointKind.isDirectChannel && router.hasIPv6Candidate {
+                Task { @MainActor in
+                    await router.evaluateBestEndpointIfNeeded(reason: AppSyncTrigger.foreground.rawValue, force: true)
+                }
+            }
             return
         }
 
@@ -95,14 +101,17 @@ public final class AppSyncCoordinator {
             LunaICloudSyncService.shared.syncNow(reason: trigger.rawValue)
 
             if trigger == .manualReconnect {
-                await router.evaluateBestEndpointIfNeeded(reason: trigger.rawValue, force: true)
+                await router.forceRetestDirectConnection()
             } else if trigger == .foreground {
                 // P0-4 回前台「先连后探」零阻塞：若 5G 下仍绑 LAN 则 0ms 秒切中转，否则先连当前兼容通道，后台异步静默择优
                 _ = router.fastSwitchToRelayIfCellularOnLAN()
+                let shouldForceDirectProbe = networkChangedSinceLastSync
+                    || stuckOnLanUnderCellular
+                    || (!router.resolvedActiveEndpointKind.isDirectChannel && router.hasIPv6Candidate)
                 Task { @MainActor in
                     await router.evaluateBestEndpointIfNeeded(
                         reason: trigger.rawValue,
-                        force: networkChangedSinceLastSync || stuckOnLanUnderCellular
+                        force: shouldForceDirectProbe
                     )
                 }
             }
