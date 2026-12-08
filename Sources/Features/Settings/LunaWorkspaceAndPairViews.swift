@@ -35,7 +35,15 @@ enum LunaPairQRCodeGenerator {
         let e2eeFingerprint: String
     }
 
-    private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+    // 二维码为纯黑白低分辨率网格，使用轻量软件渲染 + NSCache 缓存同一 CGImage 引用，
+    // 避免 SwiftUI 倒计时/动效重绘时反复触发 Metal waitUntilCompleted 与 SwiftUI.prepare-image 纹理重建导致高 CPU。
+    private static let ciContext = CIContext(options: [.useSoftwareRenderer: true])
+    private static let qrImageCache: NSCache<NSString, CGImage> = {
+        let cache = NSCache<NSString, CGImage>()
+        cache.name = "com.lunaagent.qr-cgimage-cache"
+        cache.countLimit = 8
+        return cache
+    }()
 
     @MainActor
     static func buildPayload(overrideGatewayURL: String? = nil, includeRelay: Bool = true) -> PayloadSummary? {
@@ -111,6 +119,10 @@ enum LunaPairQRCodeGenerator {
     }
 
     static func renderCGImage(from content: String, dimension: CGFloat = 512) -> CGImage? {
+        let cacheKey = "\(Int(dimension.rounded()))|\(content)" as NSString
+        if let cached = qrImageCache.object(forKey: cacheKey) {
+            return cached
+        }
         guard let data = content.data(using: .utf8), let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
         filter.setValue(data, forKey: "inputMessage")
         filter.setValue("M", forKey: "inputCorrectionLevel")
@@ -119,7 +131,9 @@ enum LunaPairQRCodeGenerator {
         guard extent.width > 0, extent.height > 0 else { return nil }
         let scale = max(1, floor(dimension / max(extent.width, extent.height)))
         let scaled = output.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        return ciContext.createCGImage(scaled, from: scaled.extent)
+        guard let image = ciContext.createCGImage(scaled, from: scaled.extent) else { return nil }
+        qrImageCache.setObject(image, forKey: cacheKey)
+        return image
     }
 }
 
@@ -389,9 +403,11 @@ struct LunaPairQRCodeSheet: View {
 
     @ViewBuilder
     private func qrCodePanel(cgImage: CGImage) -> some View {
+        let knowledgeCount = AppConfigStore.shared.knowledgeDirs.count
+        let projectCount = AppConfigStore.shared.projectDirs.count
         VStack(spacing: 12) {
-            if let summary = fallbackSummary, summary.knowledgeCount > 0 || summary.projectCount > 0 {
-                Label("会自动带上 \(summary.knowledgeCount) 个知识库、\(summary.projectCount) 个项目文件夹", systemImage: "folder.fill")
+            if knowledgeCount > 0 || projectCount > 0 {
+                Label("会自动带上 \(knowledgeCount) 个知识库、\(projectCount) 个项目文件夹", systemImage: "folder.fill")
                     .font(.caption).foregroundStyle(LunaColors.accent)
             }
             Image(decorative: cgImage, scale: 1.0).interpolation(.none).resizable().scaledToFit()

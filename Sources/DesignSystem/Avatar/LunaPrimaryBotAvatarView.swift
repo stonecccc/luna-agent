@@ -18,16 +18,23 @@ public struct LunaPrimaryBotAvatarView: View {
     private var frameInterval: TimeInterval {
         let lp = ProcessInfo.processInfo.isLowPowerModeEnabled
         switch state {
-        case .idle: return (lp || Date().timeIntervalSince(idleEnteredAt) > 15) ? (1.0 / 10.0) : (1.0 / 24.0)
-        case .thinking: return lp ? (1.0 / 15.0) : (1.0 / 30.0)
-        case .delegating, .working, .done: return lp ? (1.0 / 20.0) : (1.0 / 45.0)
+        case .idle: return (lp || Date().timeIntervalSince(idleEnteredAt) > 15) ? (1.0 / 4.0) : (1.0 / 16.0)
+        case .thinking: return lp ? (1.0 / 12.0) : (1.0 / 24.0)
+        case .delegating, .working, .done: return lp ? (1.0 / 15.0) : (1.0 / 30.0)
         }
     }
 
     public var body: some View {
-        TimelineView(.animation(minimumInterval: frameInterval, paused: isPaused)) { timeline in
-            let t = isPaused ? 0.0 : timeline.date.timeIntervalSinceReferenceDate
-            Canvas { ctx, sz in drawAvatar(in: &ctx, canvasSize: sz, time: t) }.frame(width: size, height: size)
+        Group {
+            if isPaused {
+                Canvas { ctx, sz in drawAvatar(in: &ctx, canvasSize: sz, time: 0.0) }
+                    .frame(width: size, height: size)
+            } else {
+                TimelineView(.animation(minimumInterval: frameInterval, paused: false)) { timeline in
+                    let t = timeline.date.timeIntervalSinceReferenceDate
+                    Canvas { ctx, sz in drawAvatar(in: &ctx, canvasSize: sz, time: t) }.frame(width: size, height: size)
+                }
+            }
         }
         .onChange(of: state) { _, next in if next == .idle { idleEnteredAt = Date() } }
         .accessibilityElement(children: .ignore)
