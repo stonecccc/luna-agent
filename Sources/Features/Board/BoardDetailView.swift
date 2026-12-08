@@ -22,6 +22,11 @@ struct LunaMausBoardTaskDetailView: View {
     @State private var contextToast: LunaContextActionFeedback? = nil
     @State private var contextToastDismissTask: Task<Void, Never>? = nil
     @State private var scrollRequestToken = 0
+    @State private var focusState: LunaChatScrollFocusState = .followingBottom
+    @State private var isUserScrolling = false
+    @State private var lastDistanceFromBottom: CGFloat = 0
+    @State private var hasNewProgressBelow = false
+    @State private var programmaticScrollUntil: Date = .distantPast
     @State private var drilldownSubItem: LunaMausUnifiedBoardItem?
     @State private var workingStartedAt: Date? = nil
     @State private var showQuickModelPicker = false
@@ -189,31 +194,84 @@ struct LunaMausBoardTaskDetailView: View {
     }
 
     private var detailScrollArea: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                detailScrollContent
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
-                    .lunaReadableWidth(960)
+        ZStack(alignment: .bottomTrailing) {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    detailScrollContent
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                        .lunaReadableWidth(960)
+                }
+                .background(LunaColors.background)
+                .modifier(
+                    BoardDetailScrollFocusModifier(
+                        focusState: $focusState,
+                        isUserScrolling: $isUserScrolling,
+                        lastDistanceFromBottom: $lastDistanceFromBottom,
+                        programmaticScrollUntil: programmaticScrollUntil,
+                        onReattachedToBottom: {
+                            hasNewProgressBelow = false
+                        }
+                    )
+                )
+                .refreshable { await refreshAll(forceBotsRefresh: true) }
+                .onChange(of: followUpMessages.count) { oldCount, newCount in
+                    guard newCount > oldCount, newCount > 0 else { return }
+                    if LunaChatCollectionAnchorPolicy.shouldAutoFollowOnTailEvent(
+                        focusState: focusState,
+                        isUserInteracting: isUserScrolling
+                    ) {
+                        programmaticScrollUntil = Date().addingTimeInterval(0.32)
+                        scrollToBottom(proxy)
+                    } else {
+                        hasNewProgressBelow = true
+                    }
+                }
+                .onChange(of: scrollRequestToken) { _, _ in
+                    focusState = LunaChatCollectionAnchorPolicy.nextFocusStateOnUserSendOrJumpBottom()
+                    hasNewProgressBelow = false
+                    programmaticScrollUntil = Date().addingTimeInterval(0.35)
+                    scrollToBottom(proxy)
+                }
+                .onChange(of: isWorking) { _, busy in
+                    workingStartedAt = busy ? (workingStartedAt ?? Date()) : nil
+                    if !hasUserToggledThinking { withAnimation(LunaMotion.snappy) { isThinkingSectionExpanded = busy; isShowingAllThinkingHistory = false } }
+                    if busy {
+                        if LunaChatCollectionAnchorPolicy.shouldAutoFollowOnTailEvent(
+                            focusState: focusState,
+                            isUserInteracting: isUserScrolling
+                        ) {
+                            programmaticScrollUntil = Date().addingTimeInterval(0.32)
+                            scrollToBottom(proxy)
+                        } else {
+                            hasNewProgressBelow = true
+                        }
+                    }
+                }
+                .onAppear {
+                    if isWorking && workingStartedAt == nil { workingStartedAt = Date() }
+                    consumePendingWidgetHighlightIfNeeded(proxy: proxy)
+                }
+                .onChange(of: router.widgetHighlightNonce) { _, _ in
+                    consumePendingWidgetHighlightIfNeeded(proxy: proxy)
+                }
+                .onChange(of: latestRoundWidgetMessages.count) { _, _ in
+                    consumePendingWidgetHighlightIfNeeded(proxy: proxy)
+                }
             }
-            .background(LunaColors.background)
-            .refreshable { await refreshAll(forceBotsRefresh: true) }
-            .onChange(of: followUpMessages.count) { _, c in if c > 0 { scrollToBottom(proxy) } }
-            .onChange(of: scrollRequestToken) { _, _ in scrollToBottom(proxy) }
-            .onChange(of: isWorking) { _, busy in
-                workingStartedAt = busy ? (workingStartedAt ?? Date()) : nil
-                if !hasUserToggledThinking { withAnimation(LunaMotion.snappy) { isThinkingSectionExpanded = busy; isShowingAllThinkingHistory = false } }
-                if busy { scrollToBottom(proxy) }
-            }
-            .onAppear {
-                if isWorking && workingStartedAt == nil { workingStartedAt = Date() }
-                consumePendingWidgetHighlightIfNeeded(proxy: proxy)
-            }
-            .onChange(of: router.widgetHighlightNonce) { _, _ in
-                consumePendingWidgetHighlightIfNeeded(proxy: proxy)
-            }
-            .onChange(of: latestRoundWidgetMessages.count) { _, _ in
-                consumePendingWidgetHighlightIfNeeded(proxy: proxy)
+
+            if focusState != .followingBottom && (!followUpMessages.isEmpty || isWorking) {
+                LunaChatScrollToBottomButton(
+                    hasUnreadBelow: hasNewProgressBelow,
+                    unreadCount: 0,
+                    isStreamingOrWorking: isWorking,
+                    customLabel: hasNewProgressBelow ? "新进展" : nil
+                ) {
+                    scrollRequestToken &+= 1
+                }
+                .padding(.trailing, 16)
+                .padding(.bottom, 14)
+                .transition(.scale(scale: 0.85).combined(with: .opacity))
             }
         }
     }
@@ -244,6 +302,8 @@ struct LunaMausBoardTaskDetailView: View {
                     ?? latestRoundWidgetMessages.last?.id
             }()
             if let widgetId = resolvedId {
+                focusState = LunaChatCollectionAnchorPolicy.nextFocusStateOnLocateAnchor()
+                programmaticScrollUntil = Date().addingTimeInterval(0.35)
                 let anchorId = LunaInlineWidgetLayout.widgetAnchorId(for: widgetId)
                 withAnimation(.easeInOut(duration: 0.28)) {
                     proxy.scrollTo(anchorId, anchor: .center)
@@ -1062,6 +1122,85 @@ struct LunaMausBoardTaskDetailView: View {
                     }
                 }
             }
+        }
+    }
+}
+
+private struct BoardDetailScrollMetrics: Equatable {
+    let offsetY: CGFloat
+    let distanceFromBottom: CGFloat
+}
+
+private struct BoardDetailScrollFocusModifier: ViewModifier {
+    @Binding var focusState: LunaChatScrollFocusState
+    @Binding var isUserScrolling: Bool
+    @Binding var lastDistanceFromBottom: CGFloat
+    let programmaticScrollUntil: Date
+    let onReattachedToBottom: () -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, macOS 15.0, *) {
+            content
+                .onScrollPhaseChange { _, newPhase in
+                    let active = (newPhase == .tracking || newPhase == .interacting || newPhase == .decelerating)
+                    isUserScrolling = active
+                    if newPhase == .idle, Date() >= programmaticScrollUntil {
+                        let next = LunaChatCollectionAnchorPolicy.nextFocusStateOnUserScroll(
+                            current: focusState,
+                            distanceFromBottom: lastDistanceFromBottom,
+                            upwardDelta: 0,
+                            isUserInteracting: false,
+                            isSettled: true
+                        )
+                        if next != focusState {
+                            focusState = next
+                            if next == .followingBottom {
+                                onReattachedToBottom()
+                            }
+                        }
+                    }
+                }
+                .onScrollGeometryChange(for: BoardDetailScrollMetrics.self) { geo in
+                    let distance = LunaChatCollectionAnchorPolicy.distanceFromBottom(
+                        contentHeight: geo.contentSize.height,
+                        contentOffsetY: geo.contentOffset.y,
+                        viewportHeight: geo.containerSize.height,
+                        bottomInset: geo.contentInsets.bottom
+                    )
+                    return BoardDetailScrollMetrics(
+                        offsetY: geo.contentOffset.y,
+                        distanceFromBottom: distance
+                    )
+                } action: { old, new in
+                    lastDistanceFromBottom = new.distanceFromBottom
+                    guard Date() >= programmaticScrollUntil else { return }
+                    let upwardDelta = max(0, old.offsetY - new.offsetY)
+                    let effectiveUserScrolling = isUserScrolling || upwardDelta > LunaChatCollectionAnchorPolicy.leaveBottomUpwardDelta
+                    let next = LunaChatCollectionAnchorPolicy.nextFocusStateOnUserScroll(
+                        current: focusState,
+                        distanceFromBottom: new.distanceFromBottom,
+                        upwardDelta: upwardDelta,
+                        isUserInteracting: effectiveUserScrolling,
+                        isSettled: !effectiveUserScrolling
+                    )
+                    if next != focusState {
+                        focusState = next
+                        if next == .followingBottom {
+                            onReattachedToBottom()
+                        }
+                    }
+                }
+        } else {
+            content
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 10)
+                        .onChanged { value in
+                            // 手指向下拉（页面往上翻读历史）时立即锁死阅读态
+                            if value.translation.height > LunaChatCollectionAnchorPolicy.leaveBottomUpwardDelta {
+                                focusState = .readingHistory
+                            }
+                        }
+                )
         }
     }
 }
