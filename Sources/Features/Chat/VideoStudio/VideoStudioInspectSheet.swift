@@ -32,13 +32,15 @@ struct LunaVideoFrameFocusSheet: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 12) {
+                let activeRef = (showPreviousVersion ? backupRef : nil) ?? assetRef
                 LunaVideoAssetImageView(
                     projectId: projectId,
-                    assetRef: (showPreviousVersion ? backupRef : nil) ?? assetRef,
+                    assetRef: activeRef,
                     aspectRatio: 9.0 / 16.0,
                     cornerRadius: 16,
                     highResolution: true
                 )
+                .id("\(projectId)|\(activeRef)")
                 .scaleEffect(zoomScale)
                 .gesture(
                     MagnificationGesture()

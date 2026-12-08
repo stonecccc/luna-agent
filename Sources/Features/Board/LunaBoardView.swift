@@ -83,7 +83,12 @@ struct LunaBoardView: View {
         let entriesByColumn = buildColumnEntries(from: botScopedItems)
 
         Group {
-            if displayMode == .whiteboard {
+            if displayMode == .videoStudio {
+                NavigationStack {
+                    LunaBoardVideoStudioHostView(displayMode: $displayMode)
+                        .lunaHideNavigationBar()
+                }
+            } else if displayMode == .whiteboard {
                 NavigationStack {
                     LunaWhiteboardView(
                         displayMode: $displayMode,
@@ -216,11 +221,17 @@ struct LunaBoardView: View {
             guard maus.isConfigured else { return }
             if next == .whiteboard {
                 Task { await refreshAll(includeWhiteboard: true, force: false) }
+            } else if next == .videoStudio {
+                Task { await LunaVideoProjectStore.shared.refresh(force: true) }
             }
         }
         .onChange(of: scenePhase) { _, next in
             guard next == .active, appStore.selectedTab == .board, maus.isConfigured else { return }
-            Task { await refreshAll(includeWhiteboard: displayMode == .whiteboard, force: false) }
+            if displayMode == .videoStudio {
+                Task { await LunaVideoProjectStore.shared.refresh(force: false) }
+            } else {
+                Task { await refreshAll(includeWhiteboard: displayMode == .whiteboard, force: false) }
+            }
         }
     }
 
@@ -1276,5 +1287,82 @@ private struct LunaBoardQueuedTaskCard: View {
             Divider()
             Button(role: .destructive) { onRequestCancel() } label: { Label("取消排队", systemImage: "trash") }
         }
+    }
+}
+
+// MARK: - 看板内嵌视频工坊宿主（与列表 | 白板三项并列切换）
+
+private struct LunaBoardVideoStudioHostView: View {
+    @Binding var displayMode: LunaBoardDisplayMode
+
+    private var maus = LunaMausBotStore.shared
+    private var videoProjectStore = LunaVideoProjectStore.shared
+    private var modeStore = LunaVideoStudioModeStore.shared
+    @State private var creativeParams = LunaVideoCreativeParams()
+
+    private var resolvedTarget: (bot: LunaMausBot?, threadId: String) {
+        let projectThreadId = videoProjectStore.activeProject?.threadId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !projectThreadId.isEmpty {
+            for bot in maus.bots {
+                if bot.activeThreadId == projectThreadId {
+                    return (bot, projectThreadId)
+                }
+                if (bot.tasks ?? []).contains(where: { $0.threadId == projectThreadId }) {
+                    return (bot, projectThreadId)
+                }
+            }
+        }
+        for bot in maus.bots {
+            let meta = "\(bot.name) \(bot.title ?? "") \(bot.description ?? "")".lowercased()
+            if meta.contains("视频") || meta.contains("video") {
+                let tid = !projectThreadId.isEmpty ? projectThreadId : bot.activeThreadId
+                return (bot, tid)
+            }
+        }
+        let fallbackBot = maus.primaryBot ?? maus.bots.first
+        let fallbackThreadId = !projectThreadId.isEmpty ? projectThreadId : (fallbackBot?.activeThreadId ?? "")
+        return (fallbackBot, fallbackThreadId)
+    }
+
+    private var executionModeBinding: Binding<LunaVideoExecutionMode> {
+        let botId = resolvedTarget.bot?.id ?? "video-studio-default"
+        return Binding(
+            get: { modeStore.executionMode(for: botId) },
+            set: { modeStore.setExecutionMode($0, for: botId) }
+        )
+    }
+
+    var body: some View {
+        let target = resolvedTarget
+        let displayName = target.bot?.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            ? target.bot!.name
+            : "视频助手"
+        let isBusy = target.bot?.isBusy == true
+
+        LunaVideoStudioCanvasView(
+            bot: target.bot,
+            threadId: target.threadId,
+            botDisplayName: displayName,
+            isBusy: isBusy,
+            executionMode: executionModeBinding,
+            creativeParams: $creativeParams,
+            boardDisplayMode: $displayMode,
+            onBackToChat: {
+                withAnimation(LunaMotion.snappy) {
+                    displayMode = .list
+                }
+            },
+            onSendCommand: { text, images, ctx in
+                guard let targetBot = target.bot else { return false }
+                let tid = target.threadId.isEmpty ? targetBot.activeThreadId : target.threadId
+                return await maus.sendMessage(
+                    to: targetBot,
+                    threadId: tid,
+                    text: text,
+                    images: images,
+                    clientContext: ctx
+                )
+            }
+        )
     }
 }

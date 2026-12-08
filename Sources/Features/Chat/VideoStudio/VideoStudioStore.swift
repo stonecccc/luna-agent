@@ -63,6 +63,9 @@ public final class LunaVideoProjectStore {
             if projects != decoded.projects {
                 projects = decoded.projects
             }
+            let validIds = Set(decoded.projects.map(\.projectId))
+            detailsById = detailsById.filter { validIds.contains($0.key) }
+
             let nextSelected: String?
             if let currentId = selectedProjectId, decoded.projects.contains(where: { $0.projectId == currentId }) {
                 nextSelected = currentId
@@ -73,7 +76,9 @@ public final class LunaVideoProjectStore {
                 selectedProjectId = nextSelected
             }
             if let nextSelected {
-                await loadProjectDetail(projectId: nextSelected, force: force)
+                let summary = decoded.projects.first(where: { $0.projectId == nextSelected })
+                let detailStale = Self.isDetailCacheStale(cached: detailsById[nextSelected], summary: summary)
+                await loadProjectDetail(projectId: nextSelected, force: force || detailStale)
             }
         } catch let APIClient.ClientError.httpStatus(code, _) where code == 404 || code == 501 {
             // 旧版电脑端尚未升级视频工坊接口时静默降级，绝不弹报错框
@@ -113,6 +118,42 @@ public final class LunaVideoProjectStore {
 
     public func handleSSEProjectEvent() {
         Task { await refresh(threadId: lastLoadedThreadId, force: true) }
+    }
+
+    /// 比较列表摘要与本地详情缓存，避免后端清空 castOptions 或推进阶段后旧缓存残留
+    public static func isDetailCacheStale(cached: LunaVideoProjectSnapshot?, summary: LunaVideoProjectSnapshot?) -> Bool {
+        guard let cached else { return true }
+        guard let summary else { return false }
+        if cached.updatedAt != summary.updatedAt { return true }
+        if cached.currentStageId != summary.currentStageId { return true }
+        if cached.gateStatus != summary.gateStatus { return true }
+        if cached.waitingApproval != summary.waitingApproval { return true }
+        if cached.statusLine != summary.statusLine { return true }
+        if !summary.castOptions.isEmpty && cached.castOptions != summary.castOptions { return true }
+        return false
+    }
+
+    /// 乐观更新某项目的定妆照选中态（返回旧快照以便发送失败时回滚）
+    @discardableResult
+    public func applyOptimisticCastSelection(projectId: String, castId: String) -> LunaVideoProjectSnapshot? {
+        let previous = detailsById[projectId] ?? projects.first(where: { $0.projectId == projectId })
+        if let existingDetail = detailsById[projectId] {
+            detailsById[projectId] = existingDetail.applyingSelectedCast(castId: castId)
+        }
+        if let idx = projects.firstIndex(where: { $0.projectId == projectId }) {
+            projects[idx] = projects[idx].applyingSelectedCast(castId: castId)
+        }
+        return previous
+    }
+
+    /// 发送失败时恢复定妆照选中前的快照
+    public func restoreProjectSnapshot(_ snapshot: LunaVideoProjectSnapshot) {
+        if detailsById[snapshot.projectId] != nil {
+            detailsById[snapshot.projectId] = snapshot
+        }
+        if let idx = projects.firstIndex(where: { $0.projectId == snapshot.projectId }) {
+            projects[idx] = snapshot
+        }
     }
 
     private static let pathSegmentAllowed: CharacterSet = {

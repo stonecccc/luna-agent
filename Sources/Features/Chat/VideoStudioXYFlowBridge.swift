@@ -241,12 +241,12 @@ private actor LunaXYFlowThumbLoader {
     static let shared = LunaXYFlowThumbLoader()
     private var dataUriCache: [String: String] = [:]
 
-    func loadThumbs(projectId: String, refs: [String], baseURL: String, token: String) async -> [String: String] {
+    func loadThumbs(projectId: String, refs: [String], baseURL: String, token: String, forceRefresh: Bool = false) async -> [String: String] {
         var result: [String: String] = [:]
         var missing: [(ref: String, url: URL)] = []
         for ref in Array(Set(refs)).prefix(36) {
             let key = "\(projectId)|\(ref)"
-            if let hit = dataUriCache[key] {
+            if !forceRefresh, let hit = dataUriCache[key] {
                 result[ref] = hit
             } else if let url = resolveURL(baseURL: baseURL, projectId: projectId, rawRef: ref) {
                 missing.append((ref, url))
@@ -270,7 +270,7 @@ private actor LunaXYFlowThumbLoader {
                         baseURL: baseURL,
                         token: safeToken,
                         width: 320,
-                        forceRefresh: false
+                        forceRefresh: forceRefresh
                     ) else { return nil }
                     guard let jpegData = Self.downsampledJPEGDataStatic(from: res.data, maxWidth: 240) else { return nil }
                     return (item.ref, "data:image/jpeg;base64,\(jpegData.base64EncodedString())")
@@ -329,6 +329,7 @@ enum LunaXYFlowCanvasEvent {
 struct LunaVideoXYFlowCanvasContainer: View {
     let project: LunaVideoProjectSnapshot
     let showMiniMap: Bool
+    var refreshNonce: Int = 0
     let onEvent: (LunaXYFlowCanvasEvent) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -348,7 +349,8 @@ struct LunaVideoXYFlowCanvasContainer: View {
 
     private var mediaRefFingerprint: String {
         let refs = allMediaRefs
-        return "\(project.projectId)|\(refs.count)|\(project.updatedAt ?? "")"
+        let selectedCast = project.castOptions.first(where: \.selected)?.id ?? ""
+        return "\(project.projectId)|\(refs.joined(separator: ","))|\(project.castOptions.count)|\(selectedCast)|\(project.updatedAt ?? "")|\(refreshNonce)"
     }
 
     private var allMediaRefs: [String] {
@@ -374,7 +376,8 @@ struct LunaVideoXYFlowCanvasContainer: View {
                     projectId: project.projectId,
                     refs: allMediaRefs,
                     baseURL: baseURL,
-                    token: token
+                    token: token,
+                    forceRefresh: refreshNonce > 0
                 )
                 if !loaded.isEmpty {
                     thumbsByRef = loaded

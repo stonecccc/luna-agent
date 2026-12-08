@@ -8,37 +8,6 @@ extension LunaMausBotChatView {
     }
 
     @ViewBuilder
-    var videoStudioCanvasEntryChip: some View {
-        let activeProject = videoProjectStore.activeProject
-        let needsAttention = activeProject?.isWaitingApproval == true
-        Button {
-            LunaHaptics.selection()
-            showVideoStudioCanvas = true
-            Task { await videoProjectStore.refresh(threadId: currentThreadId, force: true) }
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "film.stack.fill")
-                    .font(.system(size: 11, weight: .semibold))
-                Text(activeProject?.statusBadge?.isEmpty == false ? "视频工坊 · \(activeProject!.statusBadge!)" : "视频工坊")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .lineLimit(1)
-                if needsAttention {
-                    Circle()
-                        .fill(LunaColors.warning)
-                        .frame(width: 6, height: 6)
-                }
-            }
-            .foregroundStyle(needsAttention ? LunaColors.accent : LunaColors.primaryText)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4.5)
-            .background(needsAttention ? LunaColors.accentSoft : LunaColors.surfaceElevated, in: Capsule())
-            .overlay(Capsule().strokeBorder(needsAttention ? LunaColors.accent.opacity(0.42) : LunaColors.separator, lineWidth: 0.5))
-        }
-        .buttonStyle(LunaTactileButtonStyle(scale: 0.95))
-        .accessibilityLabel("打开全屏画布视频工坊")
-    }
-
-    @ViewBuilder
     var workspaceTopSlot: some View {
         switch workspaceMode {
         case .standard, .videoStudio: EmptyView()

@@ -61,10 +61,110 @@ public actor LunaTusUploader {
 
     private var sessions: [String: SavedTusSession] = [:]
     private var loadedFromDefaults = false
-    private let session: URLSession = {
-        let cfg = URLSessionConfiguration.default; cfg.timeoutIntervalForRequest = 45; cfg.timeoutIntervalForResource = 600; cfg.waitsForConnectivity = false
+    private var session: URLSession = LunaTusUploader.makeUploadSession()
+
+    private nonisolated static func makeUploadSession() -> URLSession {
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 60
+        cfg.timeoutIntervalForResource = 600
+        cfg.httpMaximumConnectionsPerHost = 4
+        cfg.waitsForConnectivity = false
+        cfg.urlCache = nil
         return URLSession(configuration: cfg, delegate: LunaDirectTLSURLSessionDelegate.shared, delegateQueue: nil)
-    }()
+    }
+
+    /// 切网/切道时同步重建上传连接池，避免旧 half-open HTTP/2 连接拖死图片与视频上传
+    public func resetConnectionsForRouteSwitch() {
+        let old = self.session
+        self.session = Self.makeUploadSession()
+        old.invalidateAndCancel()
+    }
+
+    /// 将 tus POST 返回的 Location 安全规范化为当前网关同源 URL（兼容反代/隧道返回 http://127.0.0.1 或 http:// 协议头）
+    public nonisolated static func resolveSameOriginTusLocation(rawLocation: String, gatewayBaseURL: String) -> String? {
+        let rawLoc = rawLocation.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedBase = APIClient.trimBaseURL(gatewayBaseURL)
+        guard !rawLoc.isEmpty, !trimmedBase.isEmpty else { return nil }
+        if !rawLoc.hasPrefix("http://") && !rawLoc.hasPrefix("https://") {
+            let candidate = trimmedBase + (rawLoc.hasPrefix("/") ? rawLoc : "/\(rawLoc)")
+            guard let u = URL(string: candidate),
+                  LunaMediaCacheService.isSameOrigin(url: u, gatewayBaseURL: trimmedBase) else { return nil }
+            return candidate
+        }
+        guard let locURL = URL(string: rawLoc) else { return nil }
+        if LunaMediaCacheService.isSameOrigin(url: locURL, gatewayBaseURL: trimmedBase) {
+            return rawLoc
+        }
+        // 反代场景（如 Nginx/Cloudflare Tunnel/本机环回）常把 Location 写成 http://127.0.0.1:port/api/media/tus/<id>
+        // 仅当路径明确为 /api/media/tus/ 时，才安全重写到当前网关同源地址，绝不向第三方域名外泄 Token
+        guard let comps = URLComponents(url: locURL, resolvingAgainstBaseURL: false),
+              comps.path.hasPrefix("/api/media/tus/") else {
+            return nil
+        }
+        var rewritten = trimmedBase + comps.path
+        if let q = comps.percentEncodedQuery, !q.isEmpty {
+            rewritten += "?\(q)"
+        }
+        guard let finalURL = URL(string: rewritten),
+              LunaMediaCacheService.isSameOrigin(url: finalURL, gatewayBaseURL: trimmedBase) else {
+            return nil
+        }
+        return rewritten
+    }
+
+    /// 使用 600 秒长超时上传连接池执行兼容直传，避免被 APIClient 45 秒资源超时掐断大视频与慢网图片
+    public func uploadLegacyBinary(
+        baseURL: String,
+        token: String,
+        pathAndQuery: String,
+        data bodyData: Data,
+        contentType: String,
+        fallbackName: String,
+        kind: String,
+        timeout: TimeInterval
+    ) async throws -> LunaUploadedAttachment {
+        let base = APIClient.trimBaseURL(baseURL)
+        guard !base.isEmpty, let url = URL(string: base + pathAndQuery) else {
+            throw APIClient.ClientError.invalidURL(pathAndQuery)
+        }
+        let req = APIClient.makeBearerRequest(
+            url: url,
+            method: "POST",
+            token: token,
+            timeout: timeout,
+            headers: ["Content-Type": contentType],
+            body: bodyData
+        )
+        let (data, resp) = try await session.data(for: req)
+        guard let http = resp as? HTTPURLResponse else { throw APIClient.ClientError.invalidResponse }
+        guard (200...299).contains(http.statusCode) else {
+            throw APIClient.ClientError.httpStatus(http.statusCode, String(data: data.prefix(200), encoding: .utf8) ?? "")
+        }
+        let parsed = await Task.detached(priority: .userInitiated) { () -> (String, String, String?, String?, String?)? in
+            guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let path = json["path"] as? String, !path.isEmpty else { return nil }
+            let name = (json["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (
+                path,
+                (name?.isEmpty == false ? name! : fallbackName),
+                json["id"] as? String,
+                json["url"] as? String,
+                (json["thumbUrl"] as? String) ?? (json["thumb_url"] as? String)
+            )
+        }.value
+        guard let p = parsed else { throw APIClient.ClientError.invalidResponse }
+        return LunaUploadedAttachment(
+            id: p.2,
+            url: p.3,
+            thumbUrl: p.4,
+            kind: kind,
+            path: p.0,
+            name: p.1,
+            mime: contentType,
+            size: bodyData.count,
+            usedTus: false
+        )
+    }
 
     private func loadSessionsIfNeeded() {
         guard !loadedFromDefaults else { return }
@@ -107,7 +207,7 @@ public actor LunaTusUploader {
         var uploadURLString: String?; var currentOffset: Int64 = 0; var isResumed = false
 
         if let saved = sessions[sessionKey], saved.totalBytes == totalBytes {
-            if let head = try await headOffset(uploadURLString: saved.uploadURL, token: token) {
+            if let head = try? await headOffset(uploadURLString: saved.uploadURL, token: token) {
                 uploadURLString = saved.uploadURL; currentOffset = min(max(0, head.offset), totalBytes); isResumed = currentOffset > 0
                 saveProgress(key: sessionKey, uploadURL: saved.uploadURL, totalBytes: totalBytes, offset: currentOffset, isResumed: isResumed, onProgress: onProgress)
             } else { sessions.removeValue(forKey: sessionKey); persistSessions() }
@@ -190,9 +290,7 @@ public actor LunaTusUploader {
         if [404, 405, 501].contains(http.statusCode) { throw TusError.unsupportedByGateway }
         guard (200...299).contains(http.statusCode) else { throw TusError.serverRejected(statusCode: http.statusCode, message: String(data: respData.prefix(200), encoding: .utf8) ?? "") }
         guard let rawLoc = http.value(forHTTPHeaderField: "Location")?.trimmingCharacters(in: .whitespacesAndNewlines), !rawLoc.isEmpty else { throw TusError.invalidServerResponse }
-        let resolved = (rawLoc.hasPrefix("http://") || rawLoc.hasPrefix("https://")) ? rawLoc : trimmedBase + (rawLoc.hasPrefix("/") ? rawLoc : "/\(rawLoc)")
-        guard let resolvedURL = URL(string: resolved),
-              LunaMediaCacheService.isSameOrigin(url: resolvedURL, gatewayBaseURL: trimmedBase) else {
+        guard let resolved = Self.resolveSameOriginTusLocation(rawLocation: rawLoc, gatewayBaseURL: trimmedBase) else {
             throw TusError.invalidServerResponse
         }
         return (resolved, max(0, Int64(http.value(forHTTPHeaderField: "Upload-Offset") ?? "0") ?? 0))
@@ -249,14 +347,23 @@ public actor LunaMediaCacheService {
 
     private struct CacheMeta: Codable, Sendable { var etag, contentType: String?; var totalBytes: Int64?; var updatedAt: TimeInterval; var lastRevalidatedAt: TimeInterval? }
 
-    private let session: URLSession = {
+    private var session: URLSession = LunaMediaCacheService.makeMediaSession()
+
+    private nonisolated static func makeMediaSession() -> URLSession {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 45
         cfg.timeoutIntervalForResource = 600
         cfg.httpMaximumConnectionsPerHost = 6
         cfg.waitsForConnectivity = false
         return URLSession(configuration: cfg, delegate: LunaDirectTLSURLSessionDelegate.shared, delegateQueue: nil)
-    }()
+    }
+
+    /// 切网/切道时同步重建媒体下载连接池，避免图片与视频拉取卡死在陈旧连接上
+    public func resetConnectionsForRouteSwitch() {
+        let old = self.session
+        self.session = Self.makeMediaSession()
+        old.invalidateAndCancel()
+    }
     private let revalidateCooldown: TimeInterval = 600
     private var revalidatingKeys = Set<String>()
     private var inFlightDownloads: [String: Task<(localURL: URL, totalBytes: Int64), Error>] = [:]
@@ -337,7 +444,8 @@ public actor LunaMediaCacheService {
                 token: token,
                 width: width,
                 thumbURL: thumbURL,
-                metaFile: metaFile
+                metaFile: metaFile,
+                forceRefresh: forceRefresh
             )
         }
         inFlightThumbTasks[inFlightKey] = task
@@ -345,14 +453,18 @@ public actor LunaMediaCacheService {
         return try await task.value
     }
 
-    private func performThumbnailNetworkFetch(urlOrPath: String, thumbUrl: String?, filename: String, baseURL: String, token: String, width: Int, thumbURL: URL, metaFile: URL) async throws -> (data: Data, localURL: URL) {
+    private func performThumbnailNetworkFetch(urlOrPath: String, thumbUrl: String?, filename: String, baseURL: String, token: String, width: Int, thumbURL: URL, metaFile: URL, forceRefresh: Bool = false) async throws -> (data: Data, localURL: URL) {
         let resolved = Self.resolveURLString(urlOrPath: urlOrPath, thumbUrl: thumbUrl, baseURL: baseURL, preferThumbnail: true, width: width)
         guard let url = URL(string: resolved.urlString) else { throw APIClient.ClientError.invalidURL(resolved.urlString) }
         let existingMeta = readMeta(at: metaFile)
         var headers: [String: String] = [:]
-        if let etag = existingMeta?.etag, !etag.isEmpty, FileManager.default.fileExists(atPath: thumbURL.path) { headers["If-None-Match"] = etag }
+        if !forceRefresh, let etag = existingMeta?.etag, !etag.isEmpty, FileManager.default.fileExists(atPath: thumbURL.path) { headers["If-None-Match"] = etag }
         do {
-            let (data, resp) = try await session.data(for: APIClient.makeBearerRequest(url: url, method: "GET", token: resolved.isGatewayURL ? token : "", timeout: 30, headers: headers))
+            var request = APIClient.makeBearerRequest(url: url, method: "GET", token: resolved.isGatewayURL ? token : "", timeout: 30, headers: headers)
+            if forceRefresh {
+                request.cachePolicy = .reloadIgnoringLocalCacheData
+            }
+            let (data, resp) = try await session.data(for: request)
             guard let http = resp as? HTTPURLResponse else { throw APIClient.ClientError.invalidResponse }
             let now = Date().timeIntervalSince1970
             if http.statusCode == 304, let cached = try? Data(contentsOf: thumbURL), !cached.isEmpty {

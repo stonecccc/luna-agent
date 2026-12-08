@@ -435,5 +435,63 @@ expect(updatedCanvas.contains("private func staleShotsSummaryBanner(project:") &
 expect(updatedCanvas.contains("startHighCostCountdown(label: \"只重跑这 \\(count) 镜\""), "只重跑受影响镜头复用 3.5 秒可取消防误触倒计时")
 expect(updatedCanvas.contains("canDirectSave: canDirectEditShotScript") && updatedCanvas.contains("if canDirectSave {"), "按 capabilities.videoStudio.scriptEdit 优雅降级控制手改秒存与回退入口")
 
-print("▶ 14. 总结：通过 \(passed) 项，失败 \(failed) 项")
+print("▶ 14. 人物定妆照横向滑动、精准点选、乐观反馈与空列表隐藏防回归")
+let workbenchSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/VideoStudioCanvasWorkbench.swift"), encoding: .utf8)) ?? ""
+let videoStoreSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/VideoStudio/VideoStudioStore.swift"), encoding: .utf8)) ?? ""
+let videoModelsSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/VideoStudio/VideoStudioModels.swift"), encoding: .utf8)) ?? ""
+expect(workbenchSwift.contains("Color.clear\n            .aspectRatio(aspectRatio, contentMode: .fit)\n            .overlay {") && workbenchSwift.contains(".clipped()\n            .clipShape(shape)\n            .contentShape(shape)"), "LunaVideoAssetImageView 使用 Color.clear 比例约束 + clipped + contentShape 防止 scaledToFill 溢出劫持点击与滑动")
+expect(workbenchSwift.contains("var allowsRetryButton: Bool = true") && workbenchSwift.contains("allowsRetryButton: false"), "卡片内嵌图片关闭嵌套 Button，杜绝 SwiftUI 按钮嵌套手势冲突")
+expect(workbenchSwift.contains("ScrollView(.horizontal, showsIndicators: false)") && workbenchSwift.contains("LazyHStack(spacing: 12)") && workbenchSwift.contains(".scrollTargetLayout()"), "定妆照候选区采用横向平滑滚动容器，避免与页面外层纵向滚动/返回手势冲突")
+expect(workbenchSwift.contains(".contentShape(cardShape)") && workbenchSwift.contains("private func selectCastOption(") && workbenchSwift.contains("applyOptimisticCastSelection(") && workbenchSwift.contains("restoreProjectSnapshot("), "定妆照点选锁定完整卡片热区，具备即时乐观选中反馈、防连点与失败回滚")
+expect(workbenchSwift.contains("if !project.castOptions.isEmpty {\n                        castingSection(project: project)\n                    }"), "当 castOptions 为空时定妆照区块自动隐藏不残留")
+expect(videoModelsSwift.contains("public func applyingSelectedCast(castId: String) -> LunaVideoProjectSnapshot"), "LunaVideoProjectSnapshot 支持原地切换选中定妆照")
+expect(videoStoreSwift.contains("public static func isDetailCacheStale(cached:") && videoStoreSwift.contains("detailsById = detailsById.filter { validIds.contains($0.key) }"), "LunaVideoProjectStore 根据 updatedAt/阶段变化自动失效详情缓存，防止后端清空 castOptions 后残留旧选角卡")
+
+print("▶ 15. 预览图 URL 版本戳(?v=)缓存隔离、视图重绘与下拉刷新防回归")
+let transferSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Core/Network/LunaMediaTransferService.swift"), encoding: .utf8)) ?? ""
+let xyflowSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/VideoStudioXYFlowBridge.swift"), encoding: .utf8)) ?? ""
+let inspectSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/VideoStudio/VideoStudioInspectSheet.swift"), encoding: .utf8)) ?? ""
+let scriptSheetsSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/VideoStudio/VideoStudioScriptSheets.swift"), encoding: .utf8)) ?? ""
+expect(transferSwift.contains("if !forceRefresh, let etag = existingMeta?.etag") && transferSwift.contains("request.cachePolicy = .reloadIgnoringLocalCacheData"), "LunaMediaCacheService 强刷时跳过 If-None-Match 与本地 URLCache，保证拿最新图片字节")
+expect(workbenchSwift.contains("private static func makeCacheKey(projectId: String, assetRef: String, highResolution: Bool)") && workbenchSwift.contains("if loadedCacheKey != key {") && workbenchSwift.contains(".task(id: \"\\(cacheKey)#\\(refreshNonce)#\\(reloadToken)\")"), "LunaVideoAssetImageView 以完整解析 URL(含?v=版本戳) 与 refreshNonce 驱动缓存键与重绘，不死守旧图")
+expect(workbenchSwift.contains(".refreshable {\n                await refreshProjectAndMedia(force: true)\n            }") && workbenchSwift.contains(".id(\"\\(projectId)|\\(ref)|\\(mediaRefreshNonce)\")"), "原生分镜墙支持下拉刷新并按完整 URL+刷新代次强制重建预览图视图")
+expect(xyflowSwift.contains("refs.joined(separator: \",\")") && xyflowSwift.contains("forceRefresh: refreshNonce > 0"), "节点画布指纹包含完整媒体 URL 列表(含?v=)，改图或刷新立即重拉缩略图")
+expect(inspectSwift.contains(".id(\"\\(projectId)|\\(activeRef)\")") && scriptSheetsSwift.contains(".id(\"\\(projectId)|\\(startRef)\")"), "单帧聚焦与台词弹窗预览图均以完整 URL 作为 SwiftUI 身份键")
+
+print("▶ 16. 主会话旧交互卡片在后续用户消息后自动收起锁定防回归")
+let widgetCardSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/LunaWidgetCardView.swift"), encoding: .utf8)) ?? ""
+let msgListSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/MausBotChatView+MessageList.swift"), encoding: .utf8)) ?? ""
+let chatViewSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/MausBotChatView.swift"), encoding: .utf8)) ?? ""
+expect(widgetCardSwift.contains("public enum LunaWidgetSupersedePolicy") && widgetCardSwift.contains("public static func supersededWidgetIds(in messages: [LunaMausMessage]) -> Set<String>"), "LunaWidgetSupersedePolicy 统一判定早于最新用户消息的旧交互卡片为已处理")
+expect(widgetCardSwift.contains("public var isSuperseded: Bool = false") && widgetCardSwift.contains("private var isSettled: Bool { isExplicitlySettled || isSuperseded }") && widgetCardSwift.contains("已在后续对话中处理，旧操作按钮已锁定"), "LunaWidgetCardView 收到 isSuperseded 自动收起旧卡片并锁定所有操作按钮")
+expect(msgListSwift.contains("supersededWidgetIds: Set<String>") && msgListSwift.contains("isSuperseded: supersededWidgetIds.contains("), "MausBotChatView+MessageList 向独立与附着交互卡片透传 isSuperseded 并纳入 Equatable")
+expect(chatViewSwift.contains("let supersededWidgetIds = LunaWidgetSupersedePolicy.supersededWidgetIds(in: messages)") && chatViewSwift.contains("for sid in rowSupersededWidgets.sorted() {\n                        h.combine(sid)\n                    }"), "主会话 SwiftUI 列表与 iOS UICollectionView 签名均同步纳入 supersededWidgetIds 触发即时收起")
+
+print("▶ 17. 视频工坊挪入看板与列表/白板三项并列切换，且清理聊天顶部重复入口")
+let whiteboardViewSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Board/Whiteboard/LunaWhiteboardView.swift"), encoding: .utf8)) ?? ""
+let boardViewSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Board/LunaBoardView.swift"), encoding: .utf8)) ?? ""
+let chatActionsSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/MausBotChatView+WorkspaceAndActions.swift"), encoding: .utf8)) ?? ""
+expect(whiteboardViewSwift.contains("case videoStudio = \"videoStudio\"") && whiteboardViewSwift.contains("case .videoStudio: return \"视频工坊\""), "看板分段模式扩展为「列表 | 白板 | 视频工坊」三项并列")
+expect(boardViewSwift.contains("if displayMode == .videoStudio") && boardViewSwift.contains("LunaBoardVideoStudioHostView(displayMode: $displayMode)"), "看板页面内嵌视频工坊宿主并支持三项无缝互切")
+expect(workbenchSwift.contains("var boardDisplayMode: Binding<LunaBoardDisplayMode>? = nil") && workbenchSwift.contains("LunaBoardModeSegmentedSwitch(mode: boardDisplayMode)"), "视频工坊顶栏在看板模式下展示并列分段切换控件")
+expect(!msgListSwift.contains("videoStudioCanvasEntryChip") && !chatActionsSwift.contains("videoStudioCanvasEntryChip") && !chatViewSwift.contains("showVideoStudioCanvas"), "聊天顶部与弹窗中的旧视频工坊重复入口已彻底移除")
+
+print("▶ 18. 图片与视频附件选择、压缩、断点上传与直传降级防回归")
+let msgCacheSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Stores/LunaMausBotStore_MessagesCache.swift"), encoding: .utf8)) ?? ""
+let composerSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/ChatComposerBar.swift"), encoding: .utf8)) ?? ""
+let apiClientSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Core/Network/APIClient.swift"), encoding: .utf8)) ?? ""
+expect(transferSwift.contains("public nonisolated static func resolveSameOriginTusLocation(") && transferSwift.contains("comps.path.hasPrefix(\"/api/media/tus/\")"), "LunaTusUploader 安全重写反代 tus Location 至当前网关同源，杜绝反代协议不一致报错")
+expect(transferSwift.contains("public func uploadLegacyBinary(") && transferSwift.contains("cfg.timeoutIntervalForResource = 600"), "直传附件复用 600 秒长超时上传连接池，不再被 APIClient 45 秒资源超时掐断")
+expect(transferSwift.contains("public func resetConnectionsForRouteSwitch()") && apiClientSwift.contains("await LunaTusUploader.shared.resetConnectionsForRouteSwitch()") && apiClientSwift.contains("await LunaMediaCacheService.shared.resetConnectionsForRouteSwitch()"), "切网/切道同步重置图片视频上传与下载连接池，杜绝半开连接卡死")
+expect(transferSwift.contains("if let head = try? await headOffset(uploadURLString: saved.uploadURL, token: token)"), "旧 tus 断点探测失败自动新开上传，不卡死新任务")
+expect(msgCacheSwift.contains("private static func shouldFallbackToLegacyUpload(after error: Error, dataSize: Int) -> Bool") && msgCacheSwift.contains("guard Self.shouldFallbackToLegacyUpload(after: error, dataSize: data.count)"), "tus 遇到网关不兼容/反代拦截时自动无缝降级兼容直传")
+expect(composerSwift.contains("let hasImageType = item.supportedContentTypes.contains { $0.conforms(to: .image) }") && composerSwift.contains("let isVideoItem = !hasImageType &&") && composerSwift.contains("UIImage(data: data).flatMap"), "PhotosPicker 避免将实况照片误判为视频，并提供原图解码兜底")
+
+print("▶ 19. 聊天流内联视频播放改用 UIViewRepresentable+AVPlayerLayer 根治黄底红禁止符与本地解码校验")
+let videoCompSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/VideoStudioChatComponents.swift"), encoding: .utf8)) ?? ""
+expect(videoCompSwift.contains("private struct LunaInlineAVPlayerLayerView: UIViewRepresentable") && videoCompSwift.contains("override class var layerClass: AnyClass { AVPlayerLayer.self }"), "iOS 内联视频播放器使用纯 UIViewRepresentable + AVPlayerLayer，彻底规避 UIHostingConfiguration 中 UIViewControllerRepresentable 黄底红禁止符")
+expect(videoCompSwift.contains("LunaInlineVideoPlaybackStage(") && videoCompSwift.contains("Slider(") && videoCompSwift.contains("onPlaybackFailed:"), "内联视频播放具备原生可拖动进度条、播放暂停、静音、全屏与失败大白话回调")
+expect(videoCompSwift.contains("private static func ensurePlayableExtensionURL(for rawURL: URL) -> URL") && videoCompSwift.contains("private static func isPlayableLocalVideo(at url: URL) async -> Bool") && videoCompSwift.contains("forceRedownload: true"), "本地缓存视频自动保障 .mp4 等有效扩展名并校验 AVURLAsset 可播性，损坏缓存自动重下")
+
+print("▶ 20. 总结：通过 \(passed) 项，失败 \(failed) 项")
 if failed > 0 { exit(1) }

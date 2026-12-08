@@ -145,6 +145,10 @@ actor APIClient {
         oldSession.invalidateAndCancel()
         oldSSESession.invalidateAndCancel()
         backoffGate.resetAll()
+        Task {
+            await LunaTusUploader.shared.resetConnectionsForRouteSwitch()
+            await LunaMediaCacheService.shared.resetConnectionsForRouteSwitch()
+        }
     }
 
     /// 切网或手动重连时重置所有路径的退避冷却状态

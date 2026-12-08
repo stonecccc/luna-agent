@@ -796,6 +796,42 @@ public struct LunaVideoProjectSnapshot: Codable, Identifiable, Equatable, Sendab
             segments: nextSegments
         )
     }
+
+    /// 选定某套人物定妆照后原地更新选中态，避免网络往返期间界面无反馈
+    public func applyingSelectedCast(castId: String) -> LunaVideoProjectSnapshot {
+        let nextCast = castOptions.map { opt in
+            LunaVideoCastOption(
+                id: opt.id,
+                label: opt.label,
+                imagePath: opt.imagePath,
+                imageUrl: opt.imageUrl,
+                selected: opt.id == castId
+            )
+        }
+        return LunaVideoProjectSnapshot(
+            projectId: projectId,
+            title: title,
+            threadId: threadId,
+            executionMode: executionMode,
+            aspect: aspect,
+            currentStageId: currentStageId,
+            currentStageLabel: currentStageLabel,
+            gateStatus: gateStatus,
+            waitingApproval: waitingApproval,
+            statusBadge: statusBadge,
+            statusLine: statusLine,
+            updatedAt: updatedAt,
+            coverUrl: coverUrl,
+            bgm: bgm,
+            scriptCount: scriptCount,
+            staleShotCount: staleShotCount,
+            staleShotIds: staleShotIds,
+            stages: stages,
+            scripts: scripts,
+            castOptions: nextCast,
+            segments: segments
+        )
+    }
 }
 
 public struct LunaVideoStaleSummary: Codable, Equatable, Sendable {
