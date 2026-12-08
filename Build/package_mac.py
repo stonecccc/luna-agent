@@ -265,7 +265,13 @@ def package(app_source=None, runtime_dir=None, output_dir=None, standalone=False
     version_tag = f"{plist_data.get('CFBundleShortVersionString', '1.0')}-{plist_data.get('CFBundleVersion', '1')}"
     # An incremental build may have stale resources. Start from a known clean shell.
     resources = src_app / "Contents/Resources"
-    allowed_resources = {"AppIcon.icns", "MacAppIcon.icns", "Assets.car"}
+    allowed_resources = {
+        "AppIcon.icns",
+        "MacAppIcon.icns",
+        "Assets.car",
+        "Metadata.appintents",
+        "luna-xyflow-canvas.html",
+    }
     actual_resources = {p.name for p in resources.iterdir()} if resources.is_dir() else set()
     unexpected = actual_resources - allowed_resources
     if unexpected:

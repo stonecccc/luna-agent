@@ -234,14 +234,14 @@ struct LunaUnpairedHeroCard: View {
             } label: {
                 let buttonTitle: String = {
                     #if os(macOS)
-                    return "打开配对引导"
+                    return "连接主控电脑"
                     #else
                     return "扫码直连电脑"
                     #endif
                 }()
                 let buttonIcon: String = {
                     #if os(macOS)
-                    return "qrcode"
+                    return "link.circle.fill"
                     #else
                     return "qrcode.viewfinder"
                     #endif
@@ -310,15 +310,19 @@ struct LunaOnboardingView: View {
     @State private var showPhotoPicker = false
     #endif
 
-    // macOS 自动探测与直连二维码状态
+    // macOS 自动探测与主控/远端客户端引导状态
     #if os(macOS)
-    @State private var macDiscoveryState: MacDiscoveryState = .probing
+    @State private var macDiscoveryState: LunaMacOnboardingMode = .probing
     @State private var macTicket: LunaLocalPairingTicket? = nil
     @State private var macRemainingSeconds: Int = 300
     @State private var macCopiedCommand = false
     @State private var macPairedSuccess = false
+    @State private var macPairedViaRemoteKey = false
     @State private var macBreath = false
-    @State private var showMacInstallCommandFoldout = false
+    @State private var showMacLocalHostFoldout = false
+    @State private var macRemoteKeyInput = ""
+    @State private var macIsConnectingRemoteKey = false
+    @State private var macRemoteConnectError: String? = nil
     #endif
 
     private enum ScanPhase: Equatable {
@@ -328,14 +332,6 @@ struct LunaOnboardingView: View {
         case succeeded
         case failed
     }
-
-    #if os(macOS)
-    private enum MacDiscoveryState: Equatable {
-        case probing
-        case ready
-        case needsInstall
-    }
-    #endif
 
     @MainActor init(store: LunaStore, configStore: AppConfigStore? = nil, onOpenQRScanner: (() -> Void)? = nil, onFinish: @escaping () -> Void) {
         self.store = store; self.configStore = configStore ?? .shared; self.onOpenQRScanner = onOpenQRScanner; self.onFinish = onFinish
@@ -414,7 +410,7 @@ struct LunaOnboardingView: View {
         .lunaAdaptiveSheetFrame(minWidth: 520, minHeight: 560)
     }
 
-    // MARK: - macOS 首次打开：零门槛大号纯白底二维码 + 3 步大白话指引（高级选项折入底部）
+    // MARK: - macOS 首次打开：自动识别主控机亮码 / 非主控机首屏粘贴连接密钥连远端
 
     #if os(macOS)
     private var macFormattedCountdown: String {
@@ -422,14 +418,44 @@ struct LunaOnboardingView: View {
         return String(format: "%d:%02d", sec / 60, sec % 60)
     }
 
+    private var macTrimmedRemoteKey: String {
+        macRemoteKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var macIsRemoteKeyValid: Bool {
+        !macTrimmedRemoteKey.isEmpty && LunaPairPayloadParser.parse(raw: macTrimmedRemoteKey) != nil
+    }
+
+    private var macHeaderTitle: String {
+        switch macDiscoveryState {
+        case .localHostReady:
+            return "手机扫一扫，3 秒连上这台电脑"
+        case .probing:
+            return "连接你的主控电脑"
+        case .remoteClient:
+            return "连上你的主控电脑"
+        }
+    }
+
+    private var macHeaderSubtitle: String {
+        switch macDiscoveryState {
+        case .localHostReady:
+            return "连上后，手机、iPad 和电脑的对话与任务实时同步"
+        case .probing:
+            return "正在自动检测这台电脑的连接方式…"
+        case .remoteClient:
+            return "粘贴主控电脑的连接密钥，3 秒同步全部对话与任务"
+        }
+    }
+
     private var macZeroFrictionView: some View {
         VStack(spacing: 22) {
             VStack(spacing: 8) {
                 LunaBrandMark(size: 56, showGlow: true)
-                Text("手机扫一扫，3 秒连上这台电脑")
+                Text(macHeaderTitle)
                     .font(.title2.weight(.bold))
                     .foregroundStyle(LunaColors.primaryText)
-                Text("连上后，手机、iPad 和电脑的对话与任务实时同步")
+                Text(macHeaderSubtitle)
                     .font(.subheadline)
                     .foregroundStyle(LunaColors.secondaryText)
             }
@@ -440,7 +466,7 @@ struct LunaOnboardingView: View {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 48))
                         .foregroundStyle(LunaColors.success)
-                    Text("已连上你的手机 / iPad！")
+                    Text(macPairedViaRemoteKey ? (recognizedHostName.map { "已连上「\($0)」！" } ?? "已连上你的主控电脑！") : "已连上你的手机 / iPad！")
                         .font(.title3.weight(.bold))
                         .foregroundStyle(LunaColors.primaryText)
                     Text("正在为你打开主会话…")
@@ -454,14 +480,14 @@ struct LunaOnboardingView: View {
             } else if macDiscoveryState == .probing {
                 VStack(spacing: 12) {
                     ProgressView()
-                    Text("正在连接本机助手并生成安全二维码…")
+                    Text("正在检测这台电脑是否运行着助手服务…")
                         .font(.subheadline)
                         .foregroundStyle(LunaColors.secondaryText)
                 }
                 .padding(40)
                 .frame(maxWidth: .infinity)
                 .background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            } else if let ticket = macTicket, let qrCG = LunaPairQRCodeGenerator.renderCGImage(from: ticket.qrURL, dimension: 560) {
+            } else if macDiscoveryState == .localHostReady, let ticket = macTicket, let qrCG = LunaPairQRCodeGenerator.renderCGImage(from: ticket.qrURL, dimension: 560) {
                 HStack(alignment: .center, spacing: 24) {
                     VStack(spacing: 12) {
                         Image(decorative: qrCG, scale: 1.0)
@@ -511,49 +537,167 @@ struct LunaOnboardingView: View {
             } else {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 12) {
-                        Image(systemName: "bolt.horizontal.circle.fill")
+                        Image(systemName: "key.horizontal.fill")
                             .font(.title2)
-                            .foregroundStyle(LunaColors.warning)
+                            .foregroundStyle(LunaColors.accent)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("电脑端助手还没启动")
+                            Text("连上我的主控电脑（粘贴连接密钥）")
                                 .font(.headline)
                                 .foregroundStyle(LunaColors.primaryText)
-                            Text("启动好电脑端助手后，点下方按钮立即生成配对二维码。")
+                            Text("在主控电脑打开「设置 → 一键复制密钥」，粘贴到下方即可立即连上。")
                                 .font(.caption)
                                 .foregroundStyle(LunaColors.secondaryText)
                         }
                     }
 
+                    if let clip = clipboardPairCode, !clip.isEmpty, macTrimmedRemoteKey.isEmpty {
+                        Button {
+                            macRemoteKeyInput = clip
+                            macRemoteConnectError = nil
+                            Task { await connectMacRemoteKey(clip) }
+                        } label: {
+                            Label("检测到剪贴板里的连接密钥，点此一键连接", systemImage: "doc.on.clipboard.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(LunaColors.accent)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(LunaColors.accentSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(macIsConnectingRemoteKey)
+                        .accessibilityIdentifier("onboarding.macRemoteKey.clipboardOneTap")
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("连接密钥或配对链接")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(LunaColors.primaryText)
+                            Spacer()
+                            Button {
+                                if let clip = LunaClipboard.readString()?.trimmingCharacters(in: .whitespacesAndNewlines), !clip.isEmpty {
+                                    macRemoteKeyInput = clip
+                                    macRemoteConnectError = nil
+                                } else {
+                                    macRemoteConnectError = "剪贴板里暂时没有内容，请先在主控电脑点「一键复制密钥」。"
+                                }
+                            } label: {
+                                Label("粘贴", systemImage: "doc.on.clipboard")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(macIsConnectingRemoteKey)
+                            .accessibilityIdentifier("onboarding.macRemoteKey.pasteButton")
+                        }
+
+                        ZStack(alignment: .topLeading) {
+                            TextEditor(text: $macRemoteKeyInput)
+                                .font(.system(.caption, design: .monospaced))
+                                .frame(minHeight: 88, maxHeight: 124)
+                                .padding(8)
+                                .background(LunaColors.background, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .strokeBorder(macIsRemoteKeyValid ? LunaColors.success.opacity(0.65) : LunaColors.separator, lineWidth: 1)
+                                )
+                                .autocorrectionDisabled()
+                                .accessibilityIdentifier("onboarding.macRemoteKey.input")
+
+                            if macRemoteKeyInput.isEmpty {
+                                Text("粘贴从主控电脑复制的连接密钥或配对链接…")
+                                    .font(.caption)
+                                    .foregroundStyle(LunaColors.tertiaryText)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 14)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+
+                        if macIsRemoteKeyValid {
+                            Label("已识别有效连接密钥，点下方按钮立即连上主控电脑", systemImage: "checkmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(LunaColors.success)
+                        }
+                    }
+
+                    if let err = macRemoteConnectError, !err.isEmpty {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.caption)
+                                .foregroundStyle(LunaColors.warning)
+                                .padding(.top, 2)
+                            Text(err)
+                                .font(.caption)
+                                .foregroundStyle(LunaColors.primaryText)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 8)
+                            Button("重试") {
+                                Task { await connectMacRemoteKey(macRemoteKeyInput) }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(macTrimmedRemoteKey.isEmpty || macIsConnectingRemoteKey)
+                        }
+                        .padding(10)
+                        .background(LunaColors.background, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+
                     Button {
-                        macDiscoveryState = .probing
-                        Task { await probeAndMintMacTicket() }
+                        Task { await connectMacRemoteKey(macRemoteKeyInput) }
                     } label: {
-                        Label("重新检测本机助手", systemImage: "arrow.clockwise")
-                            .frame(maxWidth: .infinity)
+                        HStack(spacing: 8) {
+                            if macIsConnectingRemoteKey {
+                                ProgressView().controlSize(.small)
+                                Text("正在建立加密直连…")
+                            } else {
+                                Image(systemName: "bolt.shield.fill")
+                                Text("连上我的主控电脑")
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(LunaColors.accent)
                     .controlSize(.large)
+                    .disabled(macTrimmedRemoteKey.isEmpty || macIsConnectingRemoteKey)
+                    .accessibilityIdentifier("onboarding.macRemoteKey.connectButton")
 
-                    DisclosureGroup("还没装好？查看安装口令", isExpanded: $showMacInstallCommandFoldout) {
+                    DisclosureGroup("这台电脑就是主控机？（重新检测本机 / 查看安装口令）", isExpanded: $showMacLocalHostFoldout) {
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("复制下面这行口令，在电脑的「终端」粘贴回车，装好后这里会自动出现二维码。")
+                            Text("如果你想在这台 Mac 上直接运行助手服务，请先启动或安装本机助手，完成后点下方重新检测。")
                                 .font(.caption)
                                 .foregroundStyle(LunaColors.secondaryText)
+                                .fixedSize(horizontal: false, vertical: true)
+
+                            HStack(spacing: 10) {
+                                Button {
+                                    macDiscoveryState = .probing
+                                    Task { await probeAndMintMacTicket() }
+                                } label: {
+                                    Label("重新检测本机助手", systemImage: "arrow.clockwise")
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+
+                                Button {
+                                    LunaAppServices.shared.copyToClipboard(LunaInstallCommandConstants.macOneLiner, successHaptic: true)
+                                    macCopiedCommand = true
+                                    Task { try? await Task.sleep(for: .seconds(2)); macCopiedCommand = false }
+                                } label: {
+                                    Label(macCopiedCommand ? "已复制安装口令" : "复制安装口令", systemImage: macCopiedCommand ? "checkmark" : "doc.on.doc")
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+
                             Text(LunaInstallCommandConstants.macOneLiner)
                                 .font(.caption.monospaced())
                                 .padding(10)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(LunaColors.background, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                                 .textSelection(.enabled)
-                            Button {
-                                LunaAppServices.shared.copyToClipboard(LunaInstallCommandConstants.macOneLiner, successHaptic: true)
-                                macCopiedCommand = true
-                                Task { try? await Task.sleep(for: .seconds(2)); macCopiedCommand = false }
-                            } label: {
-                                Label(macCopiedCommand ? "已复制安装口令" : "复制安装口令", systemImage: macCopiedCommand ? "checkmark" : "doc.on.doc")
-                            }
-                            .buttonStyle(.bordered)
                         }
                         .padding(.top, 8)
                     }
@@ -583,6 +727,44 @@ struct LunaOnboardingView: View {
         }
     }
 
+    private func connectMacRemoteKey(_ raw: String) async {
+        let candidate = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !candidate.isEmpty else { return }
+        guard LunaPairPayloadParser.parse(raw: candidate) != nil else {
+            macRemoteConnectError = "这串内容不是有效的连接密钥。请回到主控电脑点「一键复制密钥」后再粘贴。"
+            return
+        }
+        macIsConnectingRemoteKey = true
+        macRemoteConnectError = nil
+        activeError = nil
+        defer { macIsConnectingRemoteKey = false }
+
+        let outcome = await store.applyUnifiedPairQRCodeDetailed(candidate) { stage in
+            Task { @MainActor in
+                if case .recognized(let host) = stage {
+                    recognizedHostName = host
+                }
+            }
+        }
+        loadDraft()
+        if outcome.ok {
+            LunaHaptics.success()
+            if let host = outcome.hostName, !host.isEmpty {
+                recognizedHostName = host
+            }
+            macPairedViaRemoteKey = true
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                macPairedSuccess = true
+            }
+            try? await Task.sleep(for: .milliseconds(700))
+            store.selectedTab = .inbox
+            onFinish()
+        } else {
+            LunaHaptics.error()
+            macRemoteConnectError = outcome.message.isEmpty ? "暂时没连上主控电脑，请确认主控电脑正在运行且网络畅通后重试。" : outcome.message
+        }
+    }
+
     private func macGuideStepRow(number: String, text: String) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Text(number)
@@ -608,6 +790,7 @@ struct LunaOnboardingView: View {
                 let base = LunaMausBotStore.shared.baseURL.isEmpty ? "http://127.0.0.1:8799" : LunaMausBotStore.shared.baseURL
                 if await LunaEndpointRouter.shared.checkLocalPairingRedeemed(localBaseURL: base, pairingId: ticket.pairingId) {
                     LunaHaptics.success()
+                    macPairedViaRemoteKey = false
                     withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) { macPairedSuccess = true }
                     Task { await AppSyncCoordinator.shared.syncAll(trigger: .manualReconnect, store: store) }
                     try? await Task.sleep(for: .milliseconds(800))
@@ -618,8 +801,12 @@ struct LunaOnboardingView: View {
                 if left <= 5 {
                     await probeAndMintMacTicket()
                 }
-            } else if macDiscoveryState == .needsInstall {
-                // 每 2 秒静默探测一次，用户终端装完即自动亮码
+            } else if LunaMacConnectionModeResolver.shouldPollLocalHost(
+                mode: macDiscoveryState,
+                isConnectingRemoteKey: macIsConnectingRemoteKey || !macTrimmedRemoteKey.isEmpty,
+                isPairedSuccess: macPairedSuccess
+            ) {
+                // 静默探测本机助手，用户若未输入远端密钥且在本机装好服务，则自动切回亮码
                 try? await Task.sleep(for: .seconds(1))
                 await probeAndMintMacTicket()
             }
@@ -627,7 +814,9 @@ struct LunaOnboardingView: View {
     }
 
     private func probeAndMintMacTicket() async {
+        guard !macIsConnectingRemoteKey, !macPairedSuccess, macTrimmedRemoteKey.isEmpty else { return }
         if let found = await LunaEndpointRouter.shared.discoverLocalMacServer(timeoutSeconds: 1.5) {
+            guard !macIsConnectingRemoteKey, !macPairedSuccess, macTrimmedRemoteKey.isEmpty else { return }
             AppConfigStore.shared.updateAPI({ api in
                 api.mausBotURL = found.baseURL
                 if let envId = found.envId, !envId.isEmpty { api.serverEnvironmentId = envId }
@@ -636,12 +825,12 @@ struct LunaOnboardingView: View {
             if let ticket = await LunaEndpointRouter.shared.mintLocalV3PairingTicket(localBaseURL: found.baseURL) {
                 macTicket = ticket
                 macRemainingSeconds = max(1, Int(ticket.expiresAt.timeIntervalSinceNow))
-                macDiscoveryState = .ready
+                macDiscoveryState = LunaMacConnectionModeResolver.resolveOnboardingMode(localServerFound: true, hasMintedTicket: true)
             } else {
-                macDiscoveryState = .needsInstall
+                macDiscoveryState = LunaMacConnectionModeResolver.resolveOnboardingMode(localServerFound: true, hasMintedTicket: false)
             }
         } else {
-            macDiscoveryState = .needsInstall
+            macDiscoveryState = LunaMacConnectionModeResolver.resolveOnboardingMode(localServerFound: false, hasMintedTicket: false)
         }
     }
     #endif

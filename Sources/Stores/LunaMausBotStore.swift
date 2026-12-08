@@ -961,12 +961,21 @@ public final class LunaMausBotStore {
         }
     }
 
-    public func applyConfig(baseURL rawURL: String, token rawToken: String?, triggerInitialSync: Bool = true) {
+    /// 改连本机助手时彻底清理旧远端主控机残留的 Keychain 与内存 Token，避免跨源携带异机 Token。
+    public func resetRemoteCredentialsForLocalHost() {
+        cachedMausBotToken = ""
+        LunaKeychain.deleteMausBotToken()
+        isAuthExpiredError = false
+    }
+
+    public func applyConfig(baseURL rawURL: String, token rawToken: String?, triggerInitialSync: Bool = true, clearToken: Bool = false) {
         let oldBaseURL = APIClient.trimBaseURL(self.baseURL)
         let cleanURL = APIClient.trimBaseURL(LunaAPIConfig.migrateLegacyCloudServerURL(rawURL))
         let baseURLChanged = !cleanURL.isEmpty && cleanURL != oldBaseURL
         if !cleanURL.isEmpty { baseURL = cleanURL; defaults.set(cleanURL, forKey: baseURLKey) }
-        if let tok = rawToken?.trimmingCharacters(in: .whitespacesAndNewlines), !tok.isEmpty {
+        if clearToken {
+            resetRemoteCredentialsForLocalHost()
+        } else if let tok = rawToken?.trimmingCharacters(in: .whitespacesAndNewlines), !tok.isEmpty {
             cachedMausBotToken = tok
             LunaKeychain.saveMausBotToken(tok)
             isAuthExpiredError = false
