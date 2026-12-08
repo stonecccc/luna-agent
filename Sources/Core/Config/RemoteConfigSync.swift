@@ -303,6 +303,46 @@ final class LunaOnboardingState {
         if !hasCompleted { isPresented = true }
     }
 
+    /// 启动分流状态机（条件 A 老用户无感通道 + macOS 条件 B 1.5s 静默探测本机网关直入）
+    func evaluateAutoPresentAsync(store: LunaStore, configStore: AppConfigStore? = nil) async {
+        let resolved = configStore ?? .shared
+        let maus = LunaMausBotStore.shared
+        maus.reloadConfigFromPersistence()
+        let legacyURL = (UserDefaults.standard.string(forKey: "luna.mausbot.baseURL.v1") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let keychainToken = (LunaKeychain.loadMausBotToken() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // 条件 A：老用户已有配置、钥匙串凭据或已完成过引导 -> 0 弹窗直进主会话
+        if hasCompleted || resolved.isMausBotConfigured || maus.isConfigured || resolved.config.api.isConfigured || (!legacyURL.isEmpty && !keychainToken.isEmpty) {
+            hasCompleted = true
+            isPresented = false
+            return
+        }
+
+        #if os(macOS)
+        // 条件 B：全新安装但 1.5s 内静默探测到本机网关已运行且已有历史助手数据 -> 自动绑定并无感直入主会话
+        if let found = await LunaEndpointRouter.shared.discoverLocalMacServer(timeoutSeconds: 1.5) {
+            let probe = await maus.testConnection(baseURL: found.baseURL, token: "")
+            if probe.ok {
+                resolved.updateAPI({ api in
+                    api.mausBotURL = found.baseURL
+                    if let envId = found.envId, !envId.isEmpty { api.serverEnvironmentId = envId }
+                }, message: "已自动连上本机助手")
+                maus.applyConfig(baseURL: found.baseURL, token: nil)
+                await maus.refreshBots()
+                if !maus.bots.isEmpty {
+                    hasCompleted = true
+                    isPresented = false
+                    LunaRemoteConfigSyncService.shared.bannerMessage = "已自动连上本机助手"
+                    return
+                }
+            }
+        }
+        #endif
+
+        // 条件 C：真正的新用户 -> 展示首次扫码配对引导页
+        isPresented = true
+    }
+
     func markCompleted() { hasCompleted = true; isPresented = false }
     func reopen() { isPresented = true }
 }

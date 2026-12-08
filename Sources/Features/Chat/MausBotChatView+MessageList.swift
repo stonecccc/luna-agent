@@ -126,6 +126,24 @@ extension LunaMausBotChatView {
                     LunaNetworkTrafficLightButton()
                 }
 
+                #if os(macOS)
+                Button {
+                    withAnimation(LunaMotion.snappy) {
+                        AppRouter.shared.showChatInspector.toggle()
+                    }
+                } label: {
+                    Image(systemName: "sidebar.right")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(AppRouter.shared.showChatInspector ? LunaColors.accent : LunaColors.secondaryText)
+                        .frame(width: 30, height: 30)
+                        .background(AppRouter.shared.showChatInspector ? LunaColors.accentSoft : LunaColors.surfaceElevated, in: Circle())
+                        .overlay(Circle().strokeBorder(AppRouter.shared.showChatInspector ? LunaColors.accent.opacity(0.35) : LunaColors.separator, lineWidth: 0.5))
+                }
+                .buttonStyle(LunaTactileButtonStyle(scale: 0.94))
+                .help("展开 / 收起右侧双栏 (⌘\\)")
+                .accessibilityLabel("右侧双栏详情")
+                #endif
+
                 if embedded, let onOpenSettings {
                     Button(action: onOpenSettings) {
                         Image(systemName: "gearshape").font(.subheadline.weight(.medium)).foregroundStyle(LunaColors.secondaryText)

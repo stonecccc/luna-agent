@@ -124,6 +124,7 @@ public final class AppConfigStore {
         }
         Self.persistSecrets(next)
         config.api = next
+        config.syncPrimaryMeshNodeFromSingleNodeAPI()
         save(message: message)
     }
 

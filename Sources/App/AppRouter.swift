@@ -17,6 +17,40 @@ final class AppRouter {
     var showNotificationCenter: Bool = false
     var notificationInitialFilter: LunaNotificationFilter = .all
 
+    // MARK: - macOS 原生桌面交互路由状态
+    var showQuickSwitcher: Bool = false
+    var selectedMacBotId: String? = nil
+    var showChatInspector: Bool = false
+    private static let macReturnSendsKey = "luna.mac.returnSendsMessage.v1"
+    var macReturnSendsMessage: Bool = {
+        if UserDefaults.standard.object(forKey: "luna.mac.returnSendsMessage.v1") == nil {
+            return true
+        }
+        return UserDefaults.standard.bool(forKey: "luna.mac.returnSendsMessage.v1")
+    }() {
+        didSet {
+            UserDefaults.standard.set(macReturnSendsMessage, forKey: Self.macReturnSendsKey)
+        }
+    }
+
+    func openNewConversationOrTask(store: LunaStore? = nil) {
+        let targetStore = store ?? boundStore
+        if selectedTab == .board {
+            pendingOpenBoardCreateSheet = true
+            boardNavigationNonce &+= 1
+        } else {
+            selectedMacBotId = LunaMausBotStore.shared.primaryBot?.id
+            openPrimarySession(threadId: nil, store: targetStore)
+            pendingComposerFocusNonce &+= 1
+        }
+    }
+
+    func selectMacBot(_ botId: String?, store: LunaStore? = nil) {
+        selectedMacBotId = botId
+        selectedTab = .inbox
+        (store ?? boundStore)?.selectedTab = .inbox
+    }
+
     var pendingPrimaryThreadId: String? = nil
     var primaryNavigationNonce: Int = 0
     var pendingBoardItem: LunaMausUnifiedBoardItem? = nil

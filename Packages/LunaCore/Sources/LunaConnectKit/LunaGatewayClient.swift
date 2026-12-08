@@ -270,7 +270,8 @@ public struct LunaGatewayCircuitSnapshot: Equatable, Sendable {
 // MARK: - 4. 三端统一网关连接引擎（Happy Eyeballs + IPv6 阶梯退避 + 3s 切网宽限 + 1.8s 补探 + VPN 秒复位 + 统一连接池）
 
 public actor LunaGatewayClient {
-    public let defaults: LunaDirectEndpointDefaults
+    public private(set) var defaults: LunaDirectEndpointDefaults
+    public let nodeId: String?
     public let pingPath: String
     private let customSession: URLSession?
     private let customPingSession: URLSession?
@@ -300,6 +301,7 @@ public actor LunaGatewayClient {
 
     public init(
         defaults: LunaDirectEndpointDefaults = .current,
+        nodeId: String? = nil,
         pingPath: String = "/api/luna/ping",
         session: URLSession? = nil,
         pingSession: URLSession? = nil,
@@ -311,6 +313,8 @@ public actor LunaGatewayClient {
         onRouteFailover: (@Sendable (LunaDirectRouteTier, String) -> Void)? = nil
     ) {
         self.defaults = defaults
+        let trimmedNodeId = nodeId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.nodeId = (trimmedNodeId?.isEmpty == false) ? trimmedNodeId : nil
         self.pingPath = pingPath
         self.customSession = session
         self.customPingSession = pingSession ?? session
@@ -364,11 +368,54 @@ public actor LunaGatewayClient {
     }
 
     private var activeAPISession: URLSession {
-        customSession ?? LunaNetworkTransport.shared.apiSession
+        if let customSession { return customSession }
+        if let nodeId { return LunaNetworkTransport.shared.nodePool(for: nodeId).apiSession }
+        return LunaNetworkTransport.shared.apiSession
     }
 
     private var activeSSESession: URLSession {
-        customSession ?? LunaNetworkTransport.shared.sseSession
+        if let customSession { return customSession }
+        if let nodeId { return LunaNetworkTransport.shared.nodePool(for: nodeId).sseSession }
+        return LunaNetworkTransport.shared.sseSession
+    }
+
+    /// 供多节点并发验证与诊断读取当前节点的连接池代数（隔离节点互不影响）。
+    public var activeTransportRouteGeneration: UInt64 {
+        if let nodeId {
+            return LunaNetworkTransport.shared.nodePool(for: nodeId).routeGeneration
+        }
+        return LunaNetworkTransport.shared.routeGeneration
+    }
+
+    /// 动态热更新节点候选端点与 SPKI 证书指纹（IPv6 重拨 / Bonjour 发现 / Mesh 目录同步时秒级生效）。
+    public func updateEndpoints(_ nextDefaults: LunaDirectEndpointDefaults) {
+        self.defaults = nextDefaults
+        if usesSharedTransport && !nextDefaults.endpoints.isEmpty {
+            for ep in nextDefaults.endpoints where ep.certFingerprint != nil {
+                LunaDirectTLSPinningStore.shared.registerPin(
+                    urlString: ep.baseURL.absoluteString,
+                    fingerprint: ep.certFingerprint
+                )
+            }
+        }
+        ipv6CircuitBreaker.reset()
+        requestBackoffGate.resetAll()
+        invalidateActiveRoute()
+    }
+
+    /// 增量合入局域网 Bonjour 发现的最新直连端点并立即刷新钉扎。
+    public func mergeBonjourEndpoint(_ endpoint: LunaDirectRouteEndpoint) {
+        var next = defaults.endpoints.filter {
+            $0.baseURL.absoluteString.caseInsensitiveCompare(endpoint.baseURL.absoluteString) != .orderedSame
+        }
+        next.append(endpoint)
+        updateEndpoints(
+            LunaDirectEndpointDefaults(
+                endpoints: next,
+                expectedServerId: defaults.expectedServerId,
+                defaultPassphrase: defaults.defaultPassphrase
+            )
+        )
     }
 
     private var activeProbeSession: URLSession {
@@ -465,7 +512,11 @@ public actor LunaGatewayClient {
             requestBackoffGate.resetAll()
             invalidateActiveRoute()
             if usesSharedTransport {
-                LunaNetworkTransport.shared.resetAllSessionsForRouteSwitch()
+                if let nodeId {
+                    LunaNetworkTransport.shared.resetNodePoolForRouteSwitch(nodeId: nodeId)
+                } else {
+                    LunaNetworkTransport.shared.resetAllSessionsForRouteSwitch()
+                }
             }
             if isSatisfied && isOnCellularOnly && hasIPv6Candidate {
                 scheduleCellularIPv6FollowUpProbe()
@@ -515,14 +566,6 @@ public actor LunaGatewayClient {
         timeoutIntervalForRequest: TimeInterval = 30,
         timeoutIntervalForResource: TimeInterval = 3600
     ) -> URLSession {
-        if usesSharedTransport && !defaults.endpoints.isEmpty {
-            for ep in defaults.endpoints where ep.certFingerprint != nil {
-                LunaDirectTLSPinningStore.shared.registerPin(
-                    urlString: ep.baseURL.absoluteString,
-                    fingerprint: ep.certFingerprint
-                )
-            }
-        }
         let cfg = URLSessionConfiguration.default
         cfg.waitsForConnectivity = false
         cfg.timeoutIntervalForRequest = timeoutIntervalForRequest

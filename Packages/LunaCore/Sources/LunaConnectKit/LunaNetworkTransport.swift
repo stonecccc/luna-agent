@@ -33,6 +33,7 @@ public final class LunaNetworkTransport: @unchecked Sendable {
     private var _probeSession: URLSession
     private var _ephemeralSession: URLSession
     private var resetHooks: [String: @Sendable () -> Void] = [:]
+    private var nodePools: [String: LunaNodeTransportPool] = [:]
 
     public var routeGeneration: UInt64 {
         lock.lock()
@@ -134,6 +135,36 @@ public final class LunaNetworkTransport: @unchecked Sendable {
         return gen
     }
 
+    // MARK: - 多节点 Mesh 隔离连接池（节点 B 切网绝不误杀节点 A 的活跃流式 SSE）
+
+    public func nodePool(for nodeId: String) -> LunaNodeTransportPool {
+        let key = nodeId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedKey = key.isEmpty ? "default" : key
+        lock.lock()
+        defer { lock.unlock() }
+        if let existing = nodePools[normalizedKey] {
+            return existing
+        }
+        let created = LunaNodeTransportPool(nodeId: normalizedKey)
+        nodePools[normalizedKey] = created
+        return created
+    }
+
+    @discardableResult
+    public func resetNodePoolForRouteSwitch(nodeId: String) -> UInt64 {
+        let pool = nodePool(for: nodeId)
+        return pool.resetSessionsForRouteSwitch()
+    }
+
+    public func removeNodePool(nodeId: String) {
+        let key = nodeId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return }
+        lock.lock()
+        let removed = nodePools.removeValue(forKey: key)
+        lock.unlock()
+        removed?.invalidateAll()
+    }
+
     // MARK: - 统一便捷请求入口
 
     public func data(
@@ -189,7 +220,7 @@ public final class LunaNetworkTransport: @unchecked Sendable {
 
     // MARK: - 统一会话配置工厂
 
-    private static func makeSession(_ kind: PoolKind) -> URLSession {
+    static func makeSession(_ kind: PoolKind) -> URLSession {
         let cfg: URLSessionConfiguration
         switch kind {
         case .api:
@@ -254,5 +285,82 @@ public final class LunaNetworkTransport: @unchecked Sendable {
             delegate: LunaDirectTLSURLSessionDelegate.shared,
             delegateQueue: nil
         )
+    }
+}
+
+/// 单节点专属网络连接池（仅持有该节点的 api / sse / media / upload 会话，切网或下线时与其他节点完全隔离）。
+public final class LunaNodeTransportPool: @unchecked Sendable {
+    public let nodeId: String
+    private let lock = NSLock()
+    private var _routeGeneration: UInt64 = 0
+    private var _apiSession: URLSession
+    private var _sseSession: URLSession
+    private var _mediaSession: URLSession
+    private var _uploadSession: URLSession
+
+    init(nodeId: String) {
+        self.nodeId = nodeId
+        self._apiSession = LunaNetworkTransport.makeSession(.api)
+        self._sseSession = LunaNetworkTransport.makeSession(.sse)
+        self._mediaSession = LunaNetworkTransport.makeSession(.media)
+        self._uploadSession = LunaNetworkTransport.makeSession(.upload)
+    }
+
+    public var routeGeneration: UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return _routeGeneration
+    }
+
+    public var apiSession: URLSession {
+        lock.lock()
+        defer { lock.unlock() }
+        return _apiSession
+    }
+
+    public var sseSession: URLSession {
+        lock.lock()
+        defer { lock.unlock() }
+        return _sseSession
+    }
+
+    public var mediaSession: URLSession {
+        lock.lock()
+        defer { lock.unlock() }
+        return _mediaSession
+    }
+
+    public var uploadSession: URLSession {
+        lock.lock()
+        defer { lock.unlock() }
+        return _uploadSession
+    }
+
+    /// 仅原子替换并作废本节点的 4 个路由敏感连接池，绝不干扰其他节点或全局共享池。
+    @discardableResult
+    public func resetSessionsForRouteSwitch() -> UInt64 {
+        lock.lock()
+        let oldSessions = [_apiSession, _sseSession, _mediaSession, _uploadSession]
+        _apiSession = LunaNetworkTransport.makeSession(.api)
+        _sseSession = LunaNetworkTransport.makeSession(.sse)
+        _mediaSession = LunaNetworkTransport.makeSession(.media)
+        _uploadSession = LunaNetworkTransport.makeSession(.upload)
+        _routeGeneration &+= 1
+        let gen = _routeGeneration
+        lock.unlock()
+
+        for old in oldSessions {
+            old.invalidateAndCancel()
+        }
+        return gen
+    }
+
+    func invalidateAll() {
+        lock.lock()
+        let oldSessions = [_apiSession, _sseSession, _mediaSession, _uploadSession]
+        lock.unlock()
+        for old in oldSessions {
+            old.invalidateAndCancel()
+        }
     }
 }
