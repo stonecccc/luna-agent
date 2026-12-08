@@ -16,12 +16,16 @@ struct LunaWatchAlertRecord: Codable, Identifiable, Equatable, Sendable {
 public enum LunaTaskCompletionOutcome: String, Sendable {
     case completed, failed, needsInput
 
-    public var badgeTitle: String {
+    public var notificationStage: LunaNotificationStage {
         switch self {
-        case .completed: return "任务已完成"
-        case .failed: return "任务执行失败"
-        case .needsInput: return "等待确认"
+        case .completed: return .completed
+        case .failed: return .failed
+        case .needsInput: return .needsConfirmation
         }
+    }
+
+    public var badgeTitle: String {
+        notificationStage.label
     }
 
     public var iconName: String {
@@ -180,8 +184,14 @@ final class LunaNotificationManager: NSObject, @unchecked Sendable {
             return (false, "系统通知权限未开启，请先点上方「去开启」允许通知。")
         }
         let content = UNMutableNotificationContent()
-        content.title = "Luna 统一通知测试"
-        content.body = "如果您看到这条通知，说明手机推送通道已正常连通。"
+        let formatted = LunaNotificationTextFormatter.formatNotification(
+            botName: "Luna 助手",
+            stage: .completed,
+            taskTitle: nil,
+            summary: "通知通道测试成功，任务有进展时会第一时间提醒你"
+        )
+        content.title = formatted.title
+        content.body = formatted.body
         content.sound = .default
         do {
             try await center.add(UNNotificationRequest(
@@ -205,17 +215,18 @@ final class LunaNotificationManager: NSObject, @unchecked Sendable {
         if deliveredDedupKeys.count > 200 { deliveredDedupKeys = Set(deliveredDedupKeys.suffix(120)) }
         centerStore.markDeliveredDedupKey(dedupKey)
 
-        let cleanBot = botName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "AI 助手" : botName
-        let defaultTitle = "\(cleanBot) 后台任务"
-        let displayTitle = LunaNotificationCopySanitizer.sanitizeTaskTitle(taskTitle, fallback: defaultTitle, maxLength: 24)
-        let defaultOutcomeBody: String = {
-            switch outcome {
-            case .completed: return "已处理完成，点开查看最终结果"
-            case .needsInput: return "需要你确认下一步，点开一键拍板"
-            case .failed: return "执行遇到阻碍，点开查看原因与处理建议"
-            }
-        }()
-        let cleanSummary = LunaNotificationCopySanitizer.sanitizeSummary(summary, fallback: defaultOutcomeBody, maxLength: 88)
+        let cleanBot = LunaNotificationTextFormatter.sanitizeBotName(botName, fallback: "Luna 助手", maxLength: 14)
+        let cleanTaskTitle = LunaNotificationTextFormatter.sanitizeTaskTitle(taskTitle, fallback: "", maxLength: 22)
+        let strippedSummary = summary.map { LunaWorkNoiseFilter.stripEmbeddedThinkingBlocks($0) }
+        let formatted = LunaNotificationTextFormatter.formatNotification(
+            botName: cleanBot,
+            stage: outcome.notificationStage,
+            taskTitle: cleanTaskTitle,
+            summary: strippedSummary,
+            maxBodyLength: 60
+        )
+        let displayTitle = cleanTaskTitle.isEmpty ? "\(cleanBot) · \(outcome.badgeTitle)" : cleanTaskTitle
+        let cleanSummary = formatted.body
 
         // 先落盘入通知中心，再判定免打扰，杜绝免打扰期间丢单
         centerStore.recordTaskTransition(
@@ -310,21 +321,18 @@ final class LunaNotificationManager: NSObject, @unchecked Sendable {
             guard st == .authorized || st == .provisional else { return }
             #endif
             let content = UNMutableNotificationContent()
-            content.title = "\(botName) · \(outcome.badgeTitle)"
-            let cleanSubtitle = LunaNotificationCopySanitizer.sanitizeTaskTitle(taskTitle, fallback: "", maxLength: 24)
-            let cleanSummary = (summary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !cleanSubtitle.isEmpty && cleanSubtitle != cleanSummary && !cleanSummary.hasPrefix(cleanSubtitle) {
-                content.subtitle = cleanSubtitle
+            let formatted = LunaNotificationTextFormatter.formatNotification(
+                botName: botName,
+                stage: outcome.notificationStage,
+                taskTitle: taskTitle,
+                summary: summary,
+                maxBodyLength: 60
+            )
+            content.title = formatted.title
+            if !formatted.subtitle.isEmpty {
+                content.subtitle = formatted.subtitle
             }
-            if !cleanSummary.isEmpty {
-                content.body = String(cleanSummary.prefix(88))
-            } else {
-                switch outcome {
-                case .completed: content.body = "已处理完成，点开查看最终结果"
-                case .needsInput: content.body = "需要你确认下一步，点开一键拍板"
-                case .failed: content.body = "执行遇到阻碍，点开查看原因与处理建议"
-                }
-            }
+            content.body = formatted.body
             content.sound = .default
             content.userInfo = [
                 Self.userInfoKindKey: "task_transition", Self.userInfoTaskBotIdKey: botId,
