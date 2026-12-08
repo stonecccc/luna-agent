@@ -348,6 +348,7 @@ public actor LunaMediaCacheService {
     private let revalidateCooldown: TimeInterval = 600
     private var revalidatingKeys = Set<String>()
     private var inFlightDownloads: [String: Task<(localURL: URL, totalBytes: Int64), Error>] = [:]
+    private var inFlightDownloadProgressListeners: [String: [UUID: @Sendable (LunaMediaDownloadProgress) -> Void]] = [:]
     private var inFlightThumbTasks: [String: Task<(data: Data, localURL: URL), Error>] = [:]
 
     /// 后台异步迁移旧版 Application Support/LunaAgent/AttachmentCache 到 Caches 目录（保留离线附件，绝不阻塞主线程）
@@ -396,12 +397,72 @@ public actor LunaMediaCacheService {
         return url
     }
 
-    public nonisolated static func stableHash(_ text: String) -> String { String(SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined().prefix(20)) }
-    public nonisolated static func sanitizedFilename(_ raw: String) -> String {
-        let c = raw.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: ":", with: "_").trimmingCharacters(in: .whitespacesAndNewlines)
-        return c.isEmpty ? "media.bin" : String(c.prefix(80))
+    private nonisolated static let videoExtensions: Set<String> = ["mp4", "mov", "m4v", "webm", "mkv", "avi", "3gp"]
+
+    public nonisolated static func isVideoAttachment(filename: String, urlOrPath: String) -> Bool {
+        let nameExt = ((filename as NSString).pathExtension).lowercased()
+        if videoExtensions.contains(nameExt) { return true }
+        let clean = urlOrPath.components(separatedBy: "?").first?.components(separatedBy: "#").first ?? urlOrPath
+        let urlExt = ((clean as NSString).pathExtension).lowercased()
+        return videoExtensions.contains(urlExt)
     }
-    public nonisolated static func originalCacheURL(urlOrPath: String, filename: String) -> URL { ensureDir("originals").appendingPathComponent("\(stableHash(urlOrPath))_\(sanitizedFilename(filename))") }
+
+    public nonisolated static func stableHash(_ text: String) -> String { String(SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined().prefix(20)) }
+
+    public nonisolated static func sanitizedFilename(_ raw: String, fallbackURLOrPath: String? = nil) -> String {
+        let cleaned = raw
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: ":", with: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        func validExtension(from pathLike: String) -> String {
+            let stripped = pathLike.components(separatedBy: "?").first?.components(separatedBy: "#").first ?? pathLike
+            let decoded = stripped.removingPercentEncoding ?? stripped
+            let ext = (decoded as NSString).pathExtension.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !ext.isEmpty, ext.count <= 10, ext.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else {
+                return ""
+            }
+            return ext
+        }
+
+        let rawExt = validExtension(from: cleaned)
+        let fallbackExt = fallbackURLOrPath.map(validExtension(from:)) ?? ""
+        let resolvedExt = !rawExt.isEmpty ? rawExt : fallbackExt
+
+        if cleaned.isEmpty {
+            return resolvedExt.isEmpty ? "media.bin" : "media.\(resolvedExt)"
+        }
+
+        if resolvedExt.isEmpty {
+            return String(cleaned.prefix(80))
+        }
+
+        let stem: String
+        if !rawExt.isEmpty {
+            stem = (cleaned as NSString).deletingPathExtension
+        } else {
+            stem = cleaned
+        }
+        let maxStemLen = max(16, 80 - resolvedExt.count - 1)
+        let safeStem = stem.isEmpty ? "media" : String(stem.prefix(maxStemLen))
+        return "\(safeStem).\(resolvedExt)"
+    }
+
+    public nonisolated static func originalCacheURL(urlOrPath: String, filename: String) -> URL {
+        ensureDir("originals").appendingPathComponent("\(stableHash(urlOrPath))_\(sanitizedFilename(filename, fallbackURLOrPath: urlOrPath))")
+    }
+
+    /// 兼容含中文、空格或特殊字符的附件路径与查询参数，避免 URL(string:) 返回 nil
+    public nonisolated static func safeURL(from rawString: String) -> URL? {
+        let trimmed = rawString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let direct = URL(string: trimmed) { return direct }
+        if let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed),
+           let u = URL(string: encoded) {
+            return u
+        }
+        return nil
+    }
     public nonisolated static func partialDownloadURL(for originalURL: URL) -> URL { originalURL.appendingPathExtension("part") }
     public nonisolated static func thumbnailCacheURL(urlOrPath: String, width: Int = 480) -> URL { ensureDir("thumbs").appendingPathComponent("\(stableHash("\(urlOrPath)|w=\(width)")).thumb") }
     private nonisolated static func metaURL(for fileURL: URL) -> URL { fileURL.appendingPathExtension("meta.json") }
@@ -429,16 +490,17 @@ public actor LunaMediaCacheService {
         let full = isAbs ? raw : base + (raw.hasPrefix("/") ? raw : "/\(raw)")
         let isGW: Bool = {
             guard isAbs else { return true }
-            guard let targetURL = URL(string: full) else { return false }
+            guard let targetURL = safeURL(from: full) else { return false }
             return isSameOrigin(url: targetURL, gatewayBaseURL: base)
         }()
-        guard preferThumbnail, isGW, var comps = URLComponents(string: full) else { return (full, isGW, false) }
+        let normalizedFull = safeURL(from: full)?.absoluteString ?? full
+        guard preferThumbnail, isGW, var comps = URLComponents(string: normalizedFull) else { return (normalizedFull, isGW, false) }
         let low = comps.path.lowercased()
-        guard low.contains("/api/attachments/") || low.contains("/file") else { return (full, isGW, false) }
+        guard low.contains("/api/attachments/") || low.contains("/file") else { return (normalizedFull, isGW, false) }
         var items = comps.queryItems ?? []
         for (k, v) in [("thumb", "1"), ("w", "\(width)"), ("format", "jpeg")] where !items.contains(where: { $0.name == k }) { items.append(URLQueryItem(name: k, value: v)) }
         comps.queryItems = items
-        return (comps.url?.absoluteString ?? full, true, true)
+        return (comps.url?.absoluteString ?? normalizedFull, true, true)
     }
 
     public func fetchThumbnailData(urlOrPath: String, thumbUrl: String?, filename: String, baseURL: String, token: String, width: Int = 480, forceRefresh: Bool = false) async throws -> (data: Data, localURL: URL) {
@@ -448,8 +510,10 @@ public actor LunaMediaCacheService {
             scheduleBackgroundETagRevalidationIfNeeded(urlOrPath: urlOrPath, thumbUrl: thumbUrl, baseURL: baseURL, token: token, width: width, thumbFileURL: thumbURL, metaFileURL: metaFile)
             return (cached, thumbURL)
         }
-        let origURL = Self.originalCacheURL(urlOrPath: urlOrPath, filename: filename)
-        if !forceRefresh, let orig = try? Data(contentsOf: origURL), !orig.isEmpty { return (orig, origURL) }
+        if !Self.isVideoAttachment(filename: filename, urlOrPath: urlOrPath) {
+            let origURL = Self.originalCacheURL(urlOrPath: urlOrPath, filename: filename)
+            if !forceRefresh, let orig = try? Data(contentsOf: origURL), !orig.isEmpty { return (orig, origURL) }
+        }
 
         let inFlightKey = "\(urlOrPath)|w=\(width)"
         if !forceRefresh, let existing = inFlightThumbTasks[inFlightKey] {
@@ -476,7 +540,7 @@ public actor LunaMediaCacheService {
 
     private func performThumbnailNetworkFetch(urlOrPath: String, thumbUrl: String?, filename: String, baseURL: String, token: String, width: Int, thumbURL: URL, metaFile: URL, forceRefresh: Bool = false) async throws -> (data: Data, localURL: URL) {
         let resolved = Self.resolveURLString(urlOrPath: urlOrPath, thumbUrl: thumbUrl, baseURL: baseURL, preferThumbnail: true, width: width)
-        guard let url = URL(string: resolved.urlString) else { throw APIClient.ClientError.invalidURL(resolved.urlString) }
+        guard let url = Self.safeURL(from: resolved.urlString) else { throw APIClient.ClientError.invalidURL(resolved.urlString) }
         let existingMeta = readMeta(at: metaFile)
         var headers: [String: String] = [:]
         if !forceRefresh, let etag = existingMeta?.etag, !etag.isEmpty, FileManager.default.fileExists(atPath: thumbURL.path) { headers["If-None-Match"] = etag }
@@ -500,7 +564,8 @@ public actor LunaMediaCacheService {
                 writeMeta(CacheMeta(etag: http.value(forHTTPHeaderField: "ETag"), contentType: http.value(forHTTPHeaderField: "Content-Type"), totalBytes: Int64(data.count), updatedAt: now, lastRevalidatedAt: now), to: metaFile)
                 return (data, thumbURL)
             }
-            if resolved.isThumbnailQuery && [400, 404, 415, 501].contains(http.statusCode) {
+            if resolved.isThumbnailQuery && [400, 404, 415, 501].contains(http.statusCode)
+                && !Self.isVideoAttachment(filename: filename, urlOrPath: urlOrPath) {
                 let fb = try await fetchOriginalWithRangeResume(urlOrPath: urlOrPath, filename: filename, baseURL: baseURL, token: token, onProgress: nil)
                 return (try Data(contentsOf: fb.localURL), fb.localURL)
             }
@@ -523,29 +588,57 @@ public actor LunaMediaCacheService {
         }
         if forceRedownload { try? FileManager.default.removeItem(at: finalURL); try? FileManager.default.removeItem(at: partURL) }
         let resolved = Self.resolveURLString(urlOrPath: urlOrPath, thumbUrl: nil, baseURL: baseURL, preferThumbnail: false)
-        guard let url = URL(string: resolved.urlString) else { throw APIClient.ClientError.invalidURL(resolved.urlString) }
+        guard let url = Self.safeURL(from: resolved.urlString) else { throw APIClient.ClientError.invalidURL(resolved.urlString) }
         let downloadKey = finalURL.path
+        let listenerId = UUID()
+        if let onProgress {
+            var listeners = inFlightDownloadProgressListeners[downloadKey] ?? [:]
+            listeners[listenerId] = onProgress
+            inFlightDownloadProgressListeners[downloadKey] = listeners
+        }
+        defer {
+            if var listeners = inFlightDownloadProgressListeners[downloadKey] {
+                listeners.removeValue(forKey: listenerId)
+                if listeners.isEmpty {
+                    inFlightDownloadProgressListeners.removeValue(forKey: downloadKey)
+                } else {
+                    inFlightDownloadProgressListeners[downloadKey] = listeners
+                }
+            }
+        }
         if let existingTask = inFlightDownloads[downloadKey] {
             return try await existingTask.value
         }
         let preferDirectBulkDownload = Self.shouldUseDirectBulkDownload(filename: filename, urlOrPath: urlOrPath, partURL: partURL)
+        let broadcastProgress: @Sendable (LunaMediaDownloadProgress) -> Void = { progress in
+            Task { [weak self] in
+                await self?.emitDownloadProgress(progress, for: downloadKey)
+            }
+        }
         let task = Task<(localURL: URL, totalBytes: Int64), Error> {
             if preferDirectBulkDownload {
                 return try await self.performDirectBulkDownload(
                     url: url, filename: filename, isGatewayURL: resolved.isGatewayURL, token: token,
                     finalURL: finalURL, metaFileURL: Self.metaURL(for: finalURL),
-                    onProgress: onProgress
+                    onProgress: broadcastProgress
                 )
             }
             return try await self.performRangeDownload(
                 url: url, filename: filename, isGatewayURL: resolved.isGatewayURL, token: token,
                 finalURL: finalURL, partURL: partURL, metaFileURL: Self.metaURL(for: finalURL),
-                allowRetryOn416: true, onProgress: onProgress
+                allowRetryOn416: true, onProgress: broadcastProgress
             )
         }
         inFlightDownloads[downloadKey] = task
         defer { inFlightDownloads.removeValue(forKey: downloadKey) }
         return try await task.value
+    }
+
+    private func emitDownloadProgress(_ progress: LunaMediaDownloadProgress, for downloadKey: String) {
+        guard let listeners = inFlightDownloadProgressListeners[downloadKey], !listeners.isEmpty else { return }
+        for handler in listeners.values {
+            handler(progress)
+        }
     }
 
     private static let directBulkDownloadExtensions: Set<String> = [
@@ -733,7 +826,7 @@ public actor LunaMediaCacheService {
     private func performBackgroundRevalidate(key: String, urlOrPath: String, thumbUrl: String?, baseURL: String, token: String, width: Int, etag: String, thumbFileURL: URL, metaFileURL: URL) async {
         defer { revalidatingKeys.remove(key) }
         let resolved = Self.resolveURLString(urlOrPath: urlOrPath, thumbUrl: thumbUrl, baseURL: baseURL, preferThumbnail: true, width: width)
-        guard let url = URL(string: resolved.urlString),
+        guard let url = Self.safeURL(from: resolved.urlString),
               let (data, resp) = try? await session.data(for: APIClient.makeBearerRequest(url: url, method: "GET", token: resolved.isGatewayURL ? token : "", timeout: 15, headers: ["If-None-Match": etag])),
               let http = resp as? HTTPURLResponse else { return }
         let now = Date().timeIntervalSince1970
@@ -797,6 +890,12 @@ final class LunaRangeChunkStreamDelegate: NSObject, URLSessionDataDelegate, @unc
         self.initialExistingBytes = initialExistingBytes
         self.onProgress = onProgress
         super.init()
+    }
+
+    deinit {
+        lock.lock()
+        closeHandleLocked()
+        lock.unlock()
     }
 
     func attach(continuation: CheckedContinuation<Outcome, Error>) {
@@ -979,6 +1078,10 @@ final class LunaRangeChunkStreamDelegate: NSObject, URLSessionDataDelegate, @unc
         }
         if let error {
             completeOnce(result: .failure(error))
+            return
+        }
+        if finalReceived <= 0 {
+            completeOnce(result: .failure(StreamError.truncated(received: 0, expected: finalExpected)))
             return
         }
         if finalExpected > 0 && finalReceived < finalExpected {

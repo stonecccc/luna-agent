@@ -121,7 +121,7 @@ private final class LunaVideoThumbMetaCache {
 struct LunaInlineVideoPlayerCard: View {
     let file: LunaChatAttachmentItem; let thumbnail: UIImage?
     @State private var localVideoURL: URL? = nil; @State private var localThumbnail: UIImage? = nil; @State private var localDurationText: String? = nil
-    @State private var player: AVPlayer? = nil; @State private var isDownloading = false; @State private var downloadProgress: LunaMediaDownloadProgress? = nil
+    @State private var player: AVPlayer? = nil; @State private var playerAssetURL: URL? = nil; @State private var isDownloading = false; @State private var downloadProgress: LunaMediaDownloadProgress? = nil
     @State private var errorMessage: String? = nil; @State private var saveToast: String? = nil; @State private var isSaving = false; @State private var showFullScreenPlayer = false
 
     var body: some View {
@@ -137,14 +137,24 @@ struct LunaInlineVideoPlayerCard: View {
                     onPlaybackFailed: {
                         self.player?.pause()
                         self.player = nil
-                        errorMessage = "这个视频暂时播不出来，点右侧重试重新下载"
+                        self.playerAssetURL = nil
+                        errorMessage = "这个视频暂时播不出来，点右侧重新下载再试"
                     }
                 )
                 .frame(maxWidth: 300).frame(height: LunaChatFileCardStabilityPolicy.videoCardFixedHeight)
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(LunaColors.separator.opacity(0.6), lineWidth: 0.6))
                 #else
-                LunaNativeAVPlayerView(player: showFullScreenPlayer ? nil : player, isFullScreen: false)
+                LunaNativeAVPlayerView(
+                    player: showFullScreenPlayer ? nil : player,
+                    isFullScreen: false,
+                    onPlaybackFailed: {
+                        self.player?.pause()
+                        self.player = nil
+                        self.playerAssetURL = nil
+                        errorMessage = "这个视频暂时播不出来，点下方重新下载再试"
+                    }
+                )
                     .frame(maxWidth: 300).frame(height: LunaChatFileCardStabilityPolicy.videoCardFixedHeight)
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(LunaColors.separator.opacity(0.6), lineWidth: 0.6))
@@ -246,15 +256,23 @@ struct LunaInlineVideoPlayerCard: View {
                 FileManager.default.fileExists(atPath: cached.path)
             }.value
             guard !Task.isCancelled, exists else { return }
-            if localVideoURL != cached { localVideoURL = cached }
+            let normalized = Self.ensurePlayableExtensionURL(for: cached)
+            let playable = await Self.isPlayableLocalVideo(at: normalized)
+            guard !Task.isCancelled else { return }
+            if !playable {
+                try? FileManager.default.removeItem(at: cached)
+                if normalized != cached { try? FileManager.default.removeItem(at: normalized) }
+                return
+            }
+            if localVideoURL != normalized { localVideoURL = normalized }
             if thumbnail == nil && localThumbnail == nil {
-                if let hit = LunaVideoThumbMetaCache.shared.get(cached.path) {
+                if let hit = LunaVideoThumbMetaCache.shared.get(normalized.path) {
                     localThumbnail = hit.image; localDurationText = hit.durationText
                 } else {
-                    let meta = await LunaVideoThumbnailExtractor.extract(from: cached, maxDimension: 480)
+                    let meta = await LunaVideoThumbnailExtractor.extract(from: normalized, maxDimension: 480)
                     guard !Task.isCancelled else { return }
                     let durText = meta.durationSeconds.flatMap { $0 > 0 ? LunaAttachmentFormatters.formatDuration($0) : nil }
-                    LunaVideoThumbMetaCache.shared.set(.init(image: meta.thumbnail, durationText: durText), for: cached.path)
+                    LunaVideoThumbMetaCache.shared.set(.init(image: meta.thumbnail, durationText: durText), for: normalized.path)
                     localThumbnail = meta.thumbnail; localDurationText = durText
                 }
             }
@@ -292,7 +310,12 @@ struct LunaInlineVideoPlayerCard: View {
         let mp4URL = rawURL.appendingPathExtension("mp4")
         let fm = FileManager.default
         if fm.fileExists(atPath: mp4URL.path) {
-            return mp4URL
+            let rawSize = (try? fm.attributesOfItem(atPath: rawURL.path)[.size] as? NSNumber)?.int64Value ?? -1
+            let mp4Size = (try? fm.attributesOfItem(atPath: mp4URL.path)[.size] as? NSNumber)?.int64Value ?? -2
+            if rawSize > 0 && rawSize == mp4Size {
+                return mp4URL
+            }
+            try? fm.removeItem(at: mp4URL)
         }
         if (try? fm.linkItem(at: rawURL, to: mp4URL)) != nil {
             return mp4URL
@@ -368,11 +391,18 @@ struct LunaInlineVideoPlayerCard: View {
         if forceRedownload {
             player?.pause()
             player = nil
+            playerAssetURL = nil
             localVideoURL = nil
         }
         guard let url = await ensureLocalVideoURL(forceRedownload: forceRedownload) else { return }
         configurePlaybackAudioSession()
-        if player == nil { player = AVPlayer(url: url) }
+        let needsRebuild = player == nil || playerAssetURL != url || player?.currentItem?.status == .failed
+        if needsRebuild {
+            player?.pause()
+            let item = AVPlayerItem(asset: AVURLAsset(url: url))
+            player = AVPlayer(playerItem: item)
+            playerAssetURL = url
+        }
         if autoPlay { player?.play() }
     }
 
@@ -422,7 +452,11 @@ private struct LunaFullScreenVideoSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
+                #if os(iOS)
                 ToolbarItem(placement: .topBarLeading) { ShareLink(item: url) { Label("分享", systemImage: "square.and.arrow.up") } }
+                #else
+                ToolbarItem(placement: .automatic) { ShareLink(item: url) { Label("分享", systemImage: "square.and.arrow.up") } }
+                #endif
                 #if os(iOS)
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -521,6 +555,9 @@ private struct LunaInlineVideoPlaybackStage: View {
     @State private var showControls = true
     @State private var timeObserver: Any? = nil
     @State private var observedPlayer: AVPlayer? = nil
+    @State private var itemStatusObservation: NSKeyValueObservation? = nil
+    @State private var timeControlObservation: NSKeyValueObservation? = nil
+    @State private var failedToPlayObserver: NSObjectProtocol? = nil
 
     var body: some View {
         ZStack {
@@ -648,6 +685,28 @@ private struct LunaInlineVideoPlaybackStage: View {
         observedPlayer = target
         isMuted = target.isMuted
         isPlaying = target.timeControlStatus == .playing
+        if let item = target.currentItem {
+            if item.status == .failed {
+                onPlaybackFailed()
+                return
+            }
+            itemStatusObservation = item.observe(\.status, options: [.initial, .new]) { observedItem, _ in
+                if observedItem.status == .failed {
+                    Task { @MainActor in onPlaybackFailed() }
+                }
+            }
+            failedToPlayObserver = NotificationCenter.default.addObserver(
+                forName: .AVPlayerItemFailedToPlayToEndTime,
+                object: item,
+                queue: .main
+            ) { _ in
+                Task { @MainActor in onPlaybackFailed() }
+            }
+        }
+        timeControlObservation = target.observe(\.timeControlStatus, options: [.initial, .new]) { observedPlayer, _ in
+            let playingNow = observedPlayer.timeControlStatus == .playing
+            Task { @MainActor in isPlaying = playingNow }
+        }
         let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
         timeObserver = target.addPeriodicTimeObserver(forInterval: interval, queue: .main) { time in
             Task { @MainActor in
@@ -670,6 +729,14 @@ private struct LunaInlineVideoPlaybackStage: View {
     }
 
     private func detachObserver() {
+        itemStatusObservation?.invalidate()
+        itemStatusObservation = nil
+        timeControlObservation?.invalidate()
+        timeControlObservation = nil
+        if let obs = failedToPlayObserver {
+            NotificationCenter.default.removeObserver(obs)
+            failedToPlayObserver = nil
+        }
         if let obs = timeObserver, let p = observedPlayer {
             p.removeTimeObserver(obs)
         }
@@ -705,6 +772,53 @@ private struct LunaNativeAVPlayerView: UIViewControllerRepresentable {
 private struct LunaNativeAVPlayerView: NSViewRepresentable {
     let player: AVPlayer?
     let isFullScreen: Bool
+    var onPlaybackFailed: (() -> Void)? = nil
+
+    final class Coordinator {
+        var statusObservation: NSKeyValueObservation?
+        var failedObserver: NSObjectProtocol?
+        weak var observedItem: AVPlayerItem?
+        var onPlaybackFailed: (() -> Void)?
+
+        func bind(player: AVPlayer?) {
+            let item = player?.currentItem
+            if observedItem === item { return }
+            clear()
+            guard let item else { return }
+            observedItem = item
+            if item.status == .failed {
+                let cb = onPlaybackFailed
+                Task { @MainActor in cb?() }
+                return
+            }
+            statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] observed, _ in
+                if observed.status == .failed {
+                    Task { @MainActor [weak self] in self?.onPlaybackFailed?() }
+                }
+            }
+            failedObserver = NotificationCenter.default.addObserver(
+                forName: .AVPlayerItemFailedToPlayToEndTime,
+                object: item,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.onPlaybackFailed?() }
+            }
+        }
+
+        func clear() {
+            statusObservation?.invalidate()
+            statusObservation = nil
+            if let obs = failedObserver {
+                NotificationCenter.default.removeObserver(obs)
+                failedObserver = nil
+            }
+            observedItem = nil
+        }
+
+        deinit { clear() }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> AVPlayerView {
         let view = AVPlayerView()
@@ -713,6 +827,8 @@ private struct LunaNativeAVPlayerView: NSViewRepresentable {
         view.allowsPictureInPicturePlayback = true
         view.showsFullScreenToggleButton = true
         view.showsSharingServiceButton = true
+        context.coordinator.onPlaybackFailed = onPlaybackFailed
+        context.coordinator.bind(player: player)
         return view
     }
 
@@ -720,6 +836,8 @@ private struct LunaNativeAVPlayerView: NSViewRepresentable {
         if nsView.player !== player {
             nsView.player = player
         }
+        context.coordinator.onPlaybackFailed = onPlaybackFailed
+        context.coordinator.bind(player: player)
     }
 }
 #endif
