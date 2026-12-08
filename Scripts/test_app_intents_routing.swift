@@ -67,6 +67,13 @@ do {
     let u5 = LunaAppIntentURLCodec.url(for: r5)
     expect(u5.flatMap { LunaAppIntentURLCodec.parse($0) } == r5, "无参 createQuickNote(todo) 编解码往返一致")
 
+    let r6 = LunaAppIntentRoute.voiceDiary
+    let u6 = LunaAppIntentURLCodec.url(for: r6)
+    expect(u6?.absoluteString == "luna-agent://action/voice-diary", "voiceDiary 编码为标准 luna-agent://action/voice-diary")
+    expect(u6.flatMap { LunaAppIntentURLCodec.parse($0) } == r6, "voiceDiary 编解码往返一致")
+    expect(LunaAppIntentURLCodec.parse(URL(string: "luna-agent://action/voice_diary")!) == .voiceDiary, "voice_diary 别名可正常解析")
+    expect(LunaAppIntentURLCodec.parse(URL(string: "luna-agent://intent?action=ask")!) == nil, "非标准 intent host 返回 nil")
+
     // 配对链接与非法 scheme 严禁被误识别为 Intent 路由
     let pairURL = URL(string: "luna-agent://pair?token=abc")!
     expect(LunaAppIntentURLCodec.parse(pairURL) == nil, "luna-agent://pair 不会被误解析为 Intent 动作")

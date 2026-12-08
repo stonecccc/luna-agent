@@ -104,4 +104,12 @@ struct LunaTransportAndCacheTests {
         )
         #expect(LunaWatchDiarySTTSessionPolicy.resolveTranscriptionURL(from: "   ") == nil)
     }
+
+    @Test("业务 API 会话开启 waitsForConnectivity=true，探活与临时测速保持快失败")
+    func apiSessionWaitsForConnectivityWhileProbeFailsFast() {
+        let transport = LunaNetworkTransport.shared
+        #expect(transport.apiSession.configuration.waitsForConnectivity == true)
+        #expect(transport.probeSession.configuration.waitsForConnectivity == false)
+        #expect(transport.ephemeralSession.configuration.waitsForConnectivity == false)
+    }
 }

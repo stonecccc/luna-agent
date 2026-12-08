@@ -181,13 +181,12 @@ final class UIGraphicsImageRenderer {
         self.size = size
     }
 
-    func image(_ actions: (()) -> Void) -> NSImage {
-        let img = NSImage(size: size)
-        img.lockFocus()
-        NSGraphicsContext.current?.imageInterpolation = .high
-        actions(())
-        img.unlockFocus()
-        return img
+    func image(_ actions: @escaping (()) -> Void) -> NSImage {
+        NSImage(size: size, flipped: true) { _ in
+            NSGraphicsContext.current?.imageInterpolation = .high
+            actions(())
+            return true
+        }
     }
 }
 #endif
