@@ -1431,20 +1431,27 @@ public enum LunaHappyEyeballsRacer {
     public static let defaultLANProtectionWindowMs: Int = 220
     /// 直连（局域网 / IPv6）相对竞速起点的总优先等待上限（≤ 1.0s）：中转先返回时不再额外干等完整 1.5s，兼顾直连优先与黑洞秒落中转
     public static let directPreferenceWindowMs: Int = 1000
+    /// VPN / 系统代理开启时直连优先等待上限（550ms）：中转探通后快速落到公网中转，避免被 VPN 黑洞直连拖死
+    public static let vpnDirectPreferenceWindowMs: Int = 550
     public static let defaultTier1DelayMs: Int = 0
     public static let defaultTier2DelayMs: Int = 200
     public static let defaultTier3DelayMs: Int = 500
-    /// P0-4 分级探测超时：L1 LAN 1.0s / L2 IPv6 1.5s / L3 公网中转 4.5s（杜绝 1.6s 误杀中转）
+    /// P0-4 分级探测超时：L1 LAN 1.0s / L2 IPv6 1.5s / L3 公网中转 4.5s（VPN 代理态下放宽至 7.5s 覆盖代理握手延迟）
     public static let tier1TimeoutSeconds: TimeInterval = 1.0
     public static let tier2TimeoutSeconds: TimeInterval = 1.5
     public static let tier3TimeoutSeconds: TimeInterval = 4.5
+    public static let tier3VPNTimeoutSeconds: TimeInterval = 7.5
 
-    public static func timeoutSeconds(for kind: LunaPairEndpointKind, override: TimeInterval? = nil) -> TimeInterval {
+    public static func timeoutSeconds(
+        for kind: LunaPairEndpointKind,
+        override: TimeInterval? = nil,
+        isVPNOrProxyActive: Bool = false
+    ) -> TimeInterval {
         if let override { return override }
         switch kind.raceTier {
         case 1: return tier1TimeoutSeconds
         case 2: return tier2TimeoutSeconds
-        default: return tier3TimeoutSeconds
+        default: return isVPNOrProxyActive ? tier3VPNTimeoutSeconds : tier3TimeoutSeconds
         }
     }
 
@@ -1679,7 +1686,7 @@ public enum LunaHappyEyeballsRacer {
     }
 
     /// 三级阶梯竞速（T+0ms LAN 纯 IP → T+200ms IPv6 → T+500ms Relay）：
-    /// - 分级超时：L1 1.0s / L2 1.5s / L3 4.5s（默认开启 useTieredTimeouts）；
+    /// - 分级超时：L1 1.0s / L2 1.5s / L3 4.5s（VPN 代理态下 L3 零延迟并发起跑、超时放宽至 7.5s、直连等待窗收敛至 550ms）；
     /// - 支持 IPv6 熔断跳过（skipIPv6Direct）；
     /// - 任一层有效胜出立即 `group.cancelAll()`，未启动的低层级零流量、零握手；
     /// - 任一高层级全部快速失败（如拒绝连接/指纹不匹配）时，立即提前唤醒下一层级，不干等定时器。
@@ -1689,6 +1696,7 @@ public enum LunaHappyEyeballsRacer {
         expectedServerId: String? = nil,
         isOnCellularOnly: Bool = false,
         skipIPv6Direct: Bool = false,
+        isVPNOrProxyActive: Bool = false,
         tier1DelayMs: Int = defaultTier1DelayMs,
         tier2DelayMs: Int = defaultTier2DelayMs,
         tier3DelayMs: Int = defaultTier3DelayMs,
@@ -1704,12 +1712,16 @@ public enum LunaHappyEyeballsRacer {
         let tier1Specs = active.filter { $0.kind.raceTier == 1 }
         let tier2Specs = active.filter { $0.kind.raceTier == 2 }
         let tier3Specs = active.filter { $0.kind.raceTier >= 3 }
+        let effectiveTier3DelayMs = isVPNOrProxyActive ? 0 : tier3DelayMs
+        let effectiveDirectDeadlineMs = isVPNOrProxyActive
+            ? min(directPreferenceDeadlineMs, vpnDirectPreferenceWindowMs)
+            : directPreferenceDeadlineMs
         let delays = resolvedStaggerDelays(
             hasTier1: !tier1Specs.isEmpty,
             hasTier2: !tier2Specs.isEmpty,
             tier1DelayMs: tier1DelayMs,
             tier2DelayMs: tier2DelayMs,
-            tier3DelayMs: tier3DelayMs
+            tier3DelayMs: effectiveTier3DelayMs
         )
         let raceStart = Date()
 
@@ -1726,7 +1738,11 @@ public enum LunaHappyEyeballsRacer {
 
             func launchTier(_ specs: [LunaPairEndpointSpec]) {
                 for cand in specs {
-                    let candTimeout = Self.timeoutSeconds(for: cand.kind, override: timeoutSeconds)
+                    let candTimeout = Self.timeoutSeconds(
+                        for: cand.kind,
+                        override: timeoutSeconds,
+                        isVPNOrProxyActive: isVPNOrProxyActive
+                    )
                     group.addTask {
                         let outcome = await probe(cand, candTimeout)
                         return .probe(outcome)
@@ -1845,7 +1861,7 @@ public enum LunaHappyEyeballsRacer {
                         if !directPreferenceTimerStarted {
                             directPreferenceTimerStarted = true
                             let elapsedMs = Int(Date().timeIntervalSince(raceStart) * 1000)
-                            let remainingWaitMs = max(0, directPreferenceDeadlineMs - elapsedMs)
+                            let remainingWaitMs = max(0, effectiveDirectDeadlineMs - elapsedMs)
                             if remainingWaitMs == 0 {
                                 group.cancelAll()
                                 return pendingIPv6Fallback ?? pendingRelayFallback
