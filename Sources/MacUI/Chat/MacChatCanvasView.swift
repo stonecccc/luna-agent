@@ -145,9 +145,7 @@ struct MacChatCanvasView: View {
     }
 
     private var supersededWidgetIds: Set<String> {
-        let receiptStore = LunaWidgetLocalReceiptStore.shared
-        let activeIds = Set(LunaLatestRoundInteractionResolver.activePendingWidgets(in: messages, receiptStore: receiptStore).map(\.id))
-        return Set(messages.filter { $0.widget != nil && !activeIds.contains($0.id) }.map(\.id))
+        LunaWidgetSupersedePolicy.supersededWidgetIds(in: messages)
     }
 
     private var effectiveLiveActivity: LunaLiveTurnActivity? {
