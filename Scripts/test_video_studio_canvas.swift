@@ -462,14 +462,15 @@ expect(workbenchSwift.contains(".refreshable {\n                await refreshPro
 expect(xyflowSwift.contains("refs.joined(separator: \",\")") && xyflowSwift.contains("forceRefresh: refreshNonce > 0"), "节点画布指纹包含完整媒体 URL 列表(含?v=)，改图或刷新立即重拉缩略图")
 expect(inspectSwift.contains(".id(\"\\(projectId)|\\(activeRef)\")") && scriptSheetsSwift.contains(".id(\"\\(projectId)|\\(startRef)\")"), "单帧聚焦与台词弹窗预览图均以完整 URL 作为 SwiftUI 身份键")
 
-print("▶ 16. 主会话旧交互卡片在后续用户消息后自动收起锁定防回归")
+print("▶ 16. 未提交交互卡片不因后续用户消息误置灰锁定，仅显式提交或后端终结态才锁定")
 let widgetCardSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/LunaWidgetCardView.swift"), encoding: .utf8)) ?? ""
 let msgListSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/MausBotChatView+MessageList.swift"), encoding: .utf8)) ?? ""
 let chatViewSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/MausBotChatView.swift"), encoding: .utf8)) ?? ""
-expect(widgetCardSwift.contains("public enum LunaWidgetSupersedePolicy") && widgetCardSwift.contains("public static func supersededWidgetIds(in messages: [LunaMausMessage]) -> Set<String>"), "LunaWidgetSupersedePolicy 统一判定早于最新用户消息的旧交互卡片为已处理")
-expect(widgetCardSwift.contains("public var isSuperseded: Bool = false") && widgetCardSwift.contains("private var isSettled: Bool { isExplicitlySettled || isSuperseded }") && widgetCardSwift.contains("已在后续对话中处理，旧操作按钮已锁定"), "LunaWidgetCardView 收到 isSuperseded 自动收起旧卡片并锁定所有操作按钮")
-expect(msgListSwift.contains("supersededWidgetIds: Set<String>") && msgListSwift.contains("isSuperseded: supersededWidgetIds.contains("), "MausBotChatView+MessageList 向独立与附着交互卡片透传 isSuperseded 并纳入 Equatable")
-expect(chatViewSwift.contains("let supersededWidgetIds = LunaWidgetSupersedePolicy.supersededWidgetIds(in: messages)") && chatViewSwift.contains("for sid in rowSupersededWidgets.sorted() {\n                        h.combine(sid)\n                    }"), "主会话 SwiftUI 列表与 iOS UICollectionView 签名均同步纳入 supersededWidgetIds 触发即时收起")
+let macChatSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/MacUI/Chat/MacChatCanvasView.swift"), encoding: .utf8)) ?? ""
+expect(widgetCardSwift.contains("public enum LunaWidgetSupersedePolicy") && widgetCardSwift.contains("public static func supersededWidgetIds(in messages: [LunaMausMessage]) -> Set<String>"), "LunaWidgetSupersedePolicy 保持统一入口")
+expect(widgetCardSwift.contains("private var isImplicitlySuperseded: Bool { false }") && widgetCardSwift.contains("private var isSettled: Bool { isExplicitlySettled }"), "LunaWidgetCardView 仅在显式提交或后端标记 settled/submitted/cancelled 时锁定，不因后续消息误变灰")
+expect(macChatSwift.contains("LunaWidgetSupersedePolicy.supersededWidgetIds(in: messages)"), "macOS 端 MacChatCanvasView 同步遵循统一策略，不再因新消息误置灰未提交卡片")
+expect(msgListSwift.contains("supersededWidgetIds: Set<String>") && chatViewSwift.contains("let supersededWidgetIds = LunaWidgetSupersedePolicy.supersededWidgetIds(in: messages)"), "iOS/iPadOS 主会话列表与签名路径保持完整")
 
 print("▶ 17. 视频工坊挪入看板与列表/白板三项并列切换，且清理聊天顶部重复入口")
 let whiteboardViewSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Board/Whiteboard/LunaWhiteboardView.swift"), encoding: .utf8)) ?? ""

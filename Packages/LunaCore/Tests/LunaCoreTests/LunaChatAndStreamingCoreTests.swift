@@ -154,4 +154,34 @@ struct LunaChatAndStreamingCoreTests {
         )
         #expect(decision == .createNewBubble(text: "新轮次开头", turnId: "turn-2"))
     }
+
+    @Test("未提交交互卡片不因后续新用户消息或新助手回复而置灰锁定")
+    func pendingWidgetStaysInteractiveAfterNewMessages() {
+        let timeline: [LunaWidgetSettledPolicyCore.MessageStub] = [
+            .init(id: "w-1", isUser: false, isWidget: true, turnId: "turn-1"),
+            .init(id: "u-2", isUser: true, isWidget: false, turnId: nil),
+            .init(id: "a-2", isUser: false, isWidget: false, turnId: "turn-2"),
+            .init(id: "w-2", isUser: false, isWidget: true, turnId: "turn-2"),
+            .init(id: "u-3", isUser: true, isWidget: false, turnId: nil)
+        ]
+        #expect(LunaWidgetSettledPolicyCore.supersededWidgetIds(in: timeline).isEmpty)
+
+        // 未提交且后端未终结 -> 保持可点击、可勾选、可提交
+        #expect(LunaWidgetSettledPolicyCore.isWidgetSettled(hasServerSettled: false, serverStatus: nil, hasLocalReceipt: false) == false)
+        #expect(LunaWidgetSettledPolicyCore.isWidgetSettled(hasServerSettled: false, serverStatus: "pending", hasLocalReceipt: false) == false)
+        #expect(LunaWidgetSettledPolicyCore.isWidgetSettled(hasServerSettled: false, serverStatus: "open", hasLocalReceipt: false) == false)
+
+        // 用户本地真正提交 -> 锁定
+        #expect(LunaWidgetSettledPolicyCore.isWidgetSettled(hasServerSettled: false, serverStatus: nil, hasLocalReceipt: true) == true)
+
+        // 后端明确返回 settled 或 status=submitted/cancelled/canceled -> 锁定
+        #expect(LunaWidgetSettledPolicyCore.isWidgetSettled(hasServerSettled: true, serverStatus: nil, hasLocalReceipt: false) == true)
+        #expect(LunaWidgetSettledPolicyCore.isWidgetSettled(hasServerSettled: false, serverStatus: "submitted", hasLocalReceipt: false) == true)
+        #expect(LunaWidgetSettledPolicyCore.isWidgetSettled(hasServerSettled: false, serverStatus: " SUBMITTED ", hasLocalReceipt: false) == true)
+        #expect(LunaWidgetSettledPolicyCore.isWidgetSettled(hasServerSettled: false, serverStatus: "cancelled", hasLocalReceipt: false) == true)
+        #expect(LunaWidgetSettledPolicyCore.isWidgetSettled(hasServerSettled: false, serverStatus: "canceled", hasLocalReceipt: false) == true)
+        #expect(LunaWidgetSettledPolicyCore.isCancelled(serverStatus: "cancelled") == true)
+        #expect(LunaWidgetSettledPolicyCore.isCancelled(serverStatus: "canceled") == true)
+        #expect(LunaWidgetSettledPolicyCore.isCancelled(serverStatus: "submitted") == false)
+    }
 }
