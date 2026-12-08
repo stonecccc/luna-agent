@@ -55,12 +55,22 @@ struct LunaSyncAndEcosystemCoreTests {
         #expect(decoded == payload)
     }
 
-    @Test("AppIntent URL 编解码与快捷速记类型解析")
-    func appIntentURLCodec() {
+    @Test("AppIntent URL 编解码与快捷速记/语音速记路由解析")
+    func appIntentURLCodec() throws {
         #expect(LunaQuickCaptureKind.fromQueryValue("todo") == .todo)
         #expect(LunaQuickCaptureKind.fromQueryValue("note") == .note)
         let note = LunaQuickNotePayload(title: "买牛奶", detail: "下班顺路", kind: .todo)
         #expect(!note.title.isEmpty)
+
+        // ControlWidget 深度链接：ask 与 voice-diary
+        let askURL = try #require(URL(string: "luna-agent://action/ask"))
+        #expect(LunaAppIntentURLCodec.parse(askURL) == .askLuna(message: nil, startVoice: false))
+
+        let voiceDiaryURL = try #require(LunaAppIntentURLCodec.url(for: .voiceDiary))
+        #expect(voiceDiaryURL.absoluteString == "luna-agent://action/voice-diary")
+        #expect(LunaAppIntentURLCodec.parse(voiceDiaryURL) == .voiceDiary)
+        #expect(LunaAppIntentURLCodec.parse(try #require(URL(string: "luna-agent://action/voice_diary"))) == .voiceDiary)
+        #expect(LunaAppIntentURLCodec.parse(try #require(URL(string: "luna-agent://intent?action=ask"))) == nil)
 
         let snapshot = LunaProgressSummarySnapshot(
             isConfigured: true,
@@ -89,5 +99,12 @@ struct LunaSyncAndEcosystemCoreTests {
         #expect(data.count < LunaICloudSyncPayload.maxEncodedBytes)
         #expect(LunaICloudSyncSanitizer.containsSensitiveSecret("sk-proj-1234567890abcdef1234567890") == true)
         #expect(LunaICloudSyncSanitizer.containsSensitiveSecret("classic") == false)
+
+        let healthy = LunaICloudSyncPayload.quotaHealthReport(usedBytes: 200_000)
+        #expect(healthy.isWarning == false && healthy.isOverLimit == false)
+        let warn = LunaICloudSyncPayload.quotaHealthReport(usedBytes: 860_000)
+        #expect(warn.isWarning == true && warn.isOverLimit == false)
+        let over = LunaICloudSyncPayload.quotaHealthReport(usedBytes: 1_100_000)
+        #expect(over.isWarning == true && over.isOverLimit == true)
     }
 }

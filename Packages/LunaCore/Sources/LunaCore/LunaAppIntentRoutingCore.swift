@@ -41,6 +41,8 @@ public enum LunaAppIntentRoute: Equatable, Sendable {
     case checkProgress(filterNeedsAttention: Bool)
     /// 新建一条速记或待办（留空时打开新建弹窗）
     case createQuickNote(content: String?, kind: LunaQuickCaptureKind)
+    /// 一键语音速记（从锁屏或控制中心直达语音日记/速记页面）
+    case voiceDiary
 }
 
 /// 进度摘要快照（用于 Siri 播报与快捷指令输出，零技术词、零个人数据硬编码）
@@ -195,6 +197,8 @@ public enum LunaAppIntentURLCodec {
                 items.append(URLQueryItem(name: "content", value: cleaned))
             }
             comps.queryItems = items
+        case .voiceDiary:
+            comps.path = "/voice-diary"
         }
         return comps.url
     }
@@ -228,6 +232,8 @@ public enum LunaAppIntentURLCodec {
             let kind = queryMap["kind"].map { LunaQuickCaptureKind.fromQueryValue($0) } ?? fallbackKind
             let content = LunaAppIntentFormatter.cleanedText(queryMap["content"] ?? queryMap["text"])
             return .createQuickNote(content: content, kind: kind)
+        case "voice-diary", "voice_diary", "voicediary":
+            return .voiceDiary
         default:
             return nil
         }

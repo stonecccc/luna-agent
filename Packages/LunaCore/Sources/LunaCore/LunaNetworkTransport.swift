@@ -197,7 +197,7 @@ public final class LunaNetworkTransport: @unchecked Sendable {
             cfg.timeoutIntervalForRequest = 18
             cfg.timeoutIntervalForResource = 45
             cfg.httpMaximumConnectionsPerHost = 6
-            cfg.waitsForConnectivity = false
+            cfg.waitsForConnectivity = true
             cfg.urlCache = nil
         case .sse:
             cfg = .default

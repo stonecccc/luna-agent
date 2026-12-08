@@ -41,6 +41,29 @@ public struct LunaICloudLocalPreferencesSnapshot: Equatable, Sendable {
 public struct LunaICloudSyncPayload: Codable, Hashable, Sendable {
     public static let currentSchemaVersion = 1
     public static let maxEncodedBytes = 48 * 1024
+    /// Apple NSUbiquitousKeyValueStore 总配额（1 MB）与 80% 预警线
+    public static let totalKVStoreQuotaBytes = 1_048_576
+    public static let quotaWarningThresholdBytes = 838_860
+
+    public struct QuotaHealthReport: Equatable, Sendable {
+        public let usedBytes: Int
+        public let quotaBytes: Int
+        public let usageRatio: Double
+        public let isWarning: Bool
+        public let isOverLimit: Bool
+    }
+
+    public static func quotaHealthReport(usedBytes: Int) -> QuotaHealthReport {
+        let clamped = max(0, usedBytes)
+        let ratio = Double(clamped) / Double(totalKVStoreQuotaBytes)
+        return QuotaHealthReport(
+            usedBytes: clamped,
+            quotaBytes: totalKVStoreQuotaBytes,
+            usageRatio: ratio,
+            isWarning: clamped >= quotaWarningThresholdBytes,
+            isOverLimit: clamped > totalKVStoreQuotaBytes
+        )
+    }
 
     public var schemaVersion: Int
     public var updatedAt: TimeInterval

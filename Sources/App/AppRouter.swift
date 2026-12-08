@@ -13,6 +13,7 @@ final class AppRouter {
     var showRootQRScanner: Bool = false
     var showMacPairQRSheet: Bool = false
     var showGlobalSettingsSheet: Bool = false
+    var showVoiceDiarySheet: Bool = false
     var showNotificationCenter: Bool = false
     var notificationInitialFilter: LunaNotificationFilter = .all
 
@@ -151,6 +152,15 @@ final class AppRouter {
             boardNavigationNonce &+= 1
             targetStore?.selectedTab = .board
             selectedTab = .board
+
+        case .voiceDiary:
+            #if os(iOS)
+            PersonalAssistantStore.shared.selectedSection = .diary
+            showVoiceDiarySheet = true
+            #else
+            openPrimarySession(threadId: nil, store: targetStore)
+            pendingComposerFocusNonce &+= 1
+            #endif
         }
     }
 

@@ -14,7 +14,7 @@ struct LunaAgentApp: App {
     @State private var wasInBackground = false
 
     var body: some Scene {
-        WindowGroup {
+        WindowGroup(id: "main") {
             LunaRootTabView()
                 .environment(store)
                 .lunaAdaptiveEnvironment()
@@ -48,10 +48,26 @@ struct LunaAgentApp: App {
                 Divider()
                 #if os(macOS)
                 Button("手机扫码配对…") { AppRouter.shared.showMacPairQRSheet = true }.keyboardShortcut("p", modifiers: [.command, .shift])
-                #endif
+                #else
                 Button("打开设置…") { AppRouter.shared.showGlobalSettingsSheet = true }.keyboardShortcut(",", modifiers: .command)
+                #endif
             }
         }
+        #if os(macOS)
+        Settings {
+            LunaSettingsView()
+                .environment(store)
+                .lunaAdaptiveEnvironment()
+                .frame(minWidth: 580, minHeight: 620)
+        }
+
+        MenuBarExtra {
+            LunaMacMenuBarContentView(store: store)
+        } label: {
+            LunaMacMenuBarLabelView()
+        }
+        .menuBarExtraStyle(.menu)
+        #endif
     }
 
     @MainActor
@@ -151,7 +167,30 @@ struct LunaRootTabView: View {
     var body: some View {
         @Bindable var bindableStore = store
         Group {
-            if layoutClass.isRegular {
+            if #available(iOS 18.0, macOS 15.0, *) {
+                TabView(selection: $bindableStore.selectedTab) {
+                    Tab(LunaTab.results.title, systemImage: store.selectedTab == .results ? LunaTab.results.selectedSystemImage : LunaTab.results.systemImage, value: LunaTab.results) {
+                        LunaResultsView()
+                            #if os(iOS)
+                            .toolbar(router.isCustomTabBarHidden ? .hidden : .visible, for: .tabBar)
+                            #endif
+                    }
+                    Tab(LunaTab.inbox.title, systemImage: store.selectedTab == .inbox ? LunaTab.inbox.selectedSystemImage : LunaTab.inbox.systemImage, value: LunaTab.inbox) {
+                        LunaInboxView()
+                            #if os(iOS)
+                            .toolbar(router.isCustomTabBarHidden ? .hidden : .visible, for: .tabBar)
+                            #endif
+                    }
+                    Tab(LunaTab.board.title, systemImage: store.selectedTab == .board ? LunaTab.board.selectedSystemImage : LunaTab.board.systemImage, value: LunaTab.board) {
+                        LunaBoardView()
+                            #if os(iOS)
+                            .toolbar(router.isCustomTabBarHidden ? .hidden : .visible, for: .tabBar)
+                            #endif
+                    }
+                    .badge(maus.workingSubBotsCount)
+                }
+                .tabViewStyle(.sidebarAdaptable)
+            } else if layoutClass.isRegular {
                 HStack(spacing: 0) {
                     LunaAdaptiveSidebarView(
                         selectedTab: $bindableStore.selectedTab, isCollapsed: $isSidebarCollapsed,
@@ -234,6 +273,19 @@ struct LunaRootTabView: View {
         .sheet(isPresented: Binding(get: { router.showGlobalSettingsSheet }, set: { router.showGlobalSettingsSheet = $0 })) {
             LunaSettingsView().environment(store).lunaAdaptiveSheetFrame(minWidth: 540, minHeight: 580)
         }
+        #if os(iOS)
+        .sheet(isPresented: Binding(get: { router.showVoiceDiarySheet }, set: { router.showVoiceDiarySheet = $0 })) {
+            NavigationStack {
+                LunaWatchDiaryHomeView(embedded: false)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("关闭") { router.showVoiceDiarySheet = false }
+                        }
+                    }
+            }
+            .environment(store)
+        }
+        #endif
         .sheet(isPresented: $showRootQRScanner) {
             NavigationStack {
                 QRScanView(
@@ -505,9 +557,83 @@ private struct LunaFullWidthTabBar: View {
                 }
             }.padding(.horizontal, 8).padding(.top, 2).frame(maxWidth: .infinity)
         }
-        .frame(maxWidth: .infinity).background(LunaColors.glassSurface, ignoresSafeAreaEdges: .bottom).background(.ultraThinMaterial, ignoresSafeAreaEdges: .bottom)
+        .frame(maxWidth: .infinity).background(.ultraThinMaterial, ignoresSafeAreaEdges: .bottom)
     }
 }
+
+#if os(macOS)
+private struct LunaMacMenuBarLabelView: View {
+    private var maus = LunaMausBotStore.shared
+    var body: some View {
+        let count = maus.workingSubBotsCount
+        HStack(spacing: 4) {
+            Image(systemName: maus.isConnected ? "moon.stars.fill" : "moon.zzz")
+            if count > 0 {
+                Text("\(count)")
+                    .monospacedDigit()
+            }
+        }
+    }
+}
+
+private struct LunaMacMenuBarContentView: View {
+    let store: LunaStore
+    @Environment(\.openWindow) private var openWindow
+    private var maus = LunaMausBotStore.shared
+
+    private func ensureMainWindowVisible() {
+        let mainWindows = NSApp.windows.filter { window in
+            guard window.canBecomeMain, !(window is NSPanel) else { return false }
+            let id = window.identifier?.rawValue ?? ""
+            if id.contains("Settings") { return false }
+            return true
+        }
+        if let visible = mainWindows.first(where: { $0.isVisible && !$0.isMiniaturized }) {
+            visible.makeKeyAndOrderFront(nil)
+        } else if let minimized = mainWindows.first(where: { $0.isMiniaturized }) {
+            minimized.deminiaturize(nil)
+            minimized.makeKeyAndOrderFront(nil)
+        } else {
+            openWindow(id: "main")
+        }
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    var body: some View {
+        let count = maus.workingSubBotsCount
+        Text(maus.isConnected ? "Luna Agent · 已连接" : "Luna Agent · 等待连接")
+        if count > 0 {
+            Text("正在处理 \(count) 项后台任务")
+        }
+        Divider()
+        Button("打开智能助理") {
+            ensureMainWindowVisible()
+            store.selectedTab = .inbox
+        }
+        Button("查看任务看板") {
+            ensureMainWindowVisible()
+            store.selectedTab = .board
+        }
+        Button("打开工作台") {
+            ensureMainWindowVisible()
+            store.selectedTab = .results
+        }
+        Divider()
+        Button("手机扫码配对…") {
+            ensureMainWindowVisible()
+            AppRouter.shared.showMacPairQRSheet = true
+        }
+        Button("立即刷新状态") {
+            Task { await AppSyncCoordinator.shared.syncAll(trigger: .manualReconnect, store: store) }
+        }
+        Divider()
+        Button("退出 Luna Agent") {
+            NSApp.terminate(nil)
+        }
+        .keyboardShortcut("q")
+    }
+}
+#endif
 
 private struct LunaHideRootTabBarModifier: ViewModifier {
     let hidden: Bool; @State private var token = UUID()

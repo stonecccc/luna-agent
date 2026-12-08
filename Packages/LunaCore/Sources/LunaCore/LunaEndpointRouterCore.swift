@@ -1483,24 +1483,46 @@ public enum LunaHappyEyeballsRacer {
 
 public struct LunaIPv6CircuitBreaker: Sendable {
     public let failureThreshold: Int
-    public let cooldownSeconds: TimeInterval
+    public let cooldownSteps: [TimeInterval]
+    public var cooldownSeconds: TimeInterval { cooldownSteps.first ?? 30 }
     public let gracePeriodSeconds: TimeInterval
     private var lastNetworkSignature: String = ""
     public private(set) var consecutiveFailures: Int = 0
+    public private(set) var tripCount: Int = 0
     public private(set) var openUntil: Date? = nil
     public private(set) var graceUntil: Date? = nil
 
     public init(
-        failureThreshold: Int = 2,
-        cooldownSeconds: TimeInterval = 60,
+        failureThreshold: Int = 3,
+        cooldownSteps: [TimeInterval] = [30, 120, 300],
         gracePeriodSeconds: TimeInterval = 3.0
     ) {
         self.failureThreshold = max(1, failureThreshold)
-        self.cooldownSeconds = max(10, cooldownSeconds)
+        let normalized = cooldownSteps.map { max(10, $0) }
+        self.cooldownSteps = normalized.isEmpty ? [30, 120, 300] : normalized
         self.gracePeriodSeconds = max(0, gracePeriodSeconds)
     }
 
-    /// 网络接口切换时调用：立即清空历史熔断并开启切网宽限期（默认 3 秒），
+    public init(
+        failureThreshold: Int = 3,
+        cooldownSeconds: TimeInterval,
+        gracePeriodSeconds: TimeInterval = 3.0
+    ) {
+        self.init(
+            failureThreshold: failureThreshold,
+            cooldownSteps: [max(10, cooldownSeconds)],
+            gracePeriodSeconds: gracePeriodSeconds
+        )
+    }
+
+    /// 当前阶梯对应的冷却时长（30s -> 120s -> 300s）
+    public var currentCooldownSeconds: TimeInterval {
+        guard tripCount > 0 else { return cooldownSteps.first ?? 30 }
+        let idx = min(tripCount - 1, cooldownSteps.count - 1)
+        return cooldownSteps[idx]
+    }
+
+    /// 网络接口 / supportsIPv6 / VPN 代理切换时调用：立即清空历史熔断与退避阶梯并开启切网宽限期（默认 3 秒），
     /// 避免 Wi-Fi 切 5G 瞬间蜂窝 IPv6 晚 1–2 秒就绪被误判为不可用。
     public mutating func markNetworkTransition(networkSignature: String, now: Date = Date()) {
         reset()
@@ -1538,21 +1560,52 @@ public struct LunaIPv6CircuitBreaker: Sendable {
         if isInGracePeriod(now: now) {
             return
         }
+        if let until = openUntil {
+            if now < until {
+                // 冷却期内直接早退，防止并发失败击穿阶梯退避或累加残余失败次数
+                return
+            }
+            // 冷却已过期，先清空上次熔断态与残余失败计数
+            openUntil = nil
+            consecutiveFailures = 0
+        }
         consecutiveFailures += 1
         if consecutiveFailures >= failureThreshold {
-            openUntil = now.addingTimeInterval(cooldownSeconds)
+            tripCount += 1
+            let idx = min(tripCount - 1, cooldownSteps.count - 1)
+            openUntil = now.addingTimeInterval(cooldownSteps[idx])
+            consecutiveFailures = 0
         }
+    }
+
+    /// 仅当探测发起时的网络签名与当前网络签名一致时才应用结果，防止切网后旧网络在途回调污染新网络状态
+    @discardableResult
+    public mutating func applyProbeOutcome(
+        succeeded: Bool,
+        probeNetworkSignature: String,
+        currentNetworkSignature: String,
+        now: Date = Date()
+    ) -> Bool {
+        guard probeNetworkSignature == currentNetworkSignature else { return false }
+        if succeeded {
+            recordSuccess(networkSignature: probeNetworkSignature)
+        } else {
+            recordFailure(networkSignature: probeNetworkSignature, now: now)
+        }
+        return true
     }
 
     public mutating func recordSuccess(networkSignature: String) {
         lastNetworkSignature = networkSignature
         consecutiveFailures = 0
+        tripCount = 0
         openUntil = nil
         graceUntil = nil
     }
 
     public mutating func reset() {
         consecutiveFailures = 0
+        tripCount = 0
         openUntil = nil
         graceUntil = nil
     }

@@ -1,13 +1,74 @@
 import ActivityKit
+import AppIntents
 import SwiftUI
 import WidgetKit
 
-// MARK: - Widget Extension 入口（仅承载系统级灵动岛与锁屏实时活动）
+// MARK: - Widget Extension 入口（承载系统级灵动岛、锁屏实时活动与 iOS 18+ 控制中心/锁屏快捷控件）
 
 @main
 struct LunaLiveActivityWidgetBundle: WidgetBundle {
     var body: some Widget {
         LunaTaskLiveActivityWidget()
+        if #available(iOS 18.0, *) {
+            LunaAskControlWidget()
+            LunaVoiceDiaryControlWidget()
+        }
+    }
+}
+
+// MARK: - iOS 18+ 控制中心 / 锁屏底部快捷控件（0 新增 Target，一键直达 Luna）
+
+@available(iOS 18.0, *)
+struct LunaOpenAskFromControlIntent: AppIntent {
+    static var title: LocalizedStringResource = "问一下 Luna"
+    static var description = IntentDescription("从控制中心或锁屏一键打开 Luna Agent 主会话提问。")
+    static var openAppWhenRun: Bool = true
+
+    func perform() async throws -> some IntentResult & OpensIntent {
+        let url = URL(string: "luna-agent://action/ask")!
+        return .result(opensIntent: OpenURLIntent(url))
+    }
+}
+
+@available(iOS 18.0, *)
+struct LunaOpenVoiceDiaryFromControlIntent: AppIntent {
+    static var title: LocalizedStringResource = "一键语音速记"
+    static var description = IntentDescription("从控制中心或锁屏一键启动 Luna 语音速记。")
+    static var openAppWhenRun: Bool = true
+
+    func perform() async throws -> some IntentResult & OpensIntent {
+        let url = URL(string: "luna-agent://action/voice-diary")!
+        return .result(opensIntent: OpenURLIntent(url))
+    }
+}
+
+@available(iOS 18.0, *)
+struct LunaAskControlWidget: ControlWidget {
+    static let kind = "ai.llmrelay.pilink.ios.control.ask"
+
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: Self.kind) {
+            ControlWidgetButton(action: LunaOpenAskFromControlIntent()) {
+                Label("问一下 Luna", systemImage: "moon.stars.fill")
+            }
+        }
+        .displayName("问一下 Luna")
+        .description("一键打开 Luna 智能助理开始对话。")
+    }
+}
+
+@available(iOS 18.0, *)
+struct LunaVoiceDiaryControlWidget: ControlWidget {
+    static let kind = "ai.llmrelay.pilink.ios.control.voicediary"
+
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: Self.kind) {
+            ControlWidgetButton(action: LunaOpenVoiceDiaryFromControlIntent()) {
+                Label("语音速记", systemImage: "mic.fill")
+            }
+        }
+        .displayName("语音速记")
+        .description("锁屏或控制中心一键开启语音速记。")
     }
 }
 

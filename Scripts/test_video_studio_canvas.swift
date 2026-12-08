@@ -195,6 +195,7 @@ let canvasSwift = [
     "Sources/Features/Chat/VideoStudio/VideoStudioModels.swift",
     "Sources/Features/Chat/VideoStudio/VideoStudioStore.swift",
     "Sources/Features/Chat/VideoStudioCanvasWorkbench.swift",
+    "Sources/Features/Chat/VideoStudio/VideoStudioAssetImageView.swift",
     "Sources/Features/Chat/VideoStudio/VideoStudioInspectSheet.swift",
     "Sources/Features/Chat/VideoStudio/VideoStudioScriptSheets.swift"
 ].compactMap { try? String(contentsOf: root.appendingPathComponent($0), encoding: .utf8) }.joined(separator: "\n")
@@ -439,7 +440,7 @@ expect(updatedCanvas.contains("startHighCostCountdown(label: \"只重跑这 \\(c
 expect(updatedCanvas.contains("canDirectSave: canDirectEditShotScript") && updatedCanvas.contains("if canDirectSave {"), "按 capabilities.videoStudio.scriptEdit 优雅降级控制手改秒存与回退入口")
 
 print("▶ 14. 人物定妆照横向滑动、精准点选、乐观反馈与空列表隐藏防回归")
-let workbenchSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/VideoStudioCanvasWorkbench.swift"), encoding: .utf8)) ?? ""
+let workbenchSwift = ((try? String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/VideoStudioCanvasWorkbench.swift"), encoding: .utf8)) ?? "") + "\n" + ((try? String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/VideoStudio/VideoStudioAssetImageView.swift"), encoding: .utf8)) ?? "")
 let videoStoreSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/VideoStudio/VideoStudioStore.swift"), encoding: .utf8)) ?? ""
 let videoModelsSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/VideoStudio/VideoStudioModels.swift"), encoding: .utf8)) ?? ""
 expect(workbenchSwift.contains("Color.clear\n            .aspectRatio(aspectRatio, contentMode: .fit)\n            .overlay {") && workbenchSwift.contains(".clipped()\n            .clipShape(shape)\n            .contentShape(shape)"), "LunaVideoAssetImageView 使用 Color.clear 比例约束 + clipped + contentShape 防止 scaledToFill 溢出劫持点击与滑动")
@@ -472,7 +473,7 @@ expect(chatViewSwift.contains("let supersededWidgetIds = LunaWidgetSupersedePoli
 
 print("▶ 17. 视频工坊挪入看板与列表/白板三项并列切换，且清理聊天顶部重复入口")
 let whiteboardViewSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Board/Whiteboard/LunaWhiteboardView.swift"), encoding: .utf8)) ?? ""
-let boardViewSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Board/LunaBoardView.swift"), encoding: .utf8)) ?? ""
+let boardViewSwift = ((try? String(contentsOf: root.appendingPathComponent("Sources/Features/Board/LunaBoardView.swift"), encoding: .utf8)) ?? "") + "\n" + ((try? String(contentsOf: root.appendingPathComponent("Sources/Features/Board/LunaBoardCardsAndHosts.swift"), encoding: .utf8)) ?? "")
 let chatActionsSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/MausBotChatView+WorkspaceAndActions.swift"), encoding: .utf8)) ?? ""
 expect(whiteboardViewSwift.contains("case videoStudio = \"videoStudio\"") && whiteboardViewSwift.contains("case .videoStudio: return \"视频工坊\""), "看板分段模式扩展为「列表 | 白板 | 视频工坊」三项并列")
 expect(boardViewSwift.contains("if displayMode == .videoStudio") && boardViewSwift.contains("LunaBoardVideoStudioHostView(displayMode: $displayMode)"), "看板页面内嵌视频工坊宿主并支持三项无缝互切")

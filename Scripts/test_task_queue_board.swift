@@ -340,7 +340,7 @@ expect(mutableQueue.isEmpty, "15-取消全部排队项后列表为空并自动�
 // 7. 源码级架构与 apple-pm-ux v2 门禁
 let boardStoreSrc = readSource("Sources/Stores/LunaMausBotStore_Board.swift")
 let storeSrc = readSource("Sources/Stores/LunaMausBotStore.swift")
-let boardViewSrc = readSource("Sources/Features/Board/LunaBoardView.swift")
+let boardViewSrc = readSource("Sources/Features/Board/LunaBoardView.swift") + "\n" + readSource("Sources/Features/Board/LunaBoardCardsAndHosts.swift")
 let syncSrc = readSource("Sources/Core/Sync/AppSyncCoordinator.swift")
 
 expect(boardStoreSrc.contains("/api/queue?status=queued,running"), "16-Store 接入 GET /api/queue?status=queued,running")
@@ -353,7 +353,7 @@ expect(boardViewSrc.contains("Button(\"重试\")") && !boardStoreSrc.contains("H
 expect(!boardViewSrc.contains("Timer.publish") && !boardStoreSrc.contains("Timer.scheduledTimer"), "23-未新增任何后台定时轮询")
 
 // P1 门禁：禁止在排队卡片上使用 .highPriorityGesture(DragGesture，避免抢占看板竖向滚动与下拉刷新
-let swipeCardSection = boardViewSrc.components(separatedBy: "private struct LunaQueueSwipeToCancelCard").dropFirst().first?.components(separatedBy: "private struct LunaBoardQueuedTaskCard").first ?? ""
+let swipeCardSection = boardViewSrc.components(separatedBy: "struct LunaQueueSwipeToCancelCard").dropFirst().first?.components(separatedBy: "struct LunaBoardQueuedTaskCard").first ?? ""
 let swipeCardCompact = swipeCardSection.components(separatedBy: .whitespacesAndNewlines).joined()
 expect(!swipeCardSection.isEmpty && !swipeCardCompact.contains(".highPriorityGesture(DragGesture") && swipeCardSection.contains(".simultaneousGesture("), "24-排队卡片禁用 highPriorityGesture(DragGesture，改用 simultaneousGesture 保竖滑与下拉刷新")
 

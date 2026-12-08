@@ -50,9 +50,11 @@ public final class LunaEndpointRouter {
     /// 当前网络签名（供 IPv6 熔断冷却与回前台冷却绕过判断使用）
     public var currentNetworkSignature: String {
         if !hasNetworkPath { return "offline" }
-        if isOnWiFi { return "wifi" }
-        if isOnCellularOnly { return "cellular" }
-        return "other"
+        let base: String
+        if isOnWiFi { base = "wifi" }
+        else if isOnCellularOnly { base = "cellular" }
+        else { base = "other" }
+        return "\(base)|v6=\(pathSupportsIPv6 ? 1 : 0)|vpn=\(pathVPNInterfaceSignature)"
     }
 
     /// 判断当前是否处于「5G 蜂窝网络但仍绑着局域网地址」的不兼容状态
@@ -98,7 +100,10 @@ public final class LunaEndpointRouter {
     @ObservationIgnored private var pendingRouteEvaluationAfterStream = false
     @ObservationIgnored private var lastRouteEvaluationAt: Date = .distantPast
     @ObservationIgnored private var serverPingPath: String = "/api/luna/ping"
-    @ObservationIgnored private var ipv6CircuitBreaker = LunaIPv6CircuitBreaker(failureThreshold: 2, cooldownSeconds: 60, gracePeriodSeconds: 3.0)
+    @ObservationIgnored private var pathSupportsIPv6: Bool = true
+    @ObservationIgnored private var pathVPNInterfaceSignature: String = ""
+    @ObservationIgnored private var lastRelayCapabilityRefreshAt: Date = .distantPast
+    @ObservationIgnored private var ipv6CircuitBreaker = LunaIPv6CircuitBreaker(failureThreshold: 3, cooldownSteps: [30, 120, 300], gracePeriodSeconds: 3.0)
     @ObservationIgnored private var lastBetterCandidateURL: String? = nil
     @ObservationIgnored private var consecutiveBetterCandidateCount: Int = 0
     @ObservationIgnored private var noNetworkGraceTimerTask: Task<Void, Never>? = nil
@@ -125,17 +130,37 @@ public final class LunaEndpointRouter {
             let satisfied = (path.status == .satisfied)
             let wifi = path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)
             let cellular = path.usesInterfaceType(.cellular) && !wifi
+            let supportsIPv6 = path.supportsIPv6
+            let vpnSig = path.availableInterfaces
+                .filter { iface in
+                    iface.type == .other
+                        || iface.name.hasPrefix("utun")
+                        || iface.name.hasPrefix("ipsec")
+                        || iface.name.hasPrefix("ppp")
+                }
+                .map(\.name)
+                .sorted()
+                .joined(separator: ",")
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let firstPath = !self.hasReceivedInitialPath
                 let prevSatisfied = self.hasNetworkPath
                 let prevWiFi = self.isOnWiFi
                 let prevCellular = self.isOnCellularOnly
+                let prevSupportsIPv6 = self.pathSupportsIPv6
+                let prevVPNSig = self.pathVPNInterfaceSignature
                 self.hasReceivedInitialPath = true
-                let changed = firstPath || (prevSatisfied != satisfied || prevWiFi != wifi || prevCellular != cellular)
+                let changed = firstPath
+                    || prevSatisfied != satisfied
+                    || prevWiFi != wifi
+                    || prevCellular != cellular
+                    || prevSupportsIPv6 != supportsIPv6
+                    || prevVPNSig != vpnSig
                 self.hasNetworkPath = satisfied
                 self.isOnWiFi = wifi
                 self.isOnCellularOnly = cellular
+                self.pathSupportsIPv6 = supportsIPv6
+                self.pathVPNInterfaceSignature = vpnSig
                 if !satisfied {
                     if self.noNetworkSince == nil {
                         self.noNetworkSince = Date()
@@ -159,7 +184,7 @@ public final class LunaEndpointRouter {
                     self.stopBonjourDiscovery()
                 }
                 if changed {
-                    if !firstPath && (prevSatisfied != satisfied || prevWiFi != wifi || prevCellular != cellular) {
+                    if !firstPath && (prevSatisfied != satisfied || prevWiFi != wifi || prevCellular != cellular || prevSupportsIPv6 != supportsIPv6 || prevVPNSig != vpnSig) {
                         self.ipv6CircuitBreaker.markNetworkTransition(networkSignature: self.currentNetworkSignature)
                         self.lastBetterCandidateURL = nil
                         self.consecutiveBetterCandidateCount = 0
@@ -401,9 +426,10 @@ public final class LunaEndpointRouter {
 
         // 先刷新内存 TLS 指纹强校验表（确保后续探测与业务请求立刻认新端口与指纹）
         LunaDirectTLSPinningStore.shared.replacePins(from: mergedSpecs)
-        let oldIPv6URLs = Set(api.mausBotEndpoints.filter { $0.kind == .ipv6Direct }.map { $0.url.lowercased() })
-        let newIPv6URLs = Set(mergedCandidates.filter { $0.kind == .ipv6Direct }.map { $0.url.lowercased() })
-        if oldIPv6URLs != newIPv6URLs {
+        let oldIPv6URLs = Set(api.mausBotEndpoints.filter { $0.kind == .ipv6Direct }.map { APIClient.trimBaseURL($0.url).lowercased() })
+        let newIPv6URLs = Set(mergedCandidates.filter { $0.kind == .ipv6Direct }.map { APIClient.trimBaseURL($0.url).lowercased() })
+        let ipv6EndpointsChanged = (oldIPv6URLs != newIPv6URLs)
+        if ipv6EndpointsChanged {
             ipv6CircuitBreaker.reset()
         }
 
@@ -425,8 +451,9 @@ public final class LunaEndpointRouter {
         }
 
         if triggerEvaluation && (endpointsChanged || serverIdChanged || fpChanged) {
+            let evalReason = ipv6EndpointsChanged ? "ipv6-capabilities-refreshed" : reason
             Task { @MainActor [weak self] in
-                await self?.evaluateBestEndpointIfNeeded(reason: reason)
+                await self?.evaluateBestEndpointIfNeeded(reason: evalReason, force: ipv6EndpointsChanged)
             }
         }
     }
@@ -496,11 +523,12 @@ public final class LunaEndpointRouter {
                 )
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    if ok {
-                        self.ipv6CircuitBreaker.recordSuccess(networkSignature: netSig)
-                    } else {
-                        self.ipv6CircuitBreaker.recordFailure(networkSignature: netSig)
-                    }
+                    guard self.currentNetworkSignature == netSig else { return }
+                    self.ipv6CircuitBreaker.applyProbeOutcome(
+                        succeeded: ok,
+                        probeNetworkSignature: netSig,
+                        currentNetworkSignature: self.currentNetworkSignature
+                    )
                 }
             }
         ) { cand, timeout in
@@ -770,6 +798,17 @@ public final class LunaEndpointRouter {
             $0.mausBotURL = cleanURL
         }, message: "已自动切换到最优连接通道")
         LunaMausBotStore.shared.applyConfig(baseURL: cleanURL, token: nil)
+
+        // 降级到中转通道时，若本地存在 IPv6 直连候选，静默刷新一次 /api/capabilities 拉取最新裸 IPv6 地址；
+        // 由 ServerCapabilitiesStore.applyResult -> applyServerDirectConnectCapabilities 统一合并对比并触发单次复位重评，避免重复探测。
+        if let kind = resolvedKind, !kind.isDirectChannel,
+           allSpecs.contains(where: { $0.kind == .ipv6Direct }),
+           Date().timeIntervalSince(lastRelayCapabilityRefreshAt) >= 15 {
+            lastRelayCapabilityRefreshAt = Date()
+            Task { @MainActor in
+                await ServerCapabilitiesStore.shared.refreshIfNeeded(force: true)
+            }
+        }
     }
 
     /// Wi-Fi ↔ 5G 切流或断连自愈：共享同一把 Keychain Bearer Token 无感切换端点
