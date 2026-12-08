@@ -175,34 +175,74 @@ struct LunaQuickConfirmFallbackBar: View {
     ) -> some View {
         let allSelected = selectedOptionIndices.count == options.count
         return VStack(alignment: .leading, spacing: 8) {
-            LunaCompactFlowLayout(horizontalSpacing: 7, verticalSpacing: 7) {
+            LunaCompactFlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
                 ForEach(options) { opt in
                     let isOn = selectedOptionIndices.contains(opt.index)
+                    let chipShape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    let boxShape = RoundedRectangle(cornerRadius: 5, style: .continuous)
                     Button {
                         LunaHaptics.selection()
                         if isOn { selectedOptionIndices.remove(opt.index) }
                         else { selectedOptionIndices.insert(opt.index) }
                     } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: isOn ? "checkmark.square.fill" : "square")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(isOn ? LunaColors.accent : LunaColors.tertiaryText)
+                        HStack(spacing: 7) {
+                            ZStack {
+                                boxShape
+                                    .fill(
+                                        isOn
+                                            ? LunaColors.accent
+                                            : Color.lunaDynamicRGBA(light: (1, 1, 1, 0.85), dark: (1, 1, 1, 0.04))
+                                    )
+                                boxShape
+                                    .strokeBorder(
+                                        isOn
+                                            ? LunaColors.accent
+                                            : Color.lunaDynamicRGBA(light: (0, 0, 0, 0.24), dark: (1, 1, 1, 0.28)),
+                                        lineWidth: isOn ? 0 : 1.35
+                                    )
+                                if isOn {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 9.5, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .transition(.scale(scale: 0.6).combined(with: .opacity))
+                                }
+                            }
+                            .frame(width: 17, height: 17)
+                            .animation(.easeOut(duration: 0.15), value: isOn)
+
                             Text("\(opt.index). \(opt.label)")
-                                .font(.caption.weight(isOn ? .semibold : .medium))
+                                .font(.footnote.weight(isOn ? .semibold : .medium))
                                 .foregroundStyle(LunaColors.primaryText)
                                 .lineLimit(1)
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(isOn ? LunaColors.accentSoft : LunaColors.surfaceSecondary, in: Capsule())
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .frame(minHeight: 36)
+                        .background(
+                            isOn
+                                ? LunaColors.accentSoft
+                                : Color.lunaDynamicRGBA(light: (1, 1, 1, 0.95), dark: (1, 1, 1, 0.06)),
+                            in: chipShape
+                        )
                         .overlay(
-                            Capsule().strokeBorder(
-                                isOn ? LunaColors.accent.opacity(0.6) : LunaColors.separator,
-                                lineWidth: isOn ? 0.9 : 0.5
+                            chipShape.strokeBorder(
+                                isOn
+                                    ? LunaColors.accent.opacity(0.55)
+                                    : Color.lunaDynamicRGBA(light: (0, 0, 0, 0.09), dark: (1, 1, 1, 0.12)),
+                                lineWidth: isOn ? 1.15 : 0.75
                             )
                         )
+                        .shadow(
+                            color: isOn
+                                ? LunaColors.accent.opacity(0.08)
+                                : Color.lunaDynamicRGBA(light: (0, 0, 0, 0.03), dark: (0, 0, 0, 0.0)),
+                            radius: isOn ? 3 : 1.5,
+                            y: 1
+                        )
+                        .contentShape(chipShape)
                     }
-                    .buttonStyle(LunaTactileButtonStyle(scale: 0.96))
+                    .buttonStyle(LunaTactileButtonStyle(scale: 0.97))
+                    .animation(.easeOut(duration: 0.16), value: isOn)
                     .disabled(isDisabled)
                 }
             }
@@ -228,13 +268,15 @@ struct LunaQuickConfirmFallbackBar: View {
                             .fixedSize(horizontal: true, vertical: false)
                     }
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .frame(minHeight: 34)
+                    .padding(.horizontal, 15)
+                    .padding(.vertical, 8.5)
+                    .frame(minHeight: 36)
                     .fixedSize(horizontal: true, vertical: false)
                     .background(LunaColors.accent, in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5))
+                    .shadow(color: LunaColors.accent.opacity(0.18), radius: 4, y: 1)
                 }
-                .buttonStyle(LunaTactileButtonStyle(scale: 0.95))
+                .buttonStyle(LunaTactileButtonStyle(scale: 0.96))
                 .disabled(isDisabled)
 
                 Button {
@@ -248,12 +290,13 @@ struct LunaQuickConfirmFallbackBar: View {
                     Text(allSelected ? "取消全选" : "全选")
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(LunaColors.accent)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .frame(minHeight: 34)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 8.5)
+                        .frame(minHeight: 36)
                         .background(LunaColors.accentSoft, in: Capsule())
+                        .overlay(Capsule().strokeBorder(LunaColors.accent.opacity(0.32), lineWidth: 0.7))
                 }
-                .buttonStyle(LunaTactileButtonStyle(scale: 0.95))
+                .buttonStyle(LunaTactileButtonStyle(scale: 0.96))
                 .disabled(isDisabled)
 
                 deferButton
@@ -277,13 +320,15 @@ struct LunaQuickConfirmFallbackBar: View {
                         .fixedSize(horizontal: true, vertical: false)
                 }
                 .foregroundStyle(.white)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .frame(minHeight: 34)
+                .padding(.horizontal, 15)
+                .padding(.vertical, 8.5)
+                .frame(minHeight: 36)
                 .fixedSize(horizontal: true, vertical: false)
                 .background(LunaColors.accent, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5))
+                .shadow(color: LunaColors.accent.opacity(0.18), radius: 4, y: 1)
             }
-            .buttonStyle(LunaTactileButtonStyle(scale: 0.95))
+            .buttonStyle(LunaTactileButtonStyle(scale: 0.96))
             .disabled(isDisabled)
             .accessibilityLabel("没问题，继续")
 
@@ -303,16 +348,22 @@ struct LunaQuickConfirmFallbackBar: View {
                 .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(LunaColors.primaryText)
                 .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .frame(minHeight: 34)
+                .padding(.vertical, 8.5)
+                .frame(minHeight: 36)
                 .fixedSize(horizontal: true, vertical: false)
-                .background(LunaColors.surfaceSecondary, in: Capsule())
+                .background(
+                    Color.lunaDynamicRGBA(light: (1, 1, 1, 0.95), dark: (1, 1, 1, 0.08)),
+                    in: Capsule()
+                )
                 .overlay(
                     Capsule()
-                        .strokeBorder(LunaColors.rimTop.opacity(0.65), lineWidth: 0.5)
+                        .strokeBorder(
+                            Color.lunaDynamicRGBA(light: (0, 0, 0, 0.10), dark: (1, 1, 1, 0.13)),
+                            lineWidth: 0.75
+                        )
                 )
         }
-        .buttonStyle(LunaTactileButtonStyle(scale: 0.95))
+        .buttonStyle(LunaTactileButtonStyle(scale: 0.96))
         .disabled(isDisabled)
         .accessibilityLabel("暂缓处理")
     }
@@ -322,7 +373,7 @@ struct LunaQuickConfirmFallbackBar: View {
             LunaHaptics.selection()
             onFocusSupplement()
         } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: 4.5) {
                 Image(systemName: "pencil")
                     .font(.caption.weight(.semibold))
                 Text("补充说明")
@@ -332,16 +383,22 @@ struct LunaQuickConfirmFallbackBar: View {
             }
             .foregroundStyle(LunaColors.secondaryText)
             .padding(.horizontal, 13)
-            .padding(.vertical, 8)
-            .frame(minHeight: 34)
+            .padding(.vertical, 8.5)
+            .frame(minHeight: 36)
             .fixedSize(horizontal: true, vertical: false)
-            .background(LunaColors.surfaceSecondary.opacity(0.55), in: Capsule())
+            .background(
+                Color.lunaDynamicRGBA(light: (0, 0, 0, 0.035), dark: (1, 1, 1, 0.04)),
+                in: Capsule()
+            )
             .overlay(
                 Capsule()
-                    .strokeBorder(LunaColors.separator.opacity(0.85), lineWidth: 0.5)
+                    .strokeBorder(
+                        Color.lunaDynamicRGBA(light: (0, 0, 0, 0.08), dark: (1, 1, 1, 0.10)),
+                        lineWidth: 0.7
+                    )
             )
         }
-        .buttonStyle(LunaTactileButtonStyle(scale: 0.95))
+        .buttonStyle(LunaTactileButtonStyle(scale: 0.96))
         .disabled(isDisabled)
         .accessibilityLabel("聚焦输入框并补充说明")
     }

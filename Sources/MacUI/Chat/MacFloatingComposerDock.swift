@@ -127,8 +127,8 @@ struct MacFloatingComposerDock: View {
                         return .ignored
                     }
 
-                // 下层：32pt 极简控制条（零常驻快捷键废话，全部归入 Tooltip）
-                HStack(spacing: 4) {
+                // 下层：对称圆形控制条（左侧「+」附件与右侧「↑」发送键 30×30 等大、边距与圆角同心对齐）
+                HStack(alignment: .center, spacing: 6) {
                     Menu {
                         Button { showFileImporter = true } label: {
                             Label("选择文件或视频", systemImage: "paperclip")
@@ -137,12 +137,13 @@ struct MacFloatingComposerDock: View {
                             Label("从相册选择照片", systemImage: "photo.on.rectangle.angled")
                         }
                     } label: {
-                        Image(systemName: "paperclip")
-                            .font(.system(size: 14, weight: .medium))
+                        Image(systemName: "plus")
+                            .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(MacNativeColors.secondaryLabel)
-                            .frame(width: 28, height: 28)
-                            .contentShape(Rectangle())
-                            .macNativeHover(cornerRadius: 6)
+                            .frame(width: 30, height: 30)
+                            .background(Color.primary.opacity(scheme == .dark ? 0.10 : 0.06), in: Circle())
+                            .contentShape(Circle())
+                            .macNativeHover(cornerRadius: 15)
                     }
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
@@ -153,11 +154,12 @@ struct MacFloatingComposerDock: View {
                     if let onMentionTriggerTap {
                         Button(action: onMentionTriggerTap) {
                             Image(systemName: "at")
-                                .font(.system(size: 14, weight: .medium))
+                                .font(.system(size: 13.5, weight: .medium))
                                 .foregroundStyle(MacNativeColors.secondaryLabel)
-                                .frame(width: 28, height: 28)
-                                .contentShape(Rectangle())
-                                .macNativeHover(cornerRadius: 6)
+                                .frame(width: 30, height: 30)
+                                .background(Color.primary.opacity(scheme == .dark ? 0.08 : 0.05), in: Circle())
+                                .contentShape(Circle())
+                                .macNativeHover(cornerRadius: 15)
                         }
                         .buttonStyle(.plain)
                         .help("点名指定某位助手")
@@ -169,17 +171,17 @@ struct MacFloatingComposerDock: View {
                     trailingActionButton
                 }
                 .padding(.horizontal, 10)
-                .padding(.bottom, 8)
-                .frame(height: 36)
+                .padding(.top, 2)
+                .padding(.bottom, 10)
             }
             .macFloatingControlSurface(
-                in: RoundedRectangle(cornerRadius: 18, style: .continuous),
+                in: RoundedRectangle(cornerRadius: 20, style: .continuous),
                 isFocused: composerFocused,
                 isDropTargeted: isDropTargeted
             )
             .overlay {
                 if isDropTargeted {
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
                         .fill(Color.accentColor.opacity(0.08))
                         .overlay {
                             Label("松开即可添加附件", systemImage: "arrow.down.doc")
@@ -279,10 +281,11 @@ struct MacFloatingComposerDock: View {
         if isBusy && !hasDraftContent {
             Button(action: onInterrupt) {
                 Image(systemName: "stop.fill")
-                    .font(.system(size: 11, weight: .bold))
+                    .font(.system(size: 11.5, weight: .bold))
                     .foregroundStyle(scheme == .dark ? Color.black : Color.white)
-                    .frame(width: 28, height: 28)
+                    .frame(width: 30, height: 30)
                     .background(scheme == .dark ? Color.white : Color.primary, in: Circle())
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .help("停止当前回复")
@@ -292,16 +295,17 @@ struct MacFloatingComposerDock: View {
                 Image(systemName: "waveform")
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(MacNativeColors.secondaryLabel)
-                    .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
-                    .macNativeHover(cornerRadius: 6)
+                    .frame(width: 30, height: 30)
+                    .background(Color.primary.opacity(scheme == .dark ? 0.10 : 0.06), in: Circle())
+                    .contentShape(Circle())
+                    .macNativeHover(cornerRadius: 15)
             }
             .buttonStyle(.plain)
             .help("实时语音通话")
             .accessibilityLabel("实时语音通话")
         } else {
             let activeBg: Color = {
-                if !canSend { return Color.primary.opacity(scheme == .dark ? 0.12 : 0.08) }
+                if !canSend { return Color.primary.opacity(scheme == .dark ? 0.10 : 0.06) }
                 return scheme == .dark ? Color.white : Color.accentColor
             }()
             let activeFg: Color = {
@@ -311,10 +315,11 @@ struct MacFloatingComposerDock: View {
 
             Button(action: sendNow) {
                 Image(systemName: (isUploading || isSending) ? "hourglass" : "arrow.up")
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(activeFg)
-                    .frame(width: 28, height: 28)
+                    .frame(width: 30, height: 30)
                     .background(activeBg, in: Circle())
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .disabled(!canSend)
