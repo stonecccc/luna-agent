@@ -554,6 +554,7 @@ private enum LunaChatRowRenderCache {
     private static let cache: NSCache<NSString, Entry> = {
         let c = NSCache<NSString, Entry>()
         c.countLimit = 400
+        LunaCacheRegistry.shared.register(id: "chat.messageListResolved", cache: c)
         return c
     }()
 

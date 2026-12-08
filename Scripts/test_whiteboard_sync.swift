@@ -68,11 +68,10 @@ expect(sseStore.contains("isWhiteboardEvent") && sseStore.contains("LunaWhiteboa
 
 // MARK: - 2. 真实编译运行生产代码 LunaWhiteboardSyncPolicy
 
-let policyCore = extractMarkedBlock(
-    from: wbStore,
-    begin: "// BEGIN_WHITEBOARD_SYNC_POLICY_CORE",
-    end: "// END_WHITEBOARD_SYNC_POLICY_CORE"
-)
+let policyCore = readSource("Packages/LunaCore/Sources/LunaCore/LunaWhiteboardSyncPolicy.swift")
+    .split(separator: "\n", omittingEmptySubsequences: false)
+    .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("import ") }
+    .joined(separator: "\n")
 
 let harnessSource = """
 import Foundation

@@ -23,7 +23,7 @@ public enum LunaModelSourceType: String, Codable, Hashable, Sendable, CaseIterab
     public var symbolName: String { self == .account ? "person.crop.circle.badge.checkmark" : "key.horizontal.fill" }
 
     private static let apiSignals = [
-        "relay", "openai-compat", "openrouter", "deepseek-official", "deepseek",
+        "llmrelay", "relay", "openai-compat", "openrouter", "deepseek-official", "deepseek",
         "claudeapi", "claude-api", "openai-api", "anthropic-api", "xai", "mistral", "groq",
         "cerebras", "greenference", "meta", "中转", "api"
     ]

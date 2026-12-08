@@ -8,7 +8,11 @@ import SwiftUI
 final class LunaStore {
     struct PendingAttachment: Identifiable { let id = UUID(); let filename, mimeType: String; let data: Data; let isImage: Bool }
 
-    var selectedTab: LunaTab = .inbox
+    /// 唯一 Tab 导航真相源归口 `AppRouter.shared.selectedTab`，消除双写同步。
+    var selectedTab: LunaTab {
+        get { AppRouter.shared.selectedTab }
+        set { AppRouter.shared.selectedTab = newValue }
+    }
     var selectedOfficeId: String? = nil
     var offices: [LunaOffice] = []
     var unifiedAPIConfig: LunaAPIConfig = LunaAPIConfig()
@@ -437,7 +441,7 @@ final class LunaStore {
         var req = URLRequest(url: url, timeoutInterval: 6); req.httpMethod = "HEAD"
         let start = Date()
         do {
-            let (_, resp) = try await URLSession.shared.data(for: req)
+            let (_, resp) = try await LunaNetworkTransport.shared.data(for: req, pool: .ephemeral, resourceTimeout: 6)
             let ms = max(1, Int(Date().timeIntervalSince(start) * 1000)), code = (resp as? HTTPURLResponse)?.statusCode ?? 0, ok = (200..<500).contains(code)
             recordEndpointTest(key: targetKey, label: targetLabel, endpoint: trimmed, outcome: ok ? .ok : .failed, latencyMs: ms, statusCode: code, summary: ok ? "通道可达（响应约 \(ms)ms）。" : "电脑端暂时繁忙，请稍后再试。")
         } catch { recordEndpointTest(key: targetKey, label: targetLabel, endpoint: trimmed, outcome: .failed, summary: APIClient.friendlyErrorMessage(error, fallback: "暂时连不上这条线路，请稍后再试。")) }

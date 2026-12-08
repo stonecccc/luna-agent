@@ -110,7 +110,7 @@ struct LunaVideoExecutionModeToggle: View {
 private final class LunaVideoThumbMetaCache {
     static let shared = LunaVideoThumbMetaCache()
     final class Entry: NSObject { let image: UIImage?; let durationText: String?; init(image: UIImage?, durationText: String?) { self.image = image; self.durationText = durationText } }
-    private let cache: NSCache<NSString, Entry> = { let c = NSCache<NSString, Entry>(); c.countLimit = 24; c.totalCostLimit = 8 * 1024 * 1024; return c }()
+    private let cache: NSCache<NSString, Entry> = { let c = NSCache<NSString, Entry>(); c.countLimit = 24; c.totalCostLimit = 8 * 1024 * 1024; LunaCacheRegistry.shared.register(id: "video.thumbMeta", cache: c); return c }()
     func get(_ key: String) -> Entry? { cache.object(forKey: key as NSString) }
     func set(_ entry: Entry, for key: String) {
         let cost = entry.image?.cgImage.map { max(1, $0.bytesPerRow * $0.height) } ?? 1024

@@ -36,12 +36,14 @@ final class LunaAppServices {
         await capabilities.refreshIfNeeded(force: force)
     }
 
-    /// 统一清理本地聊天与媒体缓存（绝不触碰 Keychain、配对配置与 UserDefaults 键名）
+    /// 统一清理全部本地内存与可重建磁盘缓存（绝不触碰 Keychain、配对配置与 UserDefaults 键名）
     func clearAllLocalCaches() async {
+        let purgedCount = LunaCacheRegistry.shared.purgeAllMemoryCaches()
+        await APIClient.shared.clearAllETagCache()
         chatCache.clearAllAsync()
         await mediaCache.clearAllMediaCache()
         LunaHaptics.success()
-        LunaLog.cache.info("unified local cache clear completed")
+        LunaLog.cache.info("unified local cache clear completed (memoryCaches=\(purgedCount))")
     }
 
     /// 统一将底层网络/接口异常转为人话错误模型

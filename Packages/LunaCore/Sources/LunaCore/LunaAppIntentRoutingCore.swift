@@ -1,6 +1,5 @@
 import Foundation
 
-// BEGIN_LUNA_APP_INTENT_ROUTING_CORE
 
 /// 速记/待办类型（用于 App Intents、快捷指令与深度链接路由）
 public enum LunaQuickCaptureKind: String, CaseIterable, Codable, Hashable, Sendable {
@@ -275,4 +274,3 @@ public enum LunaPendingIntentDraftStore {
     }
 }
 
-// END_LUNA_APP_INTENT_ROUTING_CORE

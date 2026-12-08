@@ -20,7 +20,6 @@ public final class LunaGeminiLiveSession {
     @ObservationIgnored private let onRefreshChatThread: (@MainActor () async -> Void)?
 
     @ObservationIgnored private let audioEngine = LunaGeminiLiveAudioEngine()
-    @ObservationIgnored private var wsSession: URLSession?
     @ObservationIgnored private var wsTask: URLSessionWebSocketTask?
     @ObservationIgnored private var receiveTask: Task<Void, Never>?
     @ObservationIgnored private var heartbeatTask: Task<Void, Never>?
@@ -101,13 +100,7 @@ public final class LunaGeminiLiveSession {
             timeout: 20
         )
 
-        let cfg = URLSessionConfiguration.default
-        cfg.waitsForConnectivity = false
-        cfg.timeoutIntervalForRequest = 30
-        cfg.timeoutIntervalForResource = 3600
-        let session = URLSession(configuration: cfg, delegate: LunaDirectTLSURLSessionDelegate.shared, delegateQueue: nil)
-        let task = session.webSocketTask(with: request)
-        self.wsSession = session
+        let task = LunaNetworkTransport.shared.webSocketTask(with: request)
         self.wsTask = task
         task.resume()
 
@@ -383,8 +376,6 @@ public final class LunaGeminiLiveSession {
 
         wsTask?.cancel(with: .normalClosure, reason: nil)
         wsTask = nil
-        wsSession?.invalidateAndCancel()
-        wsSession = nil
     }
 
     private func requestMicrophonePermission() async -> Bool {

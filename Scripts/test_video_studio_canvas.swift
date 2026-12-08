@@ -198,18 +198,21 @@ let canvasSwift = [
     "Sources/Features/Chat/VideoStudio/VideoStudioInspectSheet.swift",
     "Sources/Features/Chat/VideoStudio/VideoStudioScriptSheets.swift"
 ].compactMap { try? String(contentsOf: root.appendingPathComponent($0), encoding: .utf8) }.joined(separator: "\n")
-expect(mediaService.contains("inFlightThumbTasks") && mediaService.contains("httpMaximumConnectionsPerHost = 6"), "LunaMediaCacheService 具备缩略图并发去重与 6 并发连接")
+let transportSwift = (try? String(contentsOf: root.appendingPathComponent("Packages/LunaCore/Sources/LunaCore/LunaNetworkTransport.swift"), encoding: .utf8)) ?? ""
+expect(mediaService.contains("inFlightThumbTasks") && (mediaService.contains("httpMaximumConnectionsPerHost = 6") || transportSwift.contains("httpMaximumConnectionsPerHost = 6")), "LunaMediaCacheService 具备缩略图并发去重与 6 并发连接")
 expect(chatImg.contains("LunaImageSkeletonPlaceholder") && chatImg.contains("LunaChatImagePrefetcher"), "聊天图片具备毛玻璃脉冲骨架与 3 路并发限流预取器")
 expect(canvasSwift.contains("LunaMediaCacheService.shared.fetchThumbnailData") && canvasSwift.contains("downsampledThumbnail"), "视频工坊分镜图接入二级磁盘缓存与 ImageIO 降采样解码")
 
 print("▶ 6. SSE 0延迟占位提示框与非阻塞毫秒级拉新门禁")
 let sseSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Stores/LunaMausBotStore_ConnectionSSE.swift"), encoding: .utf8)) ?? ""
 let storeSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Stores/LunaMausBotStore.swift"), encoding: .utf8)) ?? ""
-expect(storeSwift.contains("isExpectingImagePreview") && storeSwift.contains("isExpectingWidgetCard"), "ThreadState 具备图片与操作按键 0 延迟占位状态与超时兜底")
+let chatStoreSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Stores/LunaChatStore.swift"), encoding: .utf8)) ?? ""
+let combinedStoreSwift = storeSwift + "\n" + chatStoreSwift
+expect(combinedStoreSwift.contains("isExpectingImagePreview") && combinedStoreSwift.contains("isExpectingWidgetCard"), "ThreadState 具备图片与操作按键 0 延迟占位状态与超时兜底")
 expect(sseSwift.contains("markExpectingImagePreview()") && sseSwift.contains("markExpectingWidgetCard()") && sseSwift.contains("milliseconds(280)"), "SSE 收到 attach_file/show_widget 即刻标占位、非阻塞绕过 ETag 拉新并 280ms 补拉兜底")
 expect(chatImg.contains("LunaPendingMediaWidgetPlaceholderBar") && chatImg.contains("正在准备操作按键"), "渲染紧凑呼吸动效占位提示框")
 let mdReaderSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/DesignSystem/RichText/LunaMarkdownDocumentReader.swift"), encoding: .utf8)) ?? ""
-expect(storeSwift.contains("pendingMarkdownDocTitle") && sseSwift.contains("markExpectingMarkdownDoc"), "MD 方案文档纳入同一套 0 延迟传输中预告机制")
+expect(combinedStoreSwift.contains("pendingMarkdownDocTitle") && sseSwift.contains("markExpectingMarkdownDoc"), "MD 方案文档纳入同一套 0 延迟传输中预告机制")
 expect(chatImg.contains("正在加载方案文档") && !mdReaderSwift.contains("guard isExpanded, !isStreamingParent else { return }"), "MD 预览条解除流式阻塞，拿到链接立即加载并支持传输中预告")
 
 print("▶ 7. 全消息类型统一「引用 + 复制」轻量操作栏门禁")
@@ -481,7 +484,7 @@ let msgCacheSwift = (try? String(contentsOf: root.appendingPathComponent("Source
 let composerSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/ChatComposerBar.swift"), encoding: .utf8)) ?? ""
 let apiClientSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Core/Network/APIClient.swift"), encoding: .utf8)) ?? ""
 expect(transferSwift.contains("public nonisolated static func resolveSameOriginTusLocation(") && transferSwift.contains("comps.path.hasPrefix(\"/api/media/tus/\")"), "LunaTusUploader 安全重写反代 tus Location 至当前网关同源，杜绝反代协议不一致报错")
-expect(transferSwift.contains("public func uploadLegacyBinary(") && transferSwift.contains("cfg.timeoutIntervalForResource = 600"), "直传附件复用 600 秒长超时上传连接池，不再被 APIClient 45 秒资源超时掐断")
+expect(transferSwift.contains("public func uploadLegacyBinary(") && (transferSwift.contains("cfg.timeoutIntervalForResource = 600") || transportSwift.contains("cfg.timeoutIntervalForResource = 600")), "直传附件复用 600 秒长超时上传连接池，不再被 APIClient 45 秒资源超时掐断")
 expect(transferSwift.contains("public func resetConnectionsForRouteSwitch()") && apiClientSwift.contains("await LunaTusUploader.shared.resetConnectionsForRouteSwitch()") && apiClientSwift.contains("await LunaMediaCacheService.shared.resetConnectionsForRouteSwitch()"), "切网/切道同步重置图片视频上传与下载连接池，杜绝半开连接卡死")
 expect(transferSwift.contains("if let head = try? await headOffset(uploadURLString: saved.uploadURL, token: token)"), "旧 tus 断点探测失败自动新开上传，不卡死新任务")
 expect(msgCacheSwift.contains("private static func shouldFallbackToLegacyUpload(after error: Error, dataSize: Int) -> Bool") && msgCacheSwift.contains("guard Self.shouldFallbackToLegacyUpload(after: error, dataSize: data.count)"), "tus 遇到网关不兼容/反代拦截时自动无缝降级兼容直传")

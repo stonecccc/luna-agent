@@ -60,6 +60,7 @@ public final class LunaParsedDocumentCache: @unchecked Sendable {
         let c = NSCache<NSString, Box>()
         c.countLimit = 8
         c.totalCostLimit = 8 * 1024 * 1024
+        LunaCacheRegistry.shared.register(id: "markdown.parsedDocument", cache: c)
         return c
     }()
 
@@ -1043,6 +1044,7 @@ public enum LunaMarkdownLinkExtractor {
     private static let cache: NSCache<NSString, CacheBox> = {
         let c = NSCache<NSString, CacheBox>()
         c.countLimit = 300
+        LunaCacheRegistry.shared.register(id: "markdown.previewRefs", cache: c)
         return c
     }()
     private static let mdLinkRegex = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\(([^)\s]+)\)"#)
@@ -1146,6 +1148,7 @@ final class LunaInlineMarkdownPreviewCache: @unchecked Sendable {
         let c = NSCache<NSString, Entry>()
         c.countLimit = 80
         c.totalCostLimit = 6 * 1024 * 1024
+        LunaCacheRegistry.shared.register(id: "markdown.inlinePreview", cache: c)
         return c
     }()
 

@@ -22,16 +22,19 @@ func extractBlock(from relPath: String, begin: String, end: String) -> String {
     return String(src[s.upperBound..<e.lowerBound])
 }
 
-let imageCore = extractBlock(
-    from: "Sources/Features/Chat/ChatImageComponents.swift",
-    begin: "// BEGIN_CHAT_IMAGE_SCROLL_STABILITY_CORE",
-    end: "// END_CHAT_IMAGE_SCROLL_STABILITY_CORE"
-)
-let collectionCore = extractBlock(
-    from: "Sources/Features/Chat/LunaChatCollectionView.swift",
-    begin: "// BEGIN_CHAT_COLLECTION_ANCHOR_CORE",
-    end: "// END_CHAT_COLLECTION_ANCHOR_CORE"
-)
+func readCore(_ relPath: String) -> String {
+    let url = rootURL.appendingPathComponent(relPath)
+    guard let src = try? String(contentsOf: url, encoding: .utf8) else {
+        fputs("❌ 无法读取生产源码: \(url.path)\n", stderr)
+        exit(1)
+    }
+    return src.split(separator: "\n", omittingEmptySubsequences: false)
+        .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("import ") }
+        .joined(separator: "\n")
+}
+
+let imageCore = readCore("Packages/LunaCore/Sources/LunaCore/LunaChatImageScrollStabilityCore.swift")
+let collectionCore = readCore("Packages/LunaCore/Sources/LunaCore/LunaChatCollectionAnchorPolicy.swift")
 
 // 架构级静态门禁检查
 let chatViewSource = (try? String(contentsOf: rootURL.appendingPathComponent("Sources/Features/Chat/MausBotChatView.swift"), encoding: .utf8)) ?? ""

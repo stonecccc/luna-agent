@@ -57,14 +57,12 @@ final class AppRouter {
         let cleaned = threadId?.trimmingCharacters(in: .whitespacesAndNewlines)
         pendingPrimaryThreadId = (cleaned?.isEmpty == false) ? cleaned : nil
         primaryNavigationNonce &+= 1
-        (store ?? boundStore)?.selectedTab = .inbox
         selectedTab = .inbox
     }
 
     func openBoardTask(_ item: LunaMausUnifiedBoardItem, store: LunaStore? = nil) {
         pendingBoardItem = item
         boardNavigationNonce &+= 1
-        (store ?? boundStore)?.selectedTab = .board
         selectedTab = .board
     }
 
@@ -286,7 +284,9 @@ public enum LunaBotLinkResolver {
     }
 
     private static let messageTargetsCache: NSCache<NSString, TargetsCacheBox> = {
-        let c = NSCache<NSString, TargetsCacheBox>(); c.countLimit = 400; c.totalCostLimit = 2 * 1024 * 1024; return c
+        let c = NSCache<NSString, TargetsCacheBox>(); c.countLimit = 400; c.totalCostLimit = 2 * 1024 * 1024
+        LunaCacheRegistry.shared.register(id: "router.messageTargets", cache: c)
+        return c
     }()
 
     public static func boardItem(for bot: LunaMausBot, threadId: String?, in maus: LunaMausBotStore) -> LunaMausUnifiedBoardItem {

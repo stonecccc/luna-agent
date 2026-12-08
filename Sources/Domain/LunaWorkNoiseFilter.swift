@@ -86,6 +86,7 @@ public enum LunaWorkNoiseFilter {
         let c = NSCache<NSString, CleanResultBox>()
         c.countLimit = 400
         c.totalCostLimit = 6 * 1024 * 1024
+        LunaCacheRegistry.shared.register(id: "domain.workNoiseFilter", cache: c)
         return c
     }()
 

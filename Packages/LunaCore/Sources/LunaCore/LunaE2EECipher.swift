@@ -1,7 +1,6 @@
-import CryptoKit
 import Foundation
+import CryptoKit
 
-// BEGIN_LUNA_E2EE_CIPHER_CORE
 
 /// 端到端加密通信角色（与 Relay 协议 `role: "mac" | "phone"` 严格一致）。
 public enum LunaE2EERole: UInt8, Codable, Hashable, Sendable {
@@ -547,4 +546,3 @@ public final class LunaE2EECipher: @unchecked Sendable {
     }
 }
 
-// END_LUNA_E2EE_CIPHER_CORE

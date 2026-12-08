@@ -103,17 +103,9 @@ public final class LunaEndpointRouter {
     @ObservationIgnored private var noNetworkGraceTimerTask: Task<Void, Never>? = nil
     @ObservationIgnored private let networkChangeDebounceNs: UInt64 = 1_500_000_000
     @ObservationIgnored private let bonjourDiscoveryWindowNs: UInt64 = 2_500_000_000
-    @ObservationIgnored private let probeSession: URLSession
+    @ObservationIgnored private var probeSession: URLSession { LunaNetworkTransport.shared.probeSession }
 
     private init() {
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 5.0
-        cfg.timeoutIntervalForResource = 6.0
-        cfg.waitsForConnectivity = false
-        cfg.urlCache = nil
-        cfg.httpShouldSetCookies = false
-        cfg.httpCookieAcceptPolicy = .never
-        self.probeSession = URLSession(configuration: cfg, delegate: LunaDirectTLSURLSessionDelegate.shared, delegateQueue: nil)
         syncTLSPinsFromConfig()
     }
 

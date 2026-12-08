@@ -26,6 +26,7 @@ let detailView = readSource("Sources/Features/Board/BoardDetailView.swift")
 let extractors = readSource("Sources/Features/Board/BoardDetailExtractors.swift")
 let richModels = readSource("Sources/DesignSystem/RichText/RichMarkdownModels.swift")
 let mainStore = readSource("Sources/Stores/LunaMausBotStore.swift")
+let chatStore = readSource("Sources/Stores/LunaChatStore.swift")
 let msgCache = readSource("Sources/Stores/LunaMausBotStore_MessagesCache.swift")
 let appFile = readSource("Sources/App/LunaAgentApp.swift")
 let quickConfirm = readSource("Sources/Features/Chat/ChatQuickConfirmFallbackComponents.swift")
@@ -83,7 +84,8 @@ expect(
     "09-InlineMarkdownCache.stripResidualMarkers 已覆盖剥离残余反引号"
 )
 expect(
-    mainStore.contains("struct LunaPrecomputedThreadFilterResult") && mainStore.contains("LunaPrecomputedThreadFilterResult.build(from: snap.messages)"),
+    (mainStore.contains("struct LunaPrecomputedThreadFilterResult") || chatStore.contains("struct LunaPrecomputedThreadFilterResult"))
+        && (mainStore.contains("LunaPrecomputedThreadFilterResult.build(from: snap.messages)") || chatStore.contains("LunaPrecomputedThreadFilterResult.build(from: snap.messages)")),
     "10-LunaMausBotStore 磁盘预加载已在后台线程完成消息噪声过滤"
 )
 expect(
@@ -100,7 +102,9 @@ expect(
 expect(
     widgetModels.contains("public private(set) var mutationVersion: Int = 0")
         && mainStore.contains("LunaBoardDetailSnapshotCache.shared.purgeAll()")
-        && appFile.contains("LunaBoardDetailSnapshotCache.shared.purgeAll()"),
+        && (appFile.contains("LunaBoardDetailSnapshotCache.shared.purgeAll()")
+            || (appFile.contains("LunaCacheRegistry.shared.purgeAllMemoryCaches()")
+                && extractors.contains("LunaCacheRegistry.shared.register(id: \"board.detailSnapshot\""))),
     "11b-P1-1 回执变更版本递增且 resetAllThreadStates/内存告警均清空快照缓存"
 )
 expect(

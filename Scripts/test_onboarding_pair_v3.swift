@@ -7,23 +7,14 @@ import Foundation
 
 let scriptURL = URL(fileURLWithPath: #filePath)
 let rootURL = scriptURL.deletingLastPathComponent().deletingLastPathComponent()
-let sourceURL = rootURL.appendingPathComponent("Sources/Core/Network/LunaEndpointRouter.swift")
+let sourceURL = rootURL.appendingPathComponent("Packages/LunaCore/Sources/LunaCore/LunaEndpointRouterCore.swift")
 
 guard let source = try? String(contentsOf: sourceURL, encoding: .utf8) else {
     fputs("❌ 无法读取生产源码: \(sourceURL.path)\n", stderr)
     exit(1)
 }
 
-let beginMarker = "// BEGIN_LUNA_PAIR_V3_CORE"
-let endMarker = "// END_LUNA_PAIR_V3_CORE"
-guard let startRange = source.range(of: beginMarker),
-      let endRange = source.range(of: endMarker),
-      startRange.upperBound < endRange.lowerBound else {
-    fputs("❌ 未在生产源码中找到 \(beginMarker) ... \(endMarker) 标记\n", stderr)
-    exit(1)
-}
-
-let coreCode = String(source[startRange.upperBound..<endRange.lowerBound])
+let coreCode = source
 
 let harnessCode = """
 import CryptoKit

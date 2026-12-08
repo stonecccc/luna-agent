@@ -67,20 +67,20 @@ struct LunaVWItem: Identifiable, Hashable, Sendable {
 struct LunaVWItemDraft: Sendable { var name = "", folder = "", username = "", password = "", uri = "", notes = "" }
 
 enum LunaRelayGrantScope: String, CaseIterable, Identifiable, Hashable, Sendable {
-    case knowledgeRead = "knowledge:read", vwRead = "vw:read", vwWrite = "vw:write"
+    case lifeosRead = "lifeos:read", vwRead = "vw:read", vwWrite = "vw:write"
     var id: String { rawValue }
-    var title: String { switch self { case .knowledgeRead: "知识库规则与配置"; case .vwRead: "VW 密钥读取"; case .vwWrite: "VW 密钥写入" } }
+    var title: String { switch self { case .lifeosRead: "LifeOS 规则与知识"; case .vwRead: "VW 密钥读取"; case .vwWrite: "VW 密钥写入" } }
     var subtitle: String {
         switch self {
-        case .knowledgeRead: "允许读取日常用法、项目规范与个人知识库"
+        case .lifeosRead: "允许读取日常用法、项目规范与个人知识库"
         case .vwRead: "允许按需读取密码库中的密钥与凭据"
         case .vwWrite: "允许新增或更新密码库条目（高权限）"
         }
     }
-    var icon: String { switch self { case .knowledgeRead: "book.closed.fill"; case .vwRead: "key.fill"; case .vwWrite: "square.and.pencil" } }
+    var icon: String { switch self { case .lifeosRead: "book.closed.fill"; case .vwRead: "key.fill"; case .vwWrite: "square.and.pencil" } }
     static func displayLabel(for raw: String) -> String {
         if let known = LunaRelayGrantScope(rawValue: raw) { return known.title }
-        return ["knowledge": "知识库规则与配置", "knowledge_read": "知识库规则与配置", "knowledge:read": "知识库规则与配置",
+        return ["lifeos": "LifeOS 规则与知识", "lifeos_read": "LifeOS 规则与知识", "knowledge:read": "LifeOS 规则与知识",
                 "vw": "VW 密钥读取", "vw_read": "VW 密钥读取", "vault:read": "VW 密钥读取",
                 "vw_write": "VW 密钥写入", "vault:write": "VW 密钥写入"][raw.lowercased()] ?? raw
     }
@@ -390,8 +390,6 @@ final class LunaVaultwardenStore {
         }
 
         isTesting = true; defer { isTesting = false }
-        let cfg = URLSessionConfiguration.ephemeral; cfg.timeoutIntervalForRequest = 10; cfg.timeoutIntervalForResource = 15; cfg.waitsForConnectivity = false
-        let session = URLSession(configuration: cfg); defer { session.invalidateAndCancel() }
 
         var details: [LunaVaultwardenProbeDetail] = []; var aliveOK = false; var configOK = false
         var latencyMs: Int? = nil; var aliveFailReason: String? = nil; var serverVersion: String? = nil; var sendAvailable: Bool? = nil
@@ -399,7 +397,7 @@ final class LunaVaultwardenStore {
         let start = Date()
         do {
             var req = URLRequest(url: aliveURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData); req.httpMethod = "GET"
-            let (_, resp) = try await session.data(for: req)
+            let (_, resp) = try await LunaNetworkTransport.shared.data(for: req, pool: .ephemeral)
             let elapsed = max(1, Int(Date().timeIntervalSince(start) * 1000))
             if let http = resp as? HTTPURLResponse {
                 if (200...299).contains(http.statusCode) {
@@ -417,7 +415,7 @@ final class LunaVaultwardenStore {
 
         do {
             var req = URLRequest(url: configURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData); req.httpMethod = "GET"; req.setValue("application/json", forHTTPHeaderField: "Accept")
-            let (data, resp) = try await session.data(for: req)
+            let (data, resp) = try await LunaNetworkTransport.shared.data(for: req, pool: .ephemeral)
             if let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) {
                 if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                     configOK = true; serverVersion = vwString(json["version"])

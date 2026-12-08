@@ -90,8 +90,13 @@ expect(
 expect(
     !appEntry.contains("private var markdownReader = LunaMarkdownReaderPresenter.shared")
         && appEntry.contains("LunaMarkdownReaderHostOverlay(onDismiss:")
-        && appEntry.contains("LunaParsedDocumentCache.shared.purgeAll()")
-        && appEntry.contains("LunaInlineMarkdownPreviewCache.shared.purgeAll()"),
+        && (
+            (appEntry.contains("LunaParsedDocumentCache.shared.purgeAll()")
+                && appEntry.contains("LunaInlineMarkdownPreviewCache.shared.purgeAll()"))
+            || (appEntry.contains("LunaCacheRegistry.shared.purgeAllMemoryCaches()")
+                && docReader.contains("LunaCacheRegistry.shared.register(id: \"markdown.parsedDocument\"")
+                && docReader.contains("LunaCacheRegistry.shared.register(id: \"markdown.inlinePreview\""))
+        ),
     "P0-5: 阅读器 Sheet 已剥离至独立叶子宿主 LunaMarkdownReaderHostOverlay，内存告警同步清理文档缓存"
 )
 

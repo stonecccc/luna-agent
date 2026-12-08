@@ -224,7 +224,7 @@ enum LunaFinanceReplyParser {
         (["开单数", "订单数", "总单数", "成交笔数"], "订单笔数", .neutral)
     ]
     private final class CacheEntry: NSObject { let summary: LunaFinanceReplySummary?; init(_ s: LunaFinanceReplySummary?) { summary = s } }
-    private static let cache: NSCache<NSString, CacheEntry> = { let c = NSCache<NSString, CacheEntry>(); c.countLimit = 200; return c }()
+    private static let cache: NSCache<NSString, CacheEntry> = { let c = NSCache<NSString, CacheEntry>(); c.countLimit = 200; LunaCacheRegistry.shared.register(id: "chat.businessFinance", cache: c); return c }()
     private static let valueRegex = try? NSRegularExpression(pattern: #"(?:[¥￥]\s*[+-]?\d[\d,]*(?:\.\d{1,2})?\s*(?:万|亿)?(?:元)?|[+-]?\d[\d,]*(?:\.\d{1,2})?\s*(?:万元|亿元|元|%|单|笔))"#)
     private static let currencyRegex = try? NSRegularExpression(pattern: #"[¥￥]\s*[+-]?\d[\d,]*(?:\.\d{1,2})?\s*(?:万|亿)?(?:元)?"#)
 

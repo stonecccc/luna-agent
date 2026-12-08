@@ -29,15 +29,10 @@ final class LunaRemoteConfigSyncService {
 
     private var lastETag: String?
     private var bannerTask: Task<Void, Never>?
-    private let session: URLSession
 
     init() {
         self.configVersion = UserDefaults.standard.integer(forKey: Self.versionKey)
         self.lastETag = UserDefaults.standard.string(forKey: Self.etagKey)
-        let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 12
-        cfg.timeoutIntervalForResource = 20
-        self.session = URLSession(configuration: cfg, delegate: LunaDirectTLSURLSessionDelegate.shared, delegateQueue: nil)
     }
 
     func dismissBanner() {
@@ -72,7 +67,7 @@ final class LunaRemoteConfigSyncService {
         let req = APIClient.makeBearerRequest(url: endpoint.url, method: "GET", token: endpoint.token, timeout: 12, headers: headers)
 
         do {
-            let (data, resp) = try await session.data(for: req)
+            let (data, resp) = try await LunaNetworkTransport.shared.data(for: req, pool: .api, resourceTimeout: 20)
             guard let http = resp as? HTTPURLResponse else { return false }
             lastSyncAt = Date()
             if http.statusCode == 304 { lastError = nil; return false }
@@ -138,7 +133,7 @@ final class LunaRemoteConfigSyncService {
             let bodyData = try JSONSerialization.data(withJSONObject: ["updatedBy": actorId, "summary": summary, "config": cfgObj])
             let req = APIClient.makeBearerRequest(url: endpoint.url, method: "PUT", token: endpoint.token, timeout: 15,
                                                   headers: ["Content-Type": "application/json"], body: bodyData)
-            let (data, resp) = try await session.data(for: req)
+            let (data, resp) = try await LunaNetworkTransport.shared.data(for: req, pool: .api, resourceTimeout: 20)
             guard let http = resp as? HTTPURLResponse else { return (false, "云端无响应") }
             guard (200...299).contains(http.statusCode) else {
                 lastError = "配置暂时没同步过去，网络恢复后会自动再试。"
@@ -222,7 +217,6 @@ final class LunaAnnouncementCenter {
     private var seenIds: Set<String>
     private var lastSeenVersion: String
     private var lastETag: String?
-    private let session: URLSession
 
     var currentAppVersion: String { (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.0" }
     var currentAppBuild: String { (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "" }
@@ -236,8 +230,6 @@ final class LunaAnnouncementCenter {
         self.lastSeenVersion = d.string(forKey: Self.lastSeenVersionKey) ?? ""
         self.seenIds = Set(d.stringArray(forKey: Self.seenIdsKey) ?? [])
         self.lastETag = d.string(forKey: Self.etagKey)
-        let cfg = URLSessionConfiguration.default; cfg.timeoutIntervalForRequest = 10
-        self.session = URLSession(configuration: cfg, delegate: LunaDirectTLSURLSessionDelegate.shared, delegateQueue: nil)
     }
 
     func checkForUpdates(api: LunaAPIConfig, forceRemote: Bool = false) async {
@@ -257,7 +249,7 @@ final class LunaAnnouncementCenter {
         if !force, let etag = lastETag, !etag.isEmpty { headers["If-None-Match"] = etag }
         let req = APIClient.makeBearerRequest(url: url, method: "GET", timeout: 10, headers: headers)
         do {
-            let (data, resp) = try await session.data(for: req)
+            let (data, resp) = try await LunaNetworkTransport.shared.data(for: req, pool: .api, resourceTimeout: 20)
             guard let http = resp as? HTTPURLResponse, http.statusCode != 304, (200...299).contains(http.statusCode) else { return }
             remoteAnnouncements = try APIClient.decoder.decode(LunaAnnouncementsResponse.self, from: data).announcements
             if let etag = http.value(forHTTPHeaderField: "ETag"), !etag.isEmpty {

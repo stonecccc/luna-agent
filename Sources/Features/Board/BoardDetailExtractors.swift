@@ -76,6 +76,7 @@ struct LunaStructuredDeliverable {
     private static let cache: NSCache<NSString, CacheBox> = {
         let c = NSCache<NSString, CacheBox>()
         c.countLimit = 80; c.totalCostLimit = 2 * 1024 * 1024
+        LunaCacheRegistry.shared.register(id: "board.structuredDeliverable", cache: c)
         return c
     }()
 
@@ -786,6 +787,7 @@ final class LunaBoardDetailSnapshotCache: @unchecked Sendable {
     private let cache: NSCache<NSString, Box> = {
         let c = NSCache<NSString, Box>()
         c.countLimit = 40
+        LunaCacheRegistry.shared.register(id: "board.detailSnapshot", cache: c)
         return c
     }()
 

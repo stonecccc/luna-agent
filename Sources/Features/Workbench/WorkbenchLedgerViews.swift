@@ -354,7 +354,7 @@ struct LunaWBModelsAndProvidersView: View {
                 wbUpsert(LunaWBProviderChannel(id: ch?.id ?? "ch-\(UUID().uuidString.prefix(8))", name: v.trimmed("name"), category: v["category"], tier: ch?.tier, api: ch?.api, endpoint: v.trimmed("endpoint"), authRef: v.trimmed("authRef"), models: v.csv("models"), status: v["status"], probeNote: ch?.probeNote, purpose: v["purpose"], sourcePath: ch?.sourcePath ?? "models-in-use.yaml"), into: &store.workbench.providerChannels) { store.saveWorkbench() }
             },
             onSync: { v in
-                await store.syncWorkbenchChangeToWorkspace(category: "模型与供应", itemTitle: v.trimmed("name"), sourcePath: ch?.sourcePath ?? "models-in-use.yaml", updatedContent: "通道：\(v.trimmed("name"))\n地址：\(v.trimmed("endpoint"))\n凭据别名：\(v.trimmed("authRef"))\n模型：\(v.csv("models").joined(separator: ", "))\n用途：\(v["purpose"])")
+                await store.syncWorkbenchChangeToLifeOS(category: "模型与供应", itemTitle: v.trimmed("name"), sourcePath: ch?.sourcePath ?? "models-in-use.yaml", updatedContent: "通道：\(v.trimmed("name"))\n地址：\(v.trimmed("endpoint"))\n凭据别名：\(v.trimmed("authRef"))\n模型：\(v.csv("models").joined(separator: ", "))\n用途：\(v["purpose"])")
             },
             onDelete: ch == nil ? nil : { store.workbench.providerChannels.removeAll { $0.id == ch?.id }; store.saveWorkbench() }
         )
@@ -371,7 +371,7 @@ struct LunaWBModelsAndProvidersView: View {
                 wbUpsert(LunaWBModelRoute(id: r?.id ?? "rt-\(UUID().uuidString.prefix(8))", tier: v["tier"], target: v.trimmed("target"), channel: v.trimmed("channel"), reason: v["reason"], calls7d: r?.calls7d ?? 0, health: v["health"], sourcePath: r?.sourcePath ?? "models-in-use.yaml"), into: &store.workbench.modelRoutes) { store.saveWorkbench() }
             },
             onSync: { v in
-                await store.syncWorkbenchChangeToWorkspace(category: "模型路由", itemTitle: v["target"], sourcePath: r?.sourcePath ?? "08-设备与服务/data/models-in-use.yaml", updatedContent: "层级：\(v["tier"])\n目标模型：\(v["target"])\n供应通道：\(v["channel"])\n健康状态：\(v["health"])\n选用理由：\(v["reason"])")
+                await store.syncWorkbenchChangeToLifeOS(category: "模型路由", itemTitle: v["target"], sourcePath: r?.sourcePath ?? "08-设备与服务/data/models-in-use.yaml", updatedContent: "层级：\(v["tier"])\n目标模型：\(v["target"])\n供应通道：\(v["channel"])\n健康状态：\(v["health"])\n选用理由：\(v["reason"])")
             },
             onDelete: r == nil ? nil : { store.workbench.modelRoutes.removeAll { $0.id == r?.id }; store.saveWorkbench() }
         )
@@ -392,7 +392,7 @@ private func makeGlossaryEditor(store: LunaStore, item: LunaWBGlossaryTerm?) -> 
             .multiline("means", "含义", item?.means ?? ""), .text("goto", "去处", item?.goto ?? ""), .text("note", "备注", item?.note ?? "")
         ],
         onSave: { v in wbUpsert(LunaWBGlossaryTerm(id: item?.id ?? "gl-\(UUID().uuidString.prefix(8))", name: v["name"], aliases: v.csv("aliases"), means: v["means"], goto: v["goto"], note: v["note"], sourcePath: item?.sourcePath ?? "08-设备与服务/data/glossary.yaml"), into: &store.workbench.glossary) { store.saveWorkbench() } },
-        onSync: { v in await store.syncWorkbenchChangeToWorkspace(category: ServerCapabilitiesStore.shared.glossaryLabel, itemTitle: v["name"], sourcePath: item?.sourcePath ?? "glossary.yaml", updatedContent: "术语名：\(v["name"])\n别名：\(v["aliases"])\n含义：\(v["means"])\n去处：\(v["goto"])\n备注：\(v["note"])") },
+        onSync: { v in await store.syncWorkbenchChangeToLifeOS(category: ServerCapabilitiesStore.shared.glossaryLabel, itemTitle: v["name"], sourcePath: item?.sourcePath ?? "glossary.yaml", updatedContent: "术语名：\(v["name"])\n别名：\(v["aliases"])\n含义：\(v["means"])\n去处：\(v["goto"])\n备注：\(v["note"])") },
         onDelete: item == nil ? nil : { store.workbench.glossary.removeAll { $0.id == item?.id }; store.saveWorkbench() }
     )
 }
@@ -406,7 +406,7 @@ private func makeBotEditor(store: LunaStore, item: LunaWBBotRecord?) -> some Vie
             .text("status", "状态", item?.status ?? "运行中"), .text("role", "职责", item?.role ?? ""), .text("host", "运行主机", item?.host ?? "")
         ],
         onSave: { v in wbUpsert(LunaWBBotRecord(id: item?.id ?? "bot-\(UUID().uuidString.prefix(8))", name: v["name"], aka: item?.aka ?? "", scope: v["scope"], typeLabel: item?.typeLabel ?? "飞书", status: v["status"], role: v["role"], reminderRule: item?.reminderRule ?? "", host: v["host"], sourcePath: item?.sourcePath ?? "AGENTS.md"), into: &store.workbench.bots) { store.saveWorkbench() } },
-        onSync: { v in await store.syncWorkbenchChangeToWorkspace(category: "助手团队台账", itemTitle: v["name"], sourcePath: item?.sourcePath ?? "AGENTS.md", updatedContent: "名称：\(v["name"])\n适用范围：\(v["scope"])\n状态：\(v["status"])\n职责：\(v["role"])\n运行主机：\(v["host"])") },
+        onSync: { v in await store.syncWorkbenchChangeToLifeOS(category: "助手团队台账", itemTitle: v["name"], sourcePath: item?.sourcePath ?? "AGENTS.md", updatedContent: "名称：\(v["name"])\n适用范围：\(v["scope"])\n状态：\(v["status"])\n职责：\(v["role"])\n运行主机：\(v["host"])") },
         onDelete: item == nil ? nil : { store.workbench.bots.removeAll { $0.id == item?.id }; store.saveWorkbench() }
     )
 }
@@ -525,7 +525,7 @@ struct LunaWBDevicesView: View {
                 title: item == nil ? "新增设备" : "编辑设备", requiredKey: "name",
                 fields: [.text("name", "设备名称", item?.name ?? ""), .text("type", "类型", item?.type ?? ""), .text("role", "定位/角色", item?.role ?? ""), .text("location", "位置", item?.location ?? ""), .text("os", "系统", item?.os ?? ""), .text("status", "状态", item?.status ?? "在线"), .multiline("notes", "备注", item?.notes ?? "")],
                 onSave: { v in wbUpsert(LunaWBDevice(id: item?.id ?? "dev-\(UUID().uuidString.prefix(8))", name: v["name"], type: v["type"], role: v["role"], location: v["location"], os: v["os"], status: v["status"], notes: v["notes"], sourcePath: item?.sourcePath ?? "08-设备与服务/data/devices.yaml"), into: &store.workbench.devices) { store.saveWorkbench() } },
-                onSync: { v in await store.syncWorkbenchChangeToWorkspace(category: "设备台账", itemTitle: v["name"], sourcePath: item?.sourcePath ?? "08-设备与服务/data/devices.yaml", updatedContent: "设备：\(v["name"])\n类型：\(v["type"])\n定位：\(v["role"])\n位置：\(v["location"])\n系统：\(v["os"])\n状态：\(v["status"])\n备注：\(v["notes"])") },
+                onSync: { v in await store.syncWorkbenchChangeToLifeOS(category: "设备台账", itemTitle: v["name"], sourcePath: item?.sourcePath ?? "08-设备与服务/data/devices.yaml", updatedContent: "设备：\(v["name"])\n类型：\(v["type"])\n定位：\(v["role"])\n位置：\(v["location"])\n系统：\(v["os"])\n状态：\(v["status"])\n备注：\(v["notes"])") },
                 onDelete: item == nil ? nil : { store.workbench.devices.removeAll { $0.id == item?.id }; store.saveWorkbench() }
             )
         }
@@ -545,7 +545,7 @@ struct LunaWBMCPToolsView: View {
                 title: item == nil ? "新增插件" : "编辑插件", requiredKey: "name",
                 fields: [.text("name", "标识名", item?.name ?? "", nocap: true), .text("displayName", "显示名", item?.displayName ?? ""), .text("group", "分组", item?.group ?? ""), .text("transport", "传输方式", item?.transport ?? "http"), .multiline("purpose", "用途", item?.purpose ?? "")],
                 onSave: { v in wbUpsert(LunaWBMCPTool(id: item?.id ?? "mcp-\(UUID().uuidString.prefix(8))", name: v["name"], displayName: v["displayName"], group: v["group"], groupCode: item?.groupCode ?? v["group"], transport: v["transport"], purpose: v["purpose"], sourcePath: item?.sourcePath ?? "mcphub.yaml"), into: &store.workbench.mcpTools) { store.saveWorkbench() } },
-                onSync: { v in await store.syncWorkbenchChangeToWorkspace(category: "MCP 工具", itemTitle: v["displayName"].isEmpty ? v["name"] : v["displayName"], sourcePath: item?.sourcePath ?? "mcphub.yaml", updatedContent: "标识名：\(v["name"])\n显示名：\(v["displayName"])\n分组：\(v["group"])\n传输方式：\(v["transport"])\n用途：\(v["purpose"])") },
+                onSync: { v in await store.syncWorkbenchChangeToLifeOS(category: "MCP 工具", itemTitle: v["displayName"].isEmpty ? v["name"] : v["displayName"], sourcePath: item?.sourcePath ?? "mcphub.yaml", updatedContent: "标识名：\(v["name"])\n显示名：\(v["displayName"])\n分组：\(v["group"])\n传输方式：\(v["transport"])\n用途：\(v["purpose"])") },
                 onDelete: item == nil ? nil : { store.workbench.mcpTools.removeAll { $0.id == item?.id }; store.saveWorkbench() }
             )
         }
@@ -565,7 +565,7 @@ struct LunaWBProjectsView: View {
                 title: item == nil ? "新增项目" : "编辑项目", requiredKey: "name",
                 fields: [.text("name", "项目名", item?.name ?? ""), .multiline("goal", "目标", item?.goal ?? ""), .text("repoPath", "代码路径", item?.repoPath ?? "", nocap: true), .text("defaultAgent", "默认负责人", item?.defaultAgent ?? ""), .text("status", "状态", item?.status ?? "进行中"), .multiline("notes", "备注", item?.notes ?? "")],
                 onSave: { v in wbUpsert(LunaWBProject(id: item?.id ?? "prj-\(UUID().uuidString.prefix(8))", name: v["name"], goal: v["goal"], repoPath: v["repoPath"], defaultAgent: v["defaultAgent"], status: v["status"], notes: v["notes"]), into: &store.workbench.projects) { store.saveWorkbench() } },
-                onSync: { v in await store.syncWorkbenchChangeToWorkspace(category: "项目配置", itemTitle: v["name"], sourcePath: "06-项目/", updatedContent: "项目名：\(v["name"])\n目标：\(v["goal"])\n代码路径：\(v["repoPath"])\n默认负责人：\(v["defaultAgent"])\n状态：\(v["status"])\n备注：\(v["notes"])") },
+                onSync: { v in await store.syncWorkbenchChangeToLifeOS(category: "项目配置", itemTitle: v["name"], sourcePath: "06-项目/", updatedContent: "项目名：\(v["name"])\n目标：\(v["goal"])\n代码路径：\(v["repoPath"])\n默认负责人：\(v["defaultAgent"])\n状态：\(v["status"])\n备注：\(v["notes"])") },
                 onDelete: item == nil ? nil : { store.workbench.projects.removeAll { $0.id == item?.id }; store.saveWorkbench() }
             )
         }
@@ -585,7 +585,7 @@ struct LunaWBPhrasesView: View {
                 title: item == nil ? "新增话术" : "编辑话术", requiredKey: "trigger",
                 fields: [.text("trigger", "触发口令", item?.trigger ?? ""), .text("category", "分类", item?.category ?? "日常"), .text("defaultAgent", "默认助手", item?.defaultAgent ?? ""), .editor("instruction", "执行指令", item?.instruction ?? "", height: 120)],
                 onSave: { v in wbUpsert(LunaWBPhrase(id: item?.id ?? "ph-\(UUID().uuidString.prefix(8))", trigger: v["trigger"], instruction: v["instruction"], category: v["category"], defaultAgent: v["defaultAgent"], sourcePath: item?.sourcePath ?? "AGENTS.md"), into: &store.workbench.phrases) { store.saveWorkbench() } },
-                onSync: { v in await store.syncWorkbenchChangeToWorkspace(category: "常用话术", itemTitle: v["trigger"], sourcePath: item?.sourcePath ?? "AGENTS.md", updatedContent: "触发口令：\(v["trigger"])\n分类：\(v["category"])\n默认助手：\(v["defaultAgent"])\n执行指令：\n\(v["instruction"])") },
+                onSync: { v in await store.syncWorkbenchChangeToLifeOS(category: "常用话术", itemTitle: v["trigger"], sourcePath: item?.sourcePath ?? "AGENTS.md", updatedContent: "触发口令：\(v["trigger"])\n分类：\(v["category"])\n默认助手：\(v["defaultAgent"])\n执行指令：\n\(v["instruction"])") },
                 onDelete: item == nil ? nil : { store.workbench.phrases.removeAll { $0.id == item?.id }; store.saveWorkbench() }
             )
         }
@@ -605,7 +605,7 @@ struct LunaWBGotchasView: View {
                 title: item == nil ? "新增踩坑经验" : "编辑踩坑经验", requiredKey: "title",
                 fields: [.text("category", "分类", item?.category ?? "通用"), .text("title", "标题", item?.title ?? ""), .editor("detail", "详情", item?.detail ?? "", height: 140)],
                 onSave: { v in wbUpsert(LunaWBGotcha(id: item?.id ?? "gt-\(UUID().uuidString.prefix(8))", category: v["category"], title: v["title"], detail: v["detail"], sourcePath: item?.sourcePath ?? "00-index/brain/gotchas.md"), into: &store.workbench.gotchas) { store.saveWorkbench() } },
-                onSync: { v in await store.syncWorkbenchChangeToWorkspace(category: "踩坑经验", itemTitle: v["title"], sourcePath: item?.sourcePath ?? "00-index/brain/gotchas.md", updatedContent: "分类：\(v["category"])\n标题：\(v["title"])\n详情：\n\(v["detail"])") },
+                onSync: { v in await store.syncWorkbenchChangeToLifeOS(category: "踩坑经验", itemTitle: v["title"], sourcePath: item?.sourcePath ?? "00-index/brain/gotchas.md", updatedContent: "分类：\(v["category"])\n标题：\(v["title"])\n详情：\n\(v["detail"])") },
                 onDelete: item == nil ? nil : { store.workbench.gotchas.removeAll { $0.id == item?.id }; store.saveWorkbench() }
             )
         }
@@ -642,7 +642,7 @@ struct LunaWBBrainAndGlossaryView: View {
             title: item == nil ? "新增脑笔记" : "编辑脑笔记", requiredKey: "title",
             fields: [.text("section", "分区", item?.section ?? "决策"), .text("title", "标题", item?.title ?? ""), .text("summary", "摘要", item?.summary ?? ""), .editor("content", "正文", item?.content ?? "", height: 140)],
             onSave: { v in wbUpsert(LunaWBBrainNote(id: item?.id ?? "bn-\(UUID().uuidString.prefix(8))", section: v["section"], title: v["title"], summary: v["summary"], content: v["content"], updatedAt: "", sourcePath: item?.sourcePath ?? "00-index/brain/"), into: &store.workbench.brainNotes) { store.saveWorkbench() } },
-            onSync: { v in await store.syncWorkbenchChangeToWorkspace(category: "脑笔记", itemTitle: v["title"], sourcePath: item?.sourcePath ?? "00-index/brain/", updatedContent: "分区：\(v["section"])\n标题：\(v["title"])\n摘要：\(v["summary"])\n正文：\n\(v["content"])") },
+            onSync: { v in await store.syncWorkbenchChangeToLifeOS(category: "脑笔记", itemTitle: v["title"], sourcePath: item?.sourcePath ?? "00-index/brain/", updatedContent: "分区：\(v["section"])\n标题：\(v["title"])\n摘要：\(v["summary"])\n正文：\n\(v["content"])") },
             onDelete: item == nil ? nil : { store.workbench.brainNotes.removeAll { $0.id == item?.id }; store.saveWorkbench() }
         )
     }
@@ -676,7 +676,7 @@ struct LunaWBSafetyAndBotsView: View {
             title: item == nil ? "新增安全红线" : "编辑安全红线", requiredKey: "title",
             fields: [.text("category", "分类", item?.category ?? "红线"), .text("title", "标题", item?.title ?? ""), .text("badge", "标签", item?.badge ?? "必守"), .text("summary", "摘要", item?.summary ?? ""), .editor("details", "细则", item?.details ?? "", height: 120)],
             onSave: { v in wbUpsert(LunaWBSafetyRule(id: item?.id ?? "sr-\(UUID().uuidString.prefix(8))", category: v["category"], title: v["title"], badge: v["badge"], level: item?.level ?? "high", summary: v["summary"], details: v["details"], sourcePath: item?.sourcePath ?? "AGENTS.md"), into: &store.workbench.safetyRules) { store.saveWorkbench() } },
-            onSync: { v in await store.syncWorkbenchChangeToWorkspace(category: "安全红线", itemTitle: v["title"], sourcePath: item?.sourcePath ?? "AGENTS.md", updatedContent: "分类：\(v["category"])\n标题：\(v["title"])\n标签：\(v["badge"])\n摘要：\(v["summary"])\n细则：\n\(v["details"])") },
+            onSync: { v in await store.syncWorkbenchChangeToLifeOS(category: "安全红线", itemTitle: v["title"], sourcePath: item?.sourcePath ?? "AGENTS.md", updatedContent: "分类：\(v["category"])\n标题：\(v["title"])\n标签：\(v["badge"])\n摘要：\(v["summary"])\n细则：\n\(v["details"])") },
             onDelete: item == nil ? nil : { store.workbench.safetyRules.removeAll { $0.id == item?.id }; store.saveWorkbench() }
         )
     }
@@ -695,7 +695,7 @@ struct LunaWBSkillsView: View {
         List {
             if let p = pendingToggle {
                 LunaWBToggleWritebackSection(message: "已将「\(p.name)」设为\(p.enabled ? "启用" : "停用")", buttonLabel: "写回真值") {
-                    await store.syncWorkbenchChangeToWorkspace(category: "AI 技能开关", itemTitle: p.name, sourcePath: p.sourcePath.isEmpty ? ".agents/skills/\(p.name)/SKILL.md" : p.sourcePath, updatedContent: "技能：\(p.name)\n目标状态：\(p.enabled ? "启用" : "停用")")
+                    await store.syncWorkbenchChangeToLifeOS(category: "AI 技能开关", itemTitle: p.name, sourcePath: p.sourcePath.isEmpty ? ".agents/skills/\(p.name)/SKILL.md" : p.sourcePath, updatedContent: "技能：\(p.name)\n目标状态：\(p.enabled ? "启用" : "停用")")
                     pendingToggle = nil
                 }
             }
@@ -727,7 +727,7 @@ struct LunaWBSkillsView: View {
             title: item == nil ? "新增技能" : "编辑技能", requiredKey: "name",
             fields: [.text("name", "技能名", item?.name ?? ""), .toggle("enabled", "启用", item?.enabled ?? true), .multiline("desc", "说明", item?.description ?? ""), .editor("preview", "内容", item?.preview ?? "", height: 120)],
             onSave: { v in wbUpsert(LunaWBSkill(id: item?.id ?? "sk-\(UUID().uuidString.prefix(8))", name: v["name"], description: v["desc"], preview: v["preview"], sourcePath: item?.sourcePath ?? ".agents/skills/\(v["name"])/SKILL.md", enabled: v.flag("enabled")), into: &store.workbench.skills) { store.saveWorkbench() } },
-            onSync: { v in await store.syncWorkbenchChangeToWorkspace(category: "AI 技能", itemTitle: v["name"], sourcePath: item?.sourcePath ?? ".agents/skills/\(v["name"])/SKILL.md", updatedContent: "技能名：\(v["name"])\n状态：\(v.flag("enabled") ? "启用" : "停用")\n说明：\(v["desc"])\n内容：\n\(v["preview"])") },
+            onSync: { v in await store.syncWorkbenchChangeToLifeOS(category: "AI 技能", itemTitle: v["name"], sourcePath: item?.sourcePath ?? ".agents/skills/\(v["name"])/SKILL.md", updatedContent: "技能名：\(v["name"])\n状态：\(v.flag("enabled") ? "启用" : "停用")\n说明：\(v["desc"])\n内容：\n\(v["preview"])") },
             onDelete: item == nil ? nil : { store.workbench.skills.removeAll { $0.id == item?.id }; store.saveWorkbench() }
         )
     }
@@ -743,7 +743,7 @@ struct LunaWBAgentRulesView: View {
         List {
             if let p = pendingToggle {
                 LunaWBToggleWritebackSection(message: "已将「\(p.title)」设为\(p.enabled ? "生效" : "停用")", buttonLabel: "同步到电脑端") {
-                    await store.syncWorkbenchChangeToWorkspace(category: "Bot 规范开关", itemTitle: p.title, sourcePath: p.sourcePath.isEmpty ? "AGENTS.md" : p.sourcePath, updatedContent: "规范：\(p.title)\n目标状态：\(p.enabled ? "生效" : "停用")")
+                    await store.syncWorkbenchChangeToLifeOS(category: "Bot 规范开关", itemTitle: p.title, sourcePath: p.sourcePath.isEmpty ? "AGENTS.md" : p.sourcePath, updatedContent: "规范：\(p.title)\n目标状态：\(p.enabled ? "生效" : "停用")")
                     pendingToggle = nil
                 }
             }
@@ -767,7 +767,7 @@ struct LunaWBAgentRulesView: View {
             title: item == nil ? "新增规范" : "编辑规范", requiredKey: "title",
             fields: [.text("title", "标题", item?.title ?? ""), .toggle("enabled", "生效", item?.enabled ?? true), .text("summary", "摘要", item?.summary ?? ""), .editor("content", "正文", item?.content ?? "", height: 140)],
             onSave: { v in wbUpsert(LunaWBAgentRule(id: item?.id ?? "rl-\(UUID().uuidString.prefix(8))", title: v["title"], summary: v["summary"], content: v["content"], sourcePath: item?.sourcePath ?? "AGENTS.md", enabled: v.flag("enabled")), into: &store.workbench.agentRules) { store.saveWorkbench() } },
-            onSync: { v in await store.syncWorkbenchChangeToWorkspace(category: "Bot 规范", itemTitle: v["title"], sourcePath: item?.sourcePath ?? "AGENTS.md", updatedContent: "标题：\(v["title"])\n状态：\(v.flag("enabled") ? "生效" : "停用")\n摘要：\(v["summary"])\n正文：\n\(v["content"])") },
+            onSync: { v in await store.syncWorkbenchChangeToLifeOS(category: "Bot 规范", itemTitle: v["title"], sourcePath: item?.sourcePath ?? "AGENTS.md", updatedContent: "标题：\(v["title"])\n状态：\(v.flag("enabled") ? "生效" : "停用")\n摘要：\(v["summary"])\n正文：\n\(v["content"])") },
             onDelete: item == nil ? nil : { store.workbench.agentRules.removeAll { $0.id == item?.id }; store.saveWorkbench() }
         )
     }
