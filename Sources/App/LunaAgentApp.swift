@@ -43,7 +43,7 @@ struct LunaAgentApp: App {
                 .environment(store)
                 .lunaAdaptiveEnvironment()
                 #if os(macOS)
-                .frame(minWidth: 900, minHeight: 600)
+                .frame(minWidth: 960, minHeight: 640)
                 #endif
                 .task {
                     guard !didRunColdStart else { return }
@@ -77,7 +77,9 @@ struct LunaAgentApp: App {
                 }
         }
         #if os(macOS)
-        .defaultSize(width: 1200, height: 800)
+        .defaultSize(width: 1280, height: 840)
+        .windowStyle(.titleBar)
+        .windowToolbarStyle(.unified(showsTitle: false))
         #endif
         .commands {
             #if os(macOS)
@@ -117,6 +119,25 @@ struct LunaAgentApp: App {
                 Button("打开设置…") { AppRouter.shared.showGlobalSettingsSheet = true }.keyboardShortcut(",", modifiers: .command)
                 #endif
             }
+
+            #if os(macOS)
+            CommandMenu("显示") {
+                Button("放大文字") {
+                    AppRouter.shared.zoomInMacFont()
+                }
+                .keyboardShortcut("+", modifiers: .command)
+
+                Button("缩小文字") {
+                    AppRouter.shared.zoomOutMacFont()
+                }
+                .keyboardShortcut("-", modifiers: .command)
+
+                Button("实际大小") {
+                    AppRouter.shared.resetMacFontScale()
+                }
+                .keyboardShortcut("0", modifiers: .command)
+            }
+            #endif
         }
         #if os(macOS)
         Settings {
@@ -220,7 +241,13 @@ struct LunaRootTabView: View {
     private var hapticHub = LunaHapticHub.shared
     @State private var showRootQRScanner = false; @State private var showRootManualConfig = false; @State private var isKeyboardVisible = false
     @State private var isSidebarCollapsed = false; @State private var mountedTabs: Set<LunaTab> = [.inbox]
-    @State private var isMacBotsSectionExpanded = false
+    #if os(macOS)
+    @State private var showAllMacBots = false
+    @State private var showMacCreateBotSheet = false
+    @State private var macSidebarQuickModelBot: LunaMausBot? = nil
+    @State private var macSidebarEditingBot: LunaMausBot? = nil
+    @State private var macSidebarNewTaskBot: LunaMausBot? = nil
+    #endif
     @State private var pendingDeepLinkPairRaw: String? = nil
     @State private var pendingDeepLinkTargetSummary: String = "未知连接地址"
     @State private var showDeepLinkSwitchConfirm = false
@@ -237,32 +264,13 @@ struct LunaRootTabView: View {
         @Bindable var bindableStore = store
         Group {
             #if os(macOS)
-            if #available(macOS 15.0, *) {
-                TabView(selection: $bindableStore.selectedTab) {
-                    Tab(LunaTab.inbox.title, systemImage: store.selectedTab == .inbox ? LunaTab.inbox.selectedSystemImage : LunaTab.inbox.systemImage, value: LunaTab.inbox) {
-                        LunaInboxView()
-                    }
-                    Tab(LunaTab.board.title, systemImage: store.selectedTab == .board ? LunaTab.board.selectedSystemImage : LunaTab.board.systemImage, value: LunaTab.board) {
-                        LunaBoardView()
-                    }
-                    .badge(maus.workingSubBotsCount)
-                    Tab(LunaTab.results.title, systemImage: store.selectedTab == .results ? LunaTab.results.selectedSystemImage : LunaTab.results.systemImage, value: LunaTab.results) {
-                        LunaResultsView()
-                    }
-                }
-                .tabViewStyle(.sidebarAdaptable)
-                .tabViewSidebarFooter {
-                    macSidebarFooter
-                }
-            } else {
-                NavigationSplitView {
-                    macLegacyNativeSidebar(selectedTab: $bindableStore.selectedTab)
-                        .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 260)
-                } detail: {
-                    rootTabsContent
-                }
-                .navigationSplitViewStyle(.balanced)
+            NavigationSplitView {
+                macNativeSidebar(selectedTab: $bindableStore.selectedTab)
+                    .navigationSplitViewColumnWidth(min: 220, ideal: 248, max: 280)
+            } detail: {
+                rootTabsContent
             }
+            .navigationSplitViewStyle(.balanced)
             #else
             if #available(iOS 18.0, *) {
                 TabView(selection: $bindableStore.selectedTab) {
@@ -351,14 +359,45 @@ struct LunaRootTabView: View {
         .fullScreenCover(item: $visualPresenter.activeItem, onDismiss: { isKeyboardVisible = false }) { LunaVisualFullScreenView(item: $0) { visualPresenter.dismiss() } }
         .fullScreenCover(isPresented: $onboarding.isPresented) { LunaOnboardingView(store: store, onOpenQRScanner: nil, onFinish: { onboarding.markCompleted() }) }
         .sheet(isPresented: Binding(get: { router.showMacPairQRSheet }, set: { router.showMacPairQRSheet = $0 })) { LunaPairQRCodeSheet() }
+        #if !os(macOS)
         .sheet(isPresented: Binding(get: { router.showNotificationCenter }, set: { router.showNotificationCenter = $0 })) {
             LunaNotificationCenterView(initialFilter: router.notificationInitialFilter)
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
         }
+        #endif
         #if os(macOS)
         .sheet(isPresented: Binding(get: { router.showQuickSwitcher }, set: { router.showQuickSwitcher = $0 })) {
             LunaMacQuickSwitcherSheet().environment(store)
+        }
+        .sheet(isPresented: $showMacCreateBotSheet) {
+            LunaMausCreateBotSheet { store.actionNotice = $0 }
+        }
+        .sheet(item: $macSidebarQuickModelBot) { target in
+            LunaQuickModelPickerSheet(
+                bot: target,
+                onModelChanged: { store.actionNotice = $0 },
+                onOpenFullEditor: { macSidebarEditingBot = target }
+            )
+        }
+        .sheet(item: $macSidebarEditingBot) { target in
+            LunaMausBotModelEditorSheet(bot: target) { store.actionNotice = $0 }
+        }
+        .sheet(item: $macSidebarNewTaskBot) { target in
+            LunaChatNewTaskSheet(
+                botId: target.id,
+                botDisplayName: target.name,
+                onCreated: { newThreadId in
+                    macSidebarNewTaskBot = nil
+                    if maus.isPrimaryBot(target) {
+                        router.selectMacBot(target.id, store: store)
+                        router.openPrimarySession(threadId: newThreadId, store: store)
+                    } else {
+                        router.selectMacBot(target.id, store: store)
+                    }
+                },
+                onCancel: { macSidebarNewTaskBot = nil }
+            )
         }
         .onChange(of: router.showGlobalSettingsSheet) { _, shouldOpen in
             if shouldOpen {
@@ -524,112 +563,284 @@ struct LunaRootTabView: View {
     }
 
     #if os(macOS)
-    @ViewBuilder private var macSidebarFooter: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if maus.bots.count > 1 {
-                DisclosureGroup("常用助手", isExpanded: $isMacBotsSectionExpanded) {
-                    VStack(spacing: 4) {
-                        ForEach(Array(maus.bots.prefix(5))) { bot in
-                            let isSelected = (store.selectedTab == .inbox && (router.selectedMacBotId ?? maus.primaryBot?.id) == bot.id)
-                            Button {
-                                router.selectMacBot(bot.id, store: store)
-                            } label: {
-                                HStack(spacing: 8) {
-                                    LunaMausBotAvatar(bot: bot, size: 20)
-                                    Text(bot.name)
-                                        .font(.caption.weight(isSelected ? .semibold : .regular))
-                                        .foregroundStyle(isSelected ? LunaColors.primaryText : LunaColors.secondaryText)
-                                        .lineLimit(1)
-                                    Spacer(minLength: 2)
-                                    if bot.isWorking {
-                                        Circle().fill(LunaColors.warning).frame(width: 6, height: 6)
-                                    }
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 5)
-                                .background(isSelected ? LunaColors.accent.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.top, 4)
-                }
-                .font(.caption.weight(.medium))
-                .foregroundStyle(LunaColors.secondaryText)
-            }
-
-            Divider()
-
-            Button {
-                router.showMacPairQRSheet = true
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "qrcode")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(LunaColors.accent)
-                    Text("手机扫码连接")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(LunaColors.primaryText)
-                    Spacer()
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(LunaColors.accent.opacity(0.10), in: Capsule())
-                .contentShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .help("手机 / iPad 扫码连接 (⇧⌘P)")
+    private var sortedMacBots: [LunaMausBot] {
+        let primaryId = maus.primaryBot?.id
+        return maus.bots.sorted { lhs, rhs in
+            let lPrimary = lhs.id == primaryId
+            let rPrimary = rhs.id == primaryId
+            if lPrimary != rPrimary { return lPrimary }
+            if lhs.isWorking != rhs.isWorking { return lhs.isWorking }
+            return false
         }
-        .padding(.horizontal, 6)
-        .padding(.bottom, 6)
     }
 
-    @ViewBuilder private func macLegacyNativeSidebar(selectedTab: Binding<LunaTab>) -> some View {
+    private var macMultiDeviceNames: [String] {
+        let meshNodes = AppConfigStore.shared.config.mesh.nodes
+        if meshNodes.count >= 2 {
+            return meshNodes.map { node in
+                let trimmed = node.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? "已配对电脑" : trimmed
+            }
+        }
+        let onlineDevices = LunaGroupBoardStore.shared.devices.filter(\.online)
+        if onlineDevices.count >= 2 {
+            return onlineDevices.map(\.name)
+        }
+        return []
+    }
+
+    private var macSidebarStatusDotColor: Color {
+        if !maus.isConfigured { return LunaColors.tertiaryText }
+        if maus.isConnected { return LunaColors.success }
+        if maus.isReconnecting { return LunaColors.warning }
+        return LunaColors.danger
+    }
+
+    private var macSidebarHostLabel: String {
+        if !maus.isConfigured { return "尚未连接电脑" }
+        if !maus.isConnected {
+            return maus.isReconnecting ? "正在重新连接…" : "已断开连接"
+        }
+        let relation = LunaMacConnectionModeResolver.resolveHostRelation(
+            baseURL: maus.baseURL,
+            isConfigured: maus.isConfigured,
+            serverEnvironmentId: AppConfigStore.shared.config.api.serverEnvironmentId,
+            localServerEnvId: nil
+        )
+        return relation == .remoteClient ? "远端主控在线" : "我的电脑已在线"
+    }
+
+    private func macSidebarShortcut(for tab: LunaTab) -> String {
+        switch tab {
+        case .inbox: return "⌘1"
+        case .board: return "⌘2"
+        case .results: return "⌘3"
+        }
+    }
+
+    @ViewBuilder
+    private func macNativeSidebar(selectedTab: Binding<LunaTab>) -> some View {
         let macOrderedTabs: [LunaTab] = [.inbox, .board, .results]
-        List(selection: selectedTab) {
-            Section("导航") {
+        let allBots = sortedMacBots
+        let visibleBots = (showAllMacBots || allBots.count <= 8) ? allBots : Array(allBots.prefix(8))
+        let multiDevices = macMultiDeviceNames
+        let primaryId = maus.primaryBot?.id
+
+        List {
+            Section {
                 ForEach(macOrderedTabs) { tab in
-                    Label(tab.title, systemImage: selectedTab.wrappedValue == tab ? tab.selectedSystemImage : tab.systemImage)
-                        .badge(tab == .board ? maus.workingSubBotsCount : 0)
-                        .tag(tab)
+                    let isSelected = (selectedTab.wrappedValue == tab)
+                    let badgeCount = (tab == .board) ? maus.workingSubBotsCount : 0
+                    Button {
+                        selectedTab.wrappedValue = tab
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: isSelected ? tab.selectedSystemImage : tab.systemImage)
+                                .font(.system(size: 14, weight: isSelected ? .semibold : .medium))
+                                .foregroundStyle(isSelected ? LunaColors.accent : LunaColors.secondaryText)
+                                .frame(width: 20)
+                            Text(tab.title)
+                                .font(LunaTypography.sidebarNav(isSelected: isSelected))
+                                .foregroundStyle(isSelected ? LunaColors.primaryText : LunaColors.secondaryText)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            if badgeCount > 0 {
+                                Text(badgeCount > 99 ? "99+" : "\(badgeCount)")
+                                    .font(LunaTypography.microSemibold.monospacedDigit())
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(LunaColors.warning, in: Capsule())
+                            } else {
+                                Text(macSidebarShortcut(for: tab))
+                                    .font(LunaTypography.microMono)
+                                    .foregroundStyle(LunaColors.tertiaryText)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .frame(height: 34)
+                        .background(isSelected ? LunaColors.accent.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .contentShape(Rectangle())
+                        .lunaMacHover(cornerRadius: 8)
+                    }
+                    .buttonStyle(.plain)
+                    .listRowInsets(EdgeInsets(top: 1, leading: 6, bottom: 1, trailing: 6))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
                 }
             }
-            if maus.bots.count > 1 {
-                Section("常用助手") {
-                    ForEach(Array(maus.bots.prefix(5))) { bot in
+
+            if !allBots.isEmpty {
+                Section {
+                    if multiDevices.count >= 2 {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 5) {
+                                ForEach(Array(multiDevices.enumerated()), id: \.offset) { idx, devName in
+                                    HStack(spacing: 4) {
+                                        Circle()
+                                            .fill(idx == 0 ? LunaColors.success : LunaColors.secondaryText.opacity(0.5))
+                                            .frame(width: 5, height: 5)
+                                        Text(devName)
+                                            .font(LunaTypography.microMedium)
+                                            .foregroundStyle(idx == 0 ? LunaColors.primaryText : LunaColors.secondaryText)
+                                            .lineLimit(1)
+                                    }
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(idx == 0 ? LunaColors.accent.opacity(0.10) : LunaColors.surfaceElevated.opacity(0.65), in: Capsule())
+                                }
+                            }
+                        }
+                        .listRowInsets(EdgeInsets(top: 0, leading: 10, bottom: 4, trailing: 10))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                    }
+
+                    ForEach(visibleBots) { bot in
+                        let isSelected = (selectedTab.wrappedValue == .inbox && (router.selectedMacBotId ?? primaryId) == bot.id)
+                        let isPrimary = (bot.id == primaryId)
+                        let hasUnread = (bot.tasks ?? []).contains { $0.unread == true }
                         Button {
                             router.selectMacBot(bot.id, store: store)
                         } label: {
-                            HStack(spacing: 8) {
-                                LunaMausBotAvatar(bot: bot, size: 20)
-                                Text(bot.name).lineLimit(1)
-                                Spacer()
-                                if bot.isWorking { Circle().fill(LunaColors.warning).frame(width: 6, height: 6) }
+                            HStack(spacing: 9) {
+                                LunaMausBotAvatar(bot: bot, size: 26)
+                                Text(bot.name)
+                                    .font(LunaTypography.sidebarItem(isSelected: isSelected))
+                                    .foregroundStyle(isSelected ? LunaColors.primaryText : LunaColors.secondaryText)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                if isPrimary {
+                                    Text("主")
+                                        .font(LunaTypography.microSemibold)
+                                        .foregroundStyle(LunaColors.accent)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(LunaColors.accentSoft, in: Capsule())
+                                }
+                                Spacer(minLength: 4)
+                                if bot.isWorking {
+                                    Circle()
+                                        .fill(LunaColors.warning)
+                                        .frame(width: 6, height: 6)
+                                } else if hasUnread {
+                                    Circle()
+                                        .fill(LunaColors.accent)
+                                        .frame(width: 6, height: 6)
+                                }
                             }
+                            .padding(.horizontal, 10)
+                            .frame(height: 36)
+                            .background(isSelected ? LunaColors.accent.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .contentShape(Rectangle())
+                            .lunaMacHover(cornerRadius: 8)
                         }
                         .buttonStyle(.plain)
+                        .help(bot.roleSummary.isEmpty ? bot.name : "\(bot.name) · \(bot.roleSummary)")
+                        .contextMenu {
+                            Button {
+                                macSidebarQuickModelBot = bot
+                            } label: {
+                                Label("快速切换模型", systemImage: "cpu")
+                            }
+                            Button {
+                                macSidebarEditingBot = bot
+                            } label: {
+                                Label("编辑机器人", systemImage: "pencil")
+                            }
+                            Button {
+                                macSidebarNewTaskBot = bot
+                            } label: {
+                                Label("新建独立话题", systemImage: "square.and.pencil")
+                            }
+                        }
+                        .listRowInsets(EdgeInsets(top: 1, leading: 6, bottom: 1, trailing: 6))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
                     }
+
+                    if allBots.count > 8 {
+                        Button {
+                            withAnimation(LunaMotion.snappy) {
+                                showAllMacBots.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text(showAllMacBots ? "收起部分机器人" : "查看全部 \(allBots.count) 位")
+                                    .font(LunaTypography.metaMedium)
+                                    .foregroundStyle(LunaColors.secondaryText)
+                                Spacer()
+                                Image(systemName: showAllMacBots ? "chevron.up" : "chevron.right")
+                                    .font(LunaTypography.microSemibold)
+                                    .foregroundStyle(LunaColors.tertiaryText)
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(height: 30)
+                            .contentShape(Rectangle())
+                            .lunaMacHover(cornerRadius: 7)
+                        }
+                        .buttonStyle(.plain)
+                        .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 6))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                    }
+                } header: {
+                    HStack(spacing: 6) {
+                        Text("机器人")
+                            .font(LunaTypography.sidebarSection)
+                            .foregroundStyle(LunaColors.secondaryText)
+                        Text("\(allBots.count)")
+                            .font(LunaTypography.microMedium.monospacedDigit())
+                            .foregroundStyle(LunaColors.tertiaryText)
+                        Spacer()
+                        Button {
+                            showMacCreateBotSheet = true
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(LunaColors.secondaryText)
+                                .frame(width: 22, height: 22)
+                                .contentShape(Rectangle())
+                                .lunaMacHover(cornerRadius: 6)
+                        }
+                        .buttonStyle(.plain)
+                        .help("新建机器人")
+                        .accessibilityLabel("新建机器人")
+                    }
+                    .padding(.horizontal, 4)
+                    .padding(.top, 6)
                 }
             }
         }
         .listStyle(.sidebar)
-        .safeAreaInset(edge: .bottom) {
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 Divider()
-                Button {
-                    router.showMacPairQRSheet = true
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "qrcode").foregroundStyle(LunaColors.accent)
-                        Text("手机扫码连接").font(.caption.weight(.medium)).foregroundStyle(LunaColors.primaryText)
-                        Spacer()
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(macSidebarStatusDotColor)
+                        .frame(width: 7, height: 7)
+                    Text(macSidebarHostLabel)
+                        .font(LunaTypography.metaMedium)
+                        .foregroundStyle(LunaColors.secondaryText)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button {
+                        openSettings()
+                    } label: {
+                        Image(systemName: "gearshape")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(LunaColors.secondaryText)
+                            .frame(width: 26, height: 26)
+                            .contentShape(Rectangle())
+                            .lunaMacHover(cornerRadius: 6)
                     }
-                    .padding(.horizontal, 12).padding(.vertical, 8)
-                    .background(LunaColors.accent.opacity(0.10), in: Capsule())
+                    .buttonStyle(.plain)
+                    .help("打开设置 (⌘,)")
+                    .accessibilityLabel("打开设置")
                 }
-                .buttonStyle(.plain)
-                .padding(10)
+                .padding(.horizontal, 12)
+                .frame(height: 38)
             }
         }
     }
@@ -691,19 +902,17 @@ private struct LunaAdaptiveSidebarView: View {
             Spacer()
 
             VStack(spacing: 6) {
+                #if !os(macOS)
                 Button(action: onOpenPairAction) {
                     HStack(spacing: 8) {
                         Image(systemName: "qrcode").font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.accent).frame(width: 20)
                         if !isCollapsed {
-                            #if os(macOS)
-                            Text("手机扫码连接").font(.caption.weight(.medium)).foregroundStyle(LunaColors.primaryText)
-                            #else
                             Text("扫码连接电脑").font(.caption.weight(.medium)).foregroundStyle(LunaColors.primaryText)
-                            #endif
                             Spacer()
                         }
                     }.padding(.horizontal, 10).padding(.vertical, 8).background(LunaColors.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 9, style: .continuous)).contentShape(Rectangle())
                 }.buttonStyle(.plain)
+                #endif
 
                 LunaNotificationSidebarRow(isCollapsed: isCollapsed) {
                     LunaHaptics.selection()
@@ -876,15 +1085,10 @@ private struct LunaMacMenuBarContentView: View {
             }
             .buttonStyle(.plain)
 
-            // 最多 3 个主操作
+            // 精简主操作（配对入口已收口至设置）
             VStack(spacing: 4) {
-                menuBarPrimaryRow(icon: "bubble.left.and.bubble.right.fill", title: "打开主窗口", shortcut: "⌘0") {
+                menuBarPrimaryRow(icon: "bubble.left.and.bubble.right.fill", title: "打开主窗口", shortcut: "⌘1") {
                     ensureMainWindowVisible()
-                    dismiss()
-                }
-                menuBarPrimaryRow(icon: "qrcode", title: "手机 / iPad 扫码连接", shortcut: "⇧⌘P") {
-                    ensureMainWindowVisible()
-                    AppRouter.shared.showMacPairQRSheet = true
                     dismiss()
                 }
                 menuBarPrimaryRow(icon: "bolt.fill", title: "快速问一句", shortcut: "⌘N") {
@@ -915,21 +1119,22 @@ private struct LunaMacMenuBarContentView: View {
         Button(action: action) {
             HStack(spacing: 10) {
                 Image(systemName: icon)
-                    .font(.subheadline.weight(.semibold))
+                    .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(LunaColors.accent)
                     .frame(width: 22)
                 Text(title)
-                    .font(.subheadline.weight(.medium))
+                    .font(LunaTypography.sidebarItem(isSelected: false))
                     .foregroundStyle(LunaColors.primaryText)
                 Spacer()
                 Text(shortcut)
-                    .font(.caption.monospaced())
+                    .font(LunaTypography.microMono)
                     .foregroundStyle(LunaColors.tertiaryText)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
             .background(LunaColors.surfacePrimary.opacity(0.75), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             .contentShape(Rectangle())
+            .lunaMacHover(cornerRadius: 9)
         }
         .buttonStyle(.plain)
     }
@@ -938,16 +1143,17 @@ private struct LunaMacMenuBarContentView: View {
         Button(action: action) {
             HStack {
                 Text(title)
-                    .font(.caption.weight(.medium))
+                    .font(LunaTypography.metaMedium)
                     .foregroundStyle(LunaColors.secondaryText)
                 Spacer()
                 Text(shortcut)
-                    .font(.caption2.monospaced())
+                    .font(LunaTypography.microMono)
                     .foregroundStyle(LunaColors.tertiaryText)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .contentShape(Rectangle())
+            .lunaMacHover(cornerRadius: 7)
         }
         .buttonStyle(.plain)
     }

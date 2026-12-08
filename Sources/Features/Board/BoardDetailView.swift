@@ -469,6 +469,9 @@ struct LunaMausBoardTaskDetailView: View {
             }
             Color.clear.frame(height: 8).id("board-chat-bottom")
         }
+        #if os(macOS)
+        .lunaReadableWidth(840)
+        #endif
     }
 
     @ViewBuilder
@@ -590,7 +593,7 @@ struct LunaMausBoardTaskDetailView: View {
 
     private var instructionQuotesCard: some View {
         let userText = taskInstructions.userInstruction, delegatedText = taskInstructions.delegatedInstruction
-        let delegator = matchedTask?.delegatedByName?.isEmpty == false ? matchedTask!.delegatedByName! : "主 Bot"
+        let delegator = matchedTask?.delegatedByName?.isEmpty == false ? matchedTask!.delegatedByName! : "主助手"
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Image(systemName: "quote.opening").font(.caption.weight(.bold)).foregroundStyle(LunaColors.accent)
