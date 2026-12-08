@@ -456,10 +456,8 @@ private struct LunaMacAssistantSettingsTab: View {
     @Environment(LunaStore.self) private var store
     private var avatarSkinStore = BotAvatarSkinStore.shared
     private var modelTiers = LunaSystemModelTiersStore.shared
-    private var workspaceModeStore = LunaChatWorkspaceModeStore.shared
     @State private var showAvatarSkinPicker = false
     @State private var showModelTiersSheet = false
-    @State private var showChatWorkspacesSheet = false
 
     var body: some View {
         Form {
@@ -500,25 +498,6 @@ private struct LunaMacAssistantSettingsTab: View {
                 }
                 .padding(.vertical, 2)
             }
-
-            Section("聊天专属工作台") {
-                HStack(spacing: 12) {
-                    Image(systemName: "rectangle.3.group")
-                        .foregroundStyle(LunaColors.accent)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("自动识别场景工作台")
-                        Text(workspaceModeStore.settingsSummaryText)
-                            .font(.caption)
-                            .foregroundStyle(LunaColors.secondaryText)
-                    }
-                    Spacer()
-                    Button("详细设置…") {
-                        showChatWorkspacesSheet = true
-                    }
-                    .buttonStyle(.bordered)
-                }
-                .padding(.vertical, 2)
-            }
         }
         .formStyle(.grouped)
         .sheet(isPresented: $showAvatarSkinPicker) { LunaAvatarSkinPickerSheet() }
@@ -529,14 +508,6 @@ private struct LunaMacAssistantSettingsTab: View {
             }
             .environment(store)
             .lunaAdaptiveSheetFrame(minWidth: 520, minHeight: 520)
-        }
-        .sheet(isPresented: $showChatWorkspacesSheet) {
-            NavigationStack {
-                LunaChatWorkspacesSettingsView()
-                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { showChatWorkspacesSheet = false } } }
-            }
-            .environment(store)
-            .lunaAdaptiveSheetFrame(minWidth: 500, minHeight: 460)
         }
         .task { await modelTiers.refreshIfNeeded() }
     }
