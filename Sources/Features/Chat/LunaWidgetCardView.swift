@@ -224,8 +224,8 @@ public struct LunaWidgetCardView: View {
     }
 
     private func expandedCardContainer(for root: LunaWidgetNode) -> some View {
-        let shape = RoundedRectangle(cornerRadius: compact ? 11 : 12, style: .continuous)
-        return VStack(alignment: .leading, spacing: 5) {
+        let shape = RoundedRectangle(cornerRadius: compact ? 12 : 14, style: .continuous)
+        return VStack(alignment: .leading, spacing: compact ? 7 : 9) {
             if hasHeaderContent(root) { headerSection(for: root) }
 
             if root.type == "ListView" {
@@ -235,7 +235,7 @@ public struct LunaWidgetCardView: View {
                 if !isSettled && checkboxFields.count >= 2 {
                     checkboxBatchToggleRow(fields: checkboxFields)
                 }
-                renderChildrenList(children, spacing: 5, formSubmitAction: root.onSubmitAction)
+                renderChildrenList(children, spacing: compact ? 6 : 8, formSubmitAction: root.onSubmitAction)
             } else if !message.displayText.isEmpty {
                 LunaMarkdownView(text: message.displayText, isUser: false, isStreaming: false).equatable()
             }
@@ -244,18 +244,18 @@ public struct LunaWidgetCardView: View {
             if root.confirm != nil || root.cancel != nil { rootActionFooter(confirm: root.confirm, cancel: root.cancel) }
 
             if let errorNotice, !errorNotice.isEmpty {
-                HStack(spacing: 4) {
+                HStack(spacing: 5) {
                     Image(systemName: "exclamationmark.circle.fill").font(.caption2).foregroundStyle(LunaColors.danger)
                     Text(errorNotice).font(.caption2).foregroundStyle(LunaColors.danger).fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(.horizontal, 7).padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading)
-                .background(LunaColors.danger.opacity(0.10), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .padding(.horizontal, 9).padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading)
+                .background(LunaColors.danger.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
 
             if isSettled { settledSummaryBanner }
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 8)
+        .padding(.horizontal, compact ? 10 : 12)
+        .padding(.vertical, compact ? 9 : 11)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(LunaColors.surfacePrimary, in: shape)
         .overlay(
@@ -265,7 +265,7 @@ public struct LunaWidgetCardView: View {
         .overlay(
             shape.strokeBorder(
                 isHighlighted ? LunaColors.accent.opacity(highlightPulse ? 0.96 : 0.56) : (isSettled ? LunaColors.success.opacity(0.32) : LunaColors.rimTop),
-                lineWidth: isHighlighted ? 2.2 : (isSettled ? 0.8 : 0.6)
+                lineWidth: isHighlighted ? 2.2 : (isSettled ? 0.8 : 0.65)
             )
         )
         .shadow(
@@ -438,16 +438,117 @@ public struct LunaWidgetCardView: View {
         }
     }
 
+    // MARK: - 苹果原生选项视觉令牌与勾选指示器
+
+    private func optionSurfaceFill(selected: Bool) -> Color {
+        selected
+            ? LunaColors.accentSoft
+            : Color.lunaDynamicRGBA(light: (1, 1, 1, 0.95), dark: (1, 1, 1, 0.055))
+    }
+
+    private func optionBorderColor(selected: Bool) -> Color {
+        selected
+            ? LunaColors.accent.opacity(0.55)
+            : Color.lunaDynamicRGBA(light: (0, 0, 0, 0.09), dark: (1, 1, 1, 0.11))
+    }
+
+    private func optionShadowColor(selected: Bool) -> Color {
+        selected
+            ? LunaColors.accent.opacity(0.08)
+            : Color.lunaDynamicRGBA(light: (0, 0, 0, 0.03), dark: (0, 0, 0, 0.0))
+    }
+
+    private func checkboxIndicator(checked: Bool) -> some View {
+        let boxShape = RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+        return ZStack {
+            boxShape
+                .fill(
+                    checked
+                        ? LunaColors.accent
+                        : Color.lunaDynamicRGBA(light: (1, 1, 1, 0.85), dark: (1, 1, 1, 0.04))
+                )
+            boxShape
+                .strokeBorder(
+                    checked
+                        ? LunaColors.accent
+                        : Color.lunaDynamicRGBA(light: (0, 0, 0, 0.24), dark: (1, 1, 1, 0.28)),
+                    lineWidth: checked ? 0 : 1.4
+                )
+            if checked {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundStyle(.white)
+                    .transition(.scale(scale: 0.6).combined(with: .opacity))
+            }
+        }
+        .frame(width: 19, height: 19)
+        .animation(.easeOut(duration: 0.15), value: checked)
+    }
+
+    private func radioIndicator(selected: Bool) -> some View {
+        ZStack {
+            Circle()
+                .fill(
+                    selected
+                        ? LunaColors.accent
+                        : Color.lunaDynamicRGBA(light: (1, 1, 1, 0.85), dark: (1, 1, 1, 0.04))
+                )
+            Circle()
+                .strokeBorder(
+                    selected
+                        ? LunaColors.accent
+                        : Color.lunaDynamicRGBA(light: (0, 0, 0, 0.24), dark: (1, 1, 1, 0.28)),
+                    lineWidth: selected ? 0 : 1.4
+                )
+            if selected {
+                Circle()
+                    .fill(.white)
+                    .frame(width: 7, height: 7)
+                    .transition(.scale(scale: 0.5).combined(with: .opacity))
+            }
+        }
+        .frame(width: 19, height: 19)
+        .animation(.easeOut(duration: 0.15), value: selected)
+    }
+
+    private func listCheckIndicator(selected: Bool) -> some View {
+        ZStack {
+            Circle()
+                .fill(
+                    selected
+                        ? LunaColors.accent
+                        : Color.lunaDynamicRGBA(light: (1, 1, 1, 0.85), dark: (1, 1, 1, 0.04))
+                )
+            Circle()
+                .strokeBorder(
+                    selected
+                        ? LunaColors.accent
+                        : Color.lunaDynamicRGBA(light: (0, 0, 0, 0.24), dark: (1, 1, 1, 0.28)),
+                    lineWidth: selected ? 0 : 1.4
+                )
+            if selected {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundStyle(.white)
+                    .transition(.scale(scale: 0.6).combined(with: .opacity))
+            }
+        }
+        .frame(width: 19, height: 19)
+        .animation(.easeOut(duration: 0.15), value: selected)
+    }
+
     // MARK: - ListView
 
     private func renderListView(_ node: LunaWidgetNode) -> some View {
         let items = node.children ?? [], selectableFn = node.name
-        return VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: 7) {
             ForEach(Array(items.enumerated()), id: \.offset) { idx, item in
                 let val = item.value ?? item.firstReadableText ?? String(idx + 1)
                 let isSelected: Bool = selectableFn.map { fn in
                     (otherValues[fn] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (fieldValues[fn]?.textValue ?? "") == val
                 } ?? false
+                let rowShape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+                let isRowDisabled = (selectableFn == nil && item.onClickAction == nil) || (isSettled && item.onClickAction?.isOpenURL != true)
                 Button {
                     guard !isSubmitting else { return }
                     if let fn = selectableFn {
@@ -457,16 +558,18 @@ public struct LunaWidgetCardView: View {
                         handleActionTap(ref: item.nodeId ?? item.id, label: item.firstReadableText ?? val, action: action)
                     }
                 } label: {
-                    HStack(alignment: .center, spacing: 10) {
+                    HStack(alignment: .center, spacing: 11) {
                         if selectableFn != nil {
-                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle").font(.body.weight(.medium))
-                                .foregroundStyle(isSelected ? LunaColors.accent : LunaColors.tertiaryText)
+                            listCheckIndicator(selected: isSelected)
                         }
                         VStack(alignment: .leading, spacing: 3) {
                             if let subs = item.children, !subs.isEmpty {
                                 ForEach(Array(subs.enumerated()), id: \.offset) { _, sub in renderNode(sub, formSubmitAction: nil) }
                             } else {
-                                Text(item.firstReadableText ?? val).font(.subheadline).foregroundStyle(LunaColors.primaryText)
+                                Text(item.firstReadableText ?? val)
+                                    .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                                    .foregroundStyle(LunaColors.primaryText)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                         if selectableFn == nil, let action = item.onClickAction {
@@ -474,11 +577,16 @@ public struct LunaWidgetCardView: View {
                         }
                     }
                     .padding(.horizontal, 12).padding(.vertical, 10)
-                    .background(isSelected ? LunaColors.accentSoft : LunaColors.surfaceSecondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(isSelected ? LunaColors.accent.opacity(0.45) : LunaColors.separator, lineWidth: isSelected ? 1 : 0.5))
+                    .frame(minHeight: 42)
+                    .background(optionSurfaceFill(selected: isSelected), in: rowShape)
+                    .overlay(rowShape.strokeBorder(optionBorderColor(selected: isSelected), lineWidth: isSelected ? 1.15 : 0.75))
+                    .shadow(color: optionShadowColor(selected: isSelected), radius: isSelected ? 3 : 1.5, y: 1)
+                    .contentShape(rowShape)
+                    .opacity(isRowDisabled && !isSelected ? 0.56 : 1)
                 }
-                .buttonStyle(.plain)
-                .disabled((selectableFn == nil && item.onClickAction == nil) || (isSettled && item.onClickAction?.isOpenURL != true))
+                .buttonStyle(LunaTactileButtonStyle(scale: 0.985))
+                .animation(.easeOut(duration: 0.16), value: isSelected)
+                .disabled(isRowDisabled)
             }
             if node.allowOther == true, let fn = selectableFn { otherOptionInput(for: fn, disabled: isSettled || node.disabled == true) }
         }
@@ -569,42 +677,71 @@ public struct LunaWidgetCardView: View {
     private func styledActionButton(
         ref: String, label: String, action: LunaWidgetAction?, role: WidgetButtonVisualRole,
         startIcon: String? = nil, endIcon: String? = nil, isNodeDisabled: Bool = false,
-        fullWidth: Bool = true, isCapsule: Bool = false
+        fullWidth: Bool = true, isCapsule: Bool = false, compactHeight: CGFloat? = nil
     ) -> some View {
         let isOpenURL = action?.isOpenURL == true
         let isThisSubmitting = isSubmitting && submittingRef == ref
         let isPicked = isSettled && (serverSettled?.ref == ref || localReceipt?.label == label)
         let isDisabled = isNodeDisabled || isSubmitting || (isSettled && !isOpenURL) || action == nil
 
-        let fg: Color = isPicked ? LunaColors.success : (role == .primary || role == .danger ? .white : (role == .secondary ? LunaColors.primaryText : LunaColors.secondaryText))
-        let bg: Color = isPicked ? LunaColors.success.opacity(0.14) : (role == .primary ? LunaColors.accent : (role == .danger ? LunaColors.danger : (role == .secondary ? LunaColors.surfaceElevated : LunaColors.surfaceRecessed.opacity(0.72))))
-        let border: Color = isPicked ? LunaColors.success.opacity(0.45) : (role == .secondary ? Color.lunaDynamicRGBA(light: (0, 0, 0, 0.09), dark: (1, 1, 1, 0.12)) : (role == .cancel ? LunaColors.separator : .clear))
-        let borderW: CGFloat = isPicked ? 0.9 : (role == .secondary ? 0.7 : (role == .cancel ? 0.55 : 0))
-        let radius: CGFloat = isCapsule ? 999 : 10
+        let fg: Color = isPicked
+            ? LunaColors.success
+            : (role == .primary || role == .danger ? .white : (role == .secondary ? LunaColors.primaryText : LunaColors.secondaryText))
+        let bg: Color = isPicked
+            ? LunaColors.success.opacity(0.13)
+            : (role == .primary
+                ? LunaColors.accent
+                : (role == .danger
+                    ? LunaColors.danger
+                    : (role == .secondary
+                        ? Color.lunaDynamicRGBA(light: (1, 1, 1, 0.96), dark: (1, 1, 1, 0.08))
+                        : Color.lunaDynamicRGBA(light: (0, 0, 0, 0.035), dark: (1, 1, 1, 0.035)))))
+        let border: Color = isPicked
+            ? LunaColors.success.opacity(0.48)
+            : (role == .primary || role == .danger
+                ? Color.white.opacity(0.14)
+                : (role == .secondary
+                    ? Color.lunaDynamicRGBA(light: (0, 0, 0, 0.10), dark: (1, 1, 1, 0.13))
+                    : Color.lunaDynamicRGBA(light: (0, 0, 0, 0.08), dark: (1, 1, 1, 0.09))))
+        let borderW: CGFloat = isPicked ? 1.05 : (role == .secondary ? 0.8 : (role == .cancel ? 0.65 : 0.5))
+        let radius: CGFloat = isCapsule ? 999 : 11
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let targetMinHeight: CGFloat = compactHeight ?? (compact ? 35 : 38)
+        let labelFont: Font = (compact ? Font.footnote : Font.subheadline).weight(
+            role == .primary || role == .danger ? .semibold : (role == .cancel ? .regular : .medium)
+        )
 
         return Button {
             if let action { handleActionTap(ref: ref, label: label, action: action) }
         } label: {
-            HStack(spacing: 4.5) {
+            HStack(spacing: 5) {
                 if isThisSubmitting { ProgressView().controlSize(.mini).tint(fg) }
-                else if isPicked { Image(systemName: "checkmark").font(.caption2.weight(.bold)) }
-                else if let startIcon { Image(systemName: Self.sfSymbol(for: startIcon)).font(.caption2.weight(.semibold)) }
+                else if isPicked { Image(systemName: "checkmark.circle.fill").font(.caption.weight(.semibold)) }
+                else if let startIcon { Image(systemName: Self.sfSymbol(for: startIcon)).font(.caption.weight(.semibold)) }
                 Text(label)
-                    .font(.footnote.weight(role == .cancel ? .regular : .medium))
+                    .font(labelFont)
                     .lineLimit(isCapsule ? 1 : 2)
                     .multilineTextAlignment(.center)
                     .minimumScaleFactor(0.88)
                     .fixedSize(horizontal: isCapsule, vertical: false)
                 if isOpenURL { Image(systemName: "arrow.up.right").font(.caption2.weight(.semibold)).opacity(0.85) }
-                else if let endIcon { Image(systemName: Self.sfSymbol(for: endIcon)).font(.caption2.weight(.semibold)) }
+                else if let endIcon { Image(systemName: Self.sfSymbol(for: endIcon)).font(.caption.weight(.semibold)) }
             }
             .foregroundStyle(fg)
-            .padding(.horizontal, isCapsule ? 13 : 12)
-            .padding(.vertical, isCapsule ? 7.5 : 8)
-            .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: 34)
+            .padding(.horizontal, isCapsule ? 15 : 14)
+            .padding(.vertical, compact ? 7.5 : 8.5)
+            .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: targetMinHeight)
             .fixedSize(horizontal: isCapsule, vertical: false)
-            .background(bg, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(border, lineWidth: borderW))
+            .background(bg, in: shape)
+            .overlay(shape.strokeBorder(border, lineWidth: borderW))
+            .shadow(
+                color: role == .primary
+                    ? LunaColors.accent.opacity(0.18)
+                    : (role == .secondary ? Color.lunaDynamicRGBA(light: (0, 0, 0, 0.04), dark: (0, 0, 0, 0.0)) : .clear),
+                radius: role == .primary ? 4 : 2,
+                y: 1
+            )
+            .contentShape(shape)
             .opacity(isDisabled && !isPicked && !isOpenURL ? 0.44 : 1)
         }
         .buttonStyle(LunaTactileButtonStyle(scale: 0.97))
@@ -639,30 +776,46 @@ public struct LunaWidgetCardView: View {
         let selectedVal = fieldValues[fn]?.textValue ?? ""
         let hasOther = !(otherValues[fn] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
-        return VStack(alignment: .leading, spacing: 7) {
+        return VStack(alignment: .leading, spacing: 8) {
             if let label = node.label?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty { fieldHeader(label: label, required: node.required == true) }
             if node.direction == "row" {
                 renderOptionButtonGroup(options: options, selectedValue: selectedVal, hasOtherText: hasOther, disabled: disabled) {
                     LunaHaptics.selection(); fieldValues[fn] = .text($0.value); otherValues[fn] = ""
                 }
             } else {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 7) {
                     ForEach(options) { opt in
                         let isSelected = !hasOther && selectedVal == opt.value
+                        let isOptionDisabled = disabled || opt.disabled == true
+                        let rowShape = RoundedRectangle(cornerRadius: 11, style: .continuous)
                         Button { LunaHaptics.selection(); fieldValues[fn] = .text(opt.value); otherValues[fn] = "" } label: {
-                            HStack(spacing: 9) {
-                                Image(systemName: isSelected ? "largecircle.fill.circle" : "circle").font(.body.weight(.medium))
-                                    .foregroundStyle(isSelected ? LunaColors.accent : LunaColors.tertiaryText)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(opt.label).font(.subheadline.weight(isSelected ? .semibold : .regular)).foregroundStyle(LunaColors.primaryText)
-                                    if let desc = opt.description, !desc.isEmpty { Text(desc).font(.caption2).foregroundStyle(LunaColors.secondaryText) }
+                            HStack(alignment: .center, spacing: 11) {
+                                radioIndicator(selected: isSelected)
+                                VStack(alignment: .leading, spacing: 2.5) {
+                                    Text(opt.label)
+                                        .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                                        .foregroundStyle(LunaColors.primaryText)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    if let desc = opt.description, !desc.isEmpty {
+                                        Text(desc)
+                                            .font(.caption)
+                                            .foregroundStyle(LunaColors.secondaryText)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
                                 }
                                 Spacer(minLength: 4)
                             }
-                            .padding(.horizontal, 11).padding(.vertical, 9)
-                            .background(isSelected ? LunaColors.accentSoft : LunaColors.surfaceSecondary, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(isSelected ? LunaColors.accent.opacity(0.42) : LunaColors.separator, lineWidth: isSelected ? 0.9 : 0.5))
-                        }.buttonStyle(.plain).disabled(disabled || opt.disabled == true)
+                            .padding(.horizontal, 12).padding(.vertical, 10)
+                            .frame(minHeight: 42)
+                            .background(optionSurfaceFill(selected: isSelected), in: rowShape)
+                            .overlay(rowShape.strokeBorder(optionBorderColor(selected: isSelected), lineWidth: isSelected ? 1.15 : 0.75))
+                            .shadow(color: optionShadowColor(selected: isSelected), radius: isSelected ? 3 : 1.5, y: 1)
+                            .contentShape(rowShape)
+                            .opacity(isOptionDisabled && !isSelected ? 0.56 : 1)
+                        }
+                        .buttonStyle(LunaTactileButtonStyle(scale: 0.985))
+                        .animation(.easeOut(duration: 0.16), value: isSelected)
+                        .disabled(isOptionDisabled)
                     }
                 }
             }
@@ -728,8 +881,9 @@ public struct LunaWidgetCardView: View {
         let checkedCount = fields.filter { fieldValues[$0.fieldName]?.boolValue ?? $0.defaultChecked }.count
         let allChecked = checkedCount == fields.count
         return HStack(spacing: 8) {
-            Text("已选 \(checkedCount)/\(fields.count) 项")
-                .font(.caption2.weight(.medium))
+            Text("已选 \(checkedCount) / \(fields.count) 项")
+                .font(.caption.weight(.medium))
+                .monospacedDigit()
                 .foregroundStyle(LunaColors.secondaryText)
             Spacer(minLength: 4)
             Button {
@@ -739,14 +893,29 @@ public struct LunaWidgetCardView: View {
                     fieldValues[f.fieldName] = .bool(nextValue)
                 }
             } label: {
-                Label(allChecked ? "取消全选" : "全选", systemImage: allChecked ? "checkmark.square.fill" : "checklist")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(allChecked ? LunaColors.secondaryText : LunaColors.accent)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(allChecked ? LunaColors.surfaceSecondary : LunaColors.accentSoft, in: Capsule())
+                HStack(spacing: 4) {
+                    Image(systemName: allChecked ? "checkmark.square.fill" : "checklist")
+                        .font(.caption2.weight(.semibold))
+                    Text(allChecked ? "取消全选" : "全选")
+                        .font(.caption.weight(.semibold))
+                }
+                .foregroundStyle(allChecked ? LunaColors.secondaryText : LunaColors.accent)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(
+                    allChecked
+                        ? Color.lunaDynamicRGBA(light: (0, 0, 0, 0.05), dark: (1, 1, 1, 0.07))
+                        : LunaColors.accentSoft,
+                    in: Capsule()
+                )
+                .overlay(
+                    Capsule().strokeBorder(
+                        allChecked ? LunaColors.separator : LunaColors.accent.opacity(0.32),
+                        lineWidth: 0.7
+                    )
+                )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(LunaTactileButtonStyle(scale: 0.96))
             .accessibilityIdentifier("widget.checkboxSelectAll")
         }
         .padding(.bottom, 2)
@@ -755,17 +924,32 @@ public struct LunaWidgetCardView: View {
     private func renderCheckbox(_ node: LunaWidgetNode) -> some View {
         let fn = node.name ?? node.id, disabled = isSettled || (node.disabled == true)
         let checked = fieldValues[fn]?.boolValue ?? (node.defaultChecked == true)
+        let rowShape = RoundedRectangle(cornerRadius: 11, style: .continuous)
         return Button {
             guard !disabled else { return }
-            LunaHaptics.selection(); fieldValues[fn] = .bool(!checked)
+            LunaHaptics.selection()
+            fieldValues[fn] = .bool(!checked)
         } label: {
-            HStack(spacing: 9) {
-                Image(systemName: checked ? "checkmark.square.fill" : "square").font(.body.weight(.medium))
-                    .foregroundStyle(checked ? LunaColors.accent : LunaColors.tertiaryText)
-                Text(node.label ?? fn).font(.subheadline).foregroundStyle(LunaColors.primaryText)
+            HStack(alignment: .center, spacing: 11) {
+                checkboxIndicator(checked: checked)
+                Text(node.label ?? fn)
+                    .font(.subheadline.weight(checked ? .medium : .regular))
+                    .foregroundStyle(LunaColors.primaryText)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 4)
-            }.padding(.vertical, 4)
-        }.buttonStyle(.plain).disabled(disabled)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
+            .background(optionSurfaceFill(selected: checked), in: rowShape)
+            .overlay(rowShape.strokeBorder(optionBorderColor(selected: checked), lineWidth: checked ? 1.15 : 0.75))
+            .shadow(color: optionShadowColor(selected: checked), radius: checked ? 3 : 1.5, y: 1)
+            .contentShape(rowShape)
+            .opacity(disabled && !checked ? 0.56 : 1)
+        }
+        .buttonStyle(LunaTactileButtonStyle(scale: 0.985))
+        .animation(.easeOut(duration: 0.16), value: checked)
+        .disabled(disabled)
     }
 
     private func renderDateTimePicker(_ node: LunaWidgetNode, components: DatePickerComponents, formatter: DateFormatter) -> some View {
@@ -860,29 +1044,45 @@ public struct LunaWidgetCardView: View {
         let maxLen = options.map { $0.label.trimmingCharacters(in: .whitespacesAndNewlines).count }.max() ?? 0
         let useFlow = options.count >= 2 && maxLen <= 12
         let useTwoCol = !useFlow && options.count >= 2 && options.count <= 6 && maxLen <= 18
-        let radius: CGFloat = useFlow ? 999 : 8
+        let radius: CGFloat = useFlow ? 999 : 11
+        let chipShape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         let chips = ForEach(options) { opt in
             let isSelected = !hasOtherText && selectedValue == opt.value
+            let isOptDisabled = disabled || opt.disabled == true
             Button { onSelect(opt) } label: {
-                HStack(spacing: 4) {
-                    if isSelected { Image(systemName: "checkmark").font(.caption2.weight(.bold)) }
-                    Text(opt.label).font(.caption.weight(isSelected ? .semibold : .medium))
-                        .lineLimit(useFlow ? 1 : 2).multilineTextAlignment(.center).minimumScaleFactor(0.85)
+                HStack(spacing: 5) {
+                    if isSelected {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .transition(.scale(scale: 0.6).combined(with: .opacity))
+                    }
+                    Text(opt.label)
+                        .font(.footnote.weight(isSelected ? .semibold : .medium))
+                        .lineLimit(useFlow ? 1 : 2)
+                        .multilineTextAlignment(.center)
+                        .minimumScaleFactor(0.86)
                 }
                 .foregroundStyle(isSelected ? LunaColors.accent : LunaColors.primaryText)
-                .padding(.horizontal, useFlow ? 10 : 9).padding(.vertical, 5)
-                .frame(maxWidth: useFlow ? nil : .infinity, minHeight: 28)
-                .background(isSelected ? LunaColors.accentSoft : LunaColors.surfaceElevated, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(isSelected ? LunaColors.accent.opacity(0.5) : Color.lunaDynamicRGBA(light: (0, 0, 0, 0.09), dark: (1, 1, 1, 0.12)), lineWidth: isSelected ? 0.9 : 0.7))
-            }.buttonStyle(LunaTactileButtonStyle(scale: 0.97)).disabled(disabled || opt.disabled == true)
+                .padding(.horizontal, useFlow ? 13 : 12)
+                .padding(.vertical, 8)
+                .frame(maxWidth: useFlow ? nil : .infinity, minHeight: 36)
+                .background(optionSurfaceFill(selected: isSelected), in: chipShape)
+                .overlay(chipShape.strokeBorder(optionBorderColor(selected: isSelected), lineWidth: isSelected ? 1.15 : 0.75))
+                .shadow(color: optionShadowColor(selected: isSelected), radius: isSelected ? 3 : 1.5, y: 1)
+                .contentShape(chipShape)
+                .opacity(isOptDisabled && !isSelected ? 0.52 : 1)
+            }
+            .buttonStyle(LunaTactileButtonStyle(scale: 0.97))
+            .animation(.easeOut(duration: 0.16), value: isSelected)
+            .disabled(isOptDisabled)
         }
         return Group {
             if useFlow {
-                LunaCompactFlowLayout(horizontalSpacing: 6, verticalSpacing: 5) { chips }
+                LunaCompactFlowLayout(horizontalSpacing: 8, verticalSpacing: 8) { chips }
             } else if useTwoCol {
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 5), GridItem(.flexible(), spacing: 5)], spacing: 5) { chips }
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) { chips }
             } else {
-                VStack(spacing: 4.5) { chips }
+                VStack(spacing: 7) { chips }
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -917,14 +1117,14 @@ public struct LunaWidgetCardView: View {
             return t.count <= 5 ? t : "提交"
         }
 
-        return HStack(spacing: 6) {
-            HStack(spacing: 5) {
+        return HStack(alignment: .center, spacing: 8) {
+            HStack(alignment: .center, spacing: 6) {
                 Image(systemName: "note.text")
-                    .font(.caption2.weight(.semibold))
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(isNoteFocused || hasText ? LunaColors.accent : LunaColors.tertiaryText)
 
                 TextField(placeholderText, text: currentNoteBinding)
-                    .font(.caption)
+                    .font(.footnote)
                     .foregroundStyle(LunaColors.primaryText)
                     .focused($isNoteFocused)
                     .submitLabel(.send)
@@ -949,17 +1149,17 @@ public struct LunaWidgetCardView: View {
                     .accessibilityLabel("清空备注")
                 }
             }
-            .padding(.horizontal, 8.5)
-            .padding(.vertical, 5.5)
-            .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
-            .background(LunaColors.background, in: RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+            .background(LunaColors.background, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .strokeBorder(
                         isNoteFocused
                             ? LunaColors.accent.opacity(0.65)
                             : Color.lunaDynamicRGBA(light: (0, 0, 0, 0.13), dark: (1, 1, 1, 0.15)),
-                        lineWidth: isNoteFocused ? 1.1 : 0.75
+                        lineWidth: isNoteFocused ? 1.15 : 0.75
                     )
             )
             .disabled(isNoteDisabled)
@@ -973,7 +1173,8 @@ public struct LunaWidgetCardView: View {
                     role: hasText ? .primary : .secondary,
                     isNodeDisabled: btn.disabled == true,
                     fullWidth: false,
-                    isCapsule: false
+                    isCapsule: false,
+                    compactHeight: 36
                 )
             } else if let btn = companionBtn, let title = companionCompactTitle, hasText {
                 styledActionButton(
@@ -983,7 +1184,8 @@ public struct LunaWidgetCardView: View {
                     role: .primary,
                     isNodeDisabled: btn.disabled == true,
                     fullWidth: false,
-                    isCapsule: false
+                    isCapsule: false,
+                    compactHeight: 36
                 )
             } else if hasText {
                 styledActionButton(
@@ -993,11 +1195,12 @@ public struct LunaWidgetCardView: View {
                     role: .primary,
                     startIcon: "send",
                     fullWidth: false,
-                    isCapsule: false
+                    isCapsule: false,
+                    compactHeight: 36
                 )
             }
         }
-        .padding(.top, 1)
+        .padding(.top, 2)
     }
 
     private func rootActionFooter(confirm: LunaWidgetButtonSpec?, cancel: LunaWidgetButtonSpec?) -> some View {

@@ -1045,6 +1045,8 @@ private struct MacScrollFocusObserverModifier: ViewModifier {
                 } action: { old, new in
                     lastDistanceFromBottom = new.distanceFromBottom
                     guard Date() >= programmaticScrollUntil else { return }
+                    // 仅内容/容器高度变化（图片异步撑高、流式吐字）而视口未滚动时，不误判为用户上滑脱锁
+                    if !isUserScrolling && abs(new.offsetY - old.offsetY) < 0.5 { return }
                     let upwardDelta = max(0, old.offsetY - new.offsetY)
                     // 涵盖触控板拖拽与离散鼠标滚轮上滚
                     let effectiveUserScrolling = isUserScrolling || upwardDelta > LunaChatCollectionAnchorPolicy.leaveBottomUpwardDelta
