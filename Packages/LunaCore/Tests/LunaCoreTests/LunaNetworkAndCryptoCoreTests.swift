@@ -483,4 +483,212 @@ struct LunaNetworkAndCryptoCoreTests {
         )
         #expect(switchedBlankEnv.serverEnvironmentId.isEmpty)
     }
+
+    @Test("v3 配对二维码与连接密钥完整保留直连自签证书指纹、serverId 且中转不绑指纹")
+    func v3PairURLPreservesDirectCertFingerprintAndServerId() {
+        let sharedFP = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        let customIPv6FP = "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+        let lanSpec = LunaPairEndpointSpec(kind: .lan, url: "https://10.0.0.10:46619", priority: 10, certFingerprint: sharedFP)
+        let ipv6Spec = LunaPairEndpointSpec(kind: .ipv6Direct, url: "https://[2001:db8::10]:46619", priority: 25, certFingerprint: customIPv6FP)
+        let relaySpec = LunaPairEndpointSpec(kind: .publicEndpoint, url: "https://relay.example.com", priority: 50, certFingerprint: sharedFP)
+        let exp = Date().timeIntervalSince1970 + 300
+
+        let qrURL = LunaPairPayloadParser.buildV3PairURL(
+            pairCode: "omb_pair_demo_123456",
+            expiresAtEpochSeconds: exp,
+            envId: "env-host-01",
+            serverId: "luna-demo-srv-01",
+            directConnectCertFingerprint: sharedFP,
+            hostName: "Studio",
+            endpoints: [lanSpec, ipv6Spec, relaySpec]
+        )
+        #expect(qrURL != nil)
+
+        let parsed = LunaPairPayloadParser.parse(raw: qrURL!)
+        #expect(parsed != nil)
+        #expect(parsed?.format == .lunaPairV3)
+        #expect(parsed?.envId == "env-host-01")
+        #expect(parsed?.serverId == "luna-demo-srv-01")
+        #expect(parsed?.directConnectCertFingerprint == sharedFP)
+        #expect(parsed?.endpoints.count == 3)
+
+        let parsedLAN = parsed?.endpoints.first(where: { $0.kind == .lan })
+        let parsedIPv6 = parsed?.endpoints.first(where: { $0.kind == .ipv6Direct })
+        let parsedRelay = parsed?.endpoints.first(where: { $0.kind == .publicEndpoint })
+        #expect(parsedLAN?.url == "https://10.0.0.10:46619")
+        #expect(parsedLAN?.certFingerprint == sharedFP)
+        #expect(parsedIPv6?.certFingerprint == customIPv6FP)
+        // 公网中转走公共 CA，绝不绑定自签直连指纹
+        #expect(parsedRelay?.certFingerprint == nil)
+
+        // LUNA-KEY-3 连接密钥往返同样完整保留指纹与 serverId
+        let key = LunaPairPayloadParser.makeConnectionKey(from: qrURL!)
+        #expect(key != nil)
+        let parsedKey = LunaPairPayloadParser.parse(raw: key!)
+        #expect(parsedKey?.serverId == "luna-demo-srv-01")
+        #expect(parsedKey?.directConnectCertFingerprint == sharedFP)
+        #expect(parsedKey?.endpoints.first(where: { $0.kind == .lan })?.certFingerprint == sharedFP)
+    }
+
+    @Test("v2 静态配对码支持多通道端点、直连证书指纹与 serverId 解析")
+    func v2LegacyJSONSupportsMultiEndpointsAndCertFingerprint() {
+        let fp = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let v2JSON = """
+        {
+          "v": 2,
+          "type": "luna-unified-pair",
+          "mausBotURL": "https://10.0.0.10:46619",
+          "mausBotToken": "tok-legacy-demo",
+          "envId": "env-v2-01",
+          "serverId": "luna-v2-srv",
+          "certFp": "\(fp)",
+          "endpoints": [
+            {"kind": "lan", "url": "https://10.0.0.10:46619", "p": 10},
+            {"kind": "public", "url": "https://relay.example.com", "p": 50}
+          ]
+        }
+        """
+        let parsed = LunaPairPayloadParser.parse(raw: v2JSON)
+        #expect(parsed != nil)
+        #expect(parsed?.format == .lunaUnifiedV2)
+        #expect(parsed?.serverId == "luna-v2-srv")
+        #expect(parsed?.directConnectCertFingerprint == fp)
+        #expect(parsed?.endpoints.count == 2)
+        #expect(parsed?.endpoints.first(where: { $0.kind == .lan })?.certFingerprint == fp)
+        #expect(parsed?.endpoints.first(where: { $0.kind == .publicEndpoint })?.certFingerprint == nil)
+    }
+
+    @Test("首次配对三级竞速：LAN/IPv6 不可达时按分级超时自动回退公网中转并核验 serverId")
+    func staggeredRaceFallsBackToRelayWhenDirectFailsAndRespectsTierTimeouts() async {
+        let lan = LunaPairEndpointSpec(kind: .lan, url: "https://10.0.0.10:46619", priority: 10)
+        let ipv6 = LunaPairEndpointSpec(kind: .ipv6Direct, url: "https://[2001:db8::10]:46619", priority: 25)
+        let relay = LunaPairEndpointSpec(kind: .publicEndpoint, url: "https://relay.example.com", priority: 50)
+
+        let winner = await LunaHappyEyeballsRacer.raceStaggered(
+            candidates: [lan, ipv6, relay],
+            expectedEnvId: "env-host-01",
+            expectedServerId: "luna-demo-srv-01",
+            isOnCellularOnly: false,
+            skipIPv6Direct: false,
+            tier1DelayMs: 0,
+            tier2DelayMs: 20,
+            tier3DelayMs: 40,
+            timeoutSeconds: nil
+        ) { spec, timeout in
+            switch spec.kind {
+            case .lan:
+                #expect(timeout == LunaHappyEyeballsRacer.tier1TimeoutSeconds)
+                return LunaEndpointProbeOutcome(endpoint: spec, reachable: false, latencyMs: 15, errorCode: "ECONNREFUSED")
+            case .ipv6Direct:
+                #expect(timeout == LunaHappyEyeballsRacer.tier2TimeoutSeconds)
+                return LunaEndpointProbeOutcome(endpoint: spec, reachable: false, latencyMs: 25, errorCode: "TIMED_OUT")
+            default:
+                // 确认 L3 公网中转拿到完整的 4.5s 分级超时而非 1.2s 硬截断
+                #expect(timeout == LunaHappyEyeballsRacer.tier3TimeoutSeconds)
+                return LunaEndpointProbeOutcome(
+                    endpoint: spec,
+                    reachable: true,
+                    latencyMs: 180,
+                    returnedEnvId: nil,
+                    returnedServerId: "luna-demo-srv-01",
+                    hostName: "Studio"
+                )
+            }
+        }
+
+        #expect(winner != nil)
+        #expect(winner?.endpoint.kind == .publicEndpoint)
+        #expect(winner?.returnedServerId == "luna-demo-srv-01")
+    }
+
+    @Test("正规 IPv6 域名严禁绑定自签 SPKI 指纹，仅局域网与裸 IPv6 字面量入钉扎表")
+    func ipv6DomainNeverPinsSelfSignedFingerprint() {
+        let validFP = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+        #expect(LunaPairPayloadParser.requiresDirectTLSPinning(urlString: "https://10.0.0.10:46619", kind: .lan) == true)
+        #expect(LunaPairPayloadParser.requiresDirectTLSPinning(urlString: "https://[2001:db8::1]:46619", kind: .ipv6Direct) == true)
+        #expect(LunaPairPayloadParser.requiresDirectTLSPinning(urlString: "https://v6.example.com:46619", kind: .ipv6Direct) == false)
+        #expect(LunaPairPayloadParser.requiresDirectTLSPinning(urlString: "https://relay.example.com", kind: .publicEndpoint) == false)
+
+        let sanitizedDomain = LunaPairPayloadParser.sanitizeEndpoint(
+            url: "https://v6.example.com:46619",
+            explicitKind: "ipv6_direct",
+            certFingerprint: validFP
+        )
+        #expect(sanitizedDomain.spec?.kind == .ipv6Direct)
+        #expect(sanitizedDomain.spec?.certFingerprint == nil)
+
+        let sanitizedLiteral = LunaPairPayloadParser.sanitizeEndpoint(
+            url: "https://[2001:db8::1]:46619",
+            explicitKind: "ipv6_direct",
+            certFingerprint: validFP
+        )
+        #expect(sanitizedLiteral.spec?.certFingerprint == validFP)
+
+        let pinStore = LunaDirectTLSPinningStore(userDefaults: nil)
+        pinStore.replacePins(from: [
+            LunaPairEndpointSpec(kind: .lan, url: "https://10.0.0.10:46619", certFingerprint: validFP),
+            LunaPairEndpointSpec(kind: .ipv6Direct, url: "https://[2001:db8::1]:46619", certFingerprint: validFP),
+            LunaPairEndpointSpec(kind: .ipv6Direct, url: "https://v6.example.com:46619", certFingerprint: validFP)
+        ])
+        pinStore.registerPin(urlString: "https://v6.example.com:46619", fingerprint: validFP)
+
+        #expect(pinStore.expectedFingerprint(host: "10.0.0.10", port: 46619) == validFP)
+        #expect(pinStore.expectedFingerprint(host: "2001:db8::1", port: 46619) == validFP)
+        #expect(pinStore.expectedFingerprint(host: "v6.example.com", port: 46619) == nil)
+    }
+
+    @Test("服务端仅下发裸 IPv6 时只替换旧裸 IPv6，不误删正规 IPv6 域名端点；关开关时一并清理")
+    func authoritativeServerMergePreservesIPv6DomainWhenServerOnlySendsLiteral() {
+        let validFP = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        let existing: [LunaPairEndpointSpec] = [
+            LunaPairEndpointSpec(kind: .lan, url: "https://10.0.0.10:40001", priority: 10, certFingerprint: validFP),
+            LunaPairEndpointSpec(kind: .ipv6Direct, url: "https://v6.example.com:46619", priority: 20, certFingerprint: nil),
+            LunaPairEndpointSpec(kind: .ipv6Direct, url: "https://[2001:db8::old]:40001", priority: 25, certFingerprint: validFP),
+            LunaPairEndpointSpec(kind: .publicEndpoint, url: "https://relay.example.com", priority: 40)
+        ]
+
+        // 1. 服务端仅下发新裸 IPv6 + 新 LAN：淘汰旧裸 IPv6 与旧 LAN，完好保留正规 IPv6 域名与 Relay
+        let serverLiteralOnly: [LunaPairEndpointSpec] = [
+            LunaPairEndpointSpec(kind: .lan, url: "https://10.0.0.10:46619", priority: 10, certFingerprint: validFP),
+            LunaPairEndpointSpec(kind: .ipv6Direct, url: "https://[2001:db8::new]:46619", priority: 20, certFingerprint: validFP),
+            LunaPairEndpointSpec(kind: .publicEndpoint, url: "https://relay.example.com", priority: 40)
+        ]
+        let merged1 = LunaEndpointListMerger.mergeAuthoritativeServerEndpoints(
+            existing: existing,
+            serverEndpoints: serverLiteralOnly,
+            ipv6DirectEnabled: true
+        )
+        let urls1 = Set(merged1.map(\.url))
+        #expect(urls1.contains("https://v6.example.com:46619"))
+        #expect(urls1.contains("https://[2001:db8::new]:46619"))
+        #expect(!urls1.contains("https://[2001:db8::old]:40001"))
+        #expect(urls1.contains("https://10.0.0.10:46619"))
+        #expect(!urls1.contains("https://10.0.0.10:40001"))
+        #expect(urls1.contains("https://relay.example.com"))
+
+        // 2. 服务端下发新 IPv6 域名时替换旧 IPv6 域名
+        let serverDomainOnly: [LunaPairEndpointSpec] = [
+            LunaPairEndpointSpec(kind: .ipv6Direct, url: "https://v6.example.com:51234", priority: 20, certFingerprint: nil),
+            LunaPairEndpointSpec(kind: .publicEndpoint, url: "https://relay.example.com", priority: 40)
+        ]
+        let merged2 = LunaEndpointListMerger.mergeAuthoritativeServerEndpoints(
+            existing: merged1,
+            serverEndpoints: serverDomainOnly,
+            ipv6DirectEnabled: true
+        )
+        let urls2 = Set(merged2.map(\.url))
+        #expect(urls2.contains("https://v6.example.com:51234"))
+        #expect(!urls2.contains("https://v6.example.com:46619"))
+        #expect(urls2.contains("https://[2001:db8::new]:46619"))
+
+        // 3. 服务端关闭 ipv6DirectEnabled=false：两类 IPv6 端点一并清理，保留 Relay
+        let mergedDisabled = LunaEndpointListMerger.mergeAuthoritativeServerEndpoints(
+            existing: merged2,
+            serverEndpoints: [LunaPairEndpointSpec(kind: .publicEndpoint, url: "https://relay.example.com", priority: 40)],
+            ipv6DirectEnabled: false
+        )
+        #expect(!mergedDisabled.contains(where: { $0.kind == .ipv6Direct }))
+        #expect(mergedDisabled.contains(where: { $0.url == "https://relay.example.com" }))
+    }
 }

@@ -1,6 +1,9 @@
 import Foundation
 import Observation
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 /// 应用级协调状态（路由、办公室、统一配对与工作台台账，零后台轮询）
 @MainActor
@@ -261,7 +264,7 @@ final class LunaStore {
         if parsed.requiresOneTimeRedemption {
             onStage?(.handshaking)
             #if os(iOS)
-            let deviceLabel = "iPhone · Luna Agent"
+            let deviceLabel = UIDevice.current.userInterfaceIdiom == .pad ? "iPad · Luna Agent" : "iPhone · Luna Agent"
             #else
             let deviceLabel = "Mac · Luna Agent"
             #endif
@@ -270,31 +273,63 @@ final class LunaStore {
             case .success(let result):
                 nextAPI.mausBotURL = result.endpointURL
                 nextAPI.mausBotToken = result.token
+                let fallbackFP = LunaSPKIFingerprintVerifier.normalizedValidFingerprint(parsed.directConnectCertFingerprint)
                 nextAPI.mausBotEndpoints = parsed.endpoints.compactMap { ep in
                     guard let k = LunaEndpointKind(rawValue: ep.kind.rawValue) else { return nil }
-                    return LunaEndpointCandidate(kind: k, url: ep.url, priority: ep.priority)
+                    let fp = LunaPairPayloadParser.requiresDirectTLSPinning(urlString: ep.url, kind: ep.kind)
+                        ? (ep.certFingerprint ?? fallbackFP)
+                        : nil
+                    return LunaEndpointCandidate(kind: k, url: ep.url, priority: ep.priority, certFingerprint: fp)
                 }
                 if let envId = result.envId, !envId.isEmpty { nextAPI.serverEnvironmentId = envId }
+                if let srvId = result.serverId ?? parsed.serverId, !srvId.isEmpty { nextAPI.directConnectServerId = srvId }
+                if let fp = fallbackFP ?? nextAPI.mausBotEndpoints.first(where: { $0.kind.isDirectChannel && $0.certFingerprint != nil })?.certFingerprint {
+                    nextAPI.directConnectCertFingerprint = fp
+                }
                 if let h = result.hostName, !h.isEmpty { resolvedHostName = h }
             case .failure(let userErr):
                 return PairApplyOutcome(ok: false, message: "\(userErr.title)，\(userErr.detail)", userError: userErr, hostName: parsed.hostName, fingerprint: nil)
             }
         } else {
-            // 100% 向下兼容 v2 / v1 既有配对码
+            // 100% 向下兼容 v2 / v1 既有配对码（含直连自签证书指纹注册与多通道竞速回退）
             onStage?(.handshaking)
-            if let first = parsed.endpoints.first {
+            let fallbackFP = LunaSPKIFingerprintVerifier.normalizedValidFingerprint(parsed.directConnectCertFingerprint)
+            let specsWithFP: [LunaPairEndpointSpec] = parsed.endpoints.map { ep in
+                if LunaPairPayloadParser.requiresDirectTLSPinning(urlString: ep.url, kind: ep.kind),
+                   ep.certFingerprint == nil,
+                   let fallbackFP {
+                    return LunaPairEndpointSpec(kind: ep.kind, url: ep.url, priority: ep.priority, certFingerprint: fallbackFP)
+                }
+                return ep
+            }
+            LunaDirectTLSPinningStore.shared.replacePins(from: specsWithFP)
+            if specsWithFP.count > 1,
+               let winner = await LunaEndpointRouter.shared.raceEndpoints(
+                   specsWithFP,
+                   expectedEnvId: parsed.envId,
+                   expectedServerId: parsed.serverId,
+                   timeoutSeconds: nil,
+                   bypassIPv6CircuitBreaker: true
+               ) {
+                nextAPI.mausBotURL = APIClient.trimBaseURL(winner.endpoint.url)
+            } else if let first = specsWithFP.first {
                 nextAPI.mausBotURL = first.url
             }
             if let tok = parsed.legacyToken, !tok.isEmpty {
                 nextAPI.mausBotToken = tok
             }
-            let validCandidates = parsed.endpoints.compactMap { ep -> LunaEndpointCandidate? in
+            if let envId = parsed.envId, !envId.isEmpty { nextAPI.serverEnvironmentId = envId }
+            if let srvId = parsed.serverId, !srvId.isEmpty { nextAPI.directConnectServerId = srvId }
+            let validCandidates = specsWithFP.compactMap { ep -> LunaEndpointCandidate? in
                 guard let k = LunaEndpointKind(rawValue: ep.kind.rawValue),
                       LunaAPIConfig.isAllowedEndpointURL(ep.url, kind: k) else { return nil }
-                return LunaEndpointCandidate(kind: k, url: ep.url, priority: ep.priority)
+                return LunaEndpointCandidate(kind: k, url: ep.url, priority: ep.priority, certFingerprint: ep.certFingerprint)
             }
             if !validCandidates.isEmpty {
                 nextAPI.mausBotEndpoints = validCandidates
+            }
+            if let fp = fallbackFP ?? validCandidates.first(where: { $0.kind.isDirectChannel && $0.certFingerprint != nil })?.certFingerprint {
+                nextAPI.directConnectCertFingerprint = fp
             }
         }
 

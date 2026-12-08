@@ -350,6 +350,8 @@ public struct LunaParsedPairPayload: Equatable, Sendable {
     public let legacyToken: String?
     public let expiresAtEpochSeconds: TimeInterval?
     public let envId: String?
+    public let serverId: String?
+    public let directConnectCertFingerprint: String?
     public let hostName: String?
     public let endpoints: [LunaPairEndpointSpec]
     public let e2eePubKey: String?
@@ -364,6 +366,52 @@ public struct LunaParsedPairPayload: Equatable, Sendable {
     public let knowledgeDirs: [String]
     public let projectDirs: [String]
     public let filteredLoopbackOnly: Bool
+
+    public init(
+        format: LunaPairCodeFormat,
+        pairCode: String?,
+        legacyToken: String?,
+        expiresAtEpochSeconds: TimeInterval?,
+        envId: String?,
+        serverId: String? = nil,
+        directConnectCertFingerprint: String? = nil,
+        hostName: String?,
+        endpoints: [LunaPairEndpointSpec],
+        e2eePubKey: String?,
+        e2eeRoomId: String?,
+        e2eeRelayURL: String?,
+        relayBaseURL: String?,
+        relayAPIKey: String?,
+        relayAPIFormat: String?,
+        remoteConfigURL: String?,
+        remoteConfigToken: String?,
+        announcementURL: String?,
+        knowledgeDirs: [String],
+        projectDirs: [String],
+        filteredLoopbackOnly: Bool
+    ) {
+        self.format = format
+        self.pairCode = pairCode
+        self.legacyToken = legacyToken
+        self.expiresAtEpochSeconds = expiresAtEpochSeconds
+        self.envId = envId
+        self.serverId = serverId
+        self.directConnectCertFingerprint = directConnectCertFingerprint
+        self.hostName = hostName
+        self.endpoints = endpoints
+        self.e2eePubKey = e2eePubKey
+        self.e2eeRoomId = e2eeRoomId
+        self.e2eeRelayURL = e2eeRelayURL
+        self.relayBaseURL = relayBaseURL
+        self.relayAPIKey = relayAPIKey
+        self.relayAPIFormat = relayAPIFormat
+        self.remoteConfigURL = remoteConfigURL
+        self.remoteConfigToken = remoteConfigToken
+        self.announcementURL = announcementURL
+        self.knowledgeDirs = knowledgeDirs
+        self.projectDirs = projectDirs
+        self.filteredLoopbackOnly = filteredLoopbackOnly
+    }
 
     public var requiresOneTimeRedemption: Bool {
         if let code = pairCode, !code.isEmpty { return true }
@@ -402,6 +450,24 @@ public enum LunaPairPayloadParser {
         // 链路本地地址 fe80:: 不作为公网 IPv6 直连
         if low.hasPrefix("fe80:") { return false }
         return true
+    }
+
+    public static func isIPv6LiteralEndpoint(_ urlString: String) -> Bool {
+        guard let host = URL(string: urlString)?.host else { return false }
+        return isIPv6LiteralHost(host)
+    }
+
+    /// 判断直连端点是否使用自签证书并需要 SPKI 公钥指纹强校验：
+    /// - 仅局域网 IP / `.local` 与裸 IPv6 字面量（如 `https://192.168.x.x:port`、`https://[2408:...]:port`）使用自签证书；
+    /// - 正规域名（含 `v6.xxx` / `ipv6.xxx` 等使用公共 CA 证书的 IPv6 直连域名，以及公网中转域名）一律走系统公共 CA，严禁绑定自签 SPKI 指纹。
+    public static func requiresDirectTLSPinning(urlString: String, kind: LunaPairEndpointKind) -> Bool {
+        guard kind.isDirectChannel,
+              let url = URL(string: urlString),
+              url.scheme?.lowercased() == "https",
+              let host = url.host, !host.isEmpty else {
+            return false
+        }
+        return isLocalNetworkHost(host) || isIPv6LiteralHost(host)
     }
 
     public static func inferEndpointKind(from urlString: String, explicitKind: String? = nil) -> LunaPairEndpointKind {
@@ -455,7 +521,7 @@ public enum LunaPairPayloadParser {
         } else {
             guard scheme == "https" else { return (nil, false) }
         }
-        let safeFP: String? = kind.isDirectChannel ? certFingerprint : nil
+        let safeFP: String? = requiresDirectTLSPinning(urlString: normalized, kind: kind) ? certFingerprint : nil
         return (LunaPairEndpointSpec(kind: kind, url: normalized, priority: priority ?? kind.defaultPriority, certFingerprint: safeFP), false)
     }
 
@@ -479,6 +545,8 @@ public enum LunaPairPayloadParser {
         pairCode: String,
         expiresAtEpochSeconds: TimeInterval,
         envId: String?,
+        serverId: String? = nil,
+        directConnectCertFingerprint: String? = nil,
         hostName: String?,
         endpoints: [LunaPairEndpointSpec],
         e2eePubKey: String? = nil,
@@ -490,11 +558,32 @@ public enum LunaPairPayloadParser {
     ) -> String? {
         let cleanCode = pairCode.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanCode.isEmpty else { return nil }
+        let sharedDirectFP = LunaSPKIFingerprintVerifier.normalizedValidFingerprint(directConnectCertFingerprint)
+            ?? endpoints.compactMap { ep -> String? in
+                guard ep.kind.isDirectChannel else { return nil }
+                return LunaSPKIFingerprintVerifier.normalizedValidFingerprint(ep.certFingerprint)
+            }.first
         var seen: Set<String> = []
         let validEndpoints: [[String: Any]] = endpoints.compactMap { ep in
-            let res = sanitizeEndpoint(url: ep.url, explicitKind: ep.kind.rawValue, priority: ep.priority)
+            let validEPFP = ep.kind.isDirectChannel
+                ? (LunaSPKIFingerprintVerifier.normalizedValidFingerprint(ep.certFingerprint) ?? sharedDirectFP)
+                : nil
+            let res = sanitizeEndpoint(
+                url: ep.url,
+                explicitKind: ep.kind.rawValue,
+                priority: ep.priority,
+                certFingerprint: validEPFP
+            )
             guard let spec = res.spec, seen.insert(spec.url.lowercased()).inserted else { return nil }
-            return ["kind": spec.kind.rawValue, "url": spec.url, "p": spec.priority]
+            var item: [String: Any] = ["kind": spec.kind.rawValue, "url": spec.url, "p": spec.priority]
+            // 仅当端点携带与顶层共享指纹不同的独立直连指纹时才写端点级 fp，避免二维码过密
+            if spec.kind.isDirectChannel,
+               spec.url.lowercased().hasPrefix("https://"),
+               let fp = LunaSPKIFingerprintVerifier.normalizedValidFingerprint(spec.certFingerprint),
+               fp != sharedDirectFP {
+                item["fp"] = fp
+            }
+            return item
         }
         guard !validEndpoints.isEmpty else { return nil }
 
@@ -506,6 +595,8 @@ public enum LunaPairPayloadParser {
             "endpoints": validEndpoints
         ]
         if let envId = envId?.trimmingCharacters(in: .whitespacesAndNewlines), !envId.isEmpty { payload["envId"] = envId }
+        if let srvId = serverId?.trimmingCharacters(in: .whitespacesAndNewlines), !srvId.isEmpty { payload["serverId"] = srvId }
+        if let sharedDirectFP { payload["certFp"] = sharedDirectFP }
         if let host = hostName?.trimmingCharacters(in: .whitespacesAndNewlines), !host.isEmpty { payload["host"] = host }
         if let pub = e2eePubKey?.trimmingCharacters(in: .whitespacesAndNewlines), !pub.isEmpty {
             var e2ee: [String: Any] = ["ver": 1, "pub": pub]
@@ -652,6 +743,10 @@ public enum LunaPairPayloadParser {
         let pairCode = firstString(in: obj, keys: ["pairCode", "code", "credential", "token"])
         let exp = parseEpoch(obj["exp"] ?? obj["expiresAt"])
         let envId = firstString(in: obj, keys: ["envId", "environmentId"])
+        let serverId = firstString(in: obj, keys: ["serverId", "directConnectServerId"])
+        let topLevelCertFP = LunaSPKIFingerprintVerifier.normalizedValidFingerprint(
+            firstString(in: obj, keys: ["certFp", "certFingerprint", "directConnectCertFingerprint"])
+        )
         let hostName = firstString(in: obj, keys: ["host", "hostName", "name"])
 
         var specs: [LunaPairEndpointSpec] = []
@@ -662,13 +757,17 @@ public enum LunaPairPayloadParser {
                 guard let u = firstString(in: item, keys: ["url", "address"]) else { continue }
                 let k = firstString(in: item, keys: ["kind", "type"])
                 let p = (item["p"] as? Int) ?? (item["priority"] as? Int)
-                let res = sanitizeEndpoint(url: u, explicitKind: k, priority: p)
+                let itemFP = LunaSPKIFingerprintVerifier.normalizedValidFingerprint(
+                    firstString(in: item, keys: ["fp", "certFp", "certFingerprint"])
+                )
+                let effectiveFP = itemFP ?? topLevelCertFP
+                let res = sanitizeEndpoint(url: u, explicitKind: k, priority: p, certFingerprint: effectiveFP)
                 if res.wasLoopback { sawLoopback = true }
                 if let spec = res.spec, seen.insert(spec.url.lowercased()).inserted { specs.append(spec) }
             }
         } else if let strArr = obj["endpoints"] as? [String] {
             for u in strArr {
-                let res = sanitizeEndpoint(url: u)
+                let res = sanitizeEndpoint(url: u, certFingerprint: topLevelCertFP)
                 if res.wasLoopback { sawLoopback = true }
                 if let spec = res.spec, seen.insert(spec.url.lowercased()).inserted { specs.append(spec) }
             }
@@ -687,6 +786,8 @@ public enum LunaPairPayloadParser {
             legacyToken: nil,
             expiresAtEpochSeconds: exp,
             envId: envId,
+            serverId: serverId,
+            directConnectCertFingerprint: topLevelCertFP ?? specs.first(where: { $0.kind.isDirectChannel && $0.certFingerprint != nil })?.certFingerprint,
             hostName: hostName,
             endpoints: specs,
             e2eePubKey: e2eeDict.flatMap { firstString(in: $0, keys: ["pub", "publicKey"]) } ?? firstString(in: obj, keys: ["e2eeMacPubKey", "mac_pub_key"]),
@@ -779,10 +880,41 @@ public enum LunaPairPayloadParser {
             let isV1 = typeStr.contains("multica") || obj["ws"] != nil || (obj["v"] as? Int) == 1
             let mURL = firstString(in: obj, keys: ["mausBotURL", "baseURL", "baseUrl", "serverURL", "server", "url"])
             let mTok = firstString(in: obj, keys: ["mausBotToken", "token", "bearerToken", "apiKey"])
-            guard let rawURL = mURL, !rawURL.isEmpty else { return nil }
-            let cleanURL = rawURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            let kind = inferEndpointKind(from: cleanURL)
-            let spec = LunaPairEndpointSpec(kind: kind, url: cleanURL, priority: kind.defaultPriority)
+            let serverId = firstString(in: obj, keys: ["serverId", "directConnectServerId"])
+            let topLevelCertFP = LunaSPKIFingerprintVerifier.normalizedValidFingerprint(
+                firstString(in: obj, keys: ["certFp", "certFingerprint", "directConnectCertFingerprint"])
+            )
+            var specs: [LunaPairEndpointSpec] = []
+            var seen: Set<String> = []
+            var sawLoopback = false
+            if let arr = obj["endpoints"] as? [[String: Any]] {
+                for item in arr {
+                    guard let u = firstString(in: item, keys: ["url", "address"]) else { continue }
+                    let k = firstString(in: item, keys: ["kind", "type"])
+                    let p = (item["p"] as? Int) ?? (item["priority"] as? Int)
+                    let itemFP = LunaSPKIFingerprintVerifier.normalizedValidFingerprint(
+                        firstString(in: item, keys: ["fp", "certFp", "certFingerprint"])
+                    )
+                    let res = sanitizeEndpoint(url: u, explicitKind: k, priority: p, certFingerprint: itemFP ?? topLevelCertFP)
+                    if res.wasLoopback { sawLoopback = true }
+                    if let spec = res.spec, seen.insert(spec.url.lowercased()).inserted { specs.append(spec) }
+                }
+            }
+            if let rawURL = mURL, !rawURL.isEmpty {
+                let cleanURL = rawURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                let res = sanitizeEndpoint(url: cleanURL, certFingerprint: topLevelCertFP)
+                if res.wasLoopback {
+                    sawLoopback = true
+                } else if let spec = res.spec, seen.insert(spec.url.lowercased()).inserted {
+                    specs.append(spec)
+                } else if specs.isEmpty {
+                    let kind = inferEndpointKind(from: cleanURL)
+                    let fp: String? = requiresDirectTLSPinning(urlString: cleanURL, kind: kind) ? topLevelCertFP : nil
+                    specs.append(LunaPairEndpointSpec(kind: kind, url: cleanURL, priority: kind.defaultPriority, certFingerprint: fp))
+                }
+            }
+            guard !specs.isEmpty || sawLoopback else { return nil }
+            specs.sort { $0.priority < $1.priority }
             var kDirs = (obj["knowledgeDirs"] as? [String]) ?? []
             if let vr = firstString(in: obj, keys: ["vaultRoot"]), !kDirs.contains(vr) { kDirs.insert(vr, at: 0) }
             let pDirs = (obj["projectDirs"] as? [String]) ?? []
@@ -791,9 +923,11 @@ public enum LunaPairPayloadParser {
                 pairCode: nil,
                 legacyToken: mTok,
                 expiresAtEpochSeconds: nil,
-                envId: firstString(in: obj, keys: ["envId"]),
+                envId: firstString(in: obj, keys: ["envId", "environmentId"]),
+                serverId: serverId,
+                directConnectCertFingerprint: topLevelCertFP ?? specs.first(where: { $0.kind.isDirectChannel && $0.certFingerprint != nil })?.certFingerprint,
                 hostName: firstString(in: obj, keys: ["host", "name"]),
-                endpoints: [spec],
+                endpoints: specs,
                 e2eePubKey: firstString(in: obj, keys: ["e2eeMacPubKey", "mac_pub_key", "e2eePeerPubKey"]),
                 e2eeRoomId: firstString(in: obj, keys: ["e2eeRoomId", "room_id", "roomId"]),
                 e2eeRelayURL: firstString(in: obj, keys: ["e2eeRelayURL", "relay_url", "relayWebSocketURL"]),
@@ -805,7 +939,7 @@ public enum LunaPairPayloadParser {
                 announcementURL: firstString(in: obj, keys: ["announcementURL"]),
                 knowledgeDirs: kDirs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty },
                 projectDirs: pDirs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty },
-                filteredLoopbackOnly: false
+                filteredLoopbackOnly: specs.isEmpty && sawLoopback
             )
         }
 
@@ -964,7 +1098,7 @@ public final class LunaDirectTLSPinningStore: @unchecked Sendable {
         var nextHostPort: [String: String] = [:]
         var nextHost: [String: String] = [:]
         for spec in specs {
-            guard spec.kind.isDirectChannel,
+            guard LunaPairPayloadParser.requiresDirectTLSPinning(urlString: spec.url, kind: spec.kind),
                   let validFP = LunaSPKIFingerprintVerifier.normalizedValidFingerprint(spec.certFingerprint),
                   let url = URL(string: spec.url),
                   url.scheme?.lowercased() == "https",
@@ -984,12 +1118,13 @@ public final class LunaDirectTLSPinningStore: @unchecked Sendable {
         persistSnapshot(snap)
     }
 
-    /// 增量注册单条直连端点指纹（供单次探测前即时绑定）
+    /// 增量注册单条直连端点指纹（仅允许局域网 IP / `.local` / 裸 IPv6 字面量，严禁误绑正规域名）
     public func registerPin(urlString: String, fingerprint: String?) {
         guard let validFP = LunaSPKIFingerprintVerifier.normalizedValidFingerprint(fingerprint),
               let url = URL(string: urlString),
               url.scheme?.lowercased() == "https",
-              let rawHost = url.host, !rawHost.isEmpty else {
+              let rawHost = url.host, !rawHost.isEmpty,
+              LunaPairPayloadParser.isLocalNetworkHost(rawHost) || LunaPairPayloadParser.isIPv6LiteralHost(rawHost) else {
             return
         }
         let normHost = LunaSPKIFingerprintVerifier.normalizeHost(rawHost)
@@ -1952,12 +2087,21 @@ public enum LunaEndpointListMerger {
         let sanitizedServer = merge(existing: [], discovered: serverEndpoints)
         guard !sanitizedServer.isEmpty else { return existing }
         let serverHasDirectLan = sanitizedServer.contains { $0.kind == .lan }
-        let serverHasDirectIPv6 = sanitizedServer.contains { $0.kind == .ipv6Direct }
-        let shouldPruneOldIPv6 = (ipv6DirectEnabled == false) || serverHasDirectIPv6
+        let serverHasIPv6Literal = sanitizedServer.contains {
+            $0.kind == .ipv6Direct && LunaPairPayloadParser.isIPv6LiteralEndpoint($0.url)
+        }
+        let serverHasIPv6Domain = sanitizedServer.contains {
+            $0.kind == .ipv6Direct && !LunaPairPayloadParser.isIPv6LiteralEndpoint($0.url)
+        }
 
         let keptExisting = existing.filter { item in
             if item.kind == .lan && serverHasDirectLan { return false }
-            if item.kind == .ipv6Direct && shouldPruneOldIPv6 { return false }
+            if item.kind == .ipv6Direct {
+                if ipv6DirectEnabled == false { return false }
+                let isLiteral = LunaPairPayloadParser.isIPv6LiteralEndpoint(item.url)
+                if isLiteral && serverHasIPv6Literal { return false }
+                if !isLiteral && serverHasIPv6Domain { return false }
+            }
             return true
         }
         return merge(existing: keptExisting, discovered: sanitizedServer)

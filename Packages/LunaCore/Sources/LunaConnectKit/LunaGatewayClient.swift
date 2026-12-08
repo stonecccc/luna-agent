@@ -39,7 +39,9 @@ public enum LunaNetworkPathClassifier {
              "network-path-change",
              "cellular-ipv6-followup",
              "idle-direct-upgrade",
-             "relay-ipv6-recovery":
+             "relay-ipv6-recovery",
+             "ipv6-capabilities-refreshed",
+             "post-stream-upgrade":
             return true
         default:
             return false

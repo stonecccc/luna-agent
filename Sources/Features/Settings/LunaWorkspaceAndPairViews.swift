@@ -49,6 +49,25 @@ enum LunaPairQRCodeGenerator {
         let token = [maus.resolvedToken, cfgStore.mausBotToken].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""
         var dict: [String: Any] = ["v": 2, "type": "luna-unified-pair", "mausBotURL": gatewayURL]
         if !token.isEmpty { dict["mausBotToken"] = token }
+        let apiCfg = cfgStore.config.api
+        if !apiCfg.serverEnvironmentId.isEmpty { dict["envId"] = apiCfg.serverEnvironmentId }
+        if !apiCfg.directConnectServerId.isEmpty { dict["serverId"] = apiCfg.directConnectServerId }
+        if let validFP = LunaSPKIFingerprintVerifier.normalizedValidFingerprint(apiCfg.directConnectCertFingerprint) {
+            dict["certFp"] = validFP
+        }
+        let nonLoopbackEndpoints: [[String: Any]] = apiCfg.mausBotEndpoints.compactMap { ep in
+            let clean = APIClient.trimBaseURL(ep.url)
+            guard !clean.isEmpty, !LunaAPIConfig.isLoopbackURL(clean) else { return nil }
+            var item: [String: Any] = ["kind": ep.kind.rawValue, "url": clean, "p": ep.priority]
+            let pairKind = LunaPairEndpointKind(rawValue: ep.kind.rawValue) ?? .publicEndpoint
+            if LunaPairPayloadParser.requiresDirectTLSPinning(urlString: clean, kind: pairKind),
+               let fp = LunaSPKIFingerprintVerifier.normalizedValidFingerprint(ep.certFingerprint),
+               fp != apiCfg.directConnectCertFingerprint.lowercased() {
+                item["fp"] = fp
+            }
+            return item
+        }
+        if !nonLoopbackEndpoints.isEmpty { dict["endpoints"] = nonLoopbackEndpoints }
         if includeRelay {
             let relayURL = cfgStore.relayBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
             let relayKey = cfgStore.relayAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)

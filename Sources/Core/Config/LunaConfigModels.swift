@@ -229,7 +229,8 @@ public struct LunaAPIConfig: Codable, Hashable, Sendable {
         mausBotEndpoints = mausBotEndpoints.compactMap { cand in
             let clean = Self.migrateLegacyCloudServerURL(cand.url)
             guard !clean.isEmpty, Self.isAllowedEndpointURL(clean, kind: cand.kind), seenEndpoints.insert(clean.lowercased()).inserted else { return nil }
-            let safeFP: String? = cand.kind.isDirectChannel ? cand.certFingerprint : nil
+            let pairKind = LunaPairEndpointKind(rawValue: cand.kind.rawValue) ?? .publicEndpoint
+            let safeFP: String? = LunaPairPayloadParser.requiresDirectTLSPinning(urlString: clean, kind: pairKind) ? cand.certFingerprint : nil
             return LunaEndpointCandidate(kind: cand.kind, url: clean, priority: cand.priority, certFingerprint: safeFP)
         }.sorted { $0.priority < $1.priority }
     }
