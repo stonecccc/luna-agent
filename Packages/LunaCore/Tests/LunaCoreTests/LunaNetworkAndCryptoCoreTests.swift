@@ -558,6 +558,97 @@ struct LunaNetworkAndCryptoCoreTests {
         #expect(parsed?.endpoints.first(where: { $0.kind == .publicEndpoint })?.certFingerprint == nil)
     }
 
+    @Test("Mac 主控机仅监听 127.0.0.1:8799 时剔除不可达猜测 LAN 地址，绝不签发死密钥")
+    func macPairingResolverRejectsUnreachableGuessedLocalHTTPWhenNoAuthoritativeEndpoints() {
+        let guessed: [LunaPairEndpointSpec] = [
+            LunaPairEndpointSpec(kind: .lan, url: "http://10.0.0.85:8799", priority: 10),
+            LunaPairEndpointSpec(kind: .bonjour, url: "http://Mac-mini.local:8799", priority: 20)
+        ]
+        // 8799 仅监听 127.0.0.1，局域网探测全部拒连 → reachableGuessedURLs 为空
+        let resolved = LunaMacPairingEndpointResolver.resolvePublishableEndpoints(
+            authoritative: [],
+            guessedLocalHTTP: guessed,
+            reachableGuessedURLs: []
+        )
+        #expect(resolved.isEmpty)
+
+        // 若本机确实开启了 0.0.0.0:8799 且探测确认可达，则正常放行该可达地址
+        let resolvedWithReachable = LunaMacPairingEndpointResolver.resolvePublishableEndpoints(
+            authoritative: [],
+            guessedLocalHTTP: guessed,
+            reachableGuessedURLs: ["http://10.0.0.85:8799/"]
+        )
+        #expect(resolvedWithReachable.count == 1)
+        #expect(resolvedWithReachable.first?.url == "http://10.0.0.85:8799")
+    }
+
+    @Test("Mac 主控机生成密钥 → 另一台 Mac 粘贴解析：保留伴生网关三路权威端点、剔除死 8799 且仅对自签直连绑 SPKI 指纹")
+    func macToMacConnectionKeyRoundTripFiltersDeadLocalPortAndPreservesThreeTierEndpoints() {
+        let certFP = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        let authoritative: [LunaPairEndpointSpec] = [
+            LunaPairEndpointSpec(kind: .lan, url: "https://10.0.0.85:46619", priority: 10, certFingerprint: certFP),
+            LunaPairEndpointSpec(kind: .ipv6Direct, url: "https://v6.demo.example.com:46619", priority: 25, certFingerprint: certFP),
+            LunaPairEndpointSpec(kind: .publicEndpoint, url: "https://relay.example.com", priority: 50, certFingerprint: certFP)
+        ]
+        let guessedDeadHTTP: [LunaPairEndpointSpec] = [
+            LunaPairEndpointSpec(kind: .lan, url: "http://10.0.0.85:8799", priority: 18),
+            LunaPairEndpointSpec(kind: .bonjour, url: "http://Mac-mini.local:8799", priority: 22)
+        ]
+
+        // 1. 过滤掉拒连的明文 :8799，保留伴生网关权威三路端点
+        let publishable = LunaMacPairingEndpointResolver.resolvePublishableEndpoints(
+            authoritative: authoritative,
+            guessedLocalHTTP: guessedDeadHTTP,
+            reachableGuessedURLs: []
+        )
+        #expect(publishable.count == 3)
+        #expect(!publishable.contains(where: { $0.url.contains(":8799") }))
+
+        // 2. Mac mini 端签发 v3 二维码并编码为 LUNA-KEY-3 连接密钥
+        let qrURL = LunaPairPayloadParser.buildV3PairURL(
+            pairCode: "omb_pair_mac_to_mac_001",
+            expiresAtEpochSeconds: Date().timeIntervalSince1970 + 300,
+            envId: "env-mac-mini-01",
+            serverId: "luna-srv-demo-01",
+            directConnectCertFingerprint: certFP,
+            hostName: "Host Mac",
+            endpoints: publishable
+        )
+        #expect(qrURL != nil)
+        let connectionKey = LunaPairPayloadParser.makeConnectionKey(from: qrURL!)
+        #expect(connectionKey?.hasPrefix("LUNA-KEY-3.") == true)
+
+        // 3. MacBook 端粘贴连接密钥解析并核验三路端点与 SPKI 指纹边界
+        let parsedOnMacBook = LunaPairPayloadParser.parse(raw: "复制的连接密钥：\n\(connectionKey!)\n")
+        #expect(parsedOnMacBook != nil)
+        #expect(parsedOnMacBook?.pairCode == "omb_pair_mac_to_mac_001")
+        #expect(parsedOnMacBook?.envId == "env-mac-mini-01")
+        #expect(parsedOnMacBook?.serverId == "luna-srv-demo-01")
+        #expect(parsedOnMacBook?.endpoints.count == 3)
+        #expect(parsedOnMacBook?.endpoints.first(where: { $0.kind == .lan })?.url == "https://10.0.0.85:46619")
+        #expect(parsedOnMacBook?.endpoints.first(where: { $0.kind == .lan })?.certFingerprint == certFP)
+        // 正规 IPv6 域名（v6.demo.example.com）与公网中转走公共 CA，不绑自签指纹
+        #expect(parsedOnMacBook?.endpoints.first(where: { $0.kind == .ipv6Direct })?.url == "https://v6.demo.example.com:46619")
+        #expect(parsedOnMacBook?.endpoints.first(where: { $0.kind == .ipv6Direct })?.certFingerprint == nil)
+        #expect(parsedOnMacBook?.endpoints.first(where: { $0.kind == .publicEndpoint })?.url == "https://relay.example.com")
+        #expect(parsedOnMacBook?.endpoints.first(where: { $0.kind == .publicEndpoint })?.certFingerprint == nil)
+    }
+
+    @Test("本机伴生网关探测 URL 仅对回环主控地址生效且跳过当前端口")
+    func localCompanionCapabilityProbeURLsOnlyApplyToLoopback() {
+        #expect(
+            LunaMacPairingEndpointResolver.localCompanionCapabilityProbeURLs(for: "http://127.0.0.1:8799")
+                == ["http://127.0.0.1:3010/api/capabilities", "http://127.0.0.1:3009/api/capabilities"]
+        )
+        #expect(
+            LunaMacPairingEndpointResolver.localCompanionCapabilityProbeURLs(for: "http://127.0.0.1:3010")
+                == ["http://127.0.0.1:3009/api/capabilities"]
+        )
+        #expect(
+            LunaMacPairingEndpointResolver.localCompanionCapabilityProbeURLs(for: "https://relay.example.com").isEmpty
+        )
+    }
+
     @Test("首次配对三级竞速：LAN/IPv6 不可达时按分级超时自动回退公网中转并核验 serverId")
     func staggeredRaceFallsBackToRelayWhenDirectFailsAndRespectsTierTimeouts() async {
         let lan = LunaPairEndpointSpec(kind: .lan, url: "https://10.0.0.10:46619", priority: 10)

@@ -356,6 +356,7 @@ final class LunaStore {
 
         nextAPI.normalize()
         saveUnifiedAPIConfig(nextAPI)
+        LunaEndpointRouter.shared.syncTLSPinsFromConfig()
 
         var e2eePinnedFingerprint: String? = nil
         if let pub = parsed.e2eePubKey, !pub.isEmpty {

@@ -50,6 +50,13 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>用于在家里或办公室的同一 Wi-Fi 下自动发现并极速直连你的主控电脑，不经外部中转，回复更快更省心。</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_luna-agent._tcp</string>
+		<string>_openmausbot._tcp</string>
+	</array>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>用于按需读取近期日历日程并自动识别出行信息，在「健康与情境」中展示并供 Luna Agent 综合分析。</string>
 	<key>NSLocationUsageDescription</key>
