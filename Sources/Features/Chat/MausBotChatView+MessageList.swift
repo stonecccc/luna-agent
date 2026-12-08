@@ -157,7 +157,6 @@ extension LunaMausBotChatView {
                     .overlay(Capsule().strokeBorder(LunaColors.separator, lineWidth: 0.5))
 
                     SessionGitToolbarButton(botId: bot.id, threadId: currentThreadId, showLeadingSeparator: false)
-                    videoStudioCanvasEntryChip
                     if !currentThreadId.isEmpty { LunaSessionIdCopyChip(threadId: currentThreadId, onCopied: showContextToast) }
                     if contextDisplayState.shouldSuggestFreshTopic { LunaChatFreshTopicPill(botId: bot.id, threadId: currentThreadId, onFeedback: showContextToast) }
                 }
@@ -412,7 +411,7 @@ extension LunaMausBotChatView {
         )
     }
 
-    func messageRow(_ msg: LunaMausMessage, attachedWidgets: [LunaMausMessage], attachedMediaMessages: [LunaMausMessage] = [], allowPureEnglish: Bool, activeWorkspaceMode: LunaChatWorkspaceMode, latestAssistantId: String?, activeFallbackConfirmMessageId: String?) -> some View {
+    func messageRow(_ msg: LunaMausMessage, attachedWidgets: [LunaMausMessage], attachedMediaMessages: [LunaMausMessage] = [], allowPureEnglish: Bool, activeWorkspaceMode: LunaChatWorkspaceMode, latestAssistantId: String?, activeFallbackConfirmMessageId: String?, supersededWidgetIds: Set<String> = []) -> some View {
         let baseRecord = msg.isCompaction ? nil : threadState.completedProcessRecord(for: msg, digestsByTurnId: maus.digestsByTurnId)
         let isExpanded = expandedDigestIds.contains(msg.id)
         let isStreamingMsg = LunaStreamBubbleCoordinator.isMessageActivelyStreaming(
@@ -429,6 +428,15 @@ extension LunaMausBotChatView {
             if hid == msg.id || attachedWidgets.contains(where: { $0.id == hid }) { return hid }
             return nil
         }()
+        let rowSupersededWidgets: Set<String> = {
+            guard !supersededWidgetIds.isEmpty else { return [] }
+            var ids = Set<String>()
+            if supersededWidgetIds.contains(msg.id) { ids.insert(msg.id) }
+            for w in attachedWidgets where supersededWidgetIds.contains(w.id) {
+                ids.insert(w.id)
+            }
+            return ids
+        }()
         return LunaChatMessageRowView(
             msg: msg,
             attachedWidgets: attachedWidgets,
@@ -442,6 +450,7 @@ extension LunaMausBotChatView {
             isQuoted: pendingQuote?.messageId == msg.id,
             isCopied: copiedMessageId == msg.id,
             highlightedWidgetId: activeHighlightId,
+            supersededWidgetIds: rowSupersededWidgets,
             isPrimaryBotChat: isPrimaryBotChat,
             primaryAvatarLiveState: (isStreamingMsg || isLatestAssistant) ? primaryAvatarLiveState : .idle,
             bot: bot,
@@ -632,6 +641,7 @@ struct LunaChatMessageRowView: View, Equatable {
     let isQuoted: Bool
     let isCopied: Bool
     let highlightedWidgetId: String?
+    let supersededWidgetIds: Set<String>
     let isPrimaryBotChat: Bool
     let primaryAvatarLiveState: BotAvatarState
     let bot: LunaMausBot
@@ -664,6 +674,7 @@ struct LunaChatMessageRowView: View, Equatable {
             && lhs.isQuoted == rhs.isQuoted
             && lhs.isCopied == rhs.isCopied
             && lhs.highlightedWidgetId == rhs.highlightedWidgetId
+            && lhs.supersededWidgetIds == rhs.supersededWidgetIds
             && lhs.isPrimaryBotChat == rhs.isPrimaryBotChat
             && lhs.primaryAvatarLiveState == rhs.primaryAvatarLiveState
             && lhs.bot.id == rhs.bot.id
@@ -719,7 +730,8 @@ struct LunaChatMessageRowView: View, Equatable {
                         message: msg,
                         bot: bot,
                         threadId: threadId,
-                        isHighlighted: highlightedWidgetId == msg.id
+                        isHighlighted: highlightedWidgetId == msg.id,
+                        isSuperseded: supersededWidgetIds.contains(msg.id)
                     )
                     .id(LunaInlineWidgetLayout.widgetAnchorId(for: msg.id))
                     HStack(alignment: .center, spacing: 8) {
@@ -851,7 +863,8 @@ struct LunaChatMessageRowView: View, Equatable {
                                     message: widgetMsg,
                                     bot: bot,
                                     threadId: threadId,
-                                    isHighlighted: highlightedWidgetId == widgetMsg.id
+                                    isHighlighted: highlightedWidgetId == widgetMsg.id,
+                                    isSuperseded: supersededWidgetIds.contains(widgetMsg.id)
                                 )
                                 .id(LunaInlineWidgetLayout.widgetAnchorId(for: widgetMsg.id))
                             }

@@ -127,8 +127,11 @@ struct LunaVideoScriptDetailSheet: View {
                                                     projectId: projectId,
                                                     assetRef: startRef,
                                                     aspectRatio: 9.0 / 16.0,
-                                                    cornerRadius: 8
+                                                    cornerRadius: 8,
+                                                    allowsRetryButton: false
                                                 )
+                                                .id("\(projectId)|\(startRef)")
+                                                .allowsHitTesting(false)
                                                 .frame(width: 40)
                                             }
                                             VStack(alignment: .leading, spacing: 5) {
@@ -543,8 +546,10 @@ struct LunaVideoShotScriptEditSheet: View {
                                 projectId: projectId,
                                 assetRef: startRef,
                                 aspectRatio: 9.0 / 16.0,
-                                cornerRadius: 8
+                                cornerRadius: 8,
+                                allowsRetryButton: false
                             )
+                            .id("\(projectId)|\(startRef)")
                             .frame(width: 44)
                         }
                         VStack(alignment: .leading, spacing: 4) {

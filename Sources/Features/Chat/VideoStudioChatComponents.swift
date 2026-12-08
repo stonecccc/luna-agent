@@ -127,10 +127,28 @@ struct LunaInlineVideoPlayerCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let player, localVideoURL != nil {
+                #if os(iOS)
+                LunaInlineVideoPlaybackStage(
+                    player: showFullScreenPlayer ? nil : player,
+                    onTapFullScreen: {
+                        configurePlaybackAudioSession()
+                        showFullScreenPlayer = true
+                    },
+                    onPlaybackFailed: {
+                        self.player?.pause()
+                        self.player = nil
+                        errorMessage = "这个视频暂时播不出来，点右侧重试重新下载"
+                    }
+                )
+                .frame(maxWidth: 300).frame(height: LunaChatFileCardStabilityPolicy.videoCardFixedHeight)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(LunaColors.separator.opacity(0.6), lineWidth: 0.6))
+                #else
                 LunaNativeAVPlayerView(player: showFullScreenPlayer ? nil : player, isFullScreen: false)
                     .frame(maxWidth: 300).frame(height: LunaChatFileCardStabilityPolicy.videoCardFixedHeight)
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(LunaColors.separator.opacity(0.6), lineWidth: 0.6))
+                #endif
             } else {
                 Button { Task { await prepareAndPlay() } } label: {
                     ZStack {
@@ -218,7 +236,7 @@ struct LunaInlineVideoPlayerCard: View {
             if let err = errorMessage {
                 HStack(spacing: 8) {
                     Text(err).font(.caption2).foregroundStyle(LunaColors.danger)
-                    Button("重试") { Task { await prepareAndPlay() } }.font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.accent).buttonStyle(.plain)
+                    Button("重新下载") { Task { await prepareAndPlay(autoPlay: true, forceRedownload: true) } }.font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.accent).buttonStyle(.plain)
                 }.padding(.horizontal, 4)
             }
         }
@@ -266,20 +284,93 @@ struct LunaInlineVideoPlayerCard: View {
         #endif
     }
 
-    private func ensureLocalVideoURL() async -> URL? {
-        if let existing = localVideoURL, FileManager.default.fileExists(atPath: existing.path) { return existing }
+    private static let playableVideoExtensions: Set<String> = ["mp4", "mov", "m4v", "webm", "3gp"]
+
+    private static func ensurePlayableExtensionURL(for rawURL: URL) -> URL {
+        let ext = rawURL.pathExtension.lowercased()
+        if playableVideoExtensions.contains(ext) { return rawURL }
+        let mp4URL = rawURL.appendingPathExtension("mp4")
+        let fm = FileManager.default
+        if fm.fileExists(atPath: mp4URL.path) {
+            return mp4URL
+        }
+        if (try? fm.linkItem(at: rawURL, to: mp4URL)) != nil {
+            return mp4URL
+        }
+        if (try? fm.copyItem(at: rawURL, to: mp4URL)) != nil {
+            return mp4URL
+        }
+        return rawURL
+    }
+
+    private static func isPlayableLocalVideo(at url: URL) async -> Bool {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = attrs[.size] as? NSNumber, size.int64Value > 256 else {
+            return false
+        }
+        let asset = AVURLAsset(url: url)
+        return (try? await asset.load(.isPlayable)) == true
+    }
+
+    private func ensureLocalVideoURL(forceRedownload: Bool = false) async -> URL? {
+        if !forceRedownload, let existing = localVideoURL, FileManager.default.fileExists(atPath: existing.path) {
+            let normalized = Self.ensurePlayableExtensionURL(for: existing)
+            if await Self.isPlayableLocalVideo(at: normalized) {
+                localVideoURL = normalized
+                return normalized
+            }
+            try? FileManager.default.removeItem(at: existing)
+            if normalized != existing { try? FileManager.default.removeItem(at: normalized) }
+            localVideoURL = nil
+        }
         let cached = LunaAttachmentDownloader.localCacheURL(for: file)
-        if FileManager.default.fileExists(atPath: cached.path) { localVideoURL = cached; return cached }
+        if !forceRedownload, FileManager.default.fileExists(atPath: cached.path) {
+            let normalized = Self.ensurePlayableExtensionURL(for: cached)
+            if await Self.isPlayableLocalVideo(at: normalized) {
+                localVideoURL = normalized
+                return normalized
+            }
+            try? FileManager.default.removeItem(at: cached)
+            if normalized != cached { try? FileManager.default.removeItem(at: normalized) }
+        }
         guard !isDownloading else { return nil }
         isDownloading = true; errorMessage = nil; defer { isDownloading = false }
         do {
-            let res = try await LunaAttachmentDownloader.fetchOriginalWithRangeResume(for: file, forceRedownload: false) { prog in Task { @MainActor in downloadProgress = prog } }
-            downloadProgress = nil; localVideoURL = res.localURL; return res.localURL
-        } catch { errorMessage = "视频下载中断，已保留进度，点重试继续"; return nil }
+            let res = try await LunaAttachmentDownloader.fetchOriginalWithRangeResume(for: file, forceRedownload: forceRedownload) { prog in Task { @MainActor in downloadProgress = prog } }
+            downloadProgress = nil
+            let normalized = Self.ensurePlayableExtensionURL(for: res.localURL)
+            if await Self.isPlayableLocalVideo(at: normalized) {
+                localVideoURL = normalized
+                return normalized
+            }
+            // 若首次命中坏缓存则强制清缓存重下一次
+            if !forceRedownload {
+                try? FileManager.default.removeItem(at: res.localURL)
+                if normalized != res.localURL { try? FileManager.default.removeItem(at: normalized) }
+                let retryRes = try await LunaAttachmentDownloader.fetchOriginalWithRangeResume(for: file, forceRedownload: true) { prog in Task { @MainActor in downloadProgress = prog } }
+                downloadProgress = nil
+                let retryNormalized = Self.ensurePlayableExtensionURL(for: retryRes.localURL)
+                if await Self.isPlayableLocalVideo(at: retryNormalized) {
+                    localVideoURL = retryNormalized
+                    return retryNormalized
+                }
+            }
+            errorMessage = "这个视频文件暂时无法解码，点重新下载再试"
+            return nil
+        } catch {
+            downloadProgress = nil
+            errorMessage = "视频下载中断，已保留进度，点重新下载继续"
+            return nil
+        }
     }
 
-    private func prepareAndPlay(autoPlay: Bool = true) async {
-        guard let url = await ensureLocalVideoURL() else { return }
+    private func prepareAndPlay(autoPlay: Bool = true, forceRedownload: Bool = false) async {
+        if forceRedownload {
+            player?.pause()
+            player = nil
+            localVideoURL = nil
+        }
+        guard let url = await ensureLocalVideoURL(forceRedownload: forceRedownload) else { return }
         configurePlaybackAudioSession()
         if player == nil { player = AVPlayer(url: url) }
         if autoPlay { player?.play() }
@@ -384,6 +475,209 @@ private struct LunaFullScreenVideoSheet: View {
 }
 
 #if os(iOS)
+/// 纯 UIViewRepresentable + AVPlayerLayer 承载内联视频播放：
+/// 彻底规避 UIHostingConfiguration（UICollectionViewCell）内嵌 UIViewControllerRepresentable 触发系统黄底红禁止符的限制。
+private final class LunaPlayerLayerHostUIView: UIView {
+    override class var layerClass: AnyClass { AVPlayerLayer.self }
+    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .black
+        playerLayer.videoGravity = .resizeAspect
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+}
+
+private struct LunaInlineAVPlayerLayerView: UIViewRepresentable {
+    let player: AVPlayer?
+
+    func makeUIView(context: Context) -> LunaPlayerLayerHostUIView {
+        let view = LunaPlayerLayerHostUIView()
+        view.playerLayer.player = player
+        return view
+    }
+
+    func updateUIView(_ uiView: LunaPlayerLayerHostUIView, context: Context) {
+        if uiView.playerLayer.player !== player {
+            uiView.playerLayer.player = player
+        }
+    }
+}
+
+private struct LunaInlineVideoPlaybackStage: View {
+    let player: AVPlayer?
+    let onTapFullScreen: () -> Void
+    let onPlaybackFailed: () -> Void
+
+    @State private var isPlaying = false
+    @State private var isMuted = false
+    @State private var currentSeconds: Double = 0
+    @State private var durationSeconds: Double = 0
+    @State private var isScrubbing = false
+    @State private var showControls = true
+    @State private var timeObserver: Any? = nil
+    @State private var observedPlayer: AVPlayer? = nil
+
+    var body: some View {
+        ZStack {
+            LunaInlineAVPlayerLayerView(player: player)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        showControls.toggle()
+                    }
+                }
+
+            if showControls || !isPlaying {
+                VStack(spacing: 0) {
+                    HStack {
+                        Spacer()
+                        Button {
+                            guard let player else { return }
+                            LunaHaptics.selection()
+                            isMuted.toggle()
+                            player.isMuted = isMuted
+                        } label: {
+                            Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 28, height: 28)
+                                .background(Color.black.opacity(0.55), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(isMuted ? "取消静音" : "静音")
+                    }
+                    .padding(8)
+
+                    Spacer()
+
+                    Button {
+                        togglePlayPause()
+                    } label: {
+                        Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 19, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .offset(x: isPlaying ? 0 : 1.5)
+                            .frame(width: 44, height: 44)
+                            .background(Color.black.opacity(0.55), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isPlaying ? "暂停视频" : "播放视频")
+
+                    Spacer()
+
+                    HStack(spacing: 6) {
+                        Text(LunaAttachmentFormatters.formatDuration(currentSeconds))
+                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(.white)
+                        Slider(
+                            value: Binding(
+                                get: { durationSeconds > 0 ? min(max(currentSeconds, 0), durationSeconds) : 0 },
+                                set: { newVal in
+                                    currentSeconds = newVal
+                                    seek(to: newVal)
+                                }
+                            ),
+                            in: 0...max(durationSeconds, 1),
+                            onEditingChanged: { editing in
+                                isScrubbing = editing
+                            }
+                        )
+                        .tint(.white)
+                        Text(LunaAttachmentFormatters.formatDuration(durationSeconds))
+                            .font(.system(size: 10, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.85))
+                        Button {
+                            LunaHaptics.selection()
+                            onTapFullScreen()
+                        } label: {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 24, height: 24)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("全屏播放")
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(
+                        LinearGradient(
+                            colors: [.clear, Color.black.opacity(0.72)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                }
+            }
+        }
+        .onAppear { attachObserver(to: player) }
+        .onChange(of: player != nil) { _, _ in attachObserver(to: player) }
+        .onDisappear { detachObserver() }
+    }
+
+    private func togglePlayPause() {
+        guard let player else { return }
+        LunaHaptics.light()
+        if player.timeControlStatus == .playing {
+            player.pause()
+            isPlaying = false
+        } else {
+            if durationSeconds > 0 && currentSeconds >= durationSeconds - 0.15 {
+                player.seek(to: .zero)
+                currentSeconds = 0
+            }
+            player.play()
+            isPlaying = true
+        }
+    }
+
+    private func seek(to seconds: Double) {
+        guard let player else { return }
+        let target = CMTime(seconds: seconds, preferredTimescale: 600)
+        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    private func attachObserver(to target: AVPlayer?) {
+        detachObserver()
+        guard let target else { return }
+        observedPlayer = target
+        isMuted = target.isMuted
+        isPlaying = target.timeControlStatus == .playing
+        let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
+        timeObserver = target.addPeriodicTimeObserver(forInterval: interval, queue: .main) { time in
+            Task { @MainActor in
+                guard let item = target.currentItem else { return }
+                if item.status == .failed {
+                    onPlaybackFailed()
+                    return
+                }
+                let dur = CMTimeGetSeconds(item.duration)
+                if dur.isFinite && dur > 0 {
+                    durationSeconds = dur
+                }
+                let sec = CMTimeGetSeconds(time)
+                if !isScrubbing && sec.isFinite && sec >= 0 {
+                    currentSeconds = sec
+                }
+                isPlaying = target.timeControlStatus == .playing
+            }
+        }
+    }
+
+    private func detachObserver() {
+        if let obs = timeObserver, let p = observedPlayer {
+            p.removeTimeObserver(obs)
+        }
+        timeObserver = nil
+        observedPlayer = nil
+    }
+}
+
 private struct LunaNativeAVPlayerView: UIViewControllerRepresentable {
     let player: AVPlayer?
     let isFullScreen: Bool

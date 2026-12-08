@@ -20,73 +20,109 @@ struct LunaVideoAssetImageView: View {
     var aspectRatio: CGFloat = 9.0 / 16.0
     var cornerRadius: CGFloat = 12
     var highResolution: Bool = false
+    var allowsRetryButton: Bool = true
+    var refreshNonce: Int = 0
 
     @State private var image: UIImage? = nil
+    @State private var loadedCacheKey: String? = nil
     @State private var isLoading = false
     @State private var loadFailed = false
     @State private var reloadToken = 0
 
-    private var cacheKey: String { "\(projectId)|\(assetRef)|\(highResolution ? "hd" : "thumb")" }
+    private static func makeCacheKey(projectId: String, assetRef: String, highResolution: Bool) -> String {
+        let resolved = LunaVideoProjectStore.shared.resolvedAssetURL(projectId: projectId, rawRef: assetRef)?.absoluteString ?? assetRef
+        return "\(projectId)|\(resolved)|\(highResolution ? "hd" : "thumb")"
+    }
 
-    init(projectId: String, assetRef: String, aspectRatio: CGFloat = 9.0 / 16.0, cornerRadius: CGFloat = 12, highResolution: Bool = false) {
+    private var cacheKey: String { Self.makeCacheKey(projectId: projectId, assetRef: assetRef, highResolution: highResolution) }
+
+    init(
+        projectId: String,
+        assetRef: String,
+        aspectRatio: CGFloat = 9.0 / 16.0,
+        cornerRadius: CGFloat = 12,
+        highResolution: Bool = false,
+        allowsRetryButton: Bool = true,
+        refreshNonce: Int = 0
+    ) {
         self.projectId = projectId
         self.assetRef = assetRef
         self.aspectRatio = aspectRatio
         self.cornerRadius = cornerRadius
         self.highResolution = highResolution
-        let key = "\(projectId)|\(assetRef)|\(highResolution ? "hd" : "thumb")"
-        let hit = LunaVideoCanvasImageCache.shared.image(for: key)
+        self.allowsRetryButton = allowsRetryButton
+        self.refreshNonce = refreshNonce
+        let key = Self.makeCacheKey(projectId: projectId, assetRef: assetRef, highResolution: highResolution)
+        let hit = refreshNonce == 0 ? LunaVideoCanvasImageCache.shared.image(for: key) : nil
         self._image = State(initialValue: hit)
+        self._loadedCacheKey = State(initialValue: hit != nil ? key : nil)
         self._isLoading = State(initialValue: hit == nil)
     }
 
     var body: some View {
-        ZStack {
-            if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-                    .transition(.opacity)
-            } else if loadFailed {
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(LunaColors.surfaceRecessed)
-                    .overlay {
-                        VStack(spacing: 8) {
-                            Image(systemName: "photo.badge.exclamationmark")
-                                .font(.system(size: 18))
-                                .foregroundStyle(LunaColors.secondaryText)
-                            Text("这张画面暂时没刷出来")
-                                .font(.caption2)
-                                .foregroundStyle(LunaColors.secondaryText)
-                                .multilineTextAlignment(.center)
-                            Button("重新加载") {
-                                LunaHaptics.selection()
-                                reloadToken += 1
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        Color.clear
+            .aspectRatio(aspectRatio, contentMode: .fit)
+            .overlay {
+                if let image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .transition(.opacity)
+                } else if loadFailed {
+                    shape
+                        .fill(LunaColors.surfaceRecessed)
+                        .overlay {
+                            VStack(spacing: 8) {
+                                Image(systemName: "photo.badge.exclamationmark")
+                                    .font(.system(size: 18))
+                                    .foregroundStyle(LunaColors.secondaryText)
+                                Text("这张画面暂时没刷出来")
+                                    .font(.caption2)
+                                    .foregroundStyle(LunaColors.secondaryText)
+                                    .multilineTextAlignment(.center)
+                                if allowsRetryButton {
+                                    Button("重新加载") {
+                                        LunaHaptics.selection()
+                                        reloadToken += 1
+                                    }
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(LunaColors.accent)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 4)
+                                    .background(LunaColors.accentSoft, in: Capsule())
+                                    .buttonStyle(.plain)
+                                }
                             }
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(LunaColors.accent)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(LunaColors.accentSoft, in: Capsule())
-                            .buttonStyle(.plain)
+                            .padding(8)
                         }
-                        .padding(8)
-                    }
-            } else {
-                LunaImageSkeletonPlaceholder(caption: "加载画面…", cornerRadius: cornerRadius)
+                } else {
+                    LunaImageSkeletonPlaceholder(caption: "加载画面…", cornerRadius: cornerRadius)
+                }
             }
-        }
-        .aspectRatio(aspectRatio, contentMode: .fit)
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).strokeBorder(LunaColors.separator, lineWidth: 0.6))
-        .task(id: "\(cacheKey)#\(reloadToken)") {
-            await loadImage(forceRefresh: reloadToken > 0)
-        }
+            .clipped()
+            .clipShape(shape)
+            .contentShape(shape)
+            .overlay(shape.strokeBorder(LunaColors.separator, lineWidth: 0.6))
+            .task(id: "\(cacheKey)#\(refreshNonce)#\(reloadToken)") {
+                await loadImage(forceRefresh: reloadToken > 0 || refreshNonce > 0)
+            }
     }
 
     private func loadImage(forceRefresh: Bool) async {
-        if !forceRefresh, let hit = LunaVideoCanvasImageCache.shared.image(for: cacheKey) {
-            image = hit
+        let key = cacheKey
+        if loadedCacheKey != key {
+            if !forceRefresh, let hit = LunaVideoCanvasImageCache.shared.image(for: key) {
+                image = hit
+                loadedCacheKey = key
+                loadFailed = false
+                isLoading = false
+                return
+            }
+            // URL 版本戳 (?v=...) 变化时立即清掉旧图引用，防止加载期间继续展示过期预览图
+            image = nil
+            loadedCacheKey = nil
+        } else if !forceRefresh, image != nil {
             loadFailed = false
             isLoading = false
             return
@@ -115,16 +151,20 @@ struct LunaVideoAssetImageView: View {
             let decoded = await Task.detached(priority: .userInitiated) {
                 LunaChatImageMemoryCache.downsampledThumbnail(from: res.data, maxPixelSize: maxPx)
             }.value
+            guard !Task.isCancelled else { return }
             guard let decoded else {
                 loadFailed = true
                 return
             }
-            LunaVideoCanvasImageCache.shared.set(decoded, for: cacheKey)
+            LunaVideoCanvasImageCache.shared.set(decoded, for: key)
             withAnimation(.easeInOut(duration: 0.16)) {
                 image = decoded
+                loadedCacheKey = key
             }
         } catch {
-            loadFailed = true
+            if !Task.isCancelled {
+                loadFailed = true
+            }
         }
     }
 }
@@ -165,12 +205,13 @@ enum LunaVideoStudioComposerPolicy {
 }
 
 struct LunaVideoStudioCanvasView: View {
-    let bot: LunaMausBot
+    let bot: LunaMausBot?
     let threadId: String
     let botDisplayName: String
     let isBusy: Bool
     @Binding var executionMode: LunaVideoExecutionMode
     @Binding var creativeParams: LunaVideoCreativeParams
+    var boardDisplayMode: Binding<LunaBoardDisplayMode>? = nil
     let onBackToChat: () -> Void
     let onSendCommand: (_ text: String, _ images: [LunaPendingChatImage], _ clientContext: [String: Any]?) async -> Bool
 
@@ -192,6 +233,8 @@ struct LunaVideoStudioCanvasView: View {
     @State private var activeVideoPlayTarget: VideoPlayTarget? = nil
     @State private var pendingHighCostAction: PendingHighCostAction? = nil
     @State private var highCostCountdownTask: Task<Void, Never>? = nil
+    @State private var selectingCastId: String? = nil
+    @State private var mediaRefreshNonce = 0
 
     private var canDirectEditShotScript: Bool {
         capabilitiesStore.supportsVideoStudioScriptEdit
@@ -296,7 +339,7 @@ struct LunaVideoStudioCanvasView: View {
         .background(LunaColors.background)
         .task(id: threadId) {
             await capabilitiesStore.refreshIfNeeded(force: false)
-            await projectStore.refresh(threadId: threadId)
+            await projectStore.refresh(threadId: threadId, force: true)
         }
         .onDisappear {
             highCostCountdownTask?.cancel()
@@ -458,160 +501,191 @@ struct LunaVideoStudioCanvasView: View {
         #endif
     }
 
-    // MARK: 顶部导演栏（一键返回聊天 + 项目切换 + 片子设定折叠菜单）
+    // MARK: 顶部导演栏（看板并列分段切换 / 返回聊天 + 项目切换 + 片子设定折叠菜单）
 
     private var topDirectorBar: some View {
-        HStack(spacing: 10) {
-            Button {
-                LunaHaptics.selection()
-                onBackToChat()
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "chevron.left").font(.system(size: 13, weight: .semibold))
-                    Text("返回聊天").font(.system(size: 14, weight: .semibold))
-                }
-                .foregroundStyle(LunaColors.accent)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(LunaColors.accentSoft, in: Capsule())
-            }
-            .buttonStyle(.plain)
-
-            Spacer(minLength: 4)
-
-            if projectStore.projects.count > 1 {
-                Menu {
-                    ForEach(projectStore.projects) { proj in
-                        Button {
-                            LunaHaptics.selection()
-                            projectStore.selectProject(proj.projectId)
-                            selectedSegmentId = nil
-                        } label: {
-                            Label(proj.title, systemImage: proj.projectId == activeProject?.projectId ? "checkmark" : "film")
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(activeProject?.title ?? "视频工坊")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(LunaColors.primaryText)
-                            .lineLimit(1)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(LunaColors.secondaryText)
-                    }
-                }
-            } else {
-                Text(activeProject?.title ?? "视频工坊")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(LunaColors.primaryText)
-                    .lineLimit(1)
-            }
-
-            Spacer(minLength: 4)
-
-            if activeProject != nil {
-                Button {
-                    LunaHaptics.selection()
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        viewMode = (effectiveViewMode == .storyboardWall) ? .nodeCanvas : .storyboardWall
-                    }
-                } label: {
-                    let nextMode: LunaVideoCanvasViewMode = (effectiveViewMode == .storyboardWall) ? .nodeCanvas : .storyboardWall
-                    HStack(spacing: 4) {
-                        Image(systemName: nextMode.symbolName).font(.system(size: 11, weight: .semibold))
-                        Text(nextMode.rawValue).font(.system(size: 11.5, weight: .semibold)).lineLimit(1)
-                    }
-                    .foregroundStyle(LunaColors.accent)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 6)
-                    .background(LunaColors.accentSoft, in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("切换分镜墙与节点画布")
-            }
-
-            Menu {
-                Section("制作节奏") {
-                    ForEach(LunaVideoExecutionMode.allCases) { mode in
-                        Button {
-                            LunaHaptics.selection()
-                            executionMode = mode
-                        } label: {
-                            Label(mode.shortTitle, systemImage: executionMode == mode ? "checkmark" : mode.symbolName)
-                        }
-                    }
-                }
-                Section("画幅比例") {
-                    ForEach(LunaVideoAspectOption.allCases) { opt in
-                        Button {
-                            LunaHaptics.selection()
-                            creativeParams.aspect = opt
-                        } label: {
-                            Label(opt.rawValue, systemImage: creativeParams.aspect == opt ? "checkmark" : "aspectratio")
-                        }
-                    }
-                }
-                Section("画面风格") {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                if let boardDisplayMode {
+                    LunaBoardModeSegmentedSwitch(mode: boardDisplayMode)
+                } else {
                     Button {
-                        creativeParams.style = nil
+                        LunaHaptics.selection()
+                        onBackToChat()
                     } label: {
-                        Label("默认不限", systemImage: creativeParams.style == nil ? "checkmark" : "circle")
-                    }
-                    ForEach(LunaVideoStyleOption.allCases) { opt in
-                        Button {
-                            creativeParams.style = opt
-                        } label: {
-                            Label(opt.rawValue, systemImage: creativeParams.style == opt ? "checkmark" : "paintpalette")
+                        HStack(spacing: 4) {
+                            Image(systemName: "chevron.left").font(.system(size: 13, weight: .semibold))
+                            Text("返回聊天").font(.system(size: 14, weight: .semibold))
                         }
+                        .foregroundStyle(LunaColors.accent)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(LunaColors.accentSoft, in: Capsule())
                     }
+                    .buttonStyle(.plain)
                 }
-                Section("单集时长") {
-                    Button {
-                        creativeParams.duration = nil
-                    } label: {
-                        Label("自动适配", systemImage: creativeParams.duration == nil ? "checkmark" : "circle")
-                    }
-                    ForEach(LunaVideoDurationOption.allCases) { opt in
-                        Button {
-                            creativeParams.duration = opt
-                        } label: {
-                            Label(opt.rawValue, systemImage: creativeParams.duration == opt ? "checkmark" : "clock")
-                        }
-                    }
-                }
-            } label: {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(LunaColors.secondaryText)
-                    .frame(width: 32, height: 32)
-                    .background(LunaColors.surfaceElevated, in: Circle())
-                    .overlay(Circle().strokeBorder(LunaColors.separator, lineWidth: 0.5))
-            }
-            .accessibilityLabel("片子设定")
 
-            Button {
-                LunaHaptics.selection()
-                Task { await projectStore.refresh(threadId: threadId, force: true) }
-            } label: {
-                Group {
-                    if projectStore.isLoading {
-                        ProgressView().controlSize(.mini)
-                    } else {
-                        Image(systemName: "arrow.clockwise").font(.system(size: 13, weight: .semibold))
-                    }
+                Spacer(minLength: 4)
+
+                if boardDisplayMode == nil {
+                    projectTitleOrPicker
+                    Spacer(minLength: 4)
+                    canvasModeToggleButton
                 }
-                .foregroundStyle(LunaColors.secondaryText)
-                .frame(width: 32, height: 32)
-                .background(LunaColors.surfaceElevated, in: Circle())
-                .overlay(Circle().strokeBorder(LunaColors.separator, lineWidth: 0.5))
+
+                directorSettingsMenu
+                directorRefreshButton
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("刷新项目进度")
+
+            if boardDisplayMode != nil, activeProject != nil {
+                HStack(spacing: 8) {
+                    projectTitleOrPicker
+                    Spacer(minLength: 6)
+                    canvasModeToggleButton
+                }
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .background(LunaColors.surfacePrimary.opacity(0.94))
+    }
+
+    @ViewBuilder
+    private var projectTitleOrPicker: some View {
+        if projectStore.projects.count > 1 {
+            Menu {
+                ForEach(projectStore.projects) { proj in
+                    Button {
+                        LunaHaptics.selection()
+                        projectStore.selectProject(proj.projectId)
+                        selectedSegmentId = nil
+                    } label: {
+                        Label(proj.title, systemImage: proj.projectId == activeProject?.projectId ? "checkmark" : "film")
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(activeProject?.title ?? "视频工坊")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(LunaColors.primaryText)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(LunaColors.secondaryText)
+                }
+            }
+        } else {
+            Text(activeProject?.title ?? "视频工坊")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(LunaColors.primaryText)
+                .lineLimit(1)
+        }
+    }
+
+    @ViewBuilder
+    private var canvasModeToggleButton: some View {
+        if activeProject != nil {
+            Button {
+                LunaHaptics.selection()
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    viewMode = (effectiveViewMode == .storyboardWall) ? .nodeCanvas : .storyboardWall
+                }
+            } label: {
+                let nextMode: LunaVideoCanvasViewMode = (effectiveViewMode == .storyboardWall) ? .nodeCanvas : .storyboardWall
+                HStack(spacing: 4) {
+                    Image(systemName: nextMode.symbolName).font(.system(size: 11, weight: .semibold))
+                    Text(nextMode.rawValue).font(.system(size: 11.5, weight: .semibold)).lineLimit(1)
+                }
+                .foregroundStyle(LunaColors.accent)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(LunaColors.accentSoft, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("切换分镜墙与节点画布")
+        }
+    }
+
+    private var directorSettingsMenu: some View {
+        Menu {
+            Section("制作节奏") {
+                ForEach(LunaVideoExecutionMode.allCases) { mode in
+                    Button {
+                        LunaHaptics.selection()
+                        executionMode = mode
+                    } label: {
+                        Label(mode.shortTitle, systemImage: executionMode == mode ? "checkmark" : mode.symbolName)
+                    }
+                }
+            }
+            Section("画幅比例") {
+                ForEach(LunaVideoAspectOption.allCases) { opt in
+                    Button {
+                        LunaHaptics.selection()
+                        creativeParams.aspect = opt
+                    } label: {
+                        Label(opt.rawValue, systemImage: creativeParams.aspect == opt ? "checkmark" : "aspectratio")
+                    }
+                }
+            }
+            Section("画面风格") {
+                Button {
+                    creativeParams.style = nil
+                } label: {
+                    Label("默认不限", systemImage: creativeParams.style == nil ? "checkmark" : "circle")
+                }
+                ForEach(LunaVideoStyleOption.allCases) { opt in
+                    Button {
+                        creativeParams.style = opt
+                    } label: {
+                        Label(opt.rawValue, systemImage: creativeParams.style == opt ? "checkmark" : "paintpalette")
+                    }
+                }
+            }
+            Section("单集时长") {
+                Button {
+                    creativeParams.duration = nil
+                } label: {
+                    Label("自动适配", systemImage: creativeParams.duration == nil ? "checkmark" : "circle")
+                }
+                ForEach(LunaVideoDurationOption.allCases) { opt in
+                    Button {
+                        creativeParams.duration = opt
+                    } label: {
+                        Label(opt.rawValue, systemImage: creativeParams.duration == opt ? "checkmark" : "clock")
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "gearshape")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(LunaColors.secondaryText)
+                .frame(width: 32, height: 32)
+                .background(LunaColors.surfaceElevated, in: Circle())
+                .overlay(Circle().strokeBorder(LunaColors.separator, lineWidth: 0.5))
+        }
+        .accessibilityLabel("片子设定")
+    }
+
+    private var directorRefreshButton: some View {
+        Button {
+            LunaHaptics.selection()
+            Task { await refreshProjectAndMedia(force: true) }
+        } label: {
+            Group {
+                if projectStore.isLoading {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Image(systemName: "arrow.clockwise").font(.system(size: 13, weight: .semibold))
+                }
+            }
+            .foregroundStyle(LunaColors.secondaryText)
+            .frame(width: 32, height: 32)
+            .background(LunaColors.surfaceElevated, in: Circle())
+            .overlay(Circle().strokeBorder(LunaColors.separator, lineWidth: 0.5))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("刷新项目进度")
     }
 
     // MARK: 真实关卡进度条（纯真值驱动，最多 4 关）
@@ -666,7 +740,8 @@ struct LunaVideoStudioCanvasView: View {
             if effectiveViewMode == .nodeCanvas {
                 LunaVideoXYFlowCanvasContainer(
                     project: project,
-                    showMiniMap: isLargeScreen
+                    showMiniMap: isLargeScreen,
+                    refreshNonce: mediaRefreshNonce
                 ) { event in
                     switch event {
                     case .inspectScript(let scriptId, _):
@@ -693,12 +768,13 @@ struct LunaVideoStudioCanvasView: View {
                     case .playVideo(let mediaRef, let title):
                         activeVideoPlayTarget = VideoPlayTarget(projectId: project.projectId, mediaRef: mediaRef, title: title)
                     case .selectCast(let castId, let label):
-                        let action = LunaVideoActionPayload(projectId: project.projectId, action: .selectCast, castOptionId: castId)
-                        let ctx = LunaVideoClientContextBuilder.build(preferences: creativeParams, executionMode: executionMode, action: action)
-                        Task {
-                            let ok = await onSendCommand("就用「\(label)」这套人物造型，继续出首尾帧", [], ctx)
-                            showToast(ok ? "已锁定造型「\(label)」" : "发送没成功，请稍后重试")
-                        }
+                        let matchedOption = project.castOptions.first(where: { $0.id == castId })
+                        selectCastOption(
+                            project: project,
+                            castId: castId,
+                            label: label,
+                            assetPath: matchedOption?.effectiveMediaRef
+                        )
                     }
                 }
             } else {
@@ -786,6 +862,14 @@ struct LunaVideoStudioCanvasView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .scrollIndicators(.visible)
+            .refreshable {
+                await refreshProjectAndMedia(force: true)
+            }
+    }
+
+    private func refreshProjectAndMedia(force: Bool = true) async {
+        await projectStore.refresh(threadId: threadId, force: force)
+        mediaRefreshNonce += 1
     }
 
     @ViewBuilder
@@ -1138,9 +1222,18 @@ struct LunaVideoStudioCanvasView: View {
     private func castingSection(project: LunaVideoProjectSnapshot) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Text("人物定妆候选（点选锁定）")
+                Text("人物定妆候选")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(LunaColors.primaryText)
+                if project.castOptions.count > 1 {
+                    Text("共 \(project.castOptions.count) 套 · 左右滑动点选")
+                        .font(.caption2)
+                        .foregroundStyle(LunaColors.secondaryText)
+                } else {
+                    Text("点选锁定")
+                        .font(.caption2)
+                        .foregroundStyle(LunaColors.secondaryText)
+                }
                 if project.effectiveStaleShotCount > 0 {
                     Text("有 \(project.effectiveStaleShotCount) 镜文案已更新")
                         .font(.caption2.weight(.semibold))
@@ -1149,55 +1242,141 @@ struct LunaVideoStudioCanvasView: View {
                         .padding(.vertical, 2)
                         .background(LunaColors.warning.opacity(0.14), in: Capsule())
                 }
-                Spacer()
+                Spacer(minLength: 4)
             }
             .padding(.horizontal, 14)
 
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                ForEach(project.castOptions) { option in
-                    Button {
-                        LunaHaptics.light()
-                        let action = LunaVideoActionPayload(
-                            projectId: project.projectId,
-                            action: .selectCast,
-                            assetPath: option.effectiveMediaRef,
-                            castOptionId: option.id
-                        )
-                        let ctx = LunaVideoClientContextBuilder.build(
-                            preferences: creativeParams,
-                            executionMode: executionMode,
-                            action: action
-                        )
-                        Task {
-                            let ok = await onSendCommand("就用「\(option.label)」这套人物造型，继续出首尾帧", [], ctx)
-                            showToast(ok ? "已锁定造型「\(option.label)」" : "发送没成功，请稍后重试")
-                        }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 6) {
-                            if let ref = option.effectiveMediaRef {
-                                LunaVideoAssetImageView(projectId: project.projectId, assetRef: ref, aspectRatio: 3.0 / 4.0)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 12) {
+                    ForEach(project.castOptions) { option in
+                        let isSubmitting = selectingCastId == option.id
+                        let cardShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        Button {
+                            selectCastOption(
+                                project: project,
+                                castId: option.id,
+                                label: option.label,
+                                assetPath: option.effectiveMediaRef
+                            )
+                        } label: {
+                            VStack(alignment: .leading, spacing: 7) {
+                                ZStack(alignment: .topTrailing) {
+                                    if let ref = option.effectiveMediaRef {
+                                        LunaVideoAssetImageView(
+                                            projectId: project.projectId,
+                                            assetRef: ref,
+                                            aspectRatio: 3.0 / 4.0,
+                                            cornerRadius: 10,
+                                            allowsRetryButton: false,
+                                            refreshNonce: mediaRefreshNonce
+                                        )
+                                        .id("\(project.projectId)|\(ref)|\(mediaRefreshNonce)")
+                                        .allowsHitTesting(false)
+                                    } else {
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .fill(LunaColors.surfaceRecessed)
+                                            .aspectRatio(3.0 / 4.0, contentMode: .fit)
+                                            .overlay {
+                                                Image(systemName: "person.crop.rectangle")
+                                                    .font(.system(size: 24))
+                                                    .foregroundStyle(LunaColors.tertiaryText)
+                                            }
+                                            .allowsHitTesting(false)
+                                    }
+
+                                    if isSubmitting {
+                                        ProgressView()
+                                            .controlSize(.mini)
+                                            .tint(.white)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 5)
+                                            .background(Color.black.opacity(0.62), in: Capsule())
+                                            .padding(6)
+                                    } else if option.selected {
+                                        HStack(spacing: 3) {
+                                            Image(systemName: "checkmark")
+                                                .font(.system(size: 9.5, weight: .bold))
+                                            Text("已选")
+                                                .font(.caption2.weight(.semibold))
+                                        }
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 3.5)
+                                        .background(LunaColors.success, in: Capsule())
+                                        .padding(6)
+                                    }
+                                }
+
+                                HStack(spacing: 5) {
+                                    Image(systemName: option.selected ? "checkmark.circle.fill" : "circle")
+                                        .font(.caption)
+                                        .foregroundStyle(option.selected ? LunaColors.success : LunaColors.tertiaryText)
+                                    Text(option.label)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(LunaColors.primaryText)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 0)
+                                }
                             }
-                            HStack(spacing: 4) {
-                                Image(systemName: option.selected ? "checkmark.circle.fill" : "circle")
-                                    .font(.caption)
-                                    .foregroundStyle(option.selected ? LunaColors.success : LunaColors.tertiaryText)
-                                Text(option.label)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(LunaColors.primaryText)
-                                    .lineLimit(1)
-                            }
+                            .frame(width: 148)
+                            .padding(8)
+                            .background(
+                                option.selected ? LunaColors.success.opacity(0.08) : LunaColors.surfaceElevated,
+                                in: cardShape
+                            )
+                            .overlay(
+                                cardShape
+                                    .strokeBorder(option.selected ? LunaColors.success : LunaColors.separator, lineWidth: option.selected ? 1.6 : 0.6)
+                            )
+                            .contentShape(cardShape)
                         }
-                        .padding(8)
-                        .background(LunaColors.surfaceElevated, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(option.selected ? LunaColors.success : LunaColors.separator, lineWidth: option.selected ? 1.5 : 0.6)
-                        )
+                        .buttonStyle(LunaTactileButtonStyle(scale: 0.97))
+                        .disabled(selectingCastId != nil)
+                        .accessibilityLabel("\(option.label)，\(option.selected ? "已选中" : "点按选择这套人物造型")")
                     }
-                    .buttonStyle(.plain)
                 }
+                .scrollTargetLayout()
+                .padding(.horizontal, 14)
+                .padding(.vertical, 2)
             }
-            .padding(.horizontal, 14)
+            .scrollTargetBehavior(.viewAligned(limitBehavior: .automatic))
+        }
+    }
+
+    private func selectCastOption(
+        project: LunaVideoProjectSnapshot,
+        castId: String,
+        label: String,
+        assetPath: String?
+    ) {
+        guard selectingCastId == nil else { return }
+        LunaHaptics.selection()
+        selectingCastId = castId
+        let previousSnapshot = projectStore.applyOptimisticCastSelection(projectId: project.projectId, castId: castId)
+        let action = LunaVideoActionPayload(
+            projectId: project.projectId,
+            action: .selectCast,
+            assetPath: assetPath,
+            castOptionId: castId
+        )
+        let ctx = LunaVideoClientContextBuilder.build(
+            preferences: creativeParams,
+            executionMode: executionMode,
+            action: action
+        )
+        Task { @MainActor in
+            defer { selectingCastId = nil }
+            let ok = await onSendCommand("就用「\(label)」这套人物造型，继续出首尾帧", [], ctx)
+            if ok {
+                LunaHaptics.success()
+                showToast("已锁定造型「\(label)」")
+                await projectStore.refresh(threadId: threadId, force: true)
+            } else {
+                if let previousSnapshot {
+                    projectStore.restoreProjectSnapshot(previousSnapshot)
+                }
+                showToast("切换造型没发出去，请再点一次重试")
+            }
         }
     }
 
@@ -1438,13 +1617,23 @@ struct LunaVideoStudioCanvasView: View {
                 )
             } label: {
                 VStack(alignment: .leading, spacing: 5) {
-                    LunaVideoAssetImageView(projectId: projectId, assetRef: ref, aspectRatio: 9.0 / 16.0, cornerRadius: 10)
+                    LunaVideoAssetImageView(
+                        projectId: projectId,
+                        assetRef: ref,
+                        aspectRatio: 9.0 / 16.0,
+                        cornerRadius: 10,
+                        allowsRetryButton: false,
+                        refreshNonce: mediaRefreshNonce
+                    )
+                    .id("\(projectId)|\(ref)|\(mediaRefreshNonce)")
+                    .allowsHitTesting(false)
                     HStack {
                         Text(title).font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.secondaryText)
                         Spacer()
                         Text("点图精修").font(.caption2).foregroundStyle(LunaColors.accent)
                     }
                 }
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .frame(maxWidth: .infinity)
@@ -1475,16 +1664,24 @@ struct LunaVideoStudioCanvasView: View {
             Text("视频工坊已就绪")
                 .font(.headline.weight(.semibold))
                 .foregroundStyle(LunaColors.primaryText)
-            Text(projectStore.lastLoadError ?? "当前还没有进行中的视频项目。你可以直接在下方说出想拍的故事，或先返回聊天继续其他工作。")
+            Text(projectStore.lastLoadError ?? (boardDisplayMode != nil
+                ? "当前还没有进行中的视频项目。你可以直接在下方说出想拍的故事，或切回列表查看其他任务。"
+                : "当前还没有进行中的视频项目。你可以直接在下方说出想拍的故事，或先返回聊天继续其他工作。"))
                 .font(.caption)
                 .foregroundStyle(LunaColors.secondaryText)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 300)
             Button {
                 LunaHaptics.selection()
-                onBackToChat()
+                if let boardDisplayMode {
+                    withAnimation(LunaMotion.snappy) {
+                        boardDisplayMode.wrappedValue = .list
+                    }
+                } else {
+                    onBackToChat()
+                }
             } label: {
-                Text("返回聊天")
+                Text(boardDisplayMode != nil ? "回到看板列表" : "返回聊天")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(LunaColors.accent)
                     .padding(.horizontal, 18)

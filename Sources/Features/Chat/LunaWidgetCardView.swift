@@ -2,12 +2,54 @@ import SwiftUI
 
 // MARK: - OpenMausBot 交互卡片（Widget）原生渲染与一键提交
 
+public enum LunaWidgetSupersedePolicy {
+    /// 判定主会话中已被后续操作覆盖的旧交互卡片 ID：
+    /// 1) 凡出现在最后一条用户消息之前的交互卡片（包括用户在视频工坊点按钮发出的指令或直接打字回复），一律视为已处理/已过期；
+    /// 2) 同一轮次内若某卡片带有非空 turnId，且后续已有不同 turnId 的已完成非空助手回复，也视为已过期。
+    public static func supersededWidgetIds(in messages: [LunaMausMessage]) -> Set<String> {
+        guard !messages.isEmpty else { return [] }
+        var result = Set<String>()
+        let lastUserIdx = messages.lastIndex(where: \.isUser)
+
+        if let lastUserIdx {
+            for idx in 0..<lastUserIdx {
+                if messages[idx].isWidget {
+                    result.insert(messages[idx].id)
+                }
+            }
+        }
+
+        let startIdx = lastUserIdx.map { messages.index(after: $0) } ?? messages.startIndex
+        if startIdx < messages.endIndex {
+            for idx in startIdx..<messages.endIndex {
+                let msg = messages[idx]
+                guard msg.isWidget else { continue }
+                let widgetTurn = (msg.turnId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !widgetTurn.isEmpty else { continue }
+                let trailing = messages[messages.index(after: idx)...]
+                let supersededByNewerTurn = trailing.contains { later in
+                    guard !later.isUser, !later.isWidget, later.turnTerminal != false else { return false }
+                    let laterTurn = (later.turnId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let hasText = !later.displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    return !laterTurn.isEmpty && laterTurn != widgetTurn && hasText
+                }
+                if supersededByNewerTurn {
+                    result.insert(msg.id)
+                }
+            }
+        }
+
+        return result
+    }
+}
+
 public struct LunaWidgetCardView: View {
     public let message: LunaMausMessage
     public let bot: LunaMausBot
     public let threadId: String
     public var compact: Bool = false
     public var isHighlighted: Bool = false
+    public var isSuperseded: Bool = false
 
     @Environment(\.openURL) private var openURL
     private var localReceiptStore = LunaWidgetLocalReceiptStore.shared
@@ -23,15 +65,17 @@ public struct LunaWidgetCardView: View {
     @State private var highlightPulse = false
     @FocusState private var isNoteFocused: Bool
 
-    public init(message: LunaMausMessage, bot: LunaMausBot, threadId: String, compact: Bool = false, isHighlighted: Bool = false) {
-        self.message = message; self.bot = bot; self.threadId = threadId; self.compact = compact; self.isHighlighted = isHighlighted
+    public init(message: LunaMausMessage, bot: LunaMausBot, threadId: String, compact: Bool = false, isHighlighted: Bool = false, isSuperseded: Bool = false) {
+        self.message = message; self.bot = bot; self.threadId = threadId; self.compact = compact; self.isHighlighted = isHighlighted; self.isSuperseded = isSuperseded
     }
 
     private var payload: LunaWidgetPayload? { message.widget }
     private var rootNode: LunaWidgetNode? { payload?.root }
     private var serverSettled: LunaWidgetSettled? { payload?.settled }
     private var localReceipt: LunaWidgetLocalReceipt? { localReceiptStore.receipt(for: message.id) }
-    private var isSettled: Bool { serverSettled != nil || localReceipt != nil }
+    private var isExplicitlySettled: Bool { serverSettled != nil || localReceipt != nil }
+    private var isImplicitlySuperseded: Bool { isSuperseded && !isExplicitlySettled }
+    private var isSettled: Bool { isExplicitlySettled || isSuperseded }
     private var fieldLabelsMap: [String: String] { rootNode?.collectFieldLabels() ?? [:] }
     private var extractedNativeNoteNode: LunaWidgetNode? { rootNode?.primaryNativeNoteInputNode }
     private var companionNoteForm: LunaWidgetNode.CompanionNoteForm? { rootNode?.companionNoteForm }
@@ -144,15 +188,22 @@ public struct LunaWidgetCardView: View {
             HStack(spacing: 6) {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(LunaColors.success)
+                    .foregroundStyle(isImplicitlySuperseded ? LunaColors.secondaryText : LunaColors.success)
 
-                Text("已选：\(settledDisplayLabel)")
+                Text(isImplicitlySuperseded ? "已处理" : "已选：\(settledDisplayLabel)")
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(LunaColors.primaryText)
+                    .foregroundStyle(isImplicitlySuperseded ? LunaColors.secondaryText : LunaColors.primaryText)
                     .lineLimit(1)
                     .truncationMode(.tail)
 
-                if !inlineDetail.isEmpty {
+                if isImplicitlySuperseded {
+                    let cardTitle = rootNode?.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    Text(cardTitle.isEmpty ? "· 后续已继续对话" : "· \(cardTitle)")
+                        .font(.caption2)
+                        .foregroundStyle(LunaColors.tertiaryText)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                } else if !inlineDetail.isEmpty {
                     Text("· \(inlineDetail)")
                         .font(.caption2)
                         .foregroundStyle(LunaColors.secondaryText)
@@ -176,7 +227,9 @@ public struct LunaWidgetCardView: View {
             )
             .overlay(
                 shape.strokeBorder(
-                    isHighlighted ? LunaColors.accent.opacity(highlightPulse ? 0.96 : 0.56) : LunaColors.success.opacity(0.28),
+                    isHighlighted
+                        ? LunaColors.accent.opacity(highlightPulse ? 0.96 : 0.56)
+                        : (isImplicitlySuperseded ? LunaColors.separator : LunaColors.success.opacity(0.28)),
                     lineWidth: isHighlighted ? 2.0 : 0.7
                 )
             )
@@ -187,7 +240,7 @@ public struct LunaWidgetCardView: View {
             )
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("已选 \(settledDisplayLabel)，点按展开详情")
+        .accessibilityLabel(isImplicitlySuperseded ? "旧操作已处理，点按展开只读记录" : "已选 \(settledDisplayLabel)，点按展开详情")
     }
 
     private func expandedCardContainer(for root: LunaWidgetNode) -> some View {
@@ -943,9 +996,15 @@ public struct LunaWidgetCardView: View {
 
     private var settledSummaryBanner: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Label("已选：\(settledDisplayLabel)", systemImage: "checkmark.seal.fill").font(.caption.weight(.semibold)).foregroundStyle(LunaColors.primaryText)
-            ForEach(buildSettledSummaryLines(), id: \.self) { line in
-                Text(line).font(.caption).foregroundStyle(LunaColors.secondaryText).fixedSize(horizontal: false, vertical: true)
+            if isImplicitlySuperseded {
+                Label("已在后续对话中处理，旧操作按钮已锁定", systemImage: "checkmark.circle.fill")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(LunaColors.secondaryText)
+            } else {
+                Label("已选：\(settledDisplayLabel)", systemImage: "checkmark.seal.fill").font(.caption.weight(.semibold)).foregroundStyle(LunaColors.primaryText)
+                ForEach(buildSettledSummaryLines(), id: \.self) { line in
+                    Text(line).font(.caption).foregroundStyle(LunaColors.secondaryText).fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
         .padding(.horizontal, 11).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading)

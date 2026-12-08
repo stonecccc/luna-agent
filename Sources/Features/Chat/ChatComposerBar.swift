@@ -325,7 +325,9 @@ struct LunaChatComposerBar: View {
                 var added = false
                 var failedNote: String? = nil
                 for item in newItems {
-                    let isVideoItem = item.supportedContentTypes.contains { $0.conforms(to: .movie) || $0.conforms(to: .video) }
+                    // 实况照片(Live Photo)同时包含 image 与 movie/video 类型，优先按照片处理；仅纯视频走视频读取通道
+                    let hasImageType = item.supportedContentTypes.contains { $0.conforms(to: .image) }
+                    let isVideoItem = !hasImageType && item.supportedContentTypes.contains { $0.conforms(to: .movie) || $0.conforms(to: .video) }
                     if isVideoItem {
                         if let picked = try? await item.loadTransferable(type: LunaPickedVideoTransfer.self) {
                             defer { try? FileManager.default.removeItem(at: picked.url) }
@@ -341,11 +343,15 @@ struct LunaChatComposerBar: View {
                         }
                     } else if let data = try? await item.loadTransferable(type: Data.self), !data.isEmpty,
                               let pending = await Task.detached(priority: .userInitiated, operation: {
-                                  LunaChatImageMemoryCache.downsampledThumbnail(from: data, maxPixelSize: 1600).flatMap { LunaPendingChatImage.from(image: $0) }
+                                  if let thumb = LunaChatImageMemoryCache.downsampledThumbnail(from: data, maxPixelSize: 1600),
+                                     let img = LunaPendingChatImage.from(image: thumb) {
+                                      return img
+                                  }
+                                  return UIImage(data: data).flatMap { LunaPendingChatImage.from(image: $0) }
                               }).value {
                         pendingImages.append(pending); added = true
                     } else {
-                        failedNote = "有照片未能读取，请重新选择试试。"
+                        failedNote = "有照片未能读取，可能是 iCloud 还没下载完，请稍后重新选择。"
                     }
                 }
                 selectedPhotoItems = []

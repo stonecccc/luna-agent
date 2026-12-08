@@ -1,27 +1,39 @@
 import SwiftUI
 
-// MARK: - 看板显示模式（列表 | 白板）
+// MARK: - 看板显示模式（列表 | 白板 | 视频工坊）
 
 public enum LunaBoardDisplayMode: String, CaseIterable, Identifiable {
     case list = "list"
     case whiteboard = "whiteboard"
+    case videoStudio = "videoStudio"
 
     public var id: String { rawValue }
     public var label: String {
         switch self {
         case .list: return "列表"
         case .whiteboard: return "白板"
+        case .videoStudio: return "视频工坊"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .list: return "list.bullet.rectangle"
+        case .whiteboard: return "rectangle.on.rectangle.angled"
+        case .videoStudio: return "film.stack"
         }
     }
 }
 
 struct LunaBoardModeSegmentedSwitch: View {
     @Binding var mode: LunaBoardDisplayMode
+    private var videoProjectStore = LunaVideoProjectStore.shared
 
     var body: some View {
         HStack(spacing: 2) {
             ForEach(LunaBoardDisplayMode.allCases) { option in
                 let isSelected = mode == option
+                let showVideoDot = option == .videoStudio && !isSelected && videoProjectStore.hasWaitingApprovalProject
                 Button {
                     guard mode != option else { return }
                     LunaHaptics.selection()
@@ -29,14 +41,20 @@ struct LunaBoardModeSegmentedSwitch: View {
                         mode = option
                     }
                 } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: option == .list ? "list.bullet.rectangle" : "rectangle.on.rectangle.angled")
+                    HStack(spacing: 4) {
+                        Image(systemName: option.symbolName)
                             .font(.system(size: 11, weight: .semibold))
                         Text(option.label)
                             .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                        if showVideoDot {
+                            Circle()
+                                .fill(LunaColors.warning)
+                                .frame(width: 5.5, height: 5.5)
+                        }
                     }
                     .foregroundStyle(isSelected ? .white : LunaColors.primaryText)
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                     .background(
                         Group {
@@ -47,6 +65,7 @@ struct LunaBoardModeSegmentedSwitch: View {
                             }
                         }
                     )
+                    .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
             }

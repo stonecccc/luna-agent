@@ -56,7 +56,6 @@ public struct LunaMausBotChatView: View {
     @State var wasDisconnected = false
     @State var disconnectedSince: Date? = nil
     @State var videoParams = LunaVideoCreativeParams()
-    @State var showVideoStudioCanvas = false
     @State var showGeminiLiveCall = false
     @State var financeFilter = LunaFinanceFilterState()
     @State var meetingRecorder = LunaMeetingAudioRecorder()
@@ -443,6 +442,7 @@ public struct LunaMausBotChatView: View {
                                 } else {
                                     let latestAssistantId = layout.latestAssistantId
                                     let activeFallbackConfirmMessageId = fallbackResolution.activeMessageId
+                                    let supersededWidgetIds = LunaWidgetSupersedePolicy.supersededWidgetIds(in: messages)
                                     ForEach(displayRows) { row in
                                         messageRow(
                                             row.message,
@@ -451,7 +451,8 @@ public struct LunaMausBotChatView: View {
                                             allowPureEnglish: englishMap[row.message.id] ?? false,
                                             activeWorkspaceMode: activeMode,
                                             latestAssistantId: latestAssistantId,
-                                            activeFallbackConfirmMessageId: activeFallbackConfirmMessageId
+                                            activeFallbackConfirmMessageId: activeFallbackConfirmMessageId,
+                                            supersededWidgetIds: supersededWidgetIds
                                         )
                                         .geometryGroup()
                                         .id(row.message.id)
@@ -795,20 +796,6 @@ public struct LunaMausBotChatView: View {
             )
         }
         #if os(iOS)
-        .fullScreenCover(isPresented: $showVideoStudioCanvas) {
-            LunaVideoStudioCanvasView(
-                bot: bot,
-                threadId: currentThreadId,
-                botDisplayName: botDisplayName,
-                isBusy: isComposerLocked,
-                executionMode: videoExecutionModeBinding,
-                creativeParams: $videoParams,
-                onBackToChat: { showVideoStudioCanvas = false },
-                onSendCommand: { text, images, ctx in
-                    await maus.sendMessage(to: bot, threadId: currentThreadId, text: text, images: images, clientContext: ctx)
-                }
-            )
-        }
         .fullScreenCover(isPresented: $showGeminiLiveCall) {
             LunaGeminiLiveCallView(
                 botDisplayName: botDisplayName,
@@ -833,21 +820,6 @@ public struct LunaMausBotChatView: View {
             )
         }
         #else
-        .sheet(isPresented: $showVideoStudioCanvas) {
-            LunaVideoStudioCanvasView(
-                bot: bot,
-                threadId: currentThreadId,
-                botDisplayName: botDisplayName,
-                isBusy: isComposerLocked,
-                executionMode: videoExecutionModeBinding,
-                creativeParams: $videoParams,
-                onBackToChat: { showVideoStudioCanvas = false },
-                onSendCommand: { text, images, ctx in
-                    await maus.sendMessage(to: bot, threadId: currentThreadId, text: text, images: images, clientContext: ctx)
-                }
-            )
-            .frame(minWidth: 820, minHeight: 620)
-        }
         .sheet(isPresented: $showGeminiLiveCall) {
             LunaGeminiLiveCallView(
                 botDisplayName: botDisplayName,
@@ -1301,6 +1273,7 @@ public struct LunaMausBotChatView: View {
             let latestAssistantId = layout.latestAssistantId
             let lastMsgId = messages.last?.id
             let jobActive = currentJob?.isActive == true
+            let supersededWidgetIds = LunaWidgetSupersedePolicy.supersededWidgetIds(in: messages)
             for row in displayRows {
                 let msg = row.message
                 let isStreamingMsg = LunaStreamBubbleCoordinator.isMessageActivelyStreaming(
@@ -1350,6 +1323,20 @@ public struct LunaMausBotChatView: View {
                 if isFallbackActive {
                     h.combine(threadState.isSending)
                 }
+                let rowSupersededWidgets: Set<String> = {
+                    guard !supersededWidgetIds.isEmpty else { return [] }
+                    var ids = Set<String>()
+                    if supersededWidgetIds.contains(msg.id) { ids.insert(msg.id) }
+                    for w in row.attachedWidgets where supersededWidgetIds.contains(w.id) {
+                        ids.insert(w.id)
+                    }
+                    return ids
+                }()
+                if !rowSupersededWidgets.isEmpty {
+                    for sid in rowSupersededWidgets.sorted() {
+                        h.combine(sid)
+                    }
+                }
 
                 entries.append(LunaChatCollectionEntry(id: .message(msg.id), signature: h.finalize()) {
                     AnyView(
@@ -1360,7 +1347,8 @@ public struct LunaMausBotChatView: View {
                             allowPureEnglish: englishMap[msg.id] ?? false,
                             activeWorkspaceMode: activeMode,
                             latestAssistantId: latestAssistantId,
-                            activeFallbackConfirmMessageId: activeFallbackConfirmMessageId
+                            activeFallbackConfirmMessageId: activeFallbackConfirmMessageId,
+                            supersededWidgetIds: rowSupersededWidgets
                         )
                     )
                 })

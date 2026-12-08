@@ -417,29 +417,49 @@ extension LunaMausBotStore {
     // MARK: - 附件上传（tus 1.0.0 断点续传 + 老网关降级）与消息收发
 
     private func uploadBinaryAttachmentLegacy(pathAndQuery: String, data bodyData: Data, contentType: String, fallbackName: String, kind: String, timeout: TimeInterval) async throws -> LunaUploadedAttachment {
-        let base = APIClient.trimBaseURL(baseURL)
-        guard !base.isEmpty, let url = URL(string: base + pathAndQuery) else { throw APIClient.ClientError.invalidURL(pathAndQuery) }
-        let (data, resp) = try await APIClient.shared.data(for: APIClient.makeBearerRequest(url: url, method: "POST", token: resolvedToken, timeout: timeout, headers: ["Content-Type": contentType], body: bodyData))
-        guard let http = resp as? HTTPURLResponse else { throw APIClient.ClientError.invalidResponse }
-        guard (200...299).contains(http.statusCode) else { throw APIClient.ClientError.httpStatus(http.statusCode, String(data: data.prefix(200), encoding: .utf8) ?? "") }
-        let parsed = await Task.detached(priority: .userInitiated) { () -> (String, String, String?, String?, String?)? in
-            guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let path = json["path"] as? String, !path.isEmpty else { return nil }
-            let name = (json["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            return (path, (name?.isEmpty == false ? name! : fallbackName), json["id"] as? String, json["url"] as? String, (json["thumbUrl"] as? String) ?? (json["thumb_url"] as? String))
-        }.value
-        guard let p = parsed else { throw APIClient.ClientError.invalidResponse }
-        return LunaUploadedAttachment(id: p.2, url: p.3, thumbUrl: p.4, kind: kind, path: p.0, name: p.1, mime: contentType, size: bodyData.count, usedTus: false)
+        try await LunaTusUploader.shared.uploadLegacyBinary(
+            baseURL: baseURL,
+            token: resolvedToken,
+            pathAndQuery: pathAndQuery,
+            data: bodyData,
+            contentType: contentType,
+            fallbackName: fallbackName,
+            kind: kind,
+            timeout: timeout
+        )
+    }
+
+    private static func shouldFallbackToLegacyUpload(after error: Error, dataSize: Int) -> Bool {
+        if error is CancellationError { return false }
+        if let tusErr = error as? LunaTusUploader.TusError {
+            switch tusErr {
+            case .unsupportedByGateway, .invalidServerResponse:
+                return true
+            case .serverRejected(let code, _):
+                // 401/413 属于鉴权失败或体积超限，直接提示用户；其余如反代拦截 PATCH/403/405/502 自动回退直传
+                return code != 401 && code != 413
+            case .interrupted(let sent, _, _):
+                // 首片尚未传出且文件不超过 25 MB 时，自动尝试直传兜底，避免被中间代理拦住 tus PATCH
+                return sent == 0 && dataSize <= 25 * 1024 * 1024
+            case .invalidGatewayURL:
+                return false
+            }
+        }
+        return false
     }
 
     public func uploadAttachmentResumable(data: Data, filename: String, mimeType: String, isImage: Bool, resumeKey: String? = nil, onProgress: (@Sendable (LunaMediaUploadProgress) -> Void)? = nil) async throws -> LunaUploadedAttachment {
         let safeMime = mimeType.isEmpty ? (isImage ? "image/jpeg" : "application/octet-stream") : mimeType
         do {
             return try await LunaTusUploader.shared.upload(baseURL: baseURL, token: resolvedToken, data: data, filename: filename, mimeType: safeMime, kind: isImage ? "image" : "file", resumeKey: resumeKey, onProgress: onProgress)
-        } catch LunaTusUploader.TusError.unsupportedByGateway {
+        } catch {
+            guard Self.shouldFallbackToLegacyUpload(after: error, dataSize: data.count) else {
+                throw error
+            }
             onProgress?(LunaMediaUploadProgress(sentBytes: 0, totalBytes: Int64(data.count), isResumed: false))
             let isVideo = !isImage && LunaAttachmentFormatters.isVideo(filename: filename, mime: safeMime)
             let path = isImage ? "/api/attachments?uploadId=\(UUID().uuidString)" : "/api/files?name=\(filename.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "file.bin")"
-            let legacy = try await uploadBinaryAttachmentLegacy(pathAndQuery: path, data: data, contentType: safeMime, fallbackName: filename, kind: isImage ? "image" : "file", timeout: isVideo ? 300 : (isImage ? 60 : 120))
+            let legacy = try await uploadBinaryAttachmentLegacy(pathAndQuery: path, data: data, contentType: safeMime, fallbackName: filename, kind: isImage ? "image" : "file", timeout: isVideo ? 300 : (isImage ? 90 : 180))
             onProgress?(LunaMediaUploadProgress(sentBytes: Int64(data.count), totalBytes: Int64(data.count), isResumed: false))
             return legacy
         }
@@ -490,7 +510,20 @@ extension LunaMausBotStore {
     }
 
     private static func friendlyUploadErrorMessage(for error: Error, filename: String) -> String {
-        if let tusErr = error as? LunaTusUploader.TusError { return tusErr.localizedDescription }
+        if let tusErr = error as? LunaTusUploader.TusError {
+            if case .serverRejected(let code, _) = tusErr {
+                if code == 401 || code == 403 { return "连接口令已失效，扫一下电脑端新二维码就能恢复上传。" }
+                if code == 413 { return "「\(filename)」文件太大了，建议先压缩或剪短后再发。" }
+                if code >= 500 { return "电脑端暂时有点忙，稍等几秒点「继续上传」即可重试。" }
+            }
+            return tusErr.localizedDescription
+        }
+        if case APIClient.ClientError.httpStatus(let code, _) = error {
+            if code == 401 || code == 403 { return "连接口令已失效，扫一下电脑端新二维码就能恢复上传。" }
+            if code == 413 { return "「\(filename)」文件太大了，建议先压缩或剪短后再发。" }
+            if code == 404 { return "电脑端版本较旧暂不支持此类上传，请更新后点「继续上传」。" }
+            if code >= 500 { return "电脑端暂时有点忙，稍等几秒点「继续上传」即可重试。" }
+        }
         if let urlErr = error as? URLError {
             if [.notConnectedToInternet, .networkConnectionLost, .dataNotAllowed].contains(urlErr.code) { return "网络已断开，连上网后点「继续上传」可从断点接着传。" }
             if urlErr.code == .timedOut { return "当前网络较慢，上传超时，点「继续上传」可从断点接着传。" }
