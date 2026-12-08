@@ -241,6 +241,8 @@ public struct LunaWidgetNode: Codable, Hashable, Sendable, Identifiable {
         public let noteInput: LunaWidgetNode
         public let submitButton: LunaWidgetNode?
         public let submitAction: LunaWidgetAction?
+        /// 按钮本身是否满足服务端 widgetAction 协议（具备 onClickAction，或 submit == true 且所在 Form 具备 onSubmitAction）
+        public let isButtonServerActionable: Bool
     }
 
     public var companionNoteForm: CompanionNoteForm? {
@@ -269,11 +271,13 @@ public struct LunaWidgetNode: Codable, Hashable, Sendable, Identifiable {
 
         let btn = buttons.first
         let btnAction = btn.flatMap { $0.onClickAction ?? ($0.submit == true ? form.onSubmitAction : nil) }
+        let isButtonServerActionable = btnAction != nil
         return CompanionNoteForm(
             formNodeId: form.nodeId ?? form.id,
             noteInput: noteNode,
             submitButton: btn,
-            submitAction: btnAction ?? form.onSubmitAction
+            submitAction: btnAction ?? form.onSubmitAction,
+            isButtonServerActionable: isButtonServerActionable
         )
     }
 

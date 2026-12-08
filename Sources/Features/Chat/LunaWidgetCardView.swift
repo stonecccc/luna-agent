@@ -930,7 +930,8 @@ public struct LunaWidgetCardView: View {
         let isNoteDisabled = isSubmitting || isSettled || (extractedNativeNoteNode?.disabled == true)
         let hasText = !currentTrimmedNote.isEmpty
         let companionBtn = companionNoteForm?.submitButton
-        let companionAction = companionBtn.flatMap { $0.onClickAction ?? ($0.submit == true ? companionNoteForm?.submitAction : nil) } ?? companionNoteForm?.submitAction
+        let isCompanionBtnServerActionable = companionNoteForm?.isButtonServerActionable == true
+        let companionAction = isCompanionBtnServerActionable ? companionNoteForm?.submitAction : nil
         let companionCompactTitle: String? = companionBtn.map { btn in
             let t = cleanedButtonTitle(btn)
             return t.count <= 5 ? t : "提交"
@@ -951,7 +952,7 @@ public struct LunaWidgetCardView: View {
                         if let btn = companionBtn, let act = companionAction {
                             handleActionTap(ref: btn.nodeId ?? btn.id, label: cleanedButtonTitle(btn), action: act)
                         } else if !currentTrimmedNote.isEmpty {
-                            handleActionTap(ref: "note-submit", label: "补充备注", action: LunaWidgetAction(type: "submit_note"))
+                            handleActionTap(ref: "note-submit", label: companionBtn.map(cleanedButtonTitle) ?? "补充备注", action: LunaWidgetAction(type: "submit_note"))
                         }
                     }
 
@@ -990,6 +991,16 @@ public struct LunaWidgetCardView: View {
                     label: title,
                     action: act,
                     role: hasText ? .primary : .secondary,
+                    isNodeDisabled: btn.disabled == true,
+                    fullWidth: false,
+                    isCapsule: false
+                )
+            } else if let btn = companionBtn, let title = companionCompactTitle, hasText {
+                styledActionButton(
+                    ref: "note-submit",
+                    label: title,
+                    action: LunaWidgetAction(type: "submit_note"),
+                    role: .primary,
                     isNodeDisabled: btn.disabled == true,
                     fullWidth: false,
                     isCapsule: false
