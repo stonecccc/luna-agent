@@ -28,13 +28,7 @@ func extractMarkedBlock(from source: String, begin: String, end: String, label: 
     return String(source[s.upperBound..<e.lowerBound])
 }
 
-let sseSource = readSource("Sources/Stores/LunaMausBotStore_ConnectionSSE.swift")
-let streamCore = extractMarkedBlock(
-    from: sseSource,
-    begin: "// BEGIN_STREAM_BUBBLE_CORE",
-    end: "// END_STREAM_BUBBLE_CORE",
-    label: "LunaStreamBubbleCoordinator"
-)
+let streamCore = readSource("Packages/LunaCore/Sources/LunaCore/LunaStreamBubbleCore.swift")
 
 let widgetModelsSource = readSource("Sources/Domain/WidgetModels.swift")
 guard let arrangeStart = widgetModelsSource.range(of: "public struct LunaInlineWidgetRow"),

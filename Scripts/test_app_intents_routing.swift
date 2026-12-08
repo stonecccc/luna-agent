@@ -7,7 +7,7 @@ import Foundation
 
 let scriptURL = URL(fileURLWithPath: #filePath)
 let rootURL = scriptURL.deletingLastPathComponent().deletingLastPathComponent()
-let coreSourceURL = rootURL.appendingPathComponent("Sources/Core/Services/LunaAppIntentRoutingCore.swift")
+let coreSourceURL = rootURL.appendingPathComponent("Packages/LunaCore/Sources/LunaCore/LunaAppIntentRoutingCore.swift")
 let intentsSourceURL = rootURL.appendingPathComponent("Sources/Core/Services/LunaAppIntents.swift")
 
 guard let coreSource = try? String(contentsOf: coreSourceURL, encoding: .utf8) else {
@@ -19,16 +19,7 @@ guard let intentsSource = try? String(contentsOf: intentsSourceURL, encoding: .u
     exit(1)
 }
 
-let beginMarker = "// BEGIN_LUNA_APP_INTENT_ROUTING_CORE"
-let endMarker = "// END_LUNA_APP_INTENT_ROUTING_CORE"
-guard let startRange = coreSource.range(of: beginMarker),
-      let endRange = coreSource.range(of: endMarker),
-      startRange.upperBound < endRange.lowerBound else {
-    fputs("❌ 未在生产源码中找到 \(beginMarker) ... \(endMarker) 标记\n", stderr)
-    exit(1)
-}
-
-let coreCode = String(coreSource[startRange.upperBound..<endRange.lowerBound])
+let coreCode = coreSource
 
 let harnessCode = """
 import Foundation

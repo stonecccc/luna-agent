@@ -34,16 +34,14 @@ func extractBlock(from source: String, begin: String, end: String) -> String {
     return String(source[s.upperBound..<e.lowerBound])
 }
 
-let routerCore = extractBlock(
-    from: readSource("Sources/Core/Network/LunaEndpointRouter.swift"),
-    begin: "// BEGIN_LUNA_PAIR_V3_CORE",
-    end: "// END_LUNA_PAIR_V3_CORE"
-)
-let streamCore = extractBlock(
-    from: readSource("Sources/Stores/LunaMausBotStore_ConnectionSSE.swift"),
-    begin: "// BEGIN_STREAM_BUBBLE_CORE",
-    end: "// END_STREAM_BUBBLE_CORE"
-)
+func stripImports(_ src: String) -> String {
+    src.split(separator: "\n", omittingEmptySubsequences: false)
+        .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("import ") }
+        .joined(separator: "\n")
+}
+
+let routerCore = stripImports(readSource("Packages/LunaCore/Sources/LunaCore/LunaEndpointRouterCore.swift"))
+let streamCore = stripImports(readSource("Packages/LunaCore/Sources/LunaCore/LunaStreamBubbleCore.swift"))
 
 // MARK: - 静态源码硬门禁（校验运行态装配）
 
@@ -58,6 +56,8 @@ let appSrc = readSource("Sources/App/LunaAgentApp.swift")
 let geminiSrc = readSource("Sources/Features/Chat/GeminiLive/LunaGeminiLiveSession.swift")
 let remoteCfgSrc = readSource("Sources/Core/Config/RemoteConfigSync.swift")
 let watchSrc = readSource("Sources/Features/PersonalAssistant/Services/LunaWatchDiaryManager.swift")
+let transportSrc = readSource("Packages/LunaCore/Sources/LunaCore/LunaNetworkTransport.swift")
+let watchPolicySrc = readSource("Packages/LunaCore/Sources/LunaCore/LunaWatchDiarySTTSessionPolicy.swift")
 let chatViewSrc = readSource("Sources/Features/Chat/MausBotChatView.swift")
 let statusLightSrc = readSource("Sources/Features/Chat/ConnectionStatusLight.swift")
 
@@ -84,7 +84,12 @@ checkStatic("P0-4 AppSyncCoordinator 回前台先连后探不阻塞且 5G 配 LA
 checkStatic("P0-4 ServerCapabilitiesStore 按 serverId 缓存切道不重置", capsSrc.contains("resolveServerCacheKey(") && capsSrc.contains("cachedServerId"))
 checkStatic("P0-5 Router 拆分 isProbingRoutes 与 isActivelyRecoveringRoute", routerRuntimeSrc.contains("var isProbingRoutes: Bool") && routerRuntimeSrc.contains("var isActivelyRecoveringRoute: Bool"))
 checkStatic("P0-5 LunaAgentApp 仅真实 .background -> .active 触发回前台同步", appSrc.contains("wasInBackground = true") && appSrc.contains("wasInBackground = false"))
-checkStatic("P1 GeminiLive / RemoteConfig / Announcement / WatchDiary 均挂 SPKI 代理", geminiSrc.contains("LunaDirectTLSURLSessionDelegate.shared") && remoteCfgSrc.components(separatedBy: "LunaDirectTLSURLSessionDelegate.shared").count >= 3 && watchSrc.contains("tlsDelegateFactory"))
+checkStatic("P1 GeminiLive / RemoteConfig / Announcement / WatchDiary 均经统一传输中枢挂 SPKI 代理",
+    transportSrc.contains("delegate: LunaDirectTLSURLSessionDelegate.shared")
+        && geminiSrc.contains("LunaNetworkTransport.shared.webSocketTask(")
+        && remoteCfgSrc.components(separatedBy: "LunaNetworkTransport.shared.data(").count >= 4
+        && watchPolicySrc.contains("LunaNetworkTransport.shared.sttSession")
+        && watchSrc.contains("LunaWatchDiarySTTSessionPolicy.sharedSession"))
 checkStatic("P1 冷启动首行自举 TLS 指纹且 applyImportedConfigFile 去重", appSrc.contains("syncTLSPinsFromConfig()") && appSrc.contains("triggerInitialSync: false"))
 checkStatic("P0-8.1 isStreamingConversationActive 仅检查前台 activeThreadIdForSSE 且不查 trackedActiveTasks", !routerRuntimeSrc.contains("maus.trackedActiveTasks.isEmpty") && routerRuntimeSrc.contains("maus.activeThreadIdForSSE"))
 checkStatic("P0-8.2 区分真断网与电脑主进程繁忙（SSE心跳存活时温和提示不拆连接）", storeSrc.contains("isSSEHeartbeatAlive") && storeSrc.contains("电脑正在忙，稍候自动刷新"))
@@ -141,7 +146,7 @@ struct NetworkStabilityRootFixTests {
         // 1. P0-1: 路由代次隔离 + 1.5s 失败窗口聚合 + >=2 冷却自愈 + EWMA 延迟平滑
         var tracker = LunaRouteHealthTracker(initialBaseURL: "https://relay.example.com")
         let oldEpoch = tracker.routeEpoch
-        expect("P0-1 switchRoute increments routeEpoch", tracker.switchRoute(to: "https://203.0.113.10:46619") && tracker.routeEpoch == oldEpoch + 1)
+        expect("P0-1 switchRoute increments routeEpoch", tracker.switchRoute(to: "https://198.51.100.10:46619") && tracker.routeEpoch == oldEpoch + 1)
         let staleFail = tracker.recordFailure(reqEpoch: oldEpoch)
         expect("P0-1 stale route failure is dropped", !staleFail.accepted && tracker.consecutiveFailures == 0)
 
@@ -268,7 +273,7 @@ struct NetworkStabilityRootFixTests {
         expect("P0-5 auth expired bypasses grace period immediately", authExpiredImmediate?.isError == true)
 
         // 5b. P0-8.2: SSE 心跳存活时单次业务超时仅判「电脑正在忙」，不递增失败不触发切道不标红
-        var busyTracker = LunaRouteHealthTracker(initialBaseURL: "https://203.0.113.10:46619")
+        var busyTracker = LunaRouteHealthTracker(initialBaseURL: "https://198.51.100.10:46619")
         let busyRes = busyTracker.recordFailure(
             reqEpoch: busyTracker.routeEpoch,
             isSSEHeartbeatAlive: true,
@@ -303,10 +308,10 @@ struct NetworkStabilityRootFixTests {
         testUD.removePersistentDomain(forName: testSuiteName)
 
         let mergedLan = LunaEndpointListMerger.merge(
-            existing: [LunaPairEndpointSpec(kind: .lan, url: "https://203.0.113.10:46619", priority: 10, certFingerprint: validFP)],
-            discovered: [LunaPairEndpointSpec(kind: .lan, url: "http://203.0.113.10:8799", priority: 10, certFingerprint: nil)]
+            existing: [LunaPairEndpointSpec(kind: .lan, url: "https://198.51.100.10:46619", priority: 10, certFingerprint: validFP)],
+            discovered: [LunaPairEndpointSpec(kind: .lan, url: "http://198.51.100.10:8799", priority: 10, certFingerprint: nil)]
         )
-        expect("P1 pinned HTTPS LAN ranks ahead of plain HTTP LAN", mergedLan.first?.url == "https://203.0.113.10:46619")
+        expect("P1 pinned HTTPS LAN ranks ahead of plain HTTP LAN", mergedLan.first?.url == "https://198.51.100.10:46619")
 
         print("\\nRuntime Summary: \\(passed) passed, \\(failed) failed")
         exit(failed == 0 ? 0 : 1)

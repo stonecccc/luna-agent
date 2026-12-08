@@ -56,8 +56,7 @@ struct LunaAgentApp: App {
 
     @MainActor
     private func performColdStart() async {
-        // P1 零竞态自举：首包发出前同步预载 TLS 直连指纹与外围代理工厂
-        LunaWatchDiarySTTSessionPolicy.tlsDelegateFactory = { LunaDirectTLSURLSessionDelegate.shared }
+        // P1 零竞态自举：首包发出前同步预载 TLS 直连指纹
         LunaEndpointRouter.shared.syncTLSPinsFromConfig()
 
         let envCfg = AppConfigStore.shared.config
@@ -191,12 +190,10 @@ struct LunaRootTabView: View {
             return LunaInAppBrowserPresenter.shared.open(url) ? .handled : .systemAction
         })
         .onAppear {
-            mountedTabs.insert(store.selectedTab)
-            router.selectedTab = store.selectedTab
+            mountedTabs.insert(router.selectedTab)
         }
-        .onChange(of: store.selectedTab) { _, next in
+        .onChange(of: router.selectedTab) { _, next in
             mountedTabs.insert(next)
-            router.selectedTab = next
             AppSyncCoordinator.shared.ensureTabDataLoaded(tab: next, store: store)
         }
         .onChange(of: maus.botsVersion) { _, _ in
@@ -205,12 +202,7 @@ struct LunaRootTabView: View {
         }
         #if os(iOS)
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
-            LunaChatImageMemoryCache.shared.purgeAll()
-            RichMarkdownBlockCache.shared.purgeAll()
-            InlineMarkdownCache.shared.purgeAll()
-            LunaParsedDocumentCache.shared.purgeAll()
-            LunaInlineMarkdownPreviewCache.shared.purgeAll()
-            LunaBoardDetailSnapshotCache.shared.purgeAll()
+            LunaCacheRegistry.shared.purgeAllMemoryCaches()
             Task { await APIClient.shared.purgeMemoryCache() }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in

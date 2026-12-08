@@ -89,8 +89,8 @@ actor APIClient {
         }
     }
 
-    private var session: URLSession
-    private var sseSession: URLSession
+    private var session: URLSession { LunaNetworkTransport.shared.apiSession }
+    private var sseSession: URLSession { LunaNetworkTransport.shared.sseSession }
     private var inFlightGET: [String: Task<CachedResponse, Error>] = [:]
     private var backoffGate = LunaRequestBackoffGate(baseDelaySeconds: 1.0, maxDelaySeconds: 30.0)
     private var knownKeys: Set<String> = []
@@ -98,38 +98,32 @@ actor APIClient {
         let c = NSCache<NSString, MemoryCacheEntry>()
         c.countLimit = 48
         c.totalCostLimit = 12 * 1024 * 1024
+        LunaCacheRegistry.shared.register(id: "network.apiMemoryCache", cache: c)
         return c
     }()
     private let cacheDirectoryURL: URL
 
-    private nonisolated static func makeAPISession() -> URLSession {
-        let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 18
-        cfg.timeoutIntervalForResource = 45
-        cfg.httpMaximumConnectionsPerHost = 6
-        cfg.waitsForConnectivity = false
-        cfg.urlCache = nil
-        return URLSession(configuration: cfg, delegate: LunaDirectTLSURLSessionDelegate.shared, delegateQueue: nil)
-    }
-
-    private nonisolated static func makeSSESession() -> URLSession {
-        let sseCfg = URLSessionConfiguration.default
-        sseCfg.timeoutIntervalForRequest = 50
-        sseCfg.timeoutIntervalForResource = 3600
-        sseCfg.waitsForConnectivity = false
-        sseCfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        return URLSession(configuration: sseCfg, delegate: LunaDirectTLSURLSessionDelegate.shared, delegateQueue: nil)
-    }
-
     init() {
-        self.session = Self.makeAPISession()
-        self.sseSession = Self.makeSSESession()
-
         let fm = FileManager.default
-        let appSup = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? fm.temporaryDirectory
-        let dir = appSup.appendingPathComponent("LunaAgent/HTTPCache", isDirectory: true)
+        let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first ?? fm.temporaryDirectory
+        let dir = caches.appendingPathComponent("LunaAgent/HTTPCache", isDirectory: true)
         self.cacheDirectoryURL = dir
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        Self.markExcludedFromBackup(dir)
+        // 一次性清理旧 Application Support 下的可重建 HTTP 缓存，避免继续占用 iCloud 整机备份
+        if let appSup = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+            let legacyDir = appSup.appendingPathComponent("LunaAgent/HTTPCache", isDirectory: true)
+            if fm.fileExists(atPath: legacyDir.path) {
+                try? fm.removeItem(at: legacyDir)
+            }
+        }
+    }
+
+    private nonisolated static func markExcludedFromBackup(_ url: URL) {
+        var mutable = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? mutable.setResourceValues(values)
     }
 
     /// 切道/切网时彻底清空旧 HTTP/2 连接池与在飞 GET 请求，避免陈旧 half-open 套接字拖垮新路由
@@ -138,13 +132,8 @@ actor APIClient {
             task.cancel()
         }
         inFlightGET.removeAll()
-        let oldSession = self.session
-        let oldSSESession = self.sseSession
-        self.session = Self.makeAPISession()
-        self.sseSession = Self.makeSSESession()
-        oldSession.invalidateAndCancel()
-        oldSSESession.invalidateAndCancel()
         backoffGate.resetAll()
+        LunaNetworkTransport.shared.resetAllSessionsForRouteSwitch()
         Task {
             await LunaTusUploader.shared.resetConnectionsForRouteSwitch()
             await LunaMediaCacheService.shared.resetConnectionsForRouteSwitch()
@@ -400,16 +389,37 @@ actor APIClient {
     }
 
     private func invalidateRelatedCache(forMutationPath path: String) {
-        if path.hasPrefix("/api/board") { invalidateCache(matchingPathSubstring: "/api/board") }
-        else if path.hasPrefix("/api/bots") {
+        if path.hasPrefix("/api/board") {
+            invalidateCache(matchingPathSubstring: "/api/board")
+        } else if path.hasPrefix("/api/queue") {
+            invalidateCache(matchingPathSubstring: "/api/queue")
+            invalidateCache(matchingPathSubstring: "/api/board")
+        } else if path.hasPrefix("/api/whiteboard") {
+            invalidateCache(matchingPathSubstring: "/api/whiteboard")
+        } else if path.hasPrefix("/api/collab-groups") {
+            invalidateCache(matchingPathSubstring: "/api/collab-groups")
+            invalidateCache(matchingPathSubstring: "/api/board")
+        } else if path.hasPrefix("/api/personal-assistant") {
+            invalidateCache(matchingPathSubstring: "/api/personal-assistant")
+        } else if path.hasPrefix("/api/system/model-tiers") {
+            invalidateCache(matchingPathSubstring: "/api/system/model-tiers")
+            invalidateCache(matchingPathSubstring: "/api/config")
+            invalidateCache(matchingPathSubstring: "/api/instances")
+        } else if path.hasPrefix("/api/vw") {
+            invalidateCache(matchingPathSubstring: "/api/vw")
+        } else if path.hasPrefix("/api/bots") {
             invalidateCache(matchingPathSubstring: "/api/bots")
             invalidateCache(matchingPathSubstring: "/api/threads")
         } else if path.hasPrefix("/api/instances") || path.hasPrefix("/api/config") {
             invalidateCache(matchingPathSubstring: "/api/instances")
             invalidateCache(matchingPathSubstring: "/api/config")
-        } else if path.hasPrefix("/api/v1/posts") { invalidateCache(matchingPathSubstring: "/api/v1/posts") }
-        else if path.hasPrefix("/api/triggers") { invalidateCache(matchingPathSubstring: "/api/triggers") }
-        else if path.hasPrefix("/api/notifications") { invalidateCache(matchingPathSubstring: "/api/notifications") }
+        } else if path.hasPrefix("/api/v1/posts") {
+            invalidateCache(matchingPathSubstring: "/api/v1/posts")
+        } else if path.hasPrefix("/api/triggers") {
+            invalidateCache(matchingPathSubstring: "/api/triggers")
+        } else if path.hasPrefix("/api/notifications") {
+            invalidateCache(matchingPathSubstring: "/api/notifications")
+        }
     }
 
     private func diskCacheURLs(forKey key: String) -> (etag: URL, body: URL) {

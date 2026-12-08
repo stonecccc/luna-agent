@@ -194,7 +194,7 @@ public actor LunaE2EERelaySession {
             )
         }
 
-        let task = URLSession.shared.webSocketTask(with: url)
+        let task = LunaNetworkTransport.shared.webSocketTask(with: url)
         self.webSocketTask = task
         task.resume()
 

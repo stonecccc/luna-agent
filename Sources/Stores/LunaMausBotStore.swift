@@ -1,765 +1,18 @@
 import Foundation
 import Observation
+import OSLog
 import SwiftUI
-
-// MARK: - 全局连接健康状态 & 附件上传批次模型
-
-public enum LunaConnectionHealth: Equatable {
-    case green, yellow(reason: String, isSlow: Bool = false), red(reason: String)
-}
-
-public struct LunaPendingUploadItemStatus: Identifiable, Equatable, Sendable {
-    public enum Phase: Equatable, Sendable {
-        case waiting, uploaded
-        case uploading(fraction: Double, sentBytes: Int64, totalBytes: Int64, isResumed: Bool)
-        case failed(message: String, sentBytes: Int64, totalBytes: Int64)
-    }
-
-    public let id: UUID; public let filename: String; public let isImage: Bool; public let sizeBytes: Int; public var phase: Phase
-    public var isDone: Bool { if case .uploaded = phase { return true }; return false }
-    public var isFailed: Bool { if case .failed = phase { return true }; return false }
-}
-
-public struct LunaPendingUploadBatch: Identifiable {
-    public let id: String; public let createdAt: Date; public let text: String
-    public let images: [LunaPendingChatImage]; public let files: [LunaPendingChatFile]
-    public var items: [LunaPendingUploadItemStatus]; public var completedAttachments: [UUID: LunaUploadedAttachment]
-    public var isUploading: Bool; public var overallError: String?
-
-    public var hasFailure: Bool { overallError != nil || items.contains(where: \.isFailed) }
-    public var overallFraction: Double {
-        guard !items.isEmpty else { return 0 }
-        let sum = items.reduce(0.0) { acc, item in
-            switch item.phase {
-            case .waiting: return acc
-            case .uploading(let f, _, _, _): return acc + f
-            case .uploaded: return acc + 1.0
-            case .failed(_, let sent, let total): return acc + (total > 0 ? min(max(Double(sent) / Double(total), 0), 0.99) : 0)
-            }
-        }
-        return min(max(sum / Double(items.count), 0), 1)
-    }
-}
-
-// BEGIN_STREAM_PACER_CORE
-/// 60/120Hz 自适应匀速吐字策略与安全增量清洗边界切分（纯函数，无 UI 依赖）
-public enum LunaStreamPacerPolicy {
-    /// 根据剩余积压字数与帧间隔计算本帧应释放的字符数（支持 60Hz / 120Hz ProMotion 无感自适应）
-    public static func computeRevealStep(
-        backlog: Int,
-        dt: TimeInterval,
-        fractionalCarry: inout Double,
-        isFinishing: Bool = false
-    ) -> Int {
-        guard backlog > 0 else {
-            fractionalCarry = 0
-            return 0
-        }
-        if isFinishing {
-            fractionalCarry = 0
-            return backlog
-        }
-        let safeDt = min(max(dt, 1.0 / 120.0), 0.10)
-        let frameScale = safeDt * 60.0
-        let ratePer60HzFrame = max(1.5, Double(backlog) / 6.0)
-        let budget = ratePer60HzFrame * frameScale + fractionalCarry
-        let step = min(backlog, Int(floor(budget)))
-        fractionalCarry = max(0, budget - Double(step))
-        return step
-    }
-
-    private static let thinkingTags = ["think", "thinking", "thought", "reasoning", "analysis", "internal"]
-
-    /// 判断文本前缀是否存在未闭合的思考标签（若存在则不可在当前位置冻结前缀）
-    public static func hasUnclosedThinkingTag(_ text: String) -> Bool {
-        guard text.contains("<") else { return false }
-        let lower = text.lowercased()
-        for tag in thinkingTags {
-            let openToken = "<\(tag)>"
-            let closeToken = "</\(tag)>"
-            guard let lastOpen = lower.range(of: openToken, options: .backwards) else { continue }
-            if let lastClose = lower.range(of: closeToken, options: .backwards),
-               lastClose.lowerBound > lastOpen.lowerBound {
-                continue
-            }
-            return true
-        }
-        return false
-    }
-
-    /// 在不在代码块内、且无未闭合思考标签的最后一个空行（\n\n）处切分稳定前缀与活跃尾部
-    public static func safeStableCleaningSplit(_ text: String) -> (stablePrefix: String, tail: String)? {
-        guard text.contains("\n\n") else { return nil }
-        var inFence = false
-        var fenceChar: Character = "`"
-        var lastSafeSplit: String.Index? = nil
-        var lineStart = text.startIndex
-
-        while lineStart < text.endIndex {
-            let lineEnd = text[lineStart...].firstIndex(of: "\n") ?? text.endIndex
-            let line = text[lineStart..<lineEnd]
-            let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
-            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
-                let ch = trimmed.first ?? "`"
-                if !inFence { inFence = true; fenceChar = ch }
-                else if ch == fenceChar { inFence = false }
-            } else if !inFence, trimmed.isEmpty, lineEnd < text.endIndex {
-                let nextStart = text.index(after: lineEnd)
-                if nextStart < text.endIndex {
-                    lastSafeSplit = nextStart
-                }
-            }
-            if lineEnd == text.endIndex { break }
-            lineStart = text.index(after: lineEnd)
-        }
-
-        guard let splitIdx = lastSafeSplit, splitIdx > text.startIndex, splitIdx < text.endIndex else { return nil }
-        let prefix = String(text[..<splitIdx])
-        guard !hasUnclosedThinkingTag(prefix) else { return nil }
-        return (prefix, String(text[splitIdx...]))
-    }
-}
-// END_STREAM_PACER_CORE
-
-// MARK: - 独立隔离的尾流式气泡状态（流式期间仅触发尾部单行重绘，零历史列表重算）
-
-@MainActor
-@Observable
-public final class LunaActiveStreamBubbleState {
-    @ObservationIgnored public private(set) var id: String = ""
-    @ObservationIgnored public private(set) var text: String = ""
-    @ObservationIgnored public private(set) var cleanedTargetText: String = ""
-    public private(set) var displayedCleanedText: String = ""
-    public private(set) var displayedCharCount: Int = 0
-    @ObservationIgnored public private(set) var lastRevealCount: Int = 0
-    @ObservationIgnored public private(set) var lastRevealToken: Int = 0
-    @ObservationIgnored public private(set) var turnId: String? = nil
-    @ObservationIgnored public private(set) var atMs: Double = 0
-    @ObservationIgnored public private(set) var lastUpdatedAtMs: Double = 0
-    public private(set) var isActive: Bool = false
-    public private(set) var hasVisibleStreamingText: Bool = false
-    /// 显式存储的积压吐字开关（仅在状态跃迁时触发 @Observable，避免依赖 @ObservationIgnored 的 cleanedTargetText）
-    public private(set) var needsPacingTick: Bool = false
-    @ObservationIgnored public var needsParagraphBreak: Bool = false
-
-    @ObservationIgnored private var stableRawPrefix: String = ""
-    @ObservationIgnored private var stableCleanedPrefix: String = ""
-    @ObservationIgnored private var lastAllowPureEnglish: Bool = false
-    @ObservationIgnored private var lastPacingDate: Date? = nil
-    @ObservationIgnored private var pacingFractionalCarry: Double = 0
-
-    public init() {}
-
-    private func syncNeedsPacingTick() {
-        let next = isActive && displayedCleanedText != cleanedTargetText
-        if needsPacingTick != next {
-            needsPacingTick = next
-        }
-    }
-
-    public func snapshot() -> LunaStreamMessageSnapshot? {
-        guard isActive else { return nil }
-        return LunaStreamMessageSnapshot(
-            id: id,
-            isUser: false,
-            isWidget: false,
-            text: text,
-            turnId: turnId,
-            turnTerminal: false,
-            atMs: atMs
-        )
-    }
-
-    public func isStale(
-        nowMs: Double = Date().timeIntervalSince1970 * 1000.0,
-        idleTimeoutMs: Double = LunaStreamBubbleCoordinator.defaultIdleSealTimeoutMs
-    ) -> Bool {
-        guard isActive else { return false }
-        let refMs = lastUpdatedAtMs > 0 ? lastUpdatedAtMs : atMs
-        guard refMs > 0 else { return false }
-        return (nowMs - refMs) >= idleTimeoutMs
-    }
-
-    public func append(delta: String, turnId incomingTurnId: String?, threadId: String, allowPureEnglish: Bool) {
-        guard !delta.isEmpty else { return }
-        let nowMs = Date().timeIntervalSince1970 * 1000.0
-        let lastSnap = snapshot()
-        let needsBreak = needsParagraphBreak
-        needsParagraphBreak = false
-        let decision = LunaStreamBubbleCoordinator.decideDeltaAction(
-            lastMessage: lastSnap,
-            incomingDelta: delta,
-            incomingTurnId: incomingTurnId,
-            needsParagraphBreak: needsBreak
-        )
-        switch decision {
-        case .appendToLast(let mergedText, let resolvedTurn):
-            self.text = mergedText
-            if let resolvedTurn { self.turnId = resolvedTurn }
-            self.lastUpdatedAtMs = nowMs
-            if !self.isActive { self.isActive = true }
-        case .createNewBubble(let initialText, let resolvedTurn):
-            self.id = "stream-\(threadId)-\(UUID().uuidString)"
-            self.atMs = nowMs
-            self.lastUpdatedAtMs = nowMs
-            self.text = initialText
-            self.turnId = resolvedTurn
-            if !self.isActive { self.isActive = true }
-            self.stableRawPrefix = ""
-            self.stableCleanedPrefix = ""
-            self.cleanedTargetText = ""
-            if !self.displayedCleanedText.isEmpty { self.displayedCleanedText = "" }
-            if self.displayedCharCount != 0 { self.displayedCharCount = 0 }
-            self.lastRevealCount = 0
-            self.lastPacingDate = nil
-            self.pacingFractionalCarry = 0
-        }
-
-        updateCleanedTarget(allowPureEnglish: allowPureEnglish)
-        let nextVisible = !cleanedTargetText.isEmpty
-        if self.hasVisibleStreamingText != nextVisible {
-            self.hasVisibleStreamingText = nextVisible
-        }
-        reconcileDisplayedAfterTargetUpdate()
-        syncNeedsPacingTick()
-    }
-
-    /// 60/120Hz 帧同步推进视觉吐字（由 TimelineView 在屏幕刷新时调用）
-    public func advancePacing(at now: Date) {
-        guard isActive, displayedCleanedText != cleanedTargetText else {
-            lastPacingDate = nil
-            pacingFractionalCarry = 0
-            syncNeedsPacingTick()
-            return
-        }
-        let dt = lastPacingDate.map { now.timeIntervalSince($0) } ?? (1.0 / 24.0)
-        lastPacingDate = now
-
-        guard cleanedTargetText.utf8.starts(with: displayedCleanedText.utf8) else {
-            snapDisplayedToTarget()
-            return
-        }
-        let startIdx = cleanedTargetText.utf8.index(
-            cleanedTargetText.utf8.startIndex,
-            offsetBy: displayedCleanedText.utf8.count
-        )
-        let backlog = cleanedTargetText[startIdx...].count
-        let step = LunaStreamPacerPolicy.computeRevealStep(
-            backlog: backlog,
-            dt: dt,
-            fractionalCarry: &pacingFractionalCarry
-        )
-        guard step > 0 else { return }
-        let nextEndIdx = cleanedTargetText.index(startIdx, offsetBy: step, limitedBy: cleanedTargetText.endIndex) ?? cleanedTargetText.endIndex
-        let nextText = String(cleanedTargetText[..<nextEndIdx])
-        if displayedCleanedText != nextText { displayedCleanedText = nextText }
-        let nextCount = nextText.count
-        if displayedCharCount != nextCount { displayedCharCount = nextCount }
-        lastRevealCount = step
-        lastRevealToken &+= 1
-        if displayedCleanedText == cleanedTargetText {
-            lastPacingDate = nil
-            pacingFractionalCarry = 0
-        }
-        syncNeedsPacingTick()
-    }
-
-    public func flushPacingImmediately() {
-        snapDisplayedToTarget()
-    }
-
-    private func snapDisplayedToTarget() {
-        let prevCount = displayedCharCount
-        if displayedCleanedText != cleanedTargetText { displayedCleanedText = cleanedTargetText }
-        let nextCount = cleanedTargetText.count
-        if displayedCharCount != nextCount { displayedCharCount = nextCount }
-        lastRevealCount = max(0, displayedCharCount - prevCount)
-        if lastRevealCount > 0 { lastRevealToken &+= 1 }
-        lastPacingDate = nil
-        pacingFractionalCarry = 0
-        syncNeedsPacingTick()
-    }
-
-    private func reconcileDisplayedAfterTargetUpdate() {
-        if cleanedTargetText.isEmpty {
-            if !displayedCleanedText.isEmpty {
-                displayedCleanedText = ""
-                displayedCharCount = 0
-                lastRevealCount = 0
-            }
-            return
-        }
-        // 首字立现：刚出现可见文字时立即释放前 2 字，保证首字 0ms 体感延迟
-        if displayedCleanedText.isEmpty {
-            let initialCount = min(2, cleanedTargetText.count)
-            let endIdx = cleanedTargetText.index(cleanedTargetText.startIndex, offsetBy: initialCount)
-            displayedCleanedText = String(cleanedTargetText[..<endIdx])
-            displayedCharCount = initialCount
-            lastRevealCount = initialCount
-            lastRevealToken &+= 1
-            lastPacingDate = Date()
-            return
-        }
-        // 若噪音清洗导致前缀变化或缩短，立即对齐目标避免越界
-        if !cleanedTargetText.utf8.starts(with: displayedCleanedText.utf8) {
-            snapDisplayedToTarget()
-        }
-    }
-
-    /// O(tail) 增量噪音清洗：已闭合的稳定前缀只清洗一次并冻结，仅对末尾活跃段执行正则/推理过滤
-    private func updateCleanedTarget(allowPureEnglish: Bool) {
-        if allowPureEnglish != lastAllowPureEnglish {
-            stableRawPrefix = ""
-            stableCleanedPrefix = ""
-            lastAllowPureEnglish = allowPureEnglish
-        }
-
-        if !stableRawPrefix.isEmpty,
-           text.utf8.starts(with: stableRawPrefix.utf8) {
-            let splitIdx = text.utf8.index(text.utf8.startIndex, offsetBy: stableRawPrefix.utf8.count)
-            let remaining = String(text[splitIdx...])
-            if let (addedStable, newTail) = LunaStreamPacerPolicy.safeStableCleaningSplit(remaining) {
-                let addedClean = LunaWorkNoiseFilter.cleanAssistantDisplayText(
-                    addedStable,
-                    isStreaming: false,
-                    allowPureEnglish: allowPureEnglish
-                )
-                if !addedClean.isEmpty {
-                    stableRawPrefix += addedStable
-                    stableCleanedPrefix = stableCleanedPrefix.isEmpty
-                        ? addedClean
-                        : "\(stableCleanedPrefix)\n\n\(addedClean)"
-                    let tailClean = newTail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        ? ""
-                        : LunaWorkNoiseFilter.cleanAssistantDisplayText(
-                            newTail,
-                            isStreaming: true,
-                            allowPureEnglish: allowPureEnglish
-                        )
-                    cleanedTargetText = tailClean.isEmpty
-                        ? stableCleanedPrefix
-                        : "\(stableCleanedPrefix)\n\n\(tailClean)"
-                    return
-                }
-            }
-            let tailAllowEnglish = allowPureEnglish || !stableCleanedPrefix.isEmpty
-            let tailClean = remaining.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? ""
-                : LunaWorkNoiseFilter.cleanAssistantDisplayText(
-                    remaining,
-                    isStreaming: true,
-                    allowPureEnglish: tailAllowEnglish
-                )
-            cleanedTargetText = tailClean.isEmpty
-                ? stableCleanedPrefix
-                : "\(stableCleanedPrefix)\n\n\(tailClean)"
-            return
-        }
-
-        // 首段尚未建立稳定前缀时，尝试一次性切分并锁定稳定前缀
-        if let (prefix, tail) = LunaStreamPacerPolicy.safeStableCleaningSplit(text) {
-            let prefixClean = LunaWorkNoiseFilter.cleanAssistantDisplayText(
-                prefix,
-                isStreaming: false,
-                allowPureEnglish: allowPureEnglish
-            )
-            if !prefixClean.isEmpty {
-                stableRawPrefix = prefix
-                stableCleanedPrefix = prefixClean
-                let tailClean = tail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ? ""
-                    : LunaWorkNoiseFilter.cleanAssistantDisplayText(
-                        tail,
-                        isStreaming: true,
-                        allowPureEnglish: allowPureEnglish
-                    )
-                cleanedTargetText = tailClean.isEmpty
-                    ? stableCleanedPrefix
-                    : "\(stableCleanedPrefix)\n\n\(tailClean)"
-                return
-            }
-        }
-
-        cleanedTargetText = LunaWorkNoiseFilter.cleanAssistantDisplayText(
-            text,
-            isStreaming: true,
-            allowPureEnglish: allowPureEnglish
-        )
-    }
-
-    public func sealAsMessage() -> LunaMausMessage? {
-        guard isActive else { return nil }
-        let snapText = text
-        let snapId = id
-        let snapAt = atMs
-        let snapTurn = turnId
-        reset()
-        guard !snapText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        return LunaMausMessage(
-            id: snapId,
-            at: snapAt,
-            role: "assistant",
-            kind: "text",
-            text: snapText,
-            turnId: snapTurn,
-            turnTerminal: true,
-            turnSucceeded: nil,
-            digest: nil
-        )
-    }
-
-    public func reset() {
-        id = ""
-        text = ""
-        cleanedTargetText = ""
-        if !displayedCleanedText.isEmpty { displayedCleanedText = "" }
-        if displayedCharCount != 0 { displayedCharCount = 0 }
-        lastRevealCount = 0
-        lastRevealToken = 0
-        turnId = nil
-        atMs = 0
-        lastUpdatedAtMs = 0
-        if isActive { isActive = false }
-        if hasVisibleStreamingText { hasVisibleStreamingText = false }
-        if needsPacingTick { needsPacingTick = false }
-        needsParagraphBreak = false
-        stableRawPrefix = ""
-        stableCleanedPrefix = ""
-        lastPacingDate = nil
-        pacingFractionalCarry = 0
-    }
-}
-
-public struct LunaChatLayoutSnapshot {
-    public let displayedMessages: [LunaMausMessage]
-    public let earlierHiddenCount: Int
-    public let displayRows: [LunaInlineWidgetRow]
-    public let allowEnglishByMessageId: [String: Bool]
-    public let lastUserWasPureEnglish: Bool
-    public let latestAssistantId: String?
-}
-
-struct LunaPrecomputedThreadFilterResult: Sendable {
-    let visibleWork: [LunaMausMessage]
-    let chatDisplay: [LunaMausMessage]
-    let hiddenProcess: [LunaMausMessage]
-    let latestHiddenSummary: String?
-
-    static func build(from messages: [LunaMausMessage]) -> LunaPrecomputedThreadFilterResult {
-        let filtered = LunaWorkNoiseFilter.filterWorkMessages(messages)
-        let visibleWork: [LunaMausMessage] = (filtered.isEmpty && !messages.isEmpty)
-            ? { let fb = messages.filter(\.hasVisibleContent); return fb.isEmpty ? messages : fb }()
-            : filtered
-        let split = LunaWorkNoiseFilter.filterChatDisplayMessages(messages)
-        let latestHiddenSummary = LunaWorkNoiseFilter.latestProcessSummary(from: split.hiddenProcess)
-        return LunaPrecomputedThreadFilterResult(
-            visibleWork: visibleWork,
-            chatDisplay: split.visible,
-            hiddenProcess: split.hiddenProcess,
-            latestHiddenSummary: latestHiddenSummary
-        )
-    }
-}
-
-// MARK: - 单线程隔离状态（每个 threadId 独立 @Observable）
-
-@MainActor
-@Observable
-public final class LunaMausThreadState {
-    public let threadId: String
-    public let activeStreamBubble = LunaActiveStreamBubbleState()
-    public var messages: [LunaMausMessage] = []
-    public var boardSummary: LunaMausBoardSummary? = nil
-    public var job: LunaMausJobSnapshot? = nil
-    public var isLoading = false
-    public var isSending = false
-    public var hasMoreHistory = true
-    public var isLoadingOlderHistory = false
-    public var hasLoadedOlderHistory = false
-    public var nextBeforeId: String? = nil
-    public var pendingUploadBatch: LunaPendingUploadBatch? = nil
-    public var isCompactingContext = false
-    public var autoCompactNotice: String? = nil
-    public var autoCompactNoticeToken = 0
-    public private(set) var visibleWorkMessages: [LunaMausMessage] = []
-    public private(set) var chatDisplayMessages: [LunaMausMessage] = []
-    public private(set) var hiddenProcessMessages: [LunaMausMessage] = []
-    public private(set) var latestHiddenProcessSummary: String? = nil
-    public var liveActivity: LunaLiveTurnActivity? = nil
-    public var pendingImagePlaceholderAt: Date? = nil
-    public var pendingWidgetPlaceholderAt: Date? = nil
-    public var pendingMarkdownDocAt: Date? = nil
-    public var pendingMarkdownDocName: String? = nil
-    public private(set) var completedProcessByMessageId: [String: LunaCompletedProcessRecord] = [:]
-    public private(set) var completedProcessByTurnId: [String: LunaCompletedProcessRecord] = [:]
-    public var fallbackConfirmLatch = LunaQuickConfirmFallbackLatch()
-    @ObservationIgnored public var failedRetryPayload: (text: String, images: [LunaPendingChatImage], files: [LunaPendingChatFile])? = nil
-    public private(set) var revision = 0
-    @ObservationIgnored private var cachedLayoutRevision = -1
-    @ObservationIgnored private var cachedLayoutWindowSize = -1
-    @ObservationIgnored private var cachedLayoutSnapshot: LunaChatLayoutSnapshot? = nil
-
-    public init(threadId: String) { self.threadId = threadId }
-
-    /// 按 (revision, windowSize) 缓存聊天派生布局与语言判定，避免 body 重绘重复扫描。
-    public func resolvedChatLayoutSnapshot(windowSize: Int) -> LunaChatLayoutSnapshot {
-        let rev = revision
-        if cachedLayoutRevision == rev, cachedLayoutWindowSize == windowSize, let cached = cachedLayoutSnapshot {
-            return cached
-        }
-        let all = chatDisplayMessages
-        let displayed = all.count > windowSize ? Array(all.suffix(windowSize)) : all
-        let earlier = max(0, all.count - displayed.count)
-        let rows = LunaInlineWidgetLayout.arrange(displayed)
-        var englishMap: [String: Bool] = [:]
-        englishMap.reserveCapacity(displayed.count)
-        var curPureEnglish = false
-        for msg in displayed {
-            if msg.isUser {
-                let c = LunaWorkNoiseFilter.scriptCounts(msg.displayText)
-                curPureEnglish = c.asciiLetters > 0 && c.cjk == 0
-            } else {
-                englishMap[msg.id] = curPureEnglish
-            }
-        }
-        let lastUserPureEnglish: Bool = {
-            guard let u = all.last(where: \.isUser) else { return false }
-            let c = LunaWorkNoiseFilter.scriptCounts(u.displayText)
-            return c.asciiLetters > 0 && c.cjk == 0
-        }()
-        let latestAssistantId = displayed.last(where: { !$0.isUser && !$0.isWidget })?.id
-        let snapshot = LunaChatLayoutSnapshot(
-            displayedMessages: displayed,
-            earlierHiddenCount: earlier,
-            displayRows: rows,
-            allowEnglishByMessageId: englishMap,
-            lastUserWasPureEnglish: lastUserPureEnglish,
-            latestAssistantId: latestAssistantId
-        )
-        cachedLayoutRevision = rev
-        cachedLayoutWindowSize = windowSize
-        cachedLayoutSnapshot = snapshot
-        return snapshot
-    }
-    func postAutoCompactNotice(_ text: String) { autoCompactNotice = text; autoCompactNoticeToken &+= 1 }
-
-    public var isExpectingImagePreview: Bool {
-        guard let at = pendingImagePlaceholderAt else { return false }
-        return Date().timeIntervalSince(at) < 18.0
-    }
-
-    public var isExpectingWidgetCard: Bool {
-        guard let at = pendingWidgetPlaceholderAt else { return false }
-        return Date().timeIntervalSince(at) < 18.0
-    }
-
-    public var pendingMarkdownDocTitle: String? {
-        guard let at = pendingMarkdownDocAt, Date().timeIntervalSince(at) < 18.0 else { return nil }
-        let name = (pendingMarkdownDocName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return name.isEmpty ? "方案文档" : name
-    }
-
-    func markExpectingImagePreview() {
-        pendingImagePlaceholderAt = Date()
-    }
-
-    func markExpectingWidgetCard() {
-        pendingWidgetPlaceholderAt = Date()
-    }
-
-    func markExpectingMarkdownDoc(name: String? = nil) {
-        pendingMarkdownDocAt = Date()
-        if let clean = name?.trimmingCharacters(in: .whitespacesAndNewlines), !clean.isEmpty {
-            pendingMarkdownDocName = clean
-        }
-    }
-
-    func clearPendingPlaceholders() {
-        pendingImagePlaceholderAt = nil
-        pendingWidgetPlaceholderAt = nil
-        pendingMarkdownDocAt = nil
-        pendingMarkdownDocName = nil
-    }
-
-    func setMessages(_ next: [LunaMausMessage], precomputed: LunaPrecomputedThreadFilterResult? = nil) {
-        guard messages != next else { return }
-        messages = next
-        let resolved = precomputed ?? LunaPrecomputedThreadFilterResult.build(from: next)
-        visibleWorkMessages = resolved.visibleWork
-        chatDisplayMessages = resolved.chatDisplay
-        hiddenProcessMessages = resolved.hiddenProcess
-        latestHiddenProcessSummary = resolved.latestHiddenSummary
-        let splitVisible = resolved.chatDisplay
-        if let imgAt = pendingImagePlaceholderAt {
-            let threshold = imgAt.addingTimeInterval(-6.0)
-            let arrived = splitVisible.contains { msg in
-                !msg.isUser && !(msg.attachments ?? []).isEmpty && msg.createdDate >= threshold
-            }
-            if arrived || Date().timeIntervalSince(imgAt) >= 18.0 { pendingImagePlaceholderAt = nil }
-        }
-        if let wAt = pendingWidgetPlaceholderAt {
-            let threshold = wAt.addingTimeInterval(-6.0)
-            let arrived = splitVisible.contains { msg in
-                msg.isWidget && msg.createdDate >= threshold
-            }
-            if arrived || Date().timeIntervalSince(wAt) >= 18.0 { pendingWidgetPlaceholderAt = nil }
-        }
-        if let mdAt = pendingMarkdownDocAt {
-            let threshold = mdAt.addingTimeInterval(-6.0)
-            let arrived = splitVisible.contains { msg in
-                guard !msg.isUser, !msg.id.hasPrefix("stream-"), msg.createdDate >= threshold else { return false }
-                let hasMdAtt = (msg.attachments ?? []).contains { $0.resolvedName.lowercased().hasSuffix(".md") }
-                let hasMdText = (msg.text ?? "").lowercased().contains(".md")
-                return hasMdAtt || hasMdText
-            }
-            if arrived || Date().timeIntervalSince(mdAt) >= 18.0 {
-                pendingMarkdownDocAt = nil
-                pendingMarkdownDocName = nil
-            }
-        }
-        reconcileLiveActivityWithDisplayMessages(splitVisible)
-        revision &+= 1
-    }
-
-    func setBoardSummary(_ next: LunaMausBoardSummary?) {
-        guard boardSummary != next else { return }
-        boardSummary = next
-        if let steps = next?.toolSteps, !steps.isEmpty { syncToolStepsFromBoardSummary(steps) }
-        revision &+= 1
-    }
-
-    func setJob(_ next: LunaMausJobSnapshot?) {
-        guard job != next else { return }
-        job = next
-        if let next { reconcileLiveActivityWithJob(next) }
-        revision &+= 1
-    }
-
-    func beginLiveSend(statusText: String = "收到，正在处理…", retryText: String, retryImages: [LunaPendingChatImage], retryFiles: [LunaPendingChatFile]) {
-        fallbackConfirmLatch.clearLatchOnUserSend()
-        failedRetryPayload = (retryText, retryImages, retryFiles)
-        liveActivity = LunaLiveTurnActivity(startedAt: Date(), phase: .sending, currentStatusText: statusText, steps: [])
-    }
-
-    func syncFallbackConfirmLatch(_ next: LunaQuickConfirmFallbackLatch) {
-        if fallbackConfirmLatch != next {
-            fallbackConfirmLatch = next
-        }
-    }
-
-    func dismissFallbackConfirm(messageId: String) {
-        fallbackConfirmLatch.dismiss(messageId: messageId)
-    }
-
-    func markLiveProcessing(statusText: String? = nil) {
-        var cur = liveActivity ?? LunaLiveTurnActivity(startedAt: Date(), phase: .processing, currentStatusText: statusText ?? "收到，正在处理…", steps: [])
-        if case .failed = cur.phase { return }
-        cur.phase = .processing
-        if let s = statusText, !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { cur.currentStatusText = s }
-        liveActivity = cur
-    }
-
-    func markLiveFailed(_ message: String) {
-        let clean = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        let display = clean.isEmpty ? "发送未成功，请检查网络后重试。" : clean
-        var next = liveActivity ?? LunaLiveTurnActivity(startedAt: Date(), phase: .failed(display), currentStatusText: "发送未成功", steps: [])
-        next.phase = .failed(display); next.currentStatusText = "发送未成功"; liveActivity = next
-    }
-
-    func clearLiveActivity() { liveActivity = nil; failedRetryPayload = nil }
-
-    func recordLiveStep(toolName: String?, summary: String? = nil, target: String? = nil, isDone: Bool = false, isFailed: Bool = false) {
-        var cur = liveActivity ?? LunaLiveTurnActivity(startedAt: Date(), phase: .processing, currentStatusText: "收到，正在处理…", steps: [])
-        if case .failed = cur.phase { return }
-        cur.phase = .processing
-        let t = LunaFriendlyActionTranslator.makeFriendlyStep(toolName: toolName, summary: summary, target: target)
-        let stepLine = LunaLiveActivityStep(title: t.title, detail: t.detail).displayLine
-        if let idx = cur.steps.indices.last, cur.steps[idx].title == t.title, (!cur.steps[idx].isDone || isDone) {
-            if let d = t.detail, !d.isEmpty { cur.steps[idx].detail = d }
-            if isDone { cur.steps[idx].isDone = true; cur.steps[idx].isFailed = isFailed }
-        } else {
-            if !isDone { for i in cur.steps.indices where !cur.steps[i].isDone { cur.steps[i].isDone = true } }
-            cur.steps.append(LunaLiveActivityStep(title: t.title, detail: t.detail, isDone: isDone, isFailed: isFailed, at: Date()))
-            if cur.steps.count > 16 { cur.steps.removeFirst(cur.steps.count - 16) }
-        }
-        cur.currentStatusText = isDone ? (isFailed ? "\(stepLine) 遇到异常" : "正在整理结果…") : "正在\(stepLine)…"
-        liveActivity = cur
-    }
-
-    func updateLiveStatusText(_ rawActivityOrStatus: String?) {
-        let t = LunaFriendlyActionTranslator.translateActivity(rawActivityOrStatus)
-        guard !t.isEmpty, t != "在线待命", var cur = liveActivity else { return }
-        if case .failed = cur.phase { return }
-        cur.phase = .processing; cur.currentStatusText = t; liveActivity = cur
-    }
-
-    private func syncToolStepsFromBoardSummary(_ toolSteps: [LunaMausToolStep]) {
-        guard var cur = liveActivity, !cur.isFailed else { return }
-        let cutoffMs = (cur.startedAt.timeIntervalSince1970 - 3.0) * 1000.0
-        let relevant = toolSteps.filter { step in
-            if let at = step.at, at > 0, at < cutoffMs { return false }
-            let s = step.summary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let n = step.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return !LunaWorkNoiseFilter.isInternalDispatchNoise(s.isEmpty ? n : s)
-        }
-        var changed = false
-        for step in relevant.suffix(8) {
-            let t = LunaFriendlyActionTranslator.makeFriendlyStep(toolName: step.name, summary: step.summary)
-            guard !cur.steps.contains(where: { $0.title == t.title && $0.detail == t.detail }) else { continue }
-            for i in cur.steps.indices where !cur.steps[i].isDone { cur.steps[i].isDone = true }
-            cur.steps.append(LunaLiveActivityStep(title: t.title, detail: t.detail, isDone: step.ok != nil, isFailed: step.ok == false, at: step.at.map { Date(timeIntervalSince1970: $0 / 1000.0) } ?? Date()))
-            changed = true
-        }
-        if changed {
-            if cur.steps.count > 16 { cur.steps.removeFirst(cur.steps.count - 16) }
-            if let last = cur.steps.last { cur.currentStatusText = last.isDone ? "正在整理结果…" : "正在\(last.displayLine)…" }
-            liveActivity = cur
-        }
-    }
-
-    private func reconcileLiveActivityWithJob(_ job: LunaMausJobSnapshot) {
-        guard let cur = liveActivity, !cur.isFailed else { return }
-        if job.isActive {
-            if let act = job.conversation?.activity, !act.isEmpty, act.lowercased() != "idle" { updateLiveStatusText(act) }
-        } else if cur.phase == .processing, let last = chatDisplayMessages.last, !last.isUser, !last.id.hasPrefix("stream-"), last.createdDate.timeIntervalSince(cur.startedAt) >= -3.0 {
-            finalizeLiveActivity(for: last)
-        }
-    }
-
-    private func reconcileLiveActivityWithDisplayMessages(_ visible: [LunaMausMessage]) {
-        guard let cur = liveActivity, !cur.isFailed, let last = visible.last, !last.isUser, last.createdDate.timeIntervalSince(cur.startedAt) >= -3.0 else { return }
-        if !last.id.hasPrefix("stream-") || last.turnTerminal == true { finalizeLiveActivity(for: last) }
-    }
-
-    func finalizeLiveActivity(for message: LunaMausMessage) {
-        guard let cur = liveActivity, !cur.isFailed else { return }
-        let steps = cur.steps.map { var c = $0; c.isDone = true; return c }
-        if !steps.isEmpty {
-            let record = LunaCompletedProcessRecord(steps: steps, durationSeconds: max(1, Int(Date().timeIntervalSince(cur.startedAt).rounded())))
-            completedProcessByMessageId[message.id] = record
-            if let tid = message.turnId, !tid.isEmpty { completedProcessByTurnId[tid] = record }
-        }
-        liveActivity = nil; failedRetryPayload = nil
-    }
-
-    public func completedProcessRecord(for msg: LunaMausMessage, digestsByTurnId: [String: LunaMausDigest]) -> LunaCompletedProcessRecord? {
-        guard !msg.isUser else { return nil }
-        if let local = completedProcessByMessageId[msg.id], !local.steps.isEmpty { return local }
-        if let tid = msg.turnId, let local = completedProcessByTurnId[tid], !local.steps.isEmpty { return local }
-        if let tid = msg.turnId, let digest = digestsByTurnId[tid] {
-            let r = LunaCompletedProcessRecord.fromDigest(digest)
-            if !r.steps.isEmpty || !r.changedFiles.isEmpty { return r }
-        }
-        return nil
-    }
-}
-
-// MARK: - OpenMausBot 原生会话引擎
 
 @MainActor
 @Observable
 public final class LunaMausBotStore {
     public static let shared = LunaMausBotStore()
+
+    // MARK: - 4 个独立 @Observable 领域小管家（精细观察隔离，避免跨模块无谓重绘）
+    public let connection = LunaConnectionStore()
+    public let chat = LunaChatStore()
+    public let board = LunaBoardStore()
+    public let providers = LunaProviderStore()
 
     public var baseURL = ""
     public var bots: [LunaMausBot] = [] {
@@ -770,88 +23,331 @@ public final class LunaMausBotStore {
             invalidateBoardCache(); reconcileTrackedTasksAndNotify()
         }
     }
-    public var instances: [LunaMausInstance] = []
-    public var serverAPIConfig: LunaMausServerAPIConfig = .empty
-    public var boardCards: [LunaMausBoardCard] = [] { didSet { if boardCards != oldValue { invalidateBoardCache() } } }
-    public var threadColumns: [String: LunaMausThreadBoardState] = [:] { didSet { if threadColumns != oldValue { invalidateBoardCache() } } }
-    public var hiddenBoardThreadIds: Set<String> = [] { didSet { if hiddenBoardThreadIds != oldValue { invalidateBoardCache() } } }
-    public var locallyClosedThreadIds: Set<String> = []
-    public var isLoadingBoard = false
-    public var queuedTasks: [LunaTaskQueueItem] = []
-    public var taskQueueSummary: LunaTaskQueueSummary? = nil
-    public var taskQueueLocks: LunaTaskQueueLocks = .empty
-    public var isLoadingTaskQueue = false
-    public var mutatingQueueTaskIds: Set<String> = []
-    @ObservationIgnored var taskQueueUnsupportedBaseURL: String? = nil
-    public var resumingCollabGroupIds: Set<String> = []
-    public var isResumingInterruptedTasks = false
-    public var lastCollabResumeNotice: String? = nil
-    public var digestsByTurnId: [String: LunaMausDigest] = [:]
-    public var isLoadingBots = false; public var isConnected = false; public var isSSEConnected = false; public var isReconnecting = false
-    public var lastLatencyMs: Int? = nil; public var consecutiveFailures = 0; public var lastError: String?; public var lastSyncAt: Date?
-    public internal(set) var routeEpoch: UInt64 = 0
-    public internal(set) var isAuthExpiredError = false
-    public internal(set) var isServerBusy = false
-    public internal(set) var hasEverConnectedInSession = false
-    public internal(set) var isDisconnectGraceExpired = false
-    public internal(set) var disconnectGraceStartedAt: Date? = nil
-    public private(set) var workingSubBotsCount = 0; public private(set) var botsVersion = 0; public private(set) var boardVersion = 0
-    public private(set) var pendingWidgetsVersion = 0
-    public internal(set) var catalogRevision = 0
+    public private(set) var workingSubBotsCount = 0
+    public private(set) var botsVersion = 0
 
-    public var contextAutoCompactMode: LunaContextAutoCompactMode = .eco
-    public var isSyncingContextMode = false; public var contextModeSyncedToGateway = false
+    // MARK: - 领域小管家兼容转发（保持现有视图与调用 100% 零破坏）
 
-    @ObservationIgnored var threadStates: [String: LunaMausThreadState] = [:]
-    @ObservationIgnored var _messagesByThread: [String: [LunaMausMessage]] = [:]
-    @ObservationIgnored var _precomputedFilterByThread: [String: LunaPrecomputedThreadFilterResult] = [:]
-    @ObservationIgnored var pendingWidgetsByThread: [String: [LunaMausMessage]] = [:]
-    @ObservationIgnored var _boardSummaryByThread: [String: LunaMausBoardSummary] = [:]
-    @ObservationIgnored var _jobByThread: [String: LunaMausJobSnapshot] = [:]
-    @ObservationIgnored var _loadingThreadIds: Set<String> = []; @ObservationIgnored var _sendingThreadIds: Set<String> = []
-    @ObservationIgnored var cachedBoardVersion = -1
-    @ObservationIgnored var cachedBoardItemsWithPrimary: [LunaMausUnifiedBoardItem] = []; @ObservationIgnored var cachedBoardItemsSubOnly: [LunaMausUnifiedBoardItem] = []
+    public var instances: [LunaMausInstance] {
+        get { providers.instances }
+        set { providers.instances = newValue }
+    }
+    public var serverAPIConfig: LunaMausServerAPIConfig {
+        get { providers.serverAPIConfig }
+        set { providers.serverAPIConfig = newValue }
+    }
+    public internal(set) var catalogRevision: Int {
+        get { providers.catalogRevision }
+        set { providers.catalogRevision = newValue }
+    }
+
+    public var boardCards: [LunaMausBoardCard] {
+        get { board.boardCards }
+        set { board.boardCards = newValue }
+    }
+    public var threadColumns: [String: LunaMausThreadBoardState] {
+        get { board.threadColumns }
+        set { board.threadColumns = newValue }
+    }
+    public var hiddenBoardThreadIds: Set<String> {
+        get { board.hiddenBoardThreadIds }
+        set { board.hiddenBoardThreadIds = newValue }
+    }
+    public var locallyClosedThreadIds: Set<String> {
+        get { board.locallyClosedThreadIds }
+        set { board.locallyClosedThreadIds = newValue }
+    }
+    public var isLoadingBoard: Bool {
+        get { board.isLoadingBoard }
+        set { board.isLoadingBoard = newValue }
+    }
+    public var queuedTasks: [LunaTaskQueueItem] {
+        get { board.queuedTasks }
+        set { board.queuedTasks = newValue }
+    }
+    public var taskQueueSummary: LunaTaskQueueSummary? {
+        get { board.taskQueueSummary }
+        set { board.taskQueueSummary = newValue }
+    }
+    public var taskQueueLocks: LunaTaskQueueLocks {
+        get { board.taskQueueLocks }
+        set { board.taskQueueLocks = newValue }
+    }
+    public var isLoadingTaskQueue: Bool {
+        get { board.isLoadingTaskQueue }
+        set { board.isLoadingTaskQueue = newValue }
+    }
+    public var mutatingQueueTaskIds: Set<String> {
+        get { board.mutatingQueueTaskIds }
+        set { board.mutatingQueueTaskIds = newValue }
+    }
+    var taskQueueUnsupportedBaseURL: String? {
+        get { board.taskQueueUnsupportedBaseURL }
+        set { board.taskQueueUnsupportedBaseURL = newValue }
+    }
+    public var resumingCollabGroupIds: Set<String> {
+        get { board.resumingCollabGroupIds }
+        set { board.resumingCollabGroupIds = newValue }
+    }
+    public var isResumingInterruptedTasks: Bool {
+        get { board.isResumingInterruptedTasks }
+        set { board.isResumingInterruptedTasks = newValue }
+    }
+    public var lastCollabResumeNotice: String? {
+        get { board.lastCollabResumeNotice }
+        set { board.lastCollabResumeNotice = newValue }
+    }
+    public var boardVersion: Int { board.boardVersion }
+    var cachedBoardVersion: Int {
+        get { board.cachedBoardVersion }
+        set { board.cachedBoardVersion = newValue }
+    }
+    var cachedBoardItemsWithPrimary: [LunaMausUnifiedBoardItem] {
+        get { board.cachedBoardItemsWithPrimary }
+        set { board.cachedBoardItemsWithPrimary = newValue }
+    }
+    var cachedBoardItemsSubOnly: [LunaMausUnifiedBoardItem] {
+        get { board.cachedBoardItemsSubOnly }
+        set { board.cachedBoardItemsSubOnly = newValue }
+    }
+
+    public var isLoadingBots: Bool {
+        get { connection.isLoadingBots }
+        set { connection.isLoadingBots = newValue }
+    }
+    public var isConnected: Bool {
+        get { connection.isConnected }
+        set { connection.isConnected = newValue }
+    }
+    public var isSSEConnected: Bool {
+        get { connection.isSSEConnected }
+        set { connection.isSSEConnected = newValue }
+    }
+    public var isReconnecting: Bool {
+        get { connection.isReconnecting }
+        set { connection.isReconnecting = newValue }
+    }
+    public var lastLatencyMs: Int? {
+        get { connection.lastLatencyMs }
+        set { connection.lastLatencyMs = newValue }
+    }
+    public var consecutiveFailures: Int {
+        get { connection.consecutiveFailures }
+        set { connection.consecutiveFailures = newValue }
+    }
+    public var lastError: String? {
+        get { connection.lastError }
+        set { connection.lastError = newValue }
+    }
+    public var lastSyncAt: Date? {
+        get { connection.lastSyncAt }
+        set { connection.lastSyncAt = newValue }
+    }
+    public internal(set) var routeEpoch: UInt64 {
+        get { connection.routeEpoch }
+        set { connection.routeEpoch = newValue }
+    }
+    public internal(set) var isAuthExpiredError: Bool {
+        get { connection.isAuthExpiredError }
+        set { connection.isAuthExpiredError = newValue }
+    }
+    public internal(set) var isServerBusy: Bool {
+        get { connection.isServerBusy }
+        set { connection.isServerBusy = newValue }
+    }
+    public internal(set) var hasEverConnectedInSession: Bool {
+        get { connection.hasEverConnectedInSession }
+        set { connection.hasEverConnectedInSession = newValue }
+    }
+    public internal(set) var isDisconnectGraceExpired: Bool {
+        get { connection.isDisconnectGraceExpired }
+        set { connection.isDisconnectGraceExpired = newValue }
+    }
+    public internal(set) var disconnectGraceStartedAt: Date? {
+        get { connection.disconnectGraceStartedAt }
+        set { connection.disconnectGraceStartedAt = newValue }
+    }
+    var sseTask: Task<Void, Never>? {
+        get { connection.sseTask }
+        set { connection.sseTask = newValue }
+    }
+    var sseGeneration: Int {
+        get { connection.sseGeneration }
+        set { connection.sseGeneration = newValue }
+    }
+    var sseBoundBaseURL: String {
+        get { connection.sseBoundBaseURL }
+        set { connection.sseBoundBaseURL = newValue }
+    }
+    var lastSSEEventId: String? {
+        get { connection.lastSSEEventId }
+        set { connection.lastSSEEventId = newValue }
+    }
+    var sseSleepTask: Task<Void, Never>? {
+        get { connection.sseSleepTask }
+        set { connection.sseSleepTask = newValue }
+    }
+    var lastFailureBucketAt: Date {
+        get { connection.lastFailureBucketAt }
+        set { connection.lastFailureBucketAt = newValue }
+    }
+    var lastAutoRouteEvalTriggeredAt: Date {
+        get { connection.lastAutoRouteEvalTriggeredAt }
+        set { connection.lastAutoRouteEvalTriggeredAt = newValue }
+    }
+    var disconnectGraceTimerTask: Task<Void, Never>? {
+        get { connection.disconnectGraceTimerTask }
+        set { connection.disconnectGraceTimerTask = newValue }
+    }
+    var serverBusyClearTask: Task<Void, Never>? {
+        get { connection.serverBusyClearTask }
+        set { connection.serverBusyClearTask = newValue }
+    }
+    var lastSSEActivityAt: Date {
+        get { connection.lastSSEActivityAt }
+        set { connection.lastSSEActivityAt = newValue }
+    }
+    var sseStaleThresholdSeconds: TimeInterval { connection.sseStaleThresholdSeconds }
+    var activeThreadIdForSSE: String? {
+        get { connection.activeThreadIdForSSE }
+        set { connection.activeThreadIdForSSE = newValue }
+    }
+    public internal(set) var lastActiveThreadId: String? {
+        get { connection.lastActiveThreadId }
+        set { connection.lastActiveThreadId = newValue }
+    }
+    var lastBotsRefreshAt: Date {
+        get { connection.lastBotsRefreshAt }
+        set { connection.lastBotsRefreshAt = newValue }
+    }
+
+    public var digestsByTurnId: [String: LunaMausDigest] {
+        get { chat.digestsByTurnId }
+        set { chat.digestsByTurnId = newValue }
+    }
+    public internal(set) var pendingWidgetsVersion: Int {
+        get { chat.pendingWidgetsVersion }
+        set { chat.pendingWidgetsVersion = newValue }
+    }
+    public var contextAutoCompactMode: LunaContextAutoCompactMode {
+        get { chat.contextAutoCompactMode }
+        set { chat.contextAutoCompactMode = newValue }
+    }
+    public var isSyncingContextMode: Bool {
+        get { chat.isSyncingContextMode }
+        set { chat.isSyncingContextMode = newValue }
+    }
+    public var contextModeSyncedToGateway: Bool {
+        get { chat.contextModeSyncedToGateway }
+        set { chat.contextModeSyncedToGateway = newValue }
+    }
+    var threadStates: [String: LunaMausThreadState] {
+        get { chat.threadStates }
+        set { chat.threadStates = newValue }
+    }
+    var _messagesByThread: [String: [LunaMausMessage]] {
+        get { chat._messagesByThread }
+        set { chat._messagesByThread = newValue }
+    }
+    var _precomputedFilterByThread: [String: LunaPrecomputedThreadFilterResult] {
+        get { chat._precomputedFilterByThread }
+        set { chat._precomputedFilterByThread = newValue }
+    }
+    var pendingWidgetsByThread: [String: [LunaMausMessage]] {
+        get { chat.pendingWidgetsByThread }
+        set { chat.pendingWidgetsByThread = newValue }
+    }
+    var _boardSummaryByThread: [String: LunaMausBoardSummary] {
+        get { chat._boardSummaryByThread }
+        set { chat._boardSummaryByThread = newValue }
+    }
+    var _jobByThread: [String: LunaMausJobSnapshot] {
+        get { chat._jobByThread }
+        set { chat._jobByThread = newValue }
+    }
+    var _loadingThreadIds: Set<String> {
+        get { chat._loadingThreadIds }
+        set { chat._loadingThreadIds = newValue }
+    }
+    var _sendingThreadIds: Set<String> {
+        get { chat._sendingThreadIds }
+        set { chat._sendingThreadIds = newValue }
+    }
+    var lastAutoCompactAttemptByThread: [String: (at: Date, msgCount: Int, tokens: Int)] {
+        get { chat.lastAutoCompactAttemptByThread }
+        set { chat.lastAutoCompactAttemptByThread = newValue }
+    }
+    var manualCompactingThreads: Set<String> {
+        get { chat.manualCompactingThreads }
+        set { chat.manualCompactingThreads = newValue }
+    }
+    var pendingMessageRefreshTasks: [String: Task<Void, Never>] {
+        get { chat.pendingMessageRefreshTasks }
+        set { chat.pendingMessageRefreshTasks = newValue }
+    }
+    var inFlightMessageRefreshThreads: Set<String> {
+        get { chat.inFlightMessageRefreshThreads }
+        set { chat.inFlightMessageRefreshThreads = newValue }
+    }
+    var followUpMessageRefreshBypassETag: [String: Bool] {
+        get { chat.followUpMessageRefreshBypassETag }
+        set { chat.followUpMessageRefreshBypassETag = newValue }
+    }
+    var pendingMessageRefreshBypassETag: [String: Bool] {
+        get { chat.pendingMessageRefreshBypassETag }
+        set { chat.pendingMessageRefreshBypassETag = newValue }
+    }
+    var pendingMessageRefreshExpectMedia: [String: Bool] {
+        get { chat.pendingMessageRefreshExpectMedia }
+        set { chat.pendingMessageRefreshExpectMedia = newValue }
+    }
+    var pendingDeltaBuffer: [String: LunaPendingStreamDelta] {
+        get { chat.pendingDeltaBuffer }
+        set { chat.pendingDeltaBuffer = newValue }
+    }
+    var deltaFlushTask: Task<Void, Never>? {
+        get { chat.deltaFlushTask }
+        set { chat.deltaFlushTask = newValue }
+    }
+    var streamIdleSealTasks: [String: Task<Void, Never>] {
+        get { chat.streamIdleSealTasks }
+        set { chat.streamIdleSealTasks = newValue }
+    }
+    var streamNeedsSeparatorThreads: Set<String> {
+        get { chat.streamNeedsSeparatorThreads }
+        set { chat.streamNeedsSeparatorThreads = newValue }
+    }
+    var hydratedDiskThreadIds: Set<String> {
+        get { chat.hydratedDiskThreadIds }
+        set { chat.hydratedDiskThreadIds = newValue }
+    }
+    var inflightDiskHydrationIds: Set<String> {
+        get { chat.inflightDiskHydrationIds }
+        set { chat.inflightDiskHydrationIds = newValue }
+    }
+    var messageFetchGeneration: [String: Int] {
+        get { chat.messageFetchGeneration }
+        set { chat.messageFetchGeneration = newValue }
+    }
 
     @ObservationIgnored let defaults = UserDefaults.standard
     @ObservationIgnored let baseURLKey = "luna.mausbot.baseURL.v1"
     @ObservationIgnored let hiddenBoardThreadsKey = "luna.mausbot.hiddenBoardThreadIds.v1"
     @ObservationIgnored let locallyClosedThreadsKey = "luna.mausbot.locallyClosedThreadIds.v1"
     @ObservationIgnored let contextAutoCompactModeKey = "luna.contextAutoCompactMode.v1"
-    @ObservationIgnored var lastAutoCompactAttemptByThread: [String: (at: Date, msgCount: Int, tokens: Int)] = [:]
-    @ObservationIgnored var manualCompactingThreads: Set<String> = []
     @ObservationIgnored let localCache = ChatLocalCache.shared
-    @ObservationIgnored var sseTask: Task<Void, Never>?; @ObservationIgnored var sseGeneration = 0
-    @ObservationIgnored var sseBoundBaseURL: String = ""
-    @ObservationIgnored var lastSSEEventId: String? = nil
-    @ObservationIgnored var sseSleepTask: Task<Void, Never>? = nil
-    @ObservationIgnored var lastFailureBucketAt: Date = .distantPast
-    @ObservationIgnored var lastAutoRouteEvalTriggeredAt: Date = .distantPast
-    @ObservationIgnored var disconnectGraceTimerTask: Task<Void, Never>? = nil
-    @ObservationIgnored var serverBusyClearTask: Task<Void, Never>? = nil
-    @ObservationIgnored var pendingMessageRefreshTasks: [String: Task<Void, Never>] = [:]
-    @ObservationIgnored var inFlightMessageRefreshThreads: Set<String> = []
-    @ObservationIgnored var followUpMessageRefreshBypassETag: [String: Bool] = [:]
-    @ObservationIgnored var pendingMessageRefreshBypassETag: [String: Bool] = [:]
-    @ObservationIgnored var pendingMessageRefreshExpectMedia: [String: Bool] = [:]
-    @ObservationIgnored var lastSSEActivityAt: Date = .distantPast; @ObservationIgnored let sseStaleThresholdSeconds: TimeInterval = 35
-    @ObservationIgnored var activeThreadIdForSSE: String?; @ObservationIgnored public internal(set) var lastActiveThreadId: String?
-    @ObservationIgnored var lastBotsRefreshAt: Date = .distantPast
-    @ObservationIgnored var pendingDeltaBuffer: [String: LunaPendingStreamDelta] = [:]; @ObservationIgnored var deltaFlushTask: Task<Void, Never>?
-    @ObservationIgnored var streamIdleSealTasks: [String: Task<Void, Never>] = [:]
-    @ObservationIgnored var streamNeedsSeparatorThreads: Set<String> = []
-    @ObservationIgnored var hydratedDiskThreadIds: Set<String> = []; @ObservationIgnored var inflightDiskHydrationIds: Set<String> = []
-    @ObservationIgnored var cachedMausBotToken = ""; @ObservationIgnored var messageFetchGeneration: [String: Int] = [:]
+    @ObservationIgnored var cachedMausBotToken = ""
 
     struct TrackedActiveTask { let botId, botName, threadId, taskTitle: String; let isPrimary: Bool; let startedAt: Date; var didNotifyNeedsInput = false }
     @ObservationIgnored var trackedActiveTasks: [String: TrackedActiveTask] = [:]; @ObservationIgnored var hasPrimedTaskTracker = false
 
-    public var messagesByThread: [String: [LunaMausMessage]] { _messagesByThread }
-    public var boardSummaryByThread: [String: LunaMausBoardSummary] { _boardSummaryByThread }
-    public var jobByThread: [String: LunaMausJobSnapshot] { _jobByThread }
-    public var loadingThreadIds: Set<String> { _loadingThreadIds }
-    public var sendingThreadIds: Set<String> { _sendingThreadIds }
+    public var messagesByThread: [String: [LunaMausMessage]] { chat._messagesByThread }
+    public var boardSummaryByThread: [String: LunaMausBoardSummary] { chat._boardSummaryByThread }
+    public var jobByThread: [String: LunaMausJobSnapshot] { chat._jobByThread }
+    public var loadingThreadIds: Set<String> { chat._loadingThreadIds }
+    public var sendingThreadIds: Set<String> { chat._sendingThreadIds }
     public func trackedTaskStartDate(for threadId: String) -> Date? { trackedActiveTasks[threadId]?.startedAt }
-    func invalidateBoardCache() { boardVersion &+= 1 }
+    func invalidateBoardCache() { board.invalidateBoardCache() }
 
     public func threadState(for threadId: String) -> LunaMausThreadState {
         let key = threadId.isEmpty ? "_empty_" : threadId

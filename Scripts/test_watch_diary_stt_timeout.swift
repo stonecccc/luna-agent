@@ -18,16 +18,20 @@ func readSource(_ relativePath: String) -> String {
     return content
 }
 
-let diarySource = readSource("Sources/Features/PersonalAssistant/Services/LunaWatchDiaryManager.swift")
-let beginMark = "// BEGIN_WATCH_DIARY_STT_SESSION_CORE"
-let endMark = "// END_WATCH_DIARY_STT_SESSION_CORE"
-guard let s = diarySource.range(of: beginMark),
-      let e = diarySource.range(of: endMark),
-      s.upperBound < e.lowerBound else {
-    fputs("❌ 未找到标记 \(beginMark) ... \(endMark)\n", stderr)
-    exit(1)
+func stripImports(_ src: String) -> String {
+    src.split(separator: "\n", omittingEmptySubsequences: false)
+        .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("import ") }
+        .joined(separator: "\n")
 }
-let sessionCore = String(diarySource[s.upperBound..<e.lowerBound])
+
+let diarySource = readSource("Sources/Features/PersonalAssistant/Services/LunaWatchDiaryManager.swift")
+let sessionCore = """
+import CryptoKit
+import Security
+\(stripImports(readSource("Packages/LunaCore/Sources/LunaCore/LunaEndpointRouterCore.swift")))
+\(stripImports(readSource("Packages/LunaCore/Sources/LunaCore/LunaNetworkTransport.swift")))
+\(stripImports(readSource("Packages/LunaCore/Sources/LunaCore/LunaWatchDiarySTTSessionPolicy.swift")))
+"""
 
 // 源码级门禁：确保 OpenAICompatibleSTTEngine 走独立长超时会话而非 APIClient.shared.data，且保留安全校验
 guard let engineStart = diarySource.range(of: "struct OpenAICompatibleSTTEngine"),

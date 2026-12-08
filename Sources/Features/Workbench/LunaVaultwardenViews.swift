@@ -77,7 +77,7 @@ struct LunaVaultwardenDetailView: View {
     @State private var selectedTab: HubTab = .vault; @State private var inlineNotice: (text: String, tone: LunaTone)? = nil
     @State private var searchQuery = ""; @State private var selectedItem: LunaVWItem? = nil; @State private var showCreateItemSheet = false
     @State private var grantTarget: LunaRelayGrantTarget = .agent; @State private var grantLabel = ""
-    @State private var selectedScopes: Set<LunaRelayGrantScope> = [.knowledgeRead, .vwRead]; @State private var selectedTTL: LunaRelayGrantTTL = .sevenDays
+    @State private var selectedScopes: Set<LunaRelayGrantScope> = [.lifeosRead, .vwRead]; @State private var selectedTTL: LunaRelayGrantTTL = .sevenDays
     @State private var pendingRevokeGrant: LunaRelayGrant? = nil
     @State private var serverURLInput = ""; @State private var clientIDInput = ""; @State private var clientSecretInput = ""
     @State private var showOptionalCredentials = false; @State private var showQRScanner = false; @State private var showClearConfirm = false

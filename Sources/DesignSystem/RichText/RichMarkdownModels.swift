@@ -169,6 +169,12 @@ final class RichMarkdownBlockCache: @unchecked Sendable {
     private var lastStreamText = "", lastStreamBlocks: [LunaRichBlock] = []
     private var lastStablePrefix = "", lastStableBlocks: [LunaRichBlock] = []
 
+    private init() {
+        LunaCacheRegistry.shared.register(id: "markdown.richBlocks") { [weak self] in
+            self?.purgeAll()
+        }
+    }
+
     func purgeAll() {
         cache.removeAllObjects()
         streamLock.lock()
@@ -302,7 +308,7 @@ final class RichMarkdownBlockCache: @unchecked Sendable {
 final class InlineMarkdownCache: @unchecked Sendable {
     static let shared = InlineMarkdownCache()
     private final class Box: NSObject { let value: AttributedString; init(_ v: AttributedString) { value = v } }
-    private let cache: NSCache<NSString, Box> = { let c = NSCache<NSString, Box>(); c.countLimit = 600; c.totalCostLimit = 8 * 1024 * 1024; return c }()
+    private let cache: NSCache<NSString, Box> = { let c = NSCache<NSString, Box>(); c.countLimit = 600; c.totalCostLimit = 8 * 1024 * 1024; LunaCacheRegistry.shared.register(id: "markdown.inlineAttributed", cache: c); return c }()
 
     func purgeAll() {
         cache.removeAllObjects()

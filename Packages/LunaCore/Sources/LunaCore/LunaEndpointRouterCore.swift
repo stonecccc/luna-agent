@@ -1,13 +1,7 @@
-import CryptoKit
 import Foundation
-import Network
-import Observation
+import CryptoKit
 import Security
-#if canImport(Darwin)
-import Darwin
-#endif
 
-// BEGIN_LUNA_PAIR_V3_CORE
 
 // MARK: - 1. 11 大高频异常人话退路词典（零 HTTP 状态码、零英文技术词）
 
@@ -797,7 +791,8 @@ public enum LunaSPKIFingerprintVerifier {
         guard inet_ntop(AF_INET6, &addr, &buffer, socklen_t(INET6_ADDRSTRLEN)) != nil else {
             return trimmed
         }
-        return String(cString: buffer).lowercased()
+        let utf8Bytes = buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+        return String(decoding: utf8Bytes, as: UTF8.self).lowercased()
     }
 
     /// 校验指纹字符串格式：`sha256:<64位小写hex>`
@@ -1975,4 +1970,3 @@ public struct LunaRequestBackoffGate: Sendable {
     }
 }
 
-// END_LUNA_PAIR_V3_CORE

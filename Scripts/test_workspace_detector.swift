@@ -7,35 +7,17 @@ import Foundation
 let fm = FileManager.default
 let scriptURL = URL(fileURLWithPath: #filePath)
 let rootURL = scriptURL.deletingLastPathComponent().deletingLastPathComponent()
-let frameworkURL = rootURL.appendingPathComponent("Sources/Features/Chat/ChatWorkspaceModeFramework.swift")
+let frameworkURL = rootURL.appendingPathComponent("Packages/LunaCore/Sources/LunaCore/LunaWorkspaceIntentEngine.swift")
 
 guard let source = try? String(contentsOf: frameworkURL, encoding: .utf8) else {
     fputs("❌ 无法读取生产源码: \(frameworkURL.path)\n", stderr)
     exit(1)
 }
 
-let beginMarker = "// BEGIN_WORKSPACE_DETECTOR_CORE"
-let endMarker = "// END_WORKSPACE_DETECTOR_CORE"
-guard let startRange = source.range(of: beginMarker),
-      let endRange = source.range(of: endMarker),
-      startRange.upperBound < endRange.lowerBound else {
-    fputs("❌ 未在生产源码中找到 \(beginMarker) ... \(endMarker) 标记\n", stderr)
-    exit(1)
-}
-
-let coreCode = String(source[startRange.upperBound..<endRange.lowerBound])
+let coreCode = source
 
 let harnessCode = """
 import Foundation
-
-enum LunaChatWorkspaceMode: String, CaseIterable, Equatable {
-    case standard = "standard"
-    case videoStudio = "video_studio"
-    case businessFinance = "business_finance"
-    case meetingMinutes = "meeting_minutes"
-    case opsConsole = "ops_console"
-    case releaseDesk = "release_desk"
-}
 
 \(coreCode)
 
@@ -86,13 +68,13 @@ assertMode(
     expected: .standard
 )
 
-// 3. 助手长汇报顺口提到纪要台/订单/TestFlight → 绝不把界面拉偏
+// 3. 助手长汇报顺口提到纪要台/ERP/TestFlight → 绝不把界面拉偏
 assertMode(
     "03-助手汇总汇报顺口提及多工作台词不误跳",
     title: "主会话",
     messages: [
         Msg(isUser: true, text: "今天各项任务进度怎么样？", files: []),
-        Msg(isUser: false, text: "已办成：1）修复了纪要台误跳并加上单测；2）核对了电商客户订单和商品采购价；3）清理了服务器容器日志；4）已打包上传 TestFlight。", files: [])
+        Msg(isUser: false, text: "已办成：1）修复了纪要台误跳并加上单测；2）核对了公司 ERP 客户订单和进货价；3）清理了服务器容器日志；4）已打包上传 TestFlight。", files: [])
     ],
     expected: .standard
 )
@@ -169,12 +151,12 @@ assertMode(
     expected: .meetingMinutes
 )
 
-// 11. 查电商订单 / 客户订单 / 商品采购价销售价 → 正确触发查数舱
+// 11. 查公司 ERP / 客户订单 / 酒水进货价销售价 → 正确触发查数舱
 assertMode(
-    "11-查电商客户订单与商品采购销售价触发查数舱",
+    "11-查公司ERP客户订单与酒水进销价触发查数舱",
     title: "主会话",
     messages: [
-        Msg(isUser: true, text: "帮我查订单，看看某客户最近订单，顺便查一下这款商品的采购价和销售价", files: [])
+        Msg(isUser: true, text: "帮我查公司 ERP，看看某客户最近订单，顺便查一下这款酒水进货价和销售价", files: [])
     ],
     expected: .businessFinance
 )
@@ -236,7 +218,7 @@ assertMode(
     expected: .videoStudio
 )
 
-// 17. 防抖粘性：已在视频工坊时，用户明确转向全新强业务意图（查订单与财务对账）→ 平滑切换
+// 17. 防抖粘性：已在视频工坊时，用户明确转向全新强业务意图（查 ERP）→ 平滑切换
 assertMode(
     "17-粘性防抖-明确新业务强意图平滑切换至查数舱",
     title: "主会话",
@@ -244,7 +226,7 @@ assertMode(
     messages: [
         Msg(isUser: true, text: "帮我做条视频分镜", files: []),
         Msg(isUser: false, text: "分镜已出", files: []),
-        Msg(isUser: true, text: "视频先放着，帮我查订单里的客户订单、财务对账和认款流水", files: [])
+        Msg(isUser: true, text: "视频先放着，帮我查公司 ERP 的客户订单、财务对账和认款流水", files: [])
     ],
     expected: .businessFinance
 )
@@ -318,7 +300,7 @@ let dSwitch = LunaWorkspaceIntentEngine.detectDecision(
     threadTitle: "主会话",
     messages: [
         Msg(isUser: true, text: "帮我做条视频分镜", files: []),
-        Msg(isUser: true, text: "视频先放着，帮我查订单里的客户订单和财务对账", files: [])
+        Msg(isUser: true, text: "视频先放着，帮我查公司 ERP 的客户订单和财务对账", files: [])
     ],
     currentMode: .videoStudio
 )

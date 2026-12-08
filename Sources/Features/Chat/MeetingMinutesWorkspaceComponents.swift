@@ -319,7 +319,7 @@ struct LunaMeetingMinutesData: Equatable {
 
 enum LunaMeetingMinutesParser {
     private final class CacheEntry: NSObject { let data: LunaMeetingMinutesData?; init(_ d: LunaMeetingMinutesData?) { data = d } }
-    private static let cache: NSCache<NSString, CacheEntry> = { let c = NSCache<NSString, CacheEntry>(); c.countLimit = 200; return c }()
+    private static let cache: NSCache<NSString, CacheEntry> = { let c = NSCache<NSString, CacheEntry>(); c.countLimit = 200; LunaCacheRegistry.shared.register(id: "chat.meetingMinutes", cache: c); return c }()
     private enum SectionKind { case conclusion, decision, todo, other }
     private static let leadingIndexRegex = try? NSRegularExpression(pattern: #"^(?:[0-9]{1,2}[\.\、\)\s]+|[一二三四五六七八九十]+[\、\.\s]+)"#)
     private static let bulletPrefixRegex = try? NSRegularExpression(pattern: #"^(?:[-*•·]\s+|[0-9]{1,2}[\.\、\)]\s+)"#)

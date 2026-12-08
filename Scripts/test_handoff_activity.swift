@@ -7,7 +7,7 @@ import Foundation
 
 let scriptURL = URL(fileURLWithPath: #filePath)
 let rootURL = scriptURL.deletingLastPathComponent().deletingLastPathComponent()
-let sourceURL = rootURL.appendingPathComponent("Sources/Core/Services/LunaHandoffService.swift")
+let sourceURL = rootURL.appendingPathComponent("Packages/LunaCore/Sources/LunaCore/LunaHandoffCore.swift")
 let phonePlistURL = rootURL.appendingPathComponent("Info/Phone.plist")
 let macPlistURL = rootURL.appendingPathComponent("Info/Mac.plist")
 
@@ -16,16 +16,7 @@ guard let source = try? String(contentsOf: sourceURL, encoding: .utf8) else {
     exit(1)
 }
 
-let beginMarker = "// BEGIN_LUNA_HANDOFF_CORE"
-let endMarker = "// END_LUNA_HANDOFF_CORE"
-guard let startRange = source.range(of: beginMarker),
-      let endRange = source.range(of: endMarker),
-      startRange.upperBound < endRange.lowerBound else {
-    fputs("❌ 未在生产源码中找到 \(beginMarker) ... \(endMarker) 标记\n", stderr)
-    exit(1)
-}
-
-let coreCode = String(source[startRange.upperBound..<endRange.lowerBound])
+let coreCode = source
 
 let harnessCode = """
 import Foundation

@@ -61,23 +61,11 @@ public actor LunaTusUploader {
 
     private var sessions: [String: SavedTusSession] = [:]
     private var loadedFromDefaults = false
-    private var session: URLSession = LunaTusUploader.makeUploadSession()
-
-    private nonisolated static func makeUploadSession() -> URLSession {
-        let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 60
-        cfg.timeoutIntervalForResource = 600
-        cfg.httpMaximumConnectionsPerHost = 4
-        cfg.waitsForConnectivity = false
-        cfg.urlCache = nil
-        return URLSession(configuration: cfg, delegate: LunaDirectTLSURLSessionDelegate.shared, delegateQueue: nil)
-    }
+    private var session: URLSession { LunaNetworkTransport.shared.uploadSession }
 
     /// 切网/切道时同步重建上传连接池，避免旧 half-open HTTP/2 连接拖死图片与视频上传
     public func resetConnectionsForRouteSwitch() {
-        let old = self.session
-        self.session = Self.makeUploadSession()
-        old.invalidateAndCancel()
+        // 统一由 LunaNetworkTransport.shared.resetAllSessionsForRouteSwitch() 原子重建 uploadSession
     }
 
     /// 将 tus POST 返回的 Location 安全规范化为当前网关同源 URL（兼容反代/隧道返回 http://127.0.0.1 或 http:// 协议头）
@@ -347,31 +335,64 @@ public actor LunaMediaCacheService {
 
     private struct CacheMeta: Codable, Sendable { var etag, contentType: String?; var totalBytes: Int64?; var updatedAt: TimeInterval; var lastRevalidatedAt: TimeInterval? }
 
-    private var session: URLSession = LunaMediaCacheService.makeMediaSession()
+    private var session: URLSession { LunaNetworkTransport.shared.mediaSession }
 
-    private nonisolated static func makeMediaSession() -> URLSession {
-        let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 45
-        cfg.timeoutIntervalForResource = 600
-        cfg.httpMaximumConnectionsPerHost = 6
-        cfg.waitsForConnectivity = false
-        return URLSession(configuration: cfg, delegate: LunaDirectTLSURLSessionDelegate.shared, delegateQueue: nil)
-    }
-
-    /// 切网/切道时同步重建媒体下载连接池，避免图片与视频拉取卡死在陈旧连接上
+    /// 切网/切道时同步取消在飞媒体任务（连接池由 LunaNetworkTransport 统一重建）
     public func resetConnectionsForRouteSwitch() {
-        let old = self.session
-        self.session = Self.makeMediaSession()
-        old.invalidateAndCancel()
+        for task in inFlightDownloads.values { task.cancel() }
+        inFlightDownloads.removeAll()
+        for task in inFlightThumbTasks.values { task.cancel() }
+        inFlightThumbTasks.removeAll()
+        revalidatingKeys.removeAll()
     }
     private let revalidateCooldown: TimeInterval = 600
     private var revalidatingKeys = Set<String>()
     private var inFlightDownloads: [String: Task<(localURL: URL, totalBytes: Int64), Error>] = [:]
     private var inFlightThumbTasks: [String: Task<(data: Data, localURL: URL), Error>] = [:]
 
+    /// 后台异步迁移旧版 Application Support/LunaAgent/AttachmentCache 到 Caches 目录（保留离线附件，绝不阻塞主线程）
+    private nonisolated static let legacyAttachmentCacheCleanupOnce: Void = {
+        DispatchQueue.global(qos: .utility).async {
+            let fm = FileManager.default
+            guard let appSup = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
+            let legacy = appSup.appendingPathComponent("LunaAgent/AttachmentCache", isDirectory: true)
+            guard fm.fileExists(atPath: legacy.path) else { return }
+            let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first ?? fm.temporaryDirectory
+            let targetRoot = caches.appendingPathComponent("LunaAgent/AttachmentCache", isDirectory: true)
+            try? fm.createDirectory(at: targetRoot, withIntermediateDirectories: true)
+            if let subDirs = try? fm.contentsOfDirectory(at: legacy, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
+                for item in subDirs {
+                    let dst = targetRoot.appendingPathComponent(item.lastPathComponent)
+                    let isDir = (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+                    if isDir {
+                        try? fm.createDirectory(at: dst, withIntermediateDirectories: true)
+                        if let files = try? fm.contentsOfDirectory(at: item, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+                            for file in files {
+                                let dstFile = dst.appendingPathComponent(file.lastPathComponent)
+                                if !fm.fileExists(atPath: dstFile.path) {
+                                    try? fm.moveItem(at: file, to: dstFile)
+                                }
+                            }
+                        }
+                    } else if !fm.fileExists(atPath: dst.path) {
+                        try? fm.moveItem(at: item, to: dst)
+                    }
+                }
+            }
+            try? fm.removeItem(at: legacy)
+        }
+    }()
+
     private nonisolated static func ensureDir(_ sub: String) -> URL {
-        let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("LunaAgent/AttachmentCache/\(sub)", isDirectory: true)
+        _ = legacyAttachmentCacheCleanupOnce
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory
+        let root = caches.appendingPathComponent("LunaAgent/AttachmentCache", isDirectory: true)
+        let url = root.appendingPathComponent(sub, isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        var mutableRoot = root
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? mutableRoot.setResourceValues(values)
         return url
     }
 

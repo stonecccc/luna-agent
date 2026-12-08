@@ -29,29 +29,20 @@ func extractMarkedBlock(from source: String, begin: String, end: String, label: 
     return String(source[s.upperBound..<e.lowerBound])
 }
 
+func stripImports(_ src: String) -> String {
+    src.split(separator: "\n", omittingEmptySubsequences: false)
+        .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("import ") }
+        .joined(separator: "\n")
+}
+
 let sseSource = readSource("Sources/Stores/LunaMausBotStore_ConnectionSSE.swift")
-let coalescerCore = extractMarkedBlock(
-    from: sseSource,
-    begin: "// BEGIN_SSE_DELTA_COALESCER_CORE",
-    end: "// END_SSE_DELTA_COALESCER_CORE",
-    label: "LunaSSEDeltaCoalescer"
-)
+let coalescerCore = stripImports(readSource("Packages/LunaCore/Sources/LunaCore/LunaSSEDeltaCoalescer.swift"))
 
 let storeSource = readSource("Sources/Stores/LunaMausBotStore.swift")
-let pacerCore = extractMarkedBlock(
-    from: storeSource,
-    begin: "// BEGIN_STREAM_PACER_CORE",
-    end: "// END_STREAM_PACER_CORE",
-    label: "LunaStreamPacerPolicy"
-)
+let pacerCore = stripImports(readSource("Packages/LunaCore/Sources/LunaCore/LunaStreamPacerPolicy.swift"))
 
 let cacheSource = readSource("Sources/Core/Persistence/ChatLocalCache.swift")
-let writerCore = extractMarkedBlock(
-    from: cacheSource,
-    begin: "// BEGIN_CHAT_LOCAL_CACHE_WRITER_CORE",
-    end: "// END_CHAT_LOCAL_CACHE_WRITER_CORE",
-    label: "DebouncedDiskWriter"
-)
+let writerCore = stripImports(readSource("Packages/LunaCore/Sources/LunaCore/LunaChatLocalCacheWriter.swift"))
 
 // 源码静态护栏检查
 let chatViewSource = readSource("Sources/Features/Chat/MausBotChatView.swift")

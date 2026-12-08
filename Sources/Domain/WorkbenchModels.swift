@@ -188,7 +188,7 @@ struct LunaMulticaPairPayload: Codable {
     }
 }
 
-// MARK: - Workspace Workbench Configurations
+// MARK: - LifeOS Workbench Configurations
 struct LunaWorkbenchData: Codable, Equatable {
     var generatedAt: String, sourceVault: String, syncCommand: String
     var projects: [LunaWBProject], phrases: [LunaWBPhrase], devices: [LunaWBDevice]

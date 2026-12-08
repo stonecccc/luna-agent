@@ -1,63 +1,11 @@
 import Foundation
+@_exported import LunaCore
 #if os(iOS) && canImport(ActivityKit)
 import ActivityKit
 #endif
 
 // MARK: - 灵动岛与锁屏实时活动共享模型（主 App 与 Widget Extension 共用）
-
-public enum LunaLiveActivityPhase: String, Codable, Hashable, Sendable {
-    case thinking
-    case working
-    case needsInput
-    case completed
-    case failed
-    case cancelled
-
-    /// 紧凑态右侧精简状态字（3 字以内，绝不截断）
-    public var compactLabel: String {
-        switch self {
-        case .thinking: return "思考中"
-        case .working: return "干活中"
-        case .needsInput: return "待拍板"
-        case .completed: return "已完成"
-        case .failed: return "未完成"
-        case .cancelled: return "已停止"
-        }
-    }
-
-    /// 展开态与锁屏状态徽章文案
-    public var badgeLabel: String {
-        switch self {
-        case .thinking: return "思考中"
-        case .working: return "干活中"
-        case .needsInput: return "等你拍板"
-        case .completed: return "已完成"
-        case .failed: return "未完成"
-        case .cancelled: return "已停止"
-        }
-    }
-
-    /// 系统 SF Symbol 图标名
-    public var symbolName: String {
-        switch self {
-        case .thinking: return "sparkles"
-        case .working: return "bolt.fill"
-        case .needsInput: return "hand.raised.fill"
-        case .completed: return "checkmark.circle.fill"
-        case .failed: return "exclamationmark.circle.fill"
-        case .cancelled: return "stop.circle.fill"
-        }
-    }
-
-    public var isTerminal: Bool {
-        switch self {
-        case .completed, .failed, .cancelled:
-            return true
-        case .thinking, .working, .needsInput:
-            return false
-        }
-    }
-}
+// `LunaLiveActivityPhase` 已迁入 LunaCore 作为唯一真相源。
 
 /// 灵动岛 / 锁屏点击直达 Deep Link 编解码（复用现有 luna-agent:// scheme）
 public enum LunaLiveActivityDeepLink {

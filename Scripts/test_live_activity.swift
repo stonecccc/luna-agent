@@ -43,10 +43,7 @@ let extPlist = readSource("Info/LiveActivity.plist")
 let pbxproj = readSource("PiLink.xcodeproj/project.pbxproj")
 let appSource = readSource("Sources/App/LunaAgentApp.swift")
 let storeSource = readSource("Sources/Stores/LunaMausBotStore.swift")
-let privacyScriptPath = FileManager.default.fileExists(atPath: rootURL.appendingPathComponent("Scripts/check_public_beta_privacy.py").path)
-    ? "Scripts/check_public_beta_privacy.py"
-    : "Scripts/check_privacy_guard.py"
-let privacyScript = readSource(privacyScriptPath)
+let privacyScript = readSource("Scripts/check_public_beta_privacy.py")
 let releaseScript = readSource("Build/release_ios_tf.sh")
 let widgetSource = readSource("LiveActivity/LunaLiveActivityWidget.swift")
 
@@ -56,26 +53,19 @@ expect(pbxproj.contains("PRODUCT_BUNDLE_IDENTIFIER = ai.llmrelay.pilink.ios.live
 expect(pbxproj.contains("Embed App Extensions") && pbxproj.contains("LunaLiveActivity.appex in Embed App Extensions"), "04-主 App Target 已嵌入 LunaLiveActivity.appex")
 expect(appSource.contains("LunaLiveActivityDeepLink.parse(url)") && appSource.contains("reconcileOnLaunch("), "05-App 入口已接管灵动岛 Deep Link 与启动僵尸清理")
 expect(storeSource.contains("func syncSystemLiveActivity(") && storeSource.contains("LunaSystemLiveActivityCoordinator.shared"), "06-任务状态统一收口到 LunaMausBotStore 驱动灵动岛")
-expect(
-    (privacyScript.contains("\"LiveActivity\"") && privacyScript.contains("\"LiveActivityShared\"") && privacyScript.contains("\"LunaLiveActivity\""))
-    || (privacyScriptPath == "Scripts/check_privacy_guard.py" && privacyScript.contains("os.walk(root)")),
-    "07-零隐私扫描覆盖 LiveActivity 源码与二进制"
-)
+expect(privacyScript.contains("\"LiveActivity\"") && privacyScript.contains("\"LiveActivityShared\"") && privacyScript.contains("\"LunaLiveActivity\""), "07-零隐私扫描覆盖 LiveActivity 源码与二进制")
 expect(releaseScript.contains("NSSupportsLiveActivities") && releaseScript.contains("LunaLiveActivity.appex"), "08-TestFlight 打包脚本校验灵动岛权限与扩展嵌入")
 expect(widgetSource.contains("DynamicIslandExpandedRegion") && widgetSource.contains("compactLeading:") && widgetSource.contains("compactTrailing:") && widgetSource.contains("widgetURL("), "09-灵动岛紧凑态/展开态/锁屏与点击直达已完整实现")
 
 // MARK: - 2. 直接编译运行生产纯函数核心（LunaTaskLiveActivityAttributes + LunaLiveActivityDecisionEngine）
 
 let attrsSource = readSource("LiveActivityShared/LunaTaskLiveActivityAttributes.swift")
-let coordSource = readSource("Sources/Core/Services/LunaSystemLiveActivityCoordinator.swift")
-
-guard let beginRange = coordSource.range(of: "// BEGIN_LIVE_ACTIVITY_CORE"),
-      let endRange = coordSource.range(of: "// END_LIVE_ACTIVITY_CORE"),
-      beginRange.upperBound < endRange.lowerBound else {
-    fputs("❌ 未找到 BEGIN_LIVE_ACTIVITY_CORE 标记\n", stderr)
-    exit(1)
-}
-let decisionCore = String(coordSource[beginRange.upperBound..<endRange.lowerBound])
+    .replacingOccurrences(of: "@_exported import LunaCore", with: "")
+    .replacingOccurrences(of: "import LunaCore", with: "")
+let decisionCore = readSource("Packages/LunaCore/Sources/LunaCore/LunaSystemLiveActivityCore.swift")
+    .split(separator: "\n", omittingEmptySubsequences: false)
+    .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("import ") }
+    .joined(separator: "\n")
 
 let harness = """
 import Foundation
@@ -132,8 +122,7 @@ check(LunaLiveActivityDecisionEngine.sanitizeStatusText("已通过 invoke_subage
 check(LunaLiveActivityDecisionEngine.sanitizeStatusText("正在读取 ~/Obsidian/lifeos/秘密.md", phase: .working) == "正在处理中…", "24-中文夹带 ~/ 路径与 .md 文件被拦截并回退")
 check(LunaLiveActivityDecisionEngine.sanitizeStatusText("正在读取笔记 README.md 与配置", phase: .working) == "正在处理中…", "25-中文夹带 .md 后缀被拦截并回退")
 check(LunaLiveActivityDecisionEngine.sanitizeStatusText("已访问路径 C:\\\\Users\\\\demo\\\\secret", phase: .working) == "正在处理中…", "26-中文夹带反斜杠路径被拦截并回退")
-let sampleLanIP = ["192", "168", "1", "5"].joined(separator: ".")
-check(LunaLiveActivityDecisionEngine.sanitizeStatusText("正在连接节点 \\(sampleLanIP) 同步数据", phase: .working) == "正在处理中…", "27-中文夹带内网 IPv4 被拦截并回退")
+check(LunaLiveActivityDecisionEngine.sanitizeStatusText("正在连接节点 198.51.100.5 同步数据", phase: .working) == "正在处理中…", "27-中文夹带内网 IPv4 被拦截并回退")
 check(LunaLiveActivityDecisionEngine.sanitizeStatusText("正在校验令牌 sk-demo-test123", phase: .working) == "正在处理中…", "28-中文夹带 sk- 密钥前缀被拦截并回退")
 check(LunaLiveActivityDecisionEngine.sanitizeStatusText("正在校验令牌 ghp_demotest123", phase: .working) == "正在处理中…", "29-中文夹带 ghp_ 密钥前缀被拦截并回退")
 
@@ -157,7 +146,7 @@ check(LunaLiveActivityDecisionEngine.evaluateUpdateThrottle(previous: snap1, nex
 let termDone = LunaLiveActivityDecisionEngine.buildTerminalSnapshot(botId: "b1", botName: "主助手", threadId: "t1", taskTitle: "主会话", isPrimary: true, phase: .completed, summary: "已帮你查到 ~/Obsidian/secret.md 和 sk-abc123", stepCount: 4, startedAt: t0, now: t0.addingTimeInterval(18))
 check(termDone.statusText == "已完成，点这里查看结果", "34-完成态强制使用固定安全大白话，不泄露回复首行")
 check(termDone.progress == 1.0 && termDone.finishedElapsedSeconds == 18 && LunaLiveActivityDecisionEngine.dismissDelay(for: .completed) == 6.0, "35-完成态满进度、冻结 18 秒耗时并 6 秒后自动温和退场")
-let termFailed = LunaLiveActivityDecisionEngine.buildTerminalSnapshot(botId: "b1", botName: "主助手", threadId: "t1", taskTitle: "主会话", isPrimary: true, phase: .failed, summary: "调用 \\(sampleLanIP) 失败", stepCount: 2, startedAt: t0, now: t0.addingTimeInterval(9))
+let termFailed = LunaLiveActivityDecisionEngine.buildTerminalSnapshot(botId: "b1", botName: "主助手", threadId: "t1", taskTitle: "主会话", isPrimary: true, phase: .failed, summary: "调用 198.51.100.5 失败", stepCount: 2, startedAt: t0, now: t0.addingTimeInterval(9))
 check(termFailed.statusText == "处理未完成，点这里查看并重试", "36-失败态强制使用固定安全大白话，不泄露原始错误")
 check(LunaLiveActivityDecisionEngine.dismissDelay(for: .cancelled) == 2.0 && LunaLiveActivityDeepLink.formatElapsed(75) == "01:15", "37-取消态 2 秒退场且耗时格式化准确")
 
