@@ -1,5 +1,6 @@
 import SwiftUI
 import Observation
+import UniformTypeIdentifiers
 #if os(iOS)
 import UIKit
 #elseif os(macOS)
@@ -28,7 +29,7 @@ struct LunaFullScreenPillButton: View {
     }
 }
 
-// MARK: - iOS 屏幕方向管理器
+// MARK: - iOS 屏幕方向管理器与顶层全屏呈现器（穿透任意 Sheet / MD 阅读器）
 
 #if os(iOS)
 final class LunaAppDelegate: NSObject, UIApplicationDelegate {
@@ -86,6 +87,70 @@ final class LunaOrientationManager {
         }
     }
 }
+
+/// 顶层 UIKit 全屏呈现器：无论当前是在主聊天页、Markdown 文档预览 Sheet 还是任意弹窗中，都能直接从最顶层 VC 弹出全屏看图器，彻底避免被 UIKit 吞掉。
+@MainActor
+final class LunaIOSVisualFullScreenPresenter {
+    static let shared = LunaIOSVisualFullScreenPresenter()
+    private weak var presentedHost: UIHostingController<LunaVisualFullScreenView>?
+
+    @discardableResult
+    func present(_ item: LunaFullScreenVisualItem) -> Bool {
+        let contentView = LunaVisualFullScreenView(item: item) { [weak self] in
+            self?.dismiss()
+        }
+        if let existing = presentedHost, existing.presentingViewController != nil {
+            existing.rootView = contentView
+            return true
+        }
+        guard let topVC = Self.topMostViewController() else {
+            return false
+        }
+        let host = UIHostingController(rootView: contentView)
+        host.modalPresentationStyle = .fullScreen
+        host.modalTransitionStyle = .coverVertical
+        host.view.backgroundColor = .systemBackground
+        presentedHost = host
+        topVC.present(host, animated: true)
+        return true
+    }
+
+    func dismiss() {
+        LunaOrientationManager.shared.restorePortraitAndUnlock()
+        if let host = presentedHost {
+            presentedHost = nil
+            host.dismiss(animated: true)
+        }
+    }
+
+    func presentShareSheet(pngData: Data, filename: String) {
+        guard let host = presentedHost ?? Self.topMostViewController() else { return }
+        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+        try? pngData.write(to: tempURL, options: .atomic)
+        var items: [Any] = [tempURL]
+        if let uiImage = UIImage(data: pngData) {
+            items = [uiImage, tempURL]
+        }
+        let activity = UIActivityViewController(activityItems: items, applicationActivities: nil)
+        if let popover = activity.popoverPresentationController {
+            popover.sourceView = host.view
+            popover.sourceRect = CGRect(x: host.view.bounds.midX, y: 60, width: 1, height: 1)
+            popover.permittedArrowDirections = .up
+        }
+        host.present(activity, animated: true)
+    }
+
+    static func topMostViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let activeScene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        let keyWindow = activeScene?.windows.first { $0.isKeyWindow } ?? activeScene?.windows.first
+        guard var vc = keyWindow?.rootViewController else { return nil }
+        while let next = vc.presentedViewController, !next.isBeingDismissed {
+            vc = next
+        }
+        return vc
+    }
+}
 #endif
 
 // MARK: - 全局全屏可视化内容模型与协调器
@@ -121,13 +186,15 @@ public final class LunaVisualFullScreenPresenter {
         #if os(macOS)
         LunaMacVisualWindowManager.shared.present(item)
         #else
-        activeItem = item
+        if !LunaIOSVisualFullScreenPresenter.shared.present(item) {
+            activeItem = item
+        }
         #endif
     }
 
     public func dismiss() {
         #if os(iOS)
-        LunaOrientationManager.shared.restorePortraitAndUnlock()
+        LunaIOSVisualFullScreenPresenter.shared.dismiss()
         #endif
         activeItem = nil
     }
@@ -141,21 +208,41 @@ final class LunaMacVisualWindowManager: NSObject, NSWindowDelegate {
 
     func present(_ item: LunaFullScreenVisualItem) {
         let hosting = NSHostingController(rootView: LunaVisualFullScreenView(
-            item: item, onClose: { [weak self] in self?.closeWindow() }, onToggleMacFullScreen: { [weak self] in self?.window?.toggleFullScreen(nil) }
+            item: item,
+            onClose: { [weak self] in self?.closeWindow() },
+            onToggleMacFullScreen: { [weak self] in self?.window?.toggleFullScreen(nil) }
         ))
         if let existing = window {
-            existing.title = item.title; existing.contentViewController = hosting
-            existing.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); return
+            existing.title = item.title
+            existing.contentViewController = hosting
+            existing.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
         }
         let sf = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: min(max(sf.width * 0.82, 920), 1440), height: min(max(sf.height * 0.82, 620), 960)),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false
+            contentRect: NSRect(
+                x: 0,
+                y: 0,
+                width: min(max(sf.width * 0.85, 960), 1480),
+                height: min(max(sf.height * 0.85, 660), 980)
+            ),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
         )
-        win.title = item.title; win.titleVisibility = .hidden; win.titlebarAppearsTransparent = true
-        win.isReleasedWhenClosed = false; win.collectionBehavior = [.fullScreenPrimary]; win.minSize = NSSize(width: 720, height: 500)
-        win.contentViewController = hosting; win.delegate = self; win.center(); win.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true); self.window = win
+        win.title = item.title
+        win.titleVisibility = .hidden
+        win.titlebarAppearsTransparent = true
+        win.isReleasedWhenClosed = false
+        win.collectionBehavior = [.fullScreenPrimary]
+        win.minSize = NSSize(width: 720, height: 500)
+        win.contentViewController = hosting
+        win.delegate = self
+        win.center()
+        win.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        self.window = win
     }
 
     func closeWindow() {
@@ -177,17 +264,48 @@ struct LunaVisualFullScreenView: View {
     @State private var zoomScale: CGFloat = 1.0
     @State private var requestedZoomTarget: CGFloat? = nil
     @State private var copiedCodeId: Int? = nil
+    @State private var mermaidController = LunaMermaidWebController()
+    @State private var actionToast: String? = nil
     #if os(iOS)
     private var orientationManager = LunaOrientationManager.shared
     #endif
 
-    private var supportsScaleControls: Bool { switch item { case .chart, .table: return true; default: return false } }
+    private var isMermaid: Bool {
+        if case .mermaid = item { return true }
+        return false
+    }
+
+    private var supportsScaleControls: Bool {
+        switch item {
+        case .chart, .table, .mermaid: return true
+        default: return false
+        }
+    }
+
+    private var activeZoomScale: CGFloat {
+        isMermaid ? mermaidController.relativeZoom : zoomScale
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             topBar
             Divider().overlay(LunaColors.separator)
-            contentArea.frame(maxWidth: .infinity, maxHeight: .infinity).background(LunaColors.background)
+            contentArea
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(LunaColors.background)
+                .overlay(alignment: .bottom) {
+                    if let toast = actionToast {
+                        Text(toast)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .background(Color.black.opacity(0.78), in: Capsule())
+                            .padding(.bottom, 22)
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    }
+                }
+                .animation(.easeInOut(duration: 0.18), value: actionToast)
         }
         .background(LunaColors.background.ignoresSafeArea())
         #if os(iOS)
@@ -196,41 +314,208 @@ struct LunaVisualFullScreenView: View {
         #endif
     }
 
+    private func showToast(_ text: String) {
+        actionToast = text
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(1600))
+            if actionToast == text { actionToast = nil }
+        }
+    }
+
+    private func performZoomOut() {
+        if isMermaid { mermaidController.zoomOut() }
+        else { requestedZoomTarget = max(0.85, zoomScale - 0.25) }
+    }
+
+    private func performZoomIn() {
+        if isMermaid { mermaidController.zoomIn() }
+        else { requestedZoomTarget = min(3.5, zoomScale + 0.25) }
+    }
+
+    private func performZoomReset() {
+        if isMermaid { mermaidController.resetZoom() }
+        else { requestedZoomTarget = 1.0 }
+    }
+
     private var topBar: some View {
         HStack(spacing: 10) {
-            Text(item.title).font(.headline.weight(.semibold)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
+            Text(item.title)
+                .font(.headline.weight(.semibold))
+                .foregroundStyle(LunaColors.primaryText)
+                .lineLimit(1)
             Spacer(minLength: 8)
-            if supportsScaleControls && abs(zoomScale - 1.0) > 0.05 {
-                Button { requestedZoomTarget = 1.0 } label: {
-                    Text("\(Int((zoomScale * 100).rounded()))% 重置").font(.caption.weight(.medium).monospacedDigit())
-                        .foregroundStyle(LunaColors.secondaryText).padding(.horizontal, 9).padding(.vertical, 5)
-                        .background(LunaColors.surfaceElevated, in: Capsule())
-                }.buttonStyle(.plain)
-            }
+
             #if os(iOS)
-            Button { LunaHaptics.selection(); orientationManager.toggleLandscape() } label: {
-                Label(orientationManager.isLandscape ? "竖屏" : "横屏", systemImage: orientationManager.isLandscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate")
-                    .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
-                    .padding(.horizontal, 12).padding(.vertical, 6.5).background(LunaColors.accent, in: Capsule())
-            }.buttonStyle(.plain).accessibilityLabel(orientationManager.isLandscape ? "切换为竖屏" : "切换为横屏")
+            if supportsScaleControls && abs(activeZoomScale - 1.0) > 0.05 {
+                Button {
+                    LunaHaptics.selection()
+                    performZoomReset()
+                } label: {
+                    Text("\(Int((activeZoomScale * 100).rounded()))% 适应")
+                        .font(.caption.weight(.medium).monospacedDigit())
+                        .foregroundStyle(LunaColors.secondaryText)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(LunaColors.surfaceElevated, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("重置缩放到适应窗口")
+            }
+
+            if isMermaid {
+                Button {
+                    LunaHaptics.light()
+                    Task {
+                        if let pngData = await mermaidController.exportPNGData() {
+                            LunaIOSVisualFullScreenPresenter.shared.presentShareSheet(
+                                pngData: pngData,
+                                filename: "流程图.png"
+                            )
+                        } else {
+                            showToast("导出失败，请稍后重试")
+                        }
+                    }
+                } label: {
+                    if mermaidController.isExportingImage {
+                        ProgressView()
+                            .controlSize(.small)
+                            .frame(width: 32, height: 32)
+                            .background(LunaColors.surfaceElevated, in: Circle())
+                    } else {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(LunaColors.primaryText)
+                            .frame(width: 32, height: 32)
+                            .background(LunaColors.surfaceElevated, in: Circle())
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(mermaidController.isExportingImage)
+                .accessibilityLabel("保存或分享流程图图片")
+            }
+
+            Button {
+                LunaHaptics.selection()
+                orientationManager.toggleLandscape()
+            } label: {
+                Label(
+                    orientationManager.isLandscape ? "竖屏" : "横屏",
+                    systemImage: orientationManager.isLandscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate"
+                )
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6.5)
+                .background(LunaColors.accent, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(orientationManager.isLandscape ? "切换为竖屏" : "切换为横屏")
             #elseif os(macOS)
             if supportsScaleControls {
-                HStack(spacing: 4) {
-                    Button { requestedZoomTarget = max(0.85, zoomScale - 0.25) } label: {
-                        Image(systemName: "minus.magnifyingglass").font(.footnote.weight(.medium)).frame(width: 28, height: 28)
-                    }.buttonStyle(.plain).help("缩小")
-                    Button { requestedZoomTarget = min(3.5, zoomScale + 0.25) } label: {
-                        Image(systemName: "plus.magnifyingglass").font(.footnote.weight(.medium)).frame(width: 28, height: 28)
-                    }.buttonStyle(.plain).help("放大")
-                }.foregroundStyle(LunaColors.primaryText).padding(.horizontal, 4).background(LunaColors.surfaceElevated, in: Capsule())
+                HStack(spacing: 2) {
+                    Button { performZoomOut() } label: {
+                        Image(systemName: "minus.magnifyingglass")
+                            .font(.footnote.weight(.medium))
+                            .frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut("-", modifiers: .command)
+                    .help("缩小 (⌘-)")
+
+                    Button { performZoomReset() } label: {
+                        Text("\(Int((activeZoomScale * 100).rounded()))%")
+                            .font(.caption.weight(.medium).monospacedDigit())
+                            .padding(.horizontal, 6)
+                            .frame(height: 28)
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut("0", modifiers: .command)
+                    .help("适应窗口 (⌘0)")
+
+                    Button { performZoomIn() } label: {
+                        Image(systemName: "plus.magnifyingglass")
+                            .font(.footnote.weight(.medium))
+                            .frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut("+", modifiers: .command)
+                    .help("放大 (⌘+)")
+                }
+                .foregroundStyle(LunaColors.primaryText)
+                .padding(.horizontal, 4)
+                .background(LunaColors.surfaceElevated, in: Capsule())
             }
+
+            if isMermaid {
+                HStack(spacing: 4) {
+                    Button {
+                        Task {
+                            if let data = await mermaidController.exportPNGData(),
+                               let img = NSImage(data: data) {
+                                let pb = NSPasteboard.general
+                                pb.clearContents()
+                                pb.writeObjects([img])
+                                showToast("已复制流程图图片")
+                            } else {
+                                showToast("复制图片失败，请重试")
+                            }
+                        }
+                    } label: {
+                        Label("复制图片", systemImage: "doc.on.doc")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(LunaColors.primaryText)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(LunaColors.surfaceElevated, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(mermaidController.isExportingImage)
+
+                    Button {
+                        Task {
+                            guard let data = await mermaidController.exportPNGData() else {
+                                showToast("导出图片失败，请重试")
+                                return
+                            }
+                            let panel = NSSavePanel()
+                            panel.allowedContentTypes = [.png]
+                            panel.nameFieldStringValue = "流程图.png"
+                            panel.canCreateDirectories = true
+                            if panel.runModal() == .OK, let url = panel.url {
+                                do {
+                                    try data.write(to: url, options: .atomic)
+                                    showToast("已保存图片")
+                                } catch {
+                                    showToast("保存失败，请检查所选目录权限")
+                                }
+                            }
+                        }
+                    } label: {
+                        Label("保存图片", systemImage: "square.and.arrow.down")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(LunaColors.primaryText)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(LunaColors.surfaceElevated, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(mermaidController.isExportingImage)
+                }
+            }
+
             if let onToggleMacFullScreen {
                 Button(action: onToggleMacFullScreen) {
-                    Label("全屏", systemImage: "arrow.up.left.and.arrow.down.right").font(.caption.weight(.semibold))
-                        .foregroundStyle(.white).padding(.horizontal, 11).padding(.vertical, 6).background(LunaColors.accent, in: Capsule())
-                }.buttonStyle(.plain)
+                    Label("全屏", systemImage: "arrow.up.left.and.arrow.down.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(LunaColors.accent, in: Capsule())
+                }
+                .buttonStyle(.plain)
             }
             #endif
+
             Button {
                 LunaHaptics.light()
                 #if os(iOS)
@@ -238,15 +523,22 @@ struct LunaVisualFullScreenView: View {
                 #endif
                 onClose()
             } label: {
-                Image(systemName: "xmark").font(.footnote.weight(.bold)).foregroundStyle(LunaColors.primaryText)
-                    .frame(width: 32, height: 32).background(LunaColors.surfaceElevated, in: Circle())
-            }.buttonStyle(.plain).keyboardShortcut(.escape, modifiers: []).accessibilityLabel("关闭全屏")
+                Image(systemName: "xmark")
+                    .font(.footnote.weight(.bold))
+                    .foregroundStyle(LunaColors.primaryText)
+                    .frame(width: 32, height: 32)
+                    .background(LunaColors.surfaceElevated, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut(.escape, modifiers: [])
+            .accessibilityLabel("关闭全屏")
         }
         .padding(.horizontal, 16)
         #if os(macOS)
         .padding(.leading, 68)
         #endif
-        .padding(.vertical, 10).background(LunaColors.surfacePrimary)
+        .padding(.vertical, 10)
+        .background(LunaColors.surfacePrimary)
     }
 
     @ViewBuilder
@@ -267,7 +559,14 @@ struct LunaVisualFullScreenView: View {
         case .htmlView(_, let html, let title):
             LunaHTMLChartCardView(html: html, title: title, blockId: 0, copiedCodeId: $copiedCodeId, onCopy: copyText, isFullScreen: true)
         case .mermaid(_, let code):
-            LunaMermaidCardView(code: code, blockId: 0, copiedCodeId: $copiedCodeId, onCopy: copyText, isFullScreen: true)
+            LunaMermaidCardView(
+                code: code,
+                blockId: 0,
+                copiedCodeId: $copiedCodeId,
+                onCopy: copyText,
+                isFullScreen: true,
+                externalController: mermaidController
+            )
         case .table(_, let headers, let alignments, let rows):
             LunaNativeZoomScrollContainer(zoomScale: $zoomScale, requestedZoomTarget: $requestedZoomTarget) {
                 LunaMarkdownTableView(headers: headers, alignments: alignments, rows: rows, isUser: false, isFullScreen: true)
