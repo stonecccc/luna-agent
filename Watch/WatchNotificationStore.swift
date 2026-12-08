@@ -178,10 +178,30 @@ final class WatchNotificationStore: NSObject {
             session.transferUserInfo(payload)
         }
     }
+    private static func isBlockedEnglishLine(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        let low = trimmed.lowercased()
+        let blocked = [
+            "nothing is running", "no active run", "no running task", "conversation is idle",
+            "task completed", "job finished", "waiting for user", "error domain=",
+            "nsurlerrordomain", "status code", "traceback", "exception"
+        ]
+        if blocked.contains(where: { low.contains($0) }) { return true }
+        let hasCJK = trimmed.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) }
+        return !hasCJK
+    }
+
     private func postLocalWatchNotification(for item: WatchAlertItem) {
         let content = UNMutableNotificationContent()
-        content.title = item.title
-        content.body = item.body
+        let cleanTitle = Self.isBlockedEnglishLine(item.title)
+            ? (item.isError ? "后台提醒 · 出错了" : "Luna 助手 · 已完成")
+            : item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanBody = Self.isBlockedEnglishLine(item.body)
+            ? (item.isError ? "后台任务出错了，请在手机端查看原因" : "任务已完成，请在手机端查看结果")
+            : item.body.trimmingCharacters(in: .whitespacesAndNewlines)
+        content.title = cleanTitle
+        content.body = cleanBody
         content.sound = .default
         if item.isError {
             content.categoryIdentifier = Self.errorCategoryId
@@ -190,8 +210,8 @@ final class WatchNotificationStore: NSObject {
             "notificationId": item.id,
             "kind": item.kind,
             "targetId": item.targetId,
-            "title": item.title,
-            "body": item.body
+            "title": cleanTitle,
+            "body": cleanBody
         ]
         let req = UNNotificationRequest(identifier: "watch.\(item.id)", content: content, trigger: nil)
         UNUserNotificationCenter.current().add(req)

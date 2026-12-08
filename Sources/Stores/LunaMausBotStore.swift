@@ -659,7 +659,16 @@ public final class LunaMausBotStore {
             guard let job = _jobByThread[tid] else { continue }
             if job.isAwaitingUserConfirmation && !active.didNotifyNeedsInput {
                 active.didNotifyNeedsInput = true; running[tid] = active
-                LunaNotificationManager.shared.notifyTaskTransition(dedupKey: "\(tid):needsInput:\(Int(active.startedAt.timeIntervalSince1970))", botId: active.botId, botName: active.botName, threadId: tid, taskTitle: active.taskTitle, outcome: .needsInput, isPrimary: active.isPrimary, summary: job.reason)
+                let cleanReason = job.reason.flatMap { raw -> String? in
+                    let s = LunaNotificationCopySanitizer.sanitizeSummary(raw, fallback: "", maxLength: 60)
+                    return s.isEmpty ? nil : s
+                }
+                let fallbackMsg = (_messagesByThread[tid] ?? []).last(where: { !$0.isUser && !$0.displayText.isEmpty })?.displayText
+                let cleanFallback = fallbackMsg.flatMap { raw -> String? in
+                    let s = LunaNotificationCopySanitizer.sanitizeSummary(raw, fallback: "", maxLength: 60)
+                    return s.isEmpty ? nil : s
+                }
+                LunaNotificationManager.shared.notifyTaskTransition(dedupKey: "\(tid):needsInput:\(Int(active.startedAt.timeIntervalSince1970))", botId: active.botId, botName: active.botName, threadId: tid, taskTitle: active.taskTitle, outcome: .needsInput, isPrimary: active.isPrimary, summary: cleanReason ?? cleanFallback)
             }
         }
         var lastTerminal: (prev: TrackedActiveTask, phase: LunaLiveActivityPhase, summary: String?, steps: Int)? = nil
@@ -669,12 +678,20 @@ public final class LunaMausBotStore {
             let failed = st == "failed" || st == "error" || (job?.counts?.failed ?? 0) > 0
             let cancelled = st == "cancelled" || st == "canceled" || st == "stopped" || st == "aborted"
             let outcome: LunaTaskCompletionOutcome = needs ? .needsInput : (failed ? .failed : .completed)
-            let rawSummary: String? = (job?.reason?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? job?.reason : nil)
-                ?? (_messagesByThread[tid] ?? []).last(where: { !$0.isUser && !$0.displayText.isEmpty })?.displayText
-            let summary = rawSummary.map { LunaNotificationCopySanitizer.sanitizeSummary($0, fallback: "", maxLength: 88) }
-            LunaNotificationManager.shared.notifyTaskTransition(dedupKey: "\(tid):\(outcome.rawValue):\(Int(prev.startedAt.timeIntervalSince1970))", botId: prev.botId, botName: prev.botName, threadId: tid, taskTitle: prev.taskTitle, outcome: outcome, isPrimary: prev.isPrimary, summary: summary?.isEmpty == false ? summary : nil)
+            // 先清洗 job.reason（拦截 "Nothing is running in this conversation" 等英文系统句），无效时再回落到最后一条机器人中文回复
+            let cleanReason = job?.reason.flatMap { raw -> String? in
+                let s = LunaNotificationCopySanitizer.sanitizeSummary(raw, fallback: "", maxLength: 60)
+                return s.isEmpty ? nil : s
+            }
+            let lastAssistantText = (_messagesByThread[tid] ?? []).last(where: { !$0.isUser && !$0.displayText.isEmpty })?.displayText
+            let cleanReply = lastAssistantText.flatMap { raw -> String? in
+                let s = LunaNotificationCopySanitizer.sanitizeSummary(raw, fallback: "", maxLength: 60)
+                return s.isEmpty ? nil : s
+            }
+            let summary = cleanReason ?? cleanReply
+            LunaNotificationManager.shared.notifyTaskTransition(dedupKey: "\(tid):\(outcome.rawValue):\(Int(prev.startedAt.timeIntervalSince1970))", botId: prev.botId, botName: prev.botName, threadId: tid, taskTitle: prev.taskTitle, outcome: outcome, isPrimary: prev.isPrimary, summary: summary)
             let livePhase: LunaLiveActivityPhase = needs ? .needsInput : (failed ? .failed : (cancelled ? .cancelled : .completed))
-            lastTerminal = (prev, livePhase, livePhase.isTerminal ? nil : job?.reason, threadStates[tid]?.liveActivity?.steps.count ?? 0)
+            lastTerminal = (prev, livePhase, livePhase.isTerminal ? nil : cleanReason, threadStates[tid]?.liveActivity?.steps.count ?? 0)
         }
         trackedActiveTasks = running
         if running.isEmpty {
@@ -704,7 +721,7 @@ public final class LunaMausBotStore {
                     isPrimary: term.prev.isPrimary,
                     isCurrentFocusedThread: term.prev.threadId == activeThreadIdForSSE,
                     phase: .needsInput,
-                    statusText: LunaFriendlyActionTranslator.sanitizeProcessText(term.summary, fallback: "等你拍板确认，轻点直达") ?? "等你拍板确认，轻点直达",
+                    statusText: LunaFriendlyActionTranslator.sanitizeProcessText(term.summary, fallback: "等你确认，轻点直达") ?? "等你确认，轻点直达",
                     stepCount: term.steps,
                     startedAt: term.prev.startedAt
                 )
@@ -754,7 +771,7 @@ public final class LunaMausBotStore {
             let hasStream = st?.activeStreamBubble.hasVisibleStreamingText == true
             let rawStatus: String = {
                 if awaiting {
-                    return LunaFriendlyActionTranslator.sanitizeProcessText(job?.reason, fallback: "等你拍板确认，轻点直达") ?? "等你拍板确认，轻点直达"
+                    return LunaFriendlyActionTranslator.sanitizeProcessText(job?.reason, fallback: "等你确认，轻点直达") ?? "等你确认，轻点直达"
                 }
                 if let liveText = st?.liveActivity?.currentStatusText, !liveText.isEmpty {
                     return liveText
@@ -795,7 +812,7 @@ public final class LunaMausBotStore {
             let awaiting = (_jobByThread[tid]?.isAwaitingUserConfirmation == true) || !(pendingWidgetsByThread[tid] ?? []).isEmpty
             let hasStream = st.activeStreamBubble.hasVisibleStreamingText
             let rawStatus = awaiting
-                ? (LunaFriendlyActionTranslator.sanitizeProcessText(_jobByThread[tid]?.reason, fallback: "等你拍板确认，轻点直达") ?? "等你拍板确认，轻点直达")
+                ? (LunaFriendlyActionTranslator.sanitizeProcessText(_jobByThread[tid]?.reason, fallback: "等你确认，轻点直达") ?? "等你确认，轻点直达")
                 : (hasStream && live.steps.isEmpty ? "正在组织回复…" : live.currentStatusText)
             let phase = LunaLiveActivityDecisionEngine.inferActivePhase(
                 isAwaitingUserConfirmation: awaiting,
