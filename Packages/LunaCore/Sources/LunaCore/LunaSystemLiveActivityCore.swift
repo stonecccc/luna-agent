@@ -11,23 +11,23 @@ public enum LunaLiveActivityPhase: String, Codable, Hashable, Sendable {
     /// 紧凑态右侧精简状态字（3 字以内，绝不截断）
     public var compactLabel: String {
         switch self {
-        case .thinking: return "思考中"
-        case .working: return "干活中"
-        case .needsInput: return "待拍板"
+        case .thinking: return "进行中"
+        case .working: return "进行中"
+        case .needsInput: return "待确认"
         case .completed: return "已完成"
-        case .failed: return "未完成"
+        case .failed: return "出错了"
         case .cancelled: return "已停止"
         }
     }
 
-    /// 展开态与锁屏状态徽章文案
+    /// 展开态与锁屏状态徽章文案（与本地通知四态保持严格一致）
     public var badgeLabel: String {
         switch self {
-        case .thinking: return "思考中"
-        case .working: return "干活中"
-        case .needsInput: return "等你拍板"
+        case .thinking: return "进行中"
+        case .working: return "进行中"
+        case .needsInput: return "等你确认"
         case .completed: return "已完成"
-        case .failed: return "未完成"
+        case .failed: return "出错了"
         case .cancelled: return "已停止"
         }
     }
@@ -255,22 +255,29 @@ public enum LunaLiveActivityDecisionEngine {
         #"(?i)(?:^|[^A-Za-z0-9_])[A-Za-z0-9._\-\u{4E00}-\u{9FFF}]+\.(?:md|swift|py|js|ts|tsx|jsx|json|ya?ml|sh|zsh|env|plist|pbxproj|log|txt|db|sqlite3?|pem|key|p8|p12)\b"#
     ].compactMap { try? NSRegularExpression(pattern: $0, options: []) }
 
-    /// 各阶段固定安全大白话兜底文案（绝不含任何用户/模型原文或敏感信息）
-    public static func defaultStatusText(for phase: LunaLiveActivityPhase) -> String {
+    /// 各阶段固定安全大白话兜底文案（结合干净任务主题一句话说清干了什么，绝不含英文系统句或敏感信息）
+    public static func defaultStatusText(for phase: LunaLiveActivityPhase, taskTitle: String? = nil) -> String {
+        let cleanTitle = LunaNotificationTextFormatter.sanitizeTaskTitle(taskTitle, fallback: "", maxLength: 16)
         switch phase {
-        case .thinking: return "正在整理思路…"
-        case .working: return "正在处理中…"
-        case .needsInput: return "等你拍板确认，轻点直达"
-        case .completed: return "已完成，点这里查看结果"
-        case .failed: return "处理未完成，点这里查看并重试"
-        case .cancelled: return "任务已停止"
+        case .thinking:
+            return cleanTitle.isEmpty ? "正在整理思路…" : "正在梳理「\(cleanTitle)」…"
+        case .working:
+            return cleanTitle.isEmpty ? "正在处理中…" : "正在处理「\(cleanTitle)」…"
+        case .needsInput:
+            return cleanTitle.isEmpty ? "等你确认，轻点直达" : "「\(cleanTitle)」等你确认，轻点直达"
+        case .completed:
+            return cleanTitle.isEmpty ? "已完成，点这里查看结果" : "已完成「\(cleanTitle)」，点开查看"
+        case .failed:
+            return cleanTitle.isEmpty ? "出错了，点这里查看并重试" : "「\(cleanTitle)」出错了，点开查看"
+        case .cancelled:
+            return cleanTitle.isEmpty ? "任务已停止" : "「\(cleanTitle)」已停止"
         }
     }
 
-    /// 清洗为 1 句纯大白话中文进度，严格拦截工具名、路径、IPv4、密钥与技术异常
-    public static func sanitizeStatusText(_ raw: String?, phase: LunaLiveActivityPhase) -> String {
-        let fallback = defaultStatusText(for: phase)
-        // 终态统一输出固定安全人话，绝不把模型回复正文或原始原因直接送上锁屏
+    /// 清洗为 1 句纯大白话中文进度，严格拦截英文系统句、工具名、路径、IPv4、密钥与技术异常
+    public static func sanitizeStatusText(_ raw: String?, phase: LunaLiveActivityPhase, taskTitle: String? = nil) -> String {
+        let fallback = defaultStatusText(for: phase, taskTitle: taskTitle)
+        // 终态统一输出固定安全人话，绝不把模型回复正文或原始英文系统句送上锁屏
         if phase.isTerminal { return fallback }
 
         let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -280,6 +287,21 @@ public enum LunaLiveActivityDecisionEngine {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .first(where: { !$0.isEmpty }) ?? ""
         guard !firstLine.isEmpty else { return fallback }
+
+        // 通用泛句且存在可读中文任务主题时，直接升级为带主题的一句话进度
+        let genericProgressPhrases: Set<String> = [
+            "正在处理中…", "正在处理中...", "正在处理…", "收到，正在处理…",
+            "正在整理思路…", "正在整理思路...", "处理中…", "运行中…"
+        ]
+        let cleanTitle = LunaNotificationTextFormatter.sanitizeTaskTitle(taskTitle, fallback: "", maxLength: 16)
+        if !cleanTitle.isEmpty && genericProgressPhrases.contains(firstLine) {
+            return fallback
+        }
+
+        // 统一拦截英文系统句（如 Nothing is running in this conversation）及纯英文/高占比英文句
+        if LunaNotificationTextFormatter.isBlockedEnglishOrSystemSentence(firstLine) {
+            return fallback
+        }
 
         // 路径分隔符与显式技术/协议黑名单一律拦截
         if firstLine.contains("/") || firstLine.contains("\\") || firstLine.contains("~/") {
@@ -299,10 +321,6 @@ public enum LunaLiveActivityDecisionEngine {
             return fallback
         }
 
-        let hasCJK = firstLine.unicodeScalars.contains { scalar in
-            (0x4E00...0x9FFF).contains(scalar.value)
-        }
-        guard hasCJK else { return fallback }
         let clipped = firstLine.count > 26 ? String(firstLine.prefix(25)) + "…" : firstLine
         return clipped
     }
@@ -312,15 +330,15 @@ public enum LunaLiveActivityDecisionEngine {
         from candidates: [LunaLiveActivityCandidate]
     ) -> LunaLiveActivitySnapshot? {
         guard let picked = selectPrimaryCandidate(from: candidates) else { return nil }
-        let cleanBot = picked.botName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let botName = cleanBot.isEmpty ? "Luna 助手" : String(cleanBot.prefix(14))
-        let cleanStatus = sanitizeStatusText(picked.statusText, phase: picked.phase)
+        let botName = LunaNotificationTextFormatter.sanitizeBotName(picked.botName, fallback: "Luna 助手", maxLength: 14)
+        let cleanTask = LunaNotificationTextFormatter.sanitizeTaskTitle(picked.taskTitle, fallback: "", maxLength: 20)
+        let cleanStatus = sanitizeStatusText(picked.statusText, phase: picked.phase, taskTitle: cleanTask)
         let activeCount = max(1, candidates.filter { !$0.phase.isTerminal }.count)
         return LunaLiveActivitySnapshot(
             botId: picked.botId,
             botName: botName,
             threadId: picked.threadId,
-            taskTitle: picked.taskTitle,
+            taskTitle: cleanTask,
             isPrimary: picked.isPrimary,
             phase: picked.phase,
             statusText: cleanStatus,
@@ -345,15 +363,15 @@ public enum LunaLiveActivityDecisionEngine {
         startedAt: Date,
         now: Date = Date()
     ) -> LunaLiveActivitySnapshot {
-        let cleanBot = botName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedBot = cleanBot.isEmpty ? "Luna 助手" : String(cleanBot.prefix(14))
+        let resolvedBot = LunaNotificationTextFormatter.sanitizeBotName(botName, fallback: "Luna 助手", maxLength: 14)
+        let cleanTask = LunaNotificationTextFormatter.sanitizeTaskTitle(taskTitle, fallback: "", maxLength: 20)
         let elapsed = max(1, Int(now.timeIntervalSince(startedAt).rounded()))
-        let cleanSummary = sanitizeStatusText(summary, phase: phase)
+        let cleanSummary = sanitizeStatusText(summary, phase: phase, taskTitle: cleanTask)
         return LunaLiveActivitySnapshot(
             botId: botId,
             botName: resolvedBot,
             threadId: threadId,
-            taskTitle: taskTitle,
+            taskTitle: cleanTask,
             isPrimary: isPrimary,
             phase: phase,
             statusText: cleanSummary,
