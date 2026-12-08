@@ -27,7 +27,7 @@ extension LunaLatestRoundInteractionResolver {
         for msg in messages where msg.isWidget {
             let isPending = store.isPendingActionable(msg)
             let isResolved = !isPending && (
-                msg.widget?.settled != nil || store.receipt(for: msg.id) != nil || store.isDismissed(msg)
+                msg.widget?.isExplicitlySettledByServer == true || store.receipt(for: msg.id) != nil || store.isDismissed(msg)
             )
             map[msg.id] = LunaWidgetLocalStateSnapshot(
                 isPendingActionable: isPending,
@@ -52,7 +52,7 @@ extension LunaLatestRoundInteractionResolver {
             let isStream = msg.id.hasPrefix("stream-")
             let localState = msg.isWidget ? widgetLocalStates[msg.id] : nil
             let isPending = localState?.isPendingActionable ?? false
-            let isLocallyResolved = localState?.isLocallyResolved ?? (msg.isWidget && msg.widget?.settled != nil)
+            let isLocallyResolved = localState?.isLocallyResolved ?? (msg.isWidget && msg.widget?.isExplicitlySettledByServer == true)
             let extracted = msg.isWidget || msg.isCompaction || msg.isUser
                 ? nil
                 : LunaMessageAttachmentsExtractor.extract(from: msg)

@@ -3,43 +3,21 @@ import SwiftUI
 // MARK: - OpenMausBot 交互卡片（Widget）原生渲染与一键提交
 
 public enum LunaWidgetSupersedePolicy {
-    /// 判定主会话中已被后续操作覆盖的旧交互卡片 ID：
-    /// 1) 凡出现在最后一条用户消息之前的交互卡片（包括用户在视频工坊点按钮发出的指令或直接打字回复），一律视为已处理/已过期；
-    /// 2) 同一轮次内若某卡片带有非空 turnId，且后续已有不同 turnId 的已完成非空助手回复，也视为已过期。
+    /// 交互卡片绝不因后续出现新用户消息或新助手回复而自动作废/置灰。
+    /// 仅当用户真正提交/取消该卡片（本地回执），或后端明确返回 `settled` / `status in ["submitted", "cancelled", "canceled"]` 时才锁定。
     public static func supersededWidgetIds(in messages: [LunaMausMessage]) -> Set<String> {
-        guard !messages.isEmpty else { return [] }
-        var result = Set<String>()
-        let lastUserIdx = messages.lastIndex(where: \.isUser)
-
-        if let lastUserIdx {
-            for idx in 0..<lastUserIdx {
-                if messages[idx].isWidget {
-                    result.insert(messages[idx].id)
-                }
-            }
+        let stubs = messages.map {
+            LunaWidgetSettledPolicyCore.MessageStub(id: $0.id, isUser: $0.isUser, isWidget: $0.isWidget, turnId: $0.turnId)
         }
+        return LunaWidgetSettledPolicyCore.supersededWidgetIds(in: stubs)
+    }
 
-        let startIdx = lastUserIdx.map { messages.index(after: $0) } ?? messages.startIndex
-        if startIdx < messages.endIndex {
-            for idx in startIdx..<messages.endIndex {
-                let msg = messages[idx]
-                guard msg.isWidget else { continue }
-                let widgetTurn = (msg.turnId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !widgetTurn.isEmpty else { continue }
-                let trailing = messages[messages.index(after: idx)...]
-                let supersededByNewerTurn = trailing.contains { later in
-                    guard !later.isUser, !later.isWidget, later.turnTerminal != false else { return false }
-                    let laterTurn = (later.turnId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    let hasText = !later.displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    return !laterTurn.isEmpty && laterTurn != widgetTurn && hasText
-                }
-                if supersededByNewerTurn {
-                    result.insert(msg.id)
-                }
-            }
-        }
-
-        return result
+    public static func isWidgetSettled(payload: LunaWidgetPayload?, hasLocalReceipt: Bool) -> Bool {
+        LunaWidgetSettledPolicyCore.isWidgetSettled(
+            hasServerSettled: payload?.settled != nil,
+            serverStatus: payload?.status,
+            hasLocalReceipt: hasLocalReceipt
+        )
     }
 }
 
@@ -73,9 +51,11 @@ public struct LunaWidgetCardView: View {
     private var rootNode: LunaWidgetNode? { payload?.root }
     private var serverSettled: LunaWidgetSettled? { payload?.settled }
     private var localReceipt: LunaWidgetLocalReceipt? { localReceiptStore.receipt(for: message.id) }
-    private var isExplicitlySettled: Bool { serverSettled != nil || localReceipt != nil }
-    private var isImplicitlySuperseded: Bool { isSuperseded && !isExplicitlySettled }
-    private var isSettled: Bool { isExplicitlySettled || isSuperseded }
+    private var isExplicitlySettled: Bool {
+        LunaWidgetSupersedePolicy.isWidgetSettled(payload: payload, hasLocalReceipt: localReceipt != nil)
+    }
+    private var isImplicitlySuperseded: Bool { false }
+    private var isSettled: Bool { isExplicitlySettled }
     private var fieldLabelsMap: [String: String] { rootNode?.collectFieldLabels() ?? [:] }
     private var extractedNativeNoteNode: LunaWidgetNode? { rootNode?.primaryNativeNoteInputNode }
     private var companionNoteForm: LunaWidgetNode.CompanionNoteForm? { rootNode?.companionNoteForm }
@@ -85,7 +65,7 @@ public struct LunaWidgetCardView: View {
         for cand in [serverSettled?.label, localReceipt?.label] {
             if let t = cand?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty { return t }
         }
-        return "已提交"
+        return payload?.isCancelledByServer == true ? "已取消" : "已提交"
     }
 
     private var extractedNativeNoteFieldName: String? {

@@ -153,8 +153,8 @@ extension LunaMausBotStore {
                 let oldWidgets = existingServer.filter(\.isWidget)
                 let newWidgets = parsed.visible.filter(\.isWidget)
                 if oldWidgets.count != newWidgets.count { return true }
-                return oldWidgets.map { "\($0.id)|\($0.widget?.rev ?? -1)|\($0.widget?.settled != nil ? 1 : 0)" }
-                    != newWidgets.map { "\($0.id)|\($0.widget?.rev ?? -1)|\($0.widget?.settled != nil ? 1 : 0)" }
+                return oldWidgets.map { "\($0.id)|\($0.widget?.rev ?? -1)|\($0.widget?.isExplicitlySettledByServer == true ? 1 : 0)" }
+                    != newWidgets.map { "\($0.id)|\($0.widget?.rev ?? -1)|\($0.widget?.isExplicitlySettledByServer == true ? 1 : 0)" }
             }()
             let hasAttachmentDelta: Bool = {
                 let oldAttIds = existingServer.filter { !($0.attachments ?? []).isEmpty }.map(\.id)

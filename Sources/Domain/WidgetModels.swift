@@ -465,16 +465,27 @@ public struct LunaWidgetSettled: Codable, Hashable, Sendable {
 }
 
 public struct LunaWidgetPayload: Codable, Hashable, Sendable {
-    public var v: Int?, rev: Int?, widgetId: String?, root: LunaWidgetNode?, settled: LunaWidgetSettled?
+    public var v: Int?, rev: Int?, widgetId: String?, root: LunaWidgetNode?, settled: LunaWidgetSettled?, status: String?
 
     enum CodingKeys: String, CodingKey {
-        case v, rev, widgetId, root, settled
+        case v, rev, widgetId, root, settled, status
         case widgetIdSnake = "widget_id"
         case id
     }
 
-    public init(v: Int? = 1, rev: Int? = nil, widgetId: String? = nil, root: LunaWidgetNode? = nil, settled: LunaWidgetSettled? = nil) {
-        self.v = v; self.rev = rev; self.widgetId = widgetId; self.root = root; self.settled = settled
+    public init(v: Int? = 1, rev: Int? = nil, widgetId: String? = nil, root: LunaWidgetNode? = nil, settled: LunaWidgetSettled? = nil, status: String? = nil) {
+        self.v = v; self.rev = rev; self.widgetId = widgetId; self.root = root; self.settled = settled; self.status = status
+    }
+
+    public var isCancelledByServer: Bool {
+        LunaWidgetSettledPolicyCore.isCancelled(serverStatus: status)
+    }
+
+    public var isExplicitlySettledByServer: Bool {
+        LunaWidgetSettledPolicyCore.isExplicitlySettledByServer(
+            hasServerSettled: settled != nil,
+            serverStatus: status
+        )
     }
 
     public init(from decoder: Decoder) throws {
@@ -487,6 +498,7 @@ public struct LunaWidgetPayload: Codable, Hashable, Sendable {
         widgetId = camelWidgetId ?? snakeWidgetId ?? fallbackId
         root = try c.decodeIfPresent(LunaWidgetNode.self, forKey: .root)
         settled = try c.decodeIfPresent(LunaWidgetSettled.self, forKey: .settled)
+        status = try c.decodeIfPresent(String.self, forKey: .status)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -496,6 +508,7 @@ public struct LunaWidgetPayload: Codable, Hashable, Sendable {
         try c.encodeIfPresent(widgetId, forKey: .widgetId)
         try c.encodeIfPresent(root, forKey: .root)
         try c.encodeIfPresent(settled, forKey: .settled)
+        try c.encodeIfPresent(status, forKey: .status)
     }
 }
 
@@ -551,7 +564,7 @@ public final class LunaWidgetLocalReceiptStore {
 
     public func isPendingActionable(_ message: LunaMausMessage) -> Bool {
         guard message.isWidget,
-              message.widget?.settled == nil,
+              message.widget?.isExplicitlySettledByServer != true,
               receipt(for: message.id) == nil,
               !isDismissed(message),
               message.widget?.root?.hasSubmittableAction == true else { return false }
