@@ -39,12 +39,16 @@ struct LunaAgentApp: App {
 
     var body: some Scene {
         WindowGroup(id: "main") {
-            LunaRootTabView()
-                .environment(store)
-                .lunaAdaptiveEnvironment()
+            Group {
                 #if os(macOS)
-                .frame(minWidth: 960, minHeight: 640)
+                MacRootWindowView()
+                    .frame(minWidth: 980, minHeight: 660)
+                #else
+                LunaRootTabView()
                 #endif
+            }
+            .environment(store)
+            .lunaAdaptiveEnvironment()
                 .task {
                     guard !didRunColdStart else { return }
                     didRunColdStart = true
@@ -141,7 +145,7 @@ struct LunaAgentApp: App {
         }
         #if os(macOS)
         Settings {
-            LunaMacSettingsWindow()
+            MacSettingsWindowView()
                 .environment(store)
                 .lunaAdaptiveEnvironment()
         }

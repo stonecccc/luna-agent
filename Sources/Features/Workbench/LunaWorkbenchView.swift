@@ -2,7 +2,7 @@ import SwiftUI
 
 // MARK: - 工作台主入口（Luna 个人助理 + 唯一收拢的 Luna 总框架二级目录）
 
-private enum WorkbenchLayer: String, CaseIterable, Identifiable {
+enum WorkbenchLayer: String, CaseIterable, Identifiable {
     case runtime = "运行层", capability = "能力层", knowledge = "知识层", boundary = "边界层"
     var id: String { rawValue }
     var meta: (tag: String, subtitle: String, icon: String, tint: Color) {
@@ -298,7 +298,7 @@ struct LunaResultsView: View {
 
 // MARK: - Luna 总框架二级目录
 
-private struct LunaFrameworkHubView: View {
+struct LunaFrameworkHubView: View {
     @Environment(LunaStore.self) private var store
     private var maus = LunaMausBotStore.shared
     private var caps = ServerCapabilitiesStore.shared
