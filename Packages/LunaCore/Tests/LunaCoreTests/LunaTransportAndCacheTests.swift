@@ -4,7 +4,7 @@ import Testing
 
 @Suite("LunaNetworkTransport & LunaCacheRegistry")
 struct LunaTransportAndCacheTests {
-    @Test("切网重置仅原子替换 api/sse/media/upload 4 个池并递增代数且触发钩子，其余 4 个池保持不断开")
+    @Test("切网重置原子替换路由敏感与探活池并递增代数且触发钩子，webSocket/stt/ephemeral 保持不断开")
     func routeSwitchResetsAllSessionPoolsAndHooks() {
         let transport = LunaNetworkTransport.shared
         let beforeGen = transport.routeGeneration
@@ -23,12 +23,12 @@ struct LunaTransportAndCacheTests {
             hookCounter.inc()
         }
 
-        let afterGen = transport.resetAllSessionsForRouteSwitch()
+        let afterGen = transport.resetAllSessionsForRouteSwitch(mode: .gracefulDrain)
         #expect(afterGen == beforeGen + 1)
         #expect(transport.routeGeneration == afterGen)
         #expect(hookCounter.count == 1)
 
-        let expectedReset: Set<LunaNetworkTransport.PoolKind> = [.api, .sse, .media, .upload]
+        let expectedReset: Set<LunaNetworkTransport.PoolKind> = [.api, .gatewayRPC, .gatewayLongAI, .sse, .media, .upload, .probe]
         #expect(LunaNetworkTransport.routeSwitchResetPools == expectedReset)
         for kind in LunaNetworkTransport.PoolKind.allCases {
             let afterID = ObjectIdentifier(transport.session(for: kind))
