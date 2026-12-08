@@ -293,7 +293,7 @@ public struct LunaMausBotChatView: View {
                     if isBusy {
                         ProgressView().controlSize(.mini).tint(.white)
                     } else {
-                        Image(systemName: "play.fill").font(.system(size: 9, weight: .bold))
+                        Image(systemName: "play.fill").font(.caption2.weight(.bold))
                     }
                     Text(isBusy ? "续跑中…" : "一键续跑")
                         .font(.caption2.weight(.semibold))
@@ -312,7 +312,7 @@ public struct LunaMausBotChatView: View {
                 }
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.caption2.weight(.semibold))
                     .foregroundStyle(LunaColors.secondaryText)
                     .padding(5)
             }
@@ -1190,17 +1190,17 @@ public struct LunaMausBotChatView: View {
 
         if showNoModelGuideBanner {
             entries.append(LunaChatCollectionEntry(id: .banner("no-model"), signature: 1) {
-                AnyView(noModelGuideCard.padding(.horizontal, 16))
+                noModelGuideCard.padding(.horizontal, 16)
             })
         } else if let sendErr = sendErrorNotice, !sendErr.isEmpty, effectiveLiveActivity?.isFailed != true {
             var h = Hasher(); h.combine(sendErr)
             entries.append(LunaChatCollectionEntry(id: .banner("send-error"), signature: h.finalize()) {
-                AnyView(LunaNoticeBanner(title: "发送未成功", message: sendErr, tone: .danger).padding(.horizontal, 16))
+                LunaNoticeBanner(title: "发送未成功", message: sendErr, tone: .danger).padding(.horizontal, 16)
             })
         } else if messages.isEmpty, let err = maus.lastError, !err.isEmpty {
             var h = Hasher(); h.combine(err)
             entries.append(LunaChatCollectionEntry(id: .banner("conn-error"), signature: h.finalize()) {
-                AnyView(LunaNoticeBanner(title: "连接提示", message: err, tone: .warning).padding(.horizontal, 16))
+                LunaNoticeBanner(title: "连接提示", message: err, tone: .warning).padding(.horizontal, 16)
             })
         }
 
@@ -1212,7 +1212,7 @@ public struct LunaMausBotChatView: View {
             let isLoadingOlderNow = threadState.isLoadingOlderHistory
             let hiddenCount = layout.earlierHiddenCount
             entries.append(LunaChatCollectionEntry(id: .loadOlderHeader, signature: h.finalize()) {
-                AnyView(
+                
                     HStack {
                         Spacer()
                         if isLoadingOlderNow {
@@ -1242,7 +1242,7 @@ public struct LunaMausBotChatView: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.bottom, 2)
-                )
+                
             })
         }
 
@@ -1254,7 +1254,7 @@ public struct LunaMausBotChatView: View {
             h.combine(bot.id)
             h.combine(currentThreadId)
             entries.append(LunaChatCollectionEntry(id: .emptyState, signature: h.finalize()) {
-                AnyView(
+                
                     Group {
                         if isLoadingNow {
                             HStack(spacing: 10) {
@@ -1267,7 +1267,7 @@ public struct LunaMausBotChatView: View {
                             workspaceEmptyCard.padding(.horizontal, 16)
                         }
                     }
-                )
+                
             })
         } else {
             let latestAssistantId = layout.latestAssistantId
@@ -1339,7 +1339,7 @@ public struct LunaMausBotChatView: View {
                 }
 
                 entries.append(LunaChatCollectionEntry(id: .message(msg.id), signature: h.finalize()) {
-                    AnyView(
+                    
                         messageRow(
                             msg,
                             attachedWidgets: row.attachedWidgets,
@@ -1350,7 +1350,7 @@ public struct LunaMausBotChatView: View {
                             activeFallbackConfirmMessageId: activeFallbackConfirmMessageId,
                             supersededWidgetIds: rowSupersededWidgets
                         )
-                    )
+                    
                 })
             }
 
@@ -1366,7 +1366,7 @@ public struct LunaMausBotChatView: View {
                 let pureEngSnap = layout.lastUserWasPureEnglish
                 let bridgeRef = collectionBridge
                 entries.append(LunaChatCollectionEntry(id: .activeStream(tidSnap), signature: h.finalize()) {
-                    AnyView(
+                    
                         LunaActiveStreamingBubbleRow(
                             bubble: bubbleRef,
                             bot: botSnap,
@@ -1377,7 +1377,7 @@ public struct LunaMausBotChatView: View {
                                 bridgeRef.pinToBottomIfPinned(animated: false)
                             }
                         )
-                    )
+                    
                 })
             }
         }
@@ -1391,7 +1391,7 @@ public struct LunaMausBotChatView: View {
             h.combine(Int((pending.overallFraction * 100).rounded()))
             h.combine(pending.overallError)
             entries.append(LunaChatCollectionEntry(id: .pendingUpload(pending.id), signature: h.finalize()) {
-                AnyView(
+                
                     LunaPendingUploadBubbleView(
                         batch: pending,
                         onRetry: {
@@ -1402,7 +1402,7 @@ public struct LunaMausBotChatView: View {
                         onCancel: { maus.cancelPendingUpload(threadId: currentThreadId) }
                     )
                     .padding(.horizontal, 16)
-                )
+                
             })
         }
 
@@ -1416,7 +1416,7 @@ public struct LunaMausBotChatView: View {
             let pendingTitle = threadState.pendingMarkdownDocTitle
             let primarySnap = isPrimaryBotChat
             entries.append(LunaChatCollectionEntry(id: .pendingMediaPlaceholder, signature: h.finalize()) {
-                AnyView(
+                
                     LunaPendingMediaWidgetPlaceholderBar(
                         expectingImage: expImg,
                         expectingWidget: expWid,
@@ -1424,7 +1424,7 @@ public struct LunaMausBotChatView: View {
                     )
                     .padding(.horizontal, 16)
                     .padding(.leading, primarySnap ? 35 : 14)
-                )
+                
             })
         }
 
@@ -1438,7 +1438,7 @@ public struct LunaMausBotChatView: View {
             h.combine(live.steps.last?.isDone)
             if isPrimaryBotChat { h.combine(primaryAvatarLiveState) }
             entries.append(LunaChatCollectionEntry(id: .liveActivity, signature: h.finalize()) {
-                AnyView(
+                
                     LunaLiveActivityBubble(
                         botName: botDisplayName,
                         activity: live,
@@ -1447,7 +1447,7 @@ public struct LunaMausBotChatView: View {
                         onDismissError: live.isFailed ? { sendErrorNotice = nil; threadState.clearLiveActivity() } : nil
                     )
                     .padding(.horizontal, 16)
-                )
+                
             })
         }
 

@@ -281,7 +281,7 @@ public struct LunaSessionActivityPill: View {
         HStack(spacing: 5) {
             if state.isWorking { ProgressView().controlSize(.mini).tint(state.color) }
             else if state == .waitingDelegate { Circle().fill(state.color).frame(width: 6, height: 6) }
-            else { Image(systemName: state.stoppedIcon).font(.system(size: 11, weight: .semibold)).foregroundStyle(state.color) }
+            else { Image(systemName: state.stoppedIcon).font(.caption.weight(.semibold)).foregroundStyle(state.color) }
             Text(state.shortLabel).font(.caption2.weight(.semibold)).foregroundStyle(state.color)
         }
         .padding(.horizontal, 8).padding(.vertical, 4)

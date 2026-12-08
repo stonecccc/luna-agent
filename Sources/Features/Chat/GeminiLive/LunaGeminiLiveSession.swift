@@ -130,7 +130,7 @@ public final class LunaGeminiLiveSession {
             audioEngine.setMuted(false)
         } catch {
             teardownTransportAndAudio()
-            snapshot.phase = .failed(error.localizedDescription)
+            snapshot.phase = .failed(APIClient.friendlyErrorMessage(error, fallback: "语音通话连接失败，请检查网络后重试。"))
             return
         }
 

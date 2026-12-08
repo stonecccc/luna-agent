@@ -1484,18 +1484,41 @@ public enum LunaHappyEyeballsRacer {
 public struct LunaIPv6CircuitBreaker: Sendable {
     public let failureThreshold: Int
     public let cooldownSeconds: TimeInterval
+    public let gracePeriodSeconds: TimeInterval
     private var lastNetworkSignature: String = ""
     public private(set) var consecutiveFailures: Int = 0
     public private(set) var openUntil: Date? = nil
+    public private(set) var graceUntil: Date? = nil
 
-    public init(failureThreshold: Int = 2, cooldownSeconds: TimeInterval = 600) {
+    public init(
+        failureThreshold: Int = 2,
+        cooldownSeconds: TimeInterval = 60,
+        gracePeriodSeconds: TimeInterval = 3.0
+    ) {
         self.failureThreshold = max(1, failureThreshold)
         self.cooldownSeconds = max(10, cooldownSeconds)
+        self.gracePeriodSeconds = max(0, gracePeriodSeconds)
+    }
+
+    /// 网络接口切换时调用：立即清空历史熔断并开启切网宽限期（默认 3 秒），
+    /// 避免 Wi-Fi 切 5G 瞬间蜂窝 IPv6 晚 1–2 秒就绪被误判为不可用。
+    public mutating func markNetworkTransition(networkSignature: String, now: Date = Date()) {
+        reset()
+        lastNetworkSignature = networkSignature
+        if gracePeriodSeconds > 0 {
+            graceUntil = now.addingTimeInterval(gracePeriodSeconds)
+        }
+    }
+
+    public func isInGracePeriod(now: Date = Date()) -> Bool {
+        guard let until = graceUntil else { return false }
+        return now < until
     }
 
     public mutating func isOpen(networkSignature: String, now: Date = Date()) -> Bool {
         if !lastNetworkSignature.isEmpty && lastNetworkSignature != networkSignature {
-            reset()
+            markNetworkTransition(networkSignature: networkSignature, now: now)
+            return false
         }
         lastNetworkSignature = networkSignature
         guard let until = openUntil else { return false }
@@ -1509,9 +1532,12 @@ public struct LunaIPv6CircuitBreaker: Sendable {
 
     public mutating func recordFailure(networkSignature: String, now: Date = Date()) {
         if !lastNetworkSignature.isEmpty && lastNetworkSignature != networkSignature {
-            reset()
+            markNetworkTransition(networkSignature: networkSignature, now: now)
         }
         lastNetworkSignature = networkSignature
+        if isInGracePeriod(now: now) {
+            return
+        }
         consecutiveFailures += 1
         if consecutiveFailures >= failureThreshold {
             openUntil = now.addingTimeInterval(cooldownSeconds)
@@ -1522,11 +1548,13 @@ public struct LunaIPv6CircuitBreaker: Sendable {
         lastNetworkSignature = networkSignature
         consecutiveFailures = 0
         openUntil = nil
+        graceUntil = nil
     }
 
     public mutating func reset() {
         consecutiveFailures = 0
         openUntil = nil
+        graceUntil = nil
     }
 }
 

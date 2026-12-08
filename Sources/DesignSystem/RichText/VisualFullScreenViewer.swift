@@ -16,7 +16,7 @@ struct LunaFullScreenPillButton: View {
             LunaHaptics.light(); action()
         } label: {
             HStack(spacing: 4) {
-                Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 10, weight: .semibold))
+                Image(systemName: "arrow.up.left.and.arrow.down.right").font(.caption2.weight(.semibold))
                 Text("全屏").font(.caption2.weight(.semibold))
             }
             .foregroundStyle(LunaColors.accent)
@@ -217,10 +217,10 @@ struct LunaVisualFullScreenView: View {
             if supportsScaleControls {
                 HStack(spacing: 4) {
                     Button { requestedZoomTarget = max(0.85, zoomScale - 0.25) } label: {
-                        Image(systemName: "minus.magnifyingglass").font(.system(size: 13, weight: .medium)).frame(width: 28, height: 28)
+                        Image(systemName: "minus.magnifyingglass").font(.footnote.weight(.medium)).frame(width: 28, height: 28)
                     }.buttonStyle(.plain).help("缩小")
                     Button { requestedZoomTarget = min(3.5, zoomScale + 0.25) } label: {
-                        Image(systemName: "plus.magnifyingglass").font(.system(size: 13, weight: .medium)).frame(width: 28, height: 28)
+                        Image(systemName: "plus.magnifyingglass").font(.footnote.weight(.medium)).frame(width: 28, height: 28)
                     }.buttonStyle(.plain).help("放大")
                 }.foregroundStyle(LunaColors.primaryText).padding(.horizontal, 4).background(LunaColors.surfaceElevated, in: Capsule())
             }
@@ -238,7 +238,7 @@ struct LunaVisualFullScreenView: View {
                 #endif
                 onClose()
             } label: {
-                Image(systemName: "xmark").font(.system(size: 13, weight: .bold)).foregroundStyle(LunaColors.primaryText)
+                Image(systemName: "xmark").font(.footnote.weight(.bold)).foregroundStyle(LunaColors.primaryText)
                     .frame(width: 32, height: 32).background(LunaColors.surfaceElevated, in: Circle())
             }.buttonStyle(.plain).keyboardShortcut(.escape, modifiers: []).accessibilityLabel("关闭全屏")
         }

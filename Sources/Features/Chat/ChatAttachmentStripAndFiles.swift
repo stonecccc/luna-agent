@@ -184,7 +184,7 @@ struct LunaPendingAttachmentsStrip: View {
                             .buttonStyle(.plain)
                             .accessibilityLabel("预览待发送图片")
                             Button { images.removeAll { $0.id == item.id } } label: {
-                                Image(systemName: "xmark.circle.fill").font(.system(size: 17)).foregroundStyle(.white, Color.black.opacity(0.65))
+                                Image(systemName: "xmark.circle.fill").font(.body).foregroundStyle(.white, Color.black.opacity(0.65))
                             }.offset(x: 4, y: -4).accessibilityLabel("移除图片")
                         }.padding(.top, 5).padding(.trailing, 4)
                     }
@@ -199,14 +199,14 @@ struct LunaPendingAttachmentsStrip: View {
                                             .overlay(Image(systemName: "film.fill").font(.title3).foregroundStyle(LunaColors.secondaryText))
                                     }
                                     Color.black.opacity(0.22)
-                                    Image(systemName: "play.fill").font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+                                    Image(systemName: "play.fill").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
                                         .padding(6).background(Color.black.opacity(0.45), in: Circle())
                                     VStack {
                                         Spacer()
                                         HStack {
                                             Spacer()
                                             Text(file.durationText ?? "视频")
-                                                .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                                                .font(.caption2.weight(.semibold).monospacedDigit())
                                                 .foregroundStyle(.white)
                                                 .padding(.horizontal, 5).padding(.vertical, 2)
                                                 .background(Color.black.opacity(0.68), in: Capsule())
@@ -216,7 +216,7 @@ struct LunaPendingAttachmentsStrip: View {
                                 .frame(width: 64, height: 64)
                                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                                 Button { files.removeAll { $0.id == file.id } } label: {
-                                    Image(systemName: "xmark.circle.fill").font(.system(size: 17)).foregroundStyle(.white, Color.black.opacity(0.65))
+                                    Image(systemName: "xmark.circle.fill").font(.body).foregroundStyle(.white, Color.black.opacity(0.65))
                                 }.offset(x: 4, y: -4).accessibilityLabel("移除视频")
                             }.padding(.top, 5).padding(.trailing, 4)
                         } else {
@@ -224,7 +224,7 @@ struct LunaPendingAttachmentsStrip: View {
                                 Image(systemName: file.iconName).font(.subheadline).foregroundStyle(LunaColors.accent)
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(file.filename).font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.primaryText).lineLimit(1).frame(maxWidth: 120, alignment: .leading)
-                                    Text(file.sizeText).font(.system(size: 10)).foregroundStyle(LunaColors.secondaryText)
+                                    Text(file.sizeText).font(.caption2).foregroundStyle(LunaColors.secondaryText)
                                 }
                                 Button { files.removeAll { $0.id == file.id } } label: {
                                     Image(systemName: "xmark.circle.fill").font(.caption).foregroundStyle(LunaColors.secondaryText)
@@ -309,10 +309,10 @@ struct LunaPendingUploadBubbleView: View {
                                         VStack {
                                             HStack {
                                                 Label(file.durationText ?? "视频", systemImage: "film.fill")
-                                                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit()).foregroundStyle(.white)
+                                                    .font(.caption2.weight(.semibold).monospacedDigit()).foregroundStyle(.white)
                                                     .padding(.horizontal, 8).padding(.vertical, 3).background(Color.black.opacity(0.6), in: Capsule())
                                                 Spacer()
-                                                Text(file.sizeText).font(.system(size: 10.5, weight: .medium).monospacedDigit()).foregroundStyle(.white)
+                                                Text(file.sizeText).font(.caption2.weight(.medium).monospacedDigit()).foregroundStyle(.white)
                                                     .padding(.horizontal, 8).padding(.vertical, 3).background(Color.black.opacity(0.6), in: Capsule())
                                             }.padding(8)
                                             Spacer()
@@ -347,7 +347,7 @@ struct LunaPendingUploadBubbleView: View {
                     }
                 }
                 if !batch.text.isEmpty {
-                    Text(batch.text).font(.system(size: 15)).foregroundStyle(LunaColors.primaryText).padding(.horizontal, 14).padding(.vertical, 10)
+                    Text(batch.text).font(.subheadline).foregroundStyle(LunaColors.primaryText).padding(.horizontal, 14).padding(.vertical, 10)
                         .background(LunaColors.surfaceSecondary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(LunaColors.rimTop, lineWidth: 0.5))
                 }

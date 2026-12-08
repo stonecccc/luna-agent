@@ -44,21 +44,21 @@ struct LunaVaultwardenEntryCard: View {
                 HStack {
                     ZStack {
                         Circle().fill(LunaColors.surfaceElevated).frame(width: 36, height: 36)
-                        Image(systemName: "key.viewfinder").font(.system(size: 16, weight: .semibold)).foregroundStyle(LunaColors.accent)
+                        Image(systemName: "key.viewfinder").font(.body.weight(.semibold)).foregroundStyle(LunaColors.accent)
                     }
                     Spacer(minLength: 0)
                     Image(systemName: vault.isSessionValid ? "lock.open.fill" : "faceid")
-                        .font(.system(size: 13, weight: .medium)).foregroundStyle(vault.isSessionValid ? LunaColors.success : LunaColors.tertiaryText)
+                        .font(.footnote.weight(.medium)).foregroundStyle(vault.isSessionValid ? LunaColors.success : LunaColors.tertiaryText)
                 }
                 HStack(spacing: 5) {
                     Circle().fill(badgeInfo.tone.foreground).frame(width: 6, height: 6)
-                    Text("密钥与中转 · \(badgeInfo.text)").font(.system(size: 11, weight: .medium)).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
+                    Text("密钥与中转 · \(badgeInfo.text)").font(.caption.weight(.medium)).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
                 }
                 .padding(.horizontal, 9).padding(.vertical, 5)
                 .background(LunaColors.surfaceElevated, in: Capsule()).overlay(Capsule().strokeBorder(LunaColors.separator, lineWidth: 0.5))
                 Spacer(minLength: 0)
                 Text(maus.isConfigured || vault.isConfigured ? "管理与授权" : "配置密钥库")
-                    .font(.system(size: 13.5, weight: .semibold)).foregroundStyle(.white)
+                    .font(.footnote.weight(.semibold)).foregroundStyle(.white)
                     .frame(maxWidth: .infinity).padding(.vertical, 9).background(LunaColors.accent, in: Capsule())
             }
             .frame(maxWidth: .infinity, minHeight: 148, alignment: .leading).padding(16).lunaCardSurface(cornerRadius: 22, isElevated: false)
@@ -118,7 +118,7 @@ struct LunaVaultwardenDetailView: View {
                     }
                 } label: {
                     Image(systemName: vault.isSessionValid ? "lock.open.fill" : vault.biometricSystemImage)
-                        .font(.system(size: 14, weight: .semibold)).foregroundStyle(vault.isSessionValid ? LunaColors.success : LunaColors.accent)
+                        .font(.subheadline.weight(.semibold)).foregroundStyle(vault.isSessionValid ? LunaColors.success : LunaColors.accent)
                 }.accessibilityLabel(vault.isSessionValid ? "锁定密钥库" : "解锁密钥库")
             }
         }
@@ -154,9 +154,9 @@ struct LunaVaultwardenDetailView: View {
             Button("取消", role: .cancel) {}
             Button("清除", role: .destructive) {
                 vault.clearAllConfiguration(); serverURLInput = ""; clientIDInput = ""; clientSecretInput = ""
-                inlineNotice = ("已从本机 Keychain 安全清除自建密码库配置。", .neutral)
+                inlineNotice = ("已从本机加密保险箱安全清除自建密码库配置。", .neutral)
             }
-        } message: { Text("将从本机 Keychain 删除已保存的自建服务器地址与可选凭据，不影响云端数据。") }
+        } message: { Text("将从本机加密保险箱删除已保存的自建服务器地址与可选密钥，不影响云端数据。") }
     }
 
     private var titaniumHeaderCard: some View {
@@ -167,7 +167,7 @@ struct LunaVaultwardenDetailView: View {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .fill(LinearGradient(colors: [LunaColors.accent.opacity(0.24), LunaColors.surfaceElevated], startPoint: .topLeading, endPoint: .bottomTrailing))
                         .frame(width: 46, height: 46).overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(LunaColors.rimTop, lineWidth: 0.7))
-                    Image(systemName: "shield.lefthalf.filled.badge.checkmark").font(.system(size: 20, weight: .semibold)).foregroundStyle(LunaColors.accent)
+                    Image(systemName: "shield.lefthalf.filled.badge.checkmark").font(.title3.weight(.semibold)).foregroundStyle(LunaColors.accent)
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
@@ -233,14 +233,14 @@ struct LunaVaultwardenDetailView: View {
                         if auth.ok { showCreateItemSheet = true } else if let err = auth.error { inlineNotice = (err, .warning) }
                     }
                 } label: {
-                    Image(systemName: "plus").font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+                    Image(systemName: "plus").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
                         .frame(width: 40, height: 40).background(LunaColors.accent, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }.buttonStyle(LunaTactileButtonStyle(scale: 0.95)).accessibilityLabel("新增密钥")
 
                 Button { Task { await vault.fetchVWItems(query: searchQuery) } } label: {
                     Group {
                         if vault.isLoadingVWItems { ProgressView().controlSize(.small) }
-                        else { Image(systemName: "arrow.clockwise").font(.system(size: 14, weight: .semibold)).foregroundStyle(LunaColors.primaryText) }
+                        else { Image(systemName: "arrow.clockwise").font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText) }
                     }
                     .frame(width: 40, height: 40).background(LunaColors.surfacePrimary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(LunaColors.separator, lineWidth: 0.6))
@@ -266,7 +266,7 @@ struct LunaVaultwardenDetailView: View {
                             HStack(spacing: 12) {
                                 ZStack {
                                     RoundedRectangle(cornerRadius: 11, style: .continuous).fill(LunaColors.surfaceElevated).frame(width: 38, height: 38)
-                                    Image(systemName: "key.fill").font(.system(size: 15, weight: .semibold)).foregroundStyle(LunaColors.accent)
+                                    Image(systemName: "key.fill").font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.accent)
                                 }
                                 VStack(alignment: .leading, spacing: 3) {
                                     HStack(spacing: 6) {
@@ -324,7 +324,7 @@ struct LunaVaultwardenDetailView: View {
                             LunaHaptics.selection(); if checked { selectedScopes.remove(scope) } else { selectedScopes.insert(scope) }
                         } label: {
                             HStack(spacing: 11) {
-                                Image(systemName: checked ? "checkmark.circle.fill" : "circle").font(.system(size: 18, weight: .semibold)).foregroundStyle(checked ? LunaColors.accent : LunaColors.tertiaryText)
+                                Image(systemName: checked ? "checkmark.circle.fill" : "circle").font(.title3.weight(.semibold)).foregroundStyle(checked ? LunaColors.accent : LunaColors.tertiaryText)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(scope.title).font(.subheadline.weight(.medium)).foregroundStyle(LunaColors.primaryText)
                                     Text(scope.subtitle).font(.caption2).foregroundStyle(LunaColors.secondaryText)
@@ -465,7 +465,7 @@ struct LunaVaultwardenDetailView: View {
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("自建 Vaultwarden 服务器配置").font(.headline).foregroundStyle(LunaColors.primaryText)
-                    Text("兼容自定义自建 VW / Bitwarden 节点地址与 API 凭据（仅存本机 Keychain）").font(.caption).foregroundStyle(LunaColors.secondaryText)
+                    Text("兼容自定义自建密码库地址与可选服务密钥（仅存本机加密保险箱）").font(.caption).foregroundStyle(LunaColors.secondaryText)
                 }
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
@@ -492,7 +492,7 @@ struct LunaVaultwardenDetailView: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "lock.fill").font(.caption).foregroundStyle(LunaColors.accent)
-                        Text("可选 API 凭据（本机 Keychain）").font(.subheadline.weight(.medium)).foregroundStyle(LunaColors.primaryText); Spacer()
+                        Text("可选服务密钥（本机加密保险箱）").font(.subheadline.weight(.medium)).foregroundStyle(LunaColors.primaryText); Spacer()
                         if vault.hasAPICredentials { LunaStatusBadge(text: "已保存", tone: .success) }
                     }
                 }
@@ -550,7 +550,7 @@ struct LunaVaultwardenDetailView: View {
         guard auth.ok else { if let err = auth.error { inlineNotice = (err, .warning) }; return }
         switch await vault.createRelayGrant(label: grantLabel, target: grantTarget, scopes: selectedScopes, ttl: selectedTTL) {
         case .success(let grant): LunaHaptics.success(); grantLabel = ""; inlineNotice = ("已生成授权「\(grant.label)」，可立即复制链接或一键接入配置。", .success)
-        case .failure(let err): inlineNotice = (err.localizedDescription, .danger)
+        case .failure(let err): inlineNotice = (APIClient.friendlyErrorMessage(err, fallback: "操作失败，请稍后重试。"), .danger)
         }
     }
 
@@ -560,7 +560,7 @@ struct LunaVaultwardenDetailView: View {
         guard auth.ok else { if let err = auth.error { inlineNotice = (err, .warning) }; return }
         switch await vault.revokeRelayGrant(id: grant.id) {
         case .success: LunaHaptics.success(); inlineNotice = ("已吊销授权「\(grant.label)」，链接与设备接入已即时失效。", .success)
-        case .failure(let err): inlineNotice = (err.localizedDescription, .danger)
+        case .failure(let err): inlineNotice = (APIClient.friendlyErrorMessage(err, fallback: "操作失败，请稍后重试。"), .danger)
         }
     }
 
@@ -570,8 +570,8 @@ struct LunaVaultwardenDetailView: View {
         case .success(let normalized):
             serverURLInput = normalized; clientIDInput = ""; clientSecretInput = ""
             let result = await vault.testConnection(overrideRawURL: normalized)
-            inlineNotice = result.isReachable ? ("自建密码库已存入本机 Keychain，连通测试通过。", .success) : ("地址已保存，但连通测试未通过，请查看诊断信息。", .warning)
-        case .failure(let err): inlineNotice = (err.localizedDescription, .danger)
+            inlineNotice = result.isReachable ? ("自建密码库已存入本机加密保险箱，连通测试通过。", .success) : ("地址已保存，但连通测试未通过，请查看诊断信息。", .warning)
+        case .failure(let err): inlineNotice = (APIClient.friendlyErrorMessage(err, fallback: "操作失败，请稍后重试。"), .danger)
         }
     }
 
@@ -670,7 +670,7 @@ private struct LunaVWItemDetailSheet: View {
         isRevealing = true; defer { isRevealing = false }
         switch await vault.revealVWItem(id: item.id) {
         case .success(let full): loadedItem = full; isSecretVisible = true
-        case .failure(let err): localNotice = err.localizedDescription
+        case .failure(let err): localNotice = APIClient.friendlyErrorMessage(err, fallback: "加载失败，请稍后重试。")
         }
     }
 }
@@ -722,7 +722,7 @@ private struct LunaVWItemEditorSheet: View {
         }
         switch actual {
         case .success(let saved): LunaHaptics.success(); onSaved(isEditing ? "已更新密钥「\(saved.name)」。" : "已新增密钥「\(saved.name)」。", .success); dismiss()
-        case .failure(let err): errorText = err.localizedDescription
+        case .failure(let err): errorText = APIClient.friendlyErrorMessage(err, fallback: "保存失败，请检查内容后重试。")
         }
     }
 }

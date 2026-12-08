@@ -53,6 +53,52 @@ enum LunaGradients {
     static var deepSpaceHero: LinearGradient { LinearGradient(colors: [LunaColors.surfacePrimary, LunaColors.surfacePrimary], startPoint: .topLeading, endPoint: .bottomTrailing) }
 }
 
+// MARK: - Dynamic Typography, Spacing & Radius Tokens
+
+enum LunaTypography {
+    static let largeTitle: Font = .largeTitle
+    static let title: Font = .title
+    static let title2: Font = .title2
+    static let title3: Font = .title3
+    static let headline: Font = .headline
+    static let subheadline: Font = .subheadline
+    static let body: Font = .body
+    static let callout: Font = .callout
+    static let footnote: Font = .footnote
+    static let caption: Font = .caption
+    static let caption2: Font = .caption2
+
+    static func dynamic(
+        _ style: Font.TextStyle,
+        weight: Font.Weight? = nil,
+        design: Font.Design? = nil
+    ) -> Font {
+        var font = Font.system(style, design: design ?? .default)
+        if let weight {
+            font = font.weight(weight)
+        }
+        return font
+    }
+}
+
+enum LunaSpacing {
+    static let xxs: CGFloat = 4
+    static let xs: CGFloat = 6
+    static let sm: CGFloat = 8
+    static let md: CGFloat = 12
+    static let lg: CGFloat = 16
+    static let xl: CGFloat = 20
+    static let xxl: CGFloat = 24
+}
+
+enum LunaRadius {
+    static let sm: CGFloat = 8
+    static let md: CGFloat = 12
+    static let lg: CGFloat = 16
+    static let xl: CGFloat = 22
+    static let pill: CGFloat = 999
+}
+
 enum LunaMotion {
     static let spring = Animation.spring(response: 0.34, dampingFraction: 0.86)
     static let snappy = Animation.spring(response: 0.22, dampingFraction: 0.90)
@@ -132,7 +178,7 @@ struct LunaStatusBadge: View {
     var body: some View {
         HStack(spacing: 5) {
             if showDot || tone == .success || tone == .warning || tone == .danger { Circle().fill(tone.foreground).frame(width: 6, height: 6) }
-            Text(text).font(.system(size: 11, weight: .medium)).foregroundStyle(tone.foreground).lineLimit(1)
+            Text(text).font(.caption.weight(.medium)).foregroundStyle(tone.foreground).lineLimit(1)
         }
         .padding(.horizontal, 9).padding(.vertical, 4)
         .background(tone.background, in: Capsule()).overlay(Capsule().strokeBorder(tone.border, lineWidth: 0.5))
@@ -180,7 +226,7 @@ struct LunaEmptyStateCard: View {
     var actionTitle: String? = nil; var onAction: (() -> Void)? = nil
     var body: some View {
         VStack(spacing: 10) {
-            Image(systemName: icon).font(.system(size: 28, weight: .semibold)).foregroundStyle(tint)
+            Image(systemName: icon).font(.title.weight(.semibold)).foregroundStyle(tint)
             Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText)
             if let subtitle, !subtitle.isEmpty { Text(subtitle).font(.caption).foregroundStyle(LunaColors.secondaryText).multilineTextAlignment(.center) }
             if let actionTitle, let onAction {
@@ -201,6 +247,9 @@ struct LunaBrandMark: View {
         ZStack {
             #if canImport(UIKit)
             if UIImage(named: "LunaBrandIcon") != nil { Image("LunaBrandIcon").resizable().scaledToFill().frame(width: size, height: size).clipShape(shape) }
+            else { fallbackVectorMark(shape: shape) }
+            #elseif canImport(AppKit)
+            if NSImage(named: "LunaBrandIcon") != nil { Image("LunaBrandIcon").resizable().scaledToFill().frame(width: size, height: size).clipShape(shape) }
             else { fallbackVectorMark(shape: shape) }
             #else
             fallbackVectorMark(shape: shape)

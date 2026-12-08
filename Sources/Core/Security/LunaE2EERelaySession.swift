@@ -287,7 +287,7 @@ public actor LunaE2EERelaySession {
                 let hello = try handshake.makeHelloFrame()
                 try await task.send(.data(hello))
             } catch {
-                await updateState(.failed(error.localizedDescription))
+                await updateState(.failed(APIClient.friendlyErrorMessage(error, fallback: "端到端加密连接中断，请稍后重试。")))
             }
         case "left":
             // 对端离线：立即销毁本次会话临时密钥，防止重用
@@ -311,7 +311,7 @@ public actor LunaE2EERelaySession {
                 await updateState(.encrypted(forwardSecret: true))
             } catch {
                 activeCipher = nil
-                await updateState(.failed(error.localizedDescription))
+                await updateState(.failed(APIClient.friendlyErrorMessage(error, fallback: "端到端加密连接中断，请稍后重试。")))
             }
             return
         }

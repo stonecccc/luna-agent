@@ -71,14 +71,14 @@ struct LunaHealthScoreSectionView: View {
                             Circle().trim(from: 0, to: (240.0 / 360.0) * (score.map { min(max(Double($0) / 100.0, 0.04), 1.0) } ?? 0))
                                 .stroke(recColor, style: StrokeStyle(lineWidth: 9, lineCap: .round)).rotationEffect(.degrees(150))
                             VStack(spacing: 1) {
-                                Text(score.map { "\($0)" } ?? "--").font(.system(size: 34, weight: .semibold, design: .rounded).monospacedDigit()).foregroundStyle(LunaColors.primaryText)
-                                Text(score != nil ? "分" : "待评估").font(.system(size: 11, weight: .medium)).foregroundStyle(recColor)
+                                Text(score.map { "\($0)" } ?? "--").font(.system(.largeTitle, design: .rounded).weight(.semibold).monospacedDigit()).foregroundStyle(LunaColors.primaryText)
+                                Text(score != nil ? "分" : "待评估").font(.caption.weight(.medium)).foregroundStyle(recColor)
                             }.offset(y: 4)
                         }.frame(width: 112, height: 112)
                         HStack(spacing: 4) {
-                            Text("恢复").font(.system(size: 12)).foregroundStyle(LunaColors.secondaryText)
-                            Text("·").font(.system(size: 12)).foregroundStyle(LunaColors.tertiaryText)
-                            Text(recLabel).font(.system(size: 12, weight: .medium)).foregroundStyle(recColor).lineLimit(1)
+                            Text("恢复").font(.caption).foregroundStyle(LunaColors.secondaryText)
+                            Text("·").font(.caption).foregroundStyle(LunaColors.tertiaryText)
+                            Text(recLabel).font(.caption.weight(.medium)).foregroundStyle(recColor).lineLimit(1)
                         }
                     }.frame(maxWidth: .infinity)
 
@@ -87,13 +87,13 @@ struct LunaHealthScoreSectionView: View {
                     NavigationLink { LunaHealthMetricDetailView(kind: .exerciseMinutes) } label: {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 4) {
-                                Text("7 天运动负荷").font(.system(size: 11, weight: .medium, design: .monospaced)).foregroundStyle(LunaColors.secondaryText)
+                                Text("7 天运动负荷").font(.system(.caption, design: .monospaced).weight(.medium)).foregroundStyle(LunaColors.secondaryText)
                                 Spacer(minLength: 2)
-                                Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(LunaColors.tertiaryText)
+                                Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.tertiaryText)
                             }
                             HStack(alignment: .lastTextBaseline, spacing: 5) {
-                                Text(exLoad > 0 ? "\(exLoad)" : "--").font(.system(size: 28, weight: .semibold, design: .rounded).monospacedDigit()).foregroundStyle(LunaColors.primaryText)
-                                Text(s.exerciseMinutes != nil ? "分钟" : "负荷").font(.system(size: 12)).foregroundStyle(LunaColors.secondaryText)
+                                Text(exLoad > 0 ? "\(exLoad)" : "--").font(.system(.title, design: .rounded).weight(.semibold).monospacedDigit()).foregroundStyle(LunaColors.primaryText)
+                                Text(s.exerciseMinutes != nil ? "分钟" : "负荷").font(.caption).foregroundStyle(LunaColors.secondaryText)
                             }
                             Chart {
                                 RuleMark(y: .value("基线", 0.55))
@@ -115,7 +115,7 @@ struct LunaHealthScoreSectionView: View {
                                     AxisValueLabel {
                                         if let label = val.as(String.self) {
                                             Text(label)
-                                                .font(.system(size: 9.5, weight: label == dayLabels.last ? .semibold : .regular, design: .monospaced))
+                                                .font(.system(.caption2, design: .monospaced).weight(label == dayLabels.last ? .semibold : .regular))
                                                 .foregroundStyle(label == dayLabels.last ? LunaColors.accent : LunaColors.tertiaryText)
                                         }
                                     }
@@ -130,12 +130,12 @@ struct LunaHealthScoreSectionView: View {
 
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 6) {
-                        Text(period).font(.system(size: 11, weight: .semibold)).foregroundStyle(LunaColors.accent)
+                        Text(period).font(.caption.weight(.semibold)).foregroundStyle(LunaColors.accent)
                             .padding(.horizontal, 8).padding(.vertical, 2.5).background(LunaColors.accentSoft, in: Capsule())
                         Spacer(minLength: 4)
-                        Text(PersonalAssistantRefreshTimeFormatter.label(for: s.healthRefreshedAt)).font(.system(size: 11, design: .monospaced)).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
+                        Text(PersonalAssistantRefreshTimeFormatter.label(for: s.healthRefreshedAt)).font(.system(.caption, design: .monospaced)).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
                     }
-                    Text((ai?.headline.isEmpty == false ? ai?.headline : nil) ?? s.overallSummary).font(.system(size: 14, weight: .medium)).foregroundStyle(LunaColors.primaryText).fixedSize(horizontal: false, vertical: true)
+                    Text((ai?.headline.isEmpty == false ? ai?.headline : nil) ?? s.overallSummary).font(.subheadline.weight(.medium)).foregroundStyle(LunaColors.primaryText).fixedSize(horizontal: false, vertical: true)
                     let baseSuffix = s.baseline?.hasAnyBaseline == true ? " · 含 \(s.baseline?.windowDays ?? 21) 天基线" : ""
                     let metaText = ai.map { "助理模型（\($0.modelUsed)）· \(PersonalAssistantRefreshTimeFormatter.label(for: $0.updatedAt)) · 融合 \($0.analyzedMetrics.count) 项指标" }
                         ?? tiersStore.resolvedAssistantModelOption.map { "助理模型（\($0.compactTitle)）· 来源：\(s.dataSourceNote)\(baseSuffix)" }
@@ -147,7 +147,7 @@ struct LunaHealthScoreSectionView: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
                             ForEach(deltas) { item in
-                                Text(item.deltaText).font(.system(size: 11, weight: .medium)).padding(.horizontal, 9).padding(.vertical, 5)
+                                Text(item.deltaText).font(.caption.weight(.medium)).padding(.horizontal, 9).padding(.vertical, 5)
                                     .background(item.isNightCoreDeviation ? LunaColors.warning.opacity(0.14) : LunaColors.surfaceElevated, in: Capsule())
                                     .foregroundStyle(item.isNightCoreDeviation ? LunaColors.warning : LunaColors.primaryText)
                             }
@@ -191,13 +191,13 @@ struct LunaHealthScoreSectionView: View {
             NavigationLink { LunaLocationTrackDetailView() } label: {
                 HStack(spacing: 10) {
                     Image(systemName: context.isLocationDenied ? "location.slash.fill" : (context.snapshot.isAwayFromHome ? "airplane" : "map.fill"))
-                        .font(.system(size: 14, weight: .semibold)).foregroundStyle(context.isLocationDenied || context.snapshot.isAwayFromHome ? LunaColors.warning : LunaColors.accent)
-                    Text(context.locationHighlightCapsuleText()).font(.system(size: 13.5, weight: .medium)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
+                        .font(.subheadline.weight(.semibold)).foregroundStyle(context.isLocationDenied || context.snapshot.isAwayFromHome ? LunaColors.warning : LunaColors.accent)
+                    Text(context.locationHighlightCapsuleText()).font(.footnote.weight(.medium)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
                     Spacer(minLength: 6)
                     if context.isLocationRequesting { ProgressView().controlSize(.mini) } else {
                         HStack(spacing: 3) {
-                            Text(context.isLocationDenied ? "去开启" : "轨迹地图").font(.system(size: 11.5, weight: .semibold))
-                            Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+                            Text(context.isLocationDenied ? "去开启" : "轨迹地图").font(.caption.weight(.semibold))
+                            Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
                         }.foregroundStyle(context.isLocationDenied ? LunaColors.warning : LunaColors.accent)
                     }
                 }.padding(.horizontal, 16).padding(.vertical, 12).background(LunaColors.surfaceSecondary, in: Capsule())
@@ -207,10 +207,10 @@ struct LunaHealthScoreSectionView: View {
             if !actions.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
                     HStack {
-                        Text("\(period)重点 3 件事").font(.system(size: 17, weight: .semibold)).foregroundStyle(LunaColors.primaryText)
+                        Text("\(period)重点 3 件事").font(.body.weight(.semibold)).foregroundStyle(LunaColors.primaryText)
                         Spacer()
                         Text("\(completedFocusIndices.intersection(Set(0..<actions.count)).count) / \(actions.count)")
-                            .font(.system(size: 12, weight: .medium, design: .monospaced)).foregroundStyle(LunaColors.secondaryText)
+                            .font(.system(.caption, design: .monospaced).weight(.medium)).foregroundStyle(LunaColors.secondaryText)
                     }.padding(.bottom, 10)
                     Rectangle().fill(LunaColors.separator).frame(height: 0.5)
                     ForEach(Array(actions.enumerated()), id: \.offset) { idx, act in
@@ -220,12 +220,12 @@ struct LunaHealthScoreSectionView: View {
                             withAnimation(LunaMotion.snappy) { if done { completedFocusIndices.remove(idx) } else { completedFocusIndices.insert(idx) } }
                         } label: {
                             HStack(spacing: 14) {
-                                Text(String(format: "%02d", idx + 1)).font(.system(size: 16, weight: .semibold, design: .monospaced))
+                                Text(String(format: "%02d", idx + 1)).font(.system(.body, design: .monospaced).weight(.semibold))
                                     .foregroundStyle(done ? LunaColors.tertiaryText : LunaColors.accent).frame(width: 24, alignment: .leading)
-                                Text(act).font(.system(size: 15)).strikethrough(done, color: LunaColors.secondaryText)
+                                Text(act).font(.subheadline).strikethrough(done, color: LunaColors.secondaryText)
                                     .foregroundStyle(done ? LunaColors.secondaryText : LunaColors.primaryText).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                                 Spacer(minLength: 8)
-                                Image(systemName: done ? "checkmark.circle.fill" : "circle").font(.system(size: 20, weight: .light)).foregroundStyle(done ? LunaColors.success : LunaColors.tertiaryText)
+                                Image(systemName: done ? "checkmark.circle.fill" : "circle").font(.title3.weight(.light)).foregroundStyle(done ? LunaColors.success : LunaColors.tertiaryText)
                             }.padding(.vertical, 14).contentShape(Rectangle())
                         }.buttonStyle(.plain)
                         Rectangle().fill(LunaColors.separator).frame(height: 0.5)
@@ -235,7 +235,7 @@ struct LunaHealthScoreSectionView: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
-                    Text("一键带今日数据问「\(assistant.resolvedHealthBotName)」").font(.system(size: 12, weight: .medium)).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
+                    Text("一键带今日数据问「\(assistant.resolvedHealthBotName)」").font(.caption.weight(.medium)).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
                     Spacer()
                     if assistant.isSendingUnifiedBrief { ProgressView().controlSize(.mini) }
                     else if !LunaMausBotStore.shared.bots.isEmpty { PABotSwitchMenu(autoMatchLabel: "自动匹配（优先健康类）", overrideId: $assistant.healthBotIdOverride) }
@@ -245,8 +245,8 @@ struct LunaHealthScoreSectionView: View {
                         ForEach(presetQuestions, id: \.self) { q in
                             Button { Task { await assistant.sendUnifiedBriefToPrimaryBot(customQuestion: q) } } label: {
                                 HStack(spacing: 6) {
-                                    Image(systemName: "sparkles").font(.system(size: 11, weight: .semibold)).foregroundStyle(LunaColors.accent)
-                                    Text(q).font(.system(size: 13, weight: .medium)).foregroundStyle(LunaColors.primaryText)
+                                    Image(systemName: "sparkles").font(.caption.weight(.semibold)).foregroundStyle(LunaColors.accent)
+                                    Text(q).font(.footnote.weight(.medium)).foregroundStyle(LunaColors.primaryText)
                                 }.padding(.horizontal, 14).padding(.vertical, 9).background(LunaColors.surfaceSecondary, in: Capsule())
                                 .overlay(Capsule().strokeBorder(LunaColors.rimTop, lineWidth: 0.5))
                             }.buttonStyle(LunaTactileButtonStyle(scale: 0.96)).disabled(assistant.isSendingUnifiedBrief)
@@ -462,7 +462,7 @@ struct LunaHealthScoreSectionView: View {
                         Spacer(minLength: 8)
                         Text(row.1 ?? "暂无").font(.caption.weight(.semibold).monospacedDigit())
                             .foregroundStyle(row.1 != nil ? LunaColors.primaryText : LunaColors.secondaryText).multilineTextAlignment(.trailing)
-                        Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(LunaColors.tertiaryText)
+                        Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.tertiaryText)
                     }.padding(.vertical, 3).contentShape(Rectangle())
                 }.buttonStyle(.plain)
             }

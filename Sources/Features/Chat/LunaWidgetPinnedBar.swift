@@ -136,7 +136,7 @@ public struct LunaPinnedWidgetOverlayBar: View {
                     stepTarget(delta: -1)
                 } label: {
                     Image(systemName: "chevron.left")
-                        .font(.system(size: 10, weight: .bold))
+                        .font(.caption2.weight(.bold))
                         .foregroundStyle(LunaColors.secondaryText)
                         .frame(width: 24, height: 26)
                         .contentShape(Rectangle())
@@ -153,7 +153,7 @@ public struct LunaPinnedWidgetOverlayBar: View {
                     stepTarget(delta: 1)
                 } label: {
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .bold))
+                        .font(.caption2.weight(.bold))
                         .foregroundStyle(LunaColors.secondaryText)
                         .frame(width: 24, height: 26)
                         .contentShape(Rectangle())
@@ -206,7 +206,7 @@ public struct LunaPinnedWidgetOverlayBar: View {
                                             .tint(.white)
                                     } else {
                                         Image(systemName: "checkmark")
-                                            .font(.system(size: 10, weight: .bold))
+                                            .font(.caption2.weight(.bold))
                                     }
                                     Text(quick.label)
                                         .font(.caption.weight(.semibold))
@@ -232,7 +232,7 @@ public struct LunaPinnedWidgetOverlayBar: View {
                                     Text(active.isCurrentThread ? "去选择" : "去切换")
                                         .font(.caption2.weight(.semibold))
                                     Image(systemName: active.isCurrentThread ? "arrow.down.circle.fill" : "arrow.right.circle.fill")
-                                        .font(.system(size: 11, weight: .semibold))
+                                        .font(.caption.weight(.semibold))
                                 }
                                 .foregroundStyle(LunaColors.accent)
                                 .padding(.horizontal, 9)
@@ -252,7 +252,7 @@ public struct LunaPinnedWidgetOverlayBar: View {
                                     if isExpanded {
                                         HStack(spacing: 3) {
                                             Text("收起").font(.caption2.weight(.semibold))
-                                            Image(systemName: "chevron.up").font(.system(size: 9, weight: .bold))
+                                            Image(systemName: "chevron.up").font(.caption2.weight(.bold))
                                         }
                                         .foregroundStyle(LunaColors.secondaryText)
                                         .padding(.horizontal, 8)
@@ -260,7 +260,7 @@ public struct LunaPinnedWidgetOverlayBar: View {
                                         .background(LunaColors.surfaceElevated, in: Capsule())
                                     } else {
                                         Image(systemName: "ellipsis")
-                                            .font(.system(size: 12, weight: .bold))
+                                            .font(.caption.weight(.bold))
                                             .foregroundStyle(LunaColors.secondaryText)
                                             .frame(width: 28, height: 28)
                                             .background(LunaColors.surfaceElevated, in: Capsule())
@@ -282,7 +282,7 @@ public struct LunaPinnedWidgetOverlayBar: View {
                                 }
                             } label: {
                                 Image(systemName: "xmark")
-                                    .font(.system(size: 10, weight: .bold))
+                                    .font(.caption2.weight(.bold))
                                     .foregroundStyle(LunaColors.secondaryText)
                                     .frame(width: 26, height: 26)
                                     .background(LunaColors.surfaceElevated, in: Circle())

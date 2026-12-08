@@ -540,7 +540,7 @@ struct LunaWorkspaceCollapsibleBar<Collapsed: View, Expanded: View>: View {
                     } label: {
                         HStack(spacing: 6) {
                             collapsed()
-                            Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold)).foregroundStyle(LunaColors.tertiaryText)
+                            Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.tertiaryText)
                         }
                         .padding(.horizontal, 10).padding(.vertical, 5)
                         .background(LunaColors.surfaceElevated, in: Capsule())
@@ -556,7 +556,7 @@ struct LunaWorkspaceCollapsibleBar<Collapsed: View, Expanded: View>: View {
                         LunaHaptics.selection()
                         withAnimation(.easeInOut(duration: 0.18)) { isCollapsed = true }
                     } label: {
-                        Image(systemName: "chevron.up").font(.system(size: 11, weight: .semibold)).foregroundStyle(LunaColors.tertiaryText)
+                        Image(systemName: "chevron.up").font(.caption.weight(.semibold)).foregroundStyle(LunaColors.tertiaryText)
                             .frame(width: 24, height: 24).background(LunaColors.surfaceElevated, in: Circle())
                     }.buttonStyle(.plain).accessibilityLabel(collapseAccessibilityLabel)
                 }
@@ -577,7 +577,7 @@ struct LunaWorkspaceChipButton: View {
     var body: some View {
         Button { LunaHaptics.selection(); action() } label: {
             HStack(spacing: 5) {
-                Image(systemName: symbol).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(iconTint)
+                Image(systemName: symbol).font(.caption.weight(.semibold)).foregroundStyle(iconTint)
                 Text(title).font(.caption.weight(isBold ? .semibold : .medium)).foregroundStyle(textTint).lineLimit(1)
             }
             .padding(.horizontal, 11).padding(.vertical, 6.5)
@@ -605,7 +605,7 @@ struct LunaWorkspaceEmptyShell<Actions: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
-                Image(systemName: mode.symbolName).font(.system(size: 18, weight: .semibold)).foregroundStyle(mode.accentColor)
+                Image(systemName: mode.symbolName).font(.title3.weight(.semibold)).foregroundStyle(mode.accentColor)
                     .frame(width: 38, height: 38).background(mode.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText)

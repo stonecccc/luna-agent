@@ -92,12 +92,12 @@ struct LunaInboxView: View {
                                 LunaMausBotAvatar(bot: bot, size: 30)
                                 VStack(alignment: .leading, spacing: 2) {
                                     HStack(spacing: 4) {
-                                        Text(bot.name).font(.system(size: 13, weight: isSelected ? .semibold : .medium)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
+                                        Text(bot.name).font(.footnote.weight(isSelected ? .semibold : .medium)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
                                         if bot.id == mainBot?.id {
-                                            Text("主").font(.system(size: 9, weight: .bold)).foregroundStyle(LunaColors.accent).padding(.horizontal, 4).padding(.vertical, 1).background(LunaColors.accentSoft, in: Capsule())
+                                            Text("主").font(.caption2.weight(.bold)).foregroundStyle(LunaColors.accent).padding(.horizontal, 4).padding(.vertical, 1).background(LunaColors.accentSoft, in: Capsule())
                                         }
                                     }
-                                    Text(mode.compactBadgeTitle ?? (bot.title ?? "标准聊天")).font(.system(size: 11)).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
+                                    Text(mode.compactBadgeTitle ?? (bot.title ?? "标准聊天")).font(.caption).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
                                 }
                                 Spacer(minLength: 2)
                                 if bot.isWorking { Circle().fill(LunaColors.warning).frame(width: 7, height: 7) }

@@ -106,7 +106,7 @@ struct LunaNativeChartCard: View {
                 bar.foregroundStyle(selectedLabel == nil || selectedLabel == item.label ? LunaColors.accent.gradient : LunaColors.accent.opacity(0.3).gradient)
                     .annotation(position: .top, spacing: 3) {
                         if dataItems.count <= 6 || selectedLabel == item.label {
-                            Text(formatNumber(item.value)).font(.system(size: 9, weight: .semibold).monospacedDigit()).foregroundStyle(LunaColors.secondaryText)
+                            Text(formatNumber(item.value)).font(.caption2.weight(.semibold).monospacedDigit()).foregroundStyle(LunaColors.secondaryText)
                         }
                     }
             }

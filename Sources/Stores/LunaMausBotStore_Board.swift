@@ -644,7 +644,7 @@ public extension LunaMausBotStore {
             await refreshBoard()
             return (true, dispatchNow ? "已创建并派给 Bot 执行" : "已添加到看板", createdThreadId)
         } catch {
-            return (false, "创建失败：\(error.localizedDescription)", createdThreadId)
+            return (false, APIClient.friendlyErrorMessage(error, fallback: "创建失败，请检查网络后重试。"), createdThreadId)
         }
     }
 
@@ -686,7 +686,7 @@ public extension LunaMausBotStore {
             await refreshBots()
             return (true, "已创建 Bot「\(name)」")
         } catch {
-            return (false, "创建失败：\(error.localizedDescription)")
+            return (false, APIClient.friendlyErrorMessage(error, fallback: "创建失败，请检查网络后重试。"))
         }
     }
 
@@ -1295,16 +1295,26 @@ public struct LunaTaskQueueItem: Identifiable, Codable, Hashable, Sendable {
         Self.parseISODate(createdAt)
     }
 
+    private static let isoLock = NSLock()
+    private static let isoFractionalFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let isoPlainFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
     public static func parseISODate(_ raw: String?) -> Date? {
         guard let raw else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        let f1 = ISO8601DateFormatter()
-        f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = f1.date(from: trimmed) { return d }
-        let f2 = ISO8601DateFormatter()
-        f2.formatOptions = [.withInternetDateTime]
-        return f2.date(from: trimmed)
+        isoLock.lock()
+        defer { isoLock.unlock() }
+        if let d = isoFractionalFormatter.date(from: trimmed) { return d }
+        return isoPlainFormatter.date(from: trimmed)
     }
 
     /// 以纯大白话格式化已等待时间（用于看板卡片，不依赖任何英文缩写）

@@ -205,7 +205,7 @@ final class LunaVaultwardenStore {
             #if targetEnvironment(simulator)
             isBiometricUnlocked = true; biometricUnlockedAt = Date(); return (true, nil)
             #else
-            return (false, authError?.localizedDescription ?? "当前设备未开启面容 ID 或锁屏密码")
+            return (false, "当前设备未开启面容 ID 或锁屏密码")
             #endif
         }
         do {
@@ -214,8 +214,8 @@ final class LunaVaultwardenStore {
             }
             return (false, "身份验证未通过")
         } catch let laError as LAError {
-            return (false, [.userCancel, .appCancel, .systemCancel].contains(laError.code) ? "已取消验证" : laError.localizedDescription)
-        } catch { return (false, error.localizedDescription) }
+            return (false, [.userCancel, .appCancel, .systemCancel].contains(laError.code) ? "已取消验证" : "身份验证未通过，请重试。")
+        } catch { return (false, "身份验证未通过，请重试。") }
     }
 
     // MARK: - 统一网关请求原语 & VW / Relay API
@@ -246,7 +246,7 @@ final class LunaVaultwardenStore {
         let path = (!q.isEmpty ? q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed).map { "/api/vw/items?q=\($0)" } : nil) ?? "/api/vw/items"
         switch await gatewayRequest(path: path, feature: "VW 密钥库") {
         case .success(let data): vwItems = Self.parseList(from: data, keys: ["items", "data", "records"], transform: LunaVWItem.parse)
-        case .failure(let err): vwErrorMessage = err.localizedDescription
+        case .failure(let err): vwErrorMessage = APIClient.friendlyErrorMessage(err, fallback: "密码库读取失败，请稍后重试。")
         }
     }
 
@@ -476,7 +476,7 @@ final class LunaVaultwardenStore {
         case NSURLErrorCannotConnectToHost: return "无法连接到目标主机端口，请确认服务已启动"
         case NSURLErrorServerCertificateUntrusted, NSURLErrorSecureConnectionFailed, NSURLErrorServerCertificateHasBadDate: return "HTTPS 证书校验未通过，请确认服务端证书有效"
         case NSURLErrorNotConnectedToInternet: return "当前设备似乎未联网，请检查 Wi‑Fi 或蜂窝网络"
-        default: return "连接失败（\(ns.localizedDescription)）"
+        default: return APIClient.friendlyErrorMessage(ns, fallback: "暂时连不上密码库服务器，请检查网络或地址。")
         }
     }
 

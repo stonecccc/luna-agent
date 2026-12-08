@@ -358,7 +358,7 @@ final class LunaWatchDiaryManager: NSObject {
                     self.phoneRecordingElapsed = Date().timeIntervalSince(st)
                 }
             }
-        } catch { lastError = error.localizedDescription }
+        } catch { lastError = APIClient.friendlyErrorMessage(error, fallback: "录音启动失败，请检查麦克风权限后重试。") }
     }
 
     func stopPhoneTestRecording() {
@@ -388,7 +388,7 @@ final class LunaWatchDiaryManager: NSObject {
             segments.insert(WatchDiarySegment(id: segId, dayKey: dayKey, fileName: dest.lastPathComponent, startedAt: now.addingTimeInterval(-dur), endedAt: now, duration: dur, source: .imported, status: .pending, transcript: "", createdAt: now, updatedAt: now), at: 0)
             lastUpdatedAt = now; savePersistedState(); refreshLocalAudioStorageStats(); statusBanner = "已导入音频到今天的 Luna 个人助理"; lastError = nil
             if settings.autoTranscribeOnReceive { Task { await transcribeSegment(id: segId) } }
-        } catch { lastError = "导入音频失败：\(error.localizedDescription)" }
+        } catch { lastError = APIClient.friendlyErrorMessage(error, fallback: "导入音频失败，请确认文件完整后重试。") }
     }
 
     func togglePlayback(for segment: WatchDiarySegment) {
@@ -424,7 +424,7 @@ final class LunaWatchDiaryManager: NSObject {
             try s.setCategory(.playback, mode: .spokenAudio, options: [.allowBluetoothA2DP, .allowAirPlay])
             try s.setActive(true)
         } catch {
-            lastError = "音频播放会话初始化失败：\(error.localizedDescription)"
+            lastError = APIClient.friendlyErrorMessage(error, fallback: "音频播放暂不可用，请稍后重试。")
             return
         }
         #endif
@@ -657,7 +657,7 @@ final class LunaWatchDiaryManager: NSObject {
             }
         } catch {
             if let i = segments.firstIndex(where: { $0.id == id }) {
-                segments[i].status = .failed; segments[i].errorMessage = error.localizedDescription; segments[i].updatedAt = Date(); savePersistedState()
+                segments[i].status = .failed; segments[i].errorMessage = APIClient.friendlyErrorMessage(error, fallback: "语音转文字暂时失败，请点重试。"); segments[i].updatedAt = Date(); savePersistedState()
             }
         }
     }
@@ -729,7 +729,7 @@ final class LunaWatchDiaryManager: NSObject {
             notes.insert(note, at: 0); lastNoteGeneratedAt = note.createdAt; savePersistedState()
             statusBanner = tags.isEmpty ? "已生成「\(prompt.name)」并保存到当天日记" : "已生成「\(prompt.name)」并自动记录标签：\(tags.map(\.rawValue).joined(separator: "、"))"
             return note
-        } catch { lastError = error.localizedDescription; return nil }
+        } catch { lastError = APIClient.friendlyErrorMessage(error, fallback: "保存语音日记失败，请稍后重试。"); return nil }
     }
 
     func deleteNote(id: String) { notes.removeAll { $0.id == id }; savePersistedState() }

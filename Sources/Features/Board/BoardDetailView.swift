@@ -518,7 +518,7 @@ struct LunaMausBoardTaskDetailView: View {
                             metaCapsule {
                                 HStack(spacing: 5) {
                                     Circle().fill(LunaColors.accent).frame(width: 5, height: 5)
-                                    Text("模型: \(bot.modelDisplayText)").font(.system(size: 11, weight: .medium, design: .monospaced)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
+                                    Text("模型: \(bot.modelDisplayText)").font(.system(.caption, design: .monospaced).weight(.medium)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
                                 }
                             }
                         }.buttonStyle(LunaTactileButtonStyle(scale: 0.96)).accessibilityLabel("切换当前模型 \(bot.modelDisplayText)")
@@ -553,13 +553,13 @@ struct LunaMausBoardTaskDetailView: View {
                         HStack(spacing: 6) {
                             Circle().fill(accentBar).frame(width: 6, height: 6)
                             Text(isWorking ? "实时阶段 · \(progressSnapshot.currentPhaseLabel)" : (bot?.name ?? "任务状态"))
-                                .font(.system(size: 11, weight: .semibold, design: .monospaced)).foregroundStyle(isWorking ? LunaColors.accent : LunaColors.secondaryText).lineLimit(1)
+                                .font(.system(.caption, design: .monospaced).weight(.semibold)).foregroundStyle(isWorking ? LunaColors.accent : LunaColors.secondaryText).lineLimit(1)
                             if let delegator = matchedTask?.delegatedByName, !delegator.isEmpty {
-                                Text("· 来自 \(delegator)").font(.system(size: 11)).foregroundStyle(LunaColors.tertiaryText).lineLimit(1)
+                                Text("· 来自 \(delegator)").font(.caption).foregroundStyle(LunaColors.tertiaryText).lineLimit(1)
                             }
                         }
                         Text(isWorking && !progressSnapshot.focusDetailText.isEmpty ? progressSnapshot.focusDetailText : item.title)
-                            .font(.system(size: 15, weight: .semibold)).foregroundStyle(LunaColors.primaryText).lineLimit(2)
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText).lineLimit(2)
                     }
                     Spacer(minLength: 6)
                     Menu {
@@ -675,8 +675,8 @@ struct LunaMausBoardTaskDetailView: View {
 
     private func sectionHeader<Trailing: View>(_ idx: String, _ title: String, @ViewBuilder trailing: () -> Trailing) -> some View {
         HStack(spacing: 8) {
-            Text(idx).font(.system(size: 13, weight: .semibold, design: .monospaced)).foregroundStyle(LunaColors.accent)
-            Text(title).font(.system(size: 16, weight: .semibold)).foregroundStyle(LunaColors.primaryText); Spacer(); trailing()
+            Text(idx).font(.system(.footnote, design: .monospaced).weight(.semibold)).foregroundStyle(LunaColors.accent)
+            Text(title).font(.body.weight(.semibold)).foregroundStyle(LunaColors.primaryText); Spacer(); trailing()
         }
     }
 
@@ -691,7 +691,7 @@ struct LunaMausBoardTaskDetailView: View {
         return VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 10) {
                 sectionHeader("01", "计划") {
-                    if !planSteps.isEmpty { Text("\(doneCount) / \(planSteps.count) 完成").font(.system(size: 11, weight: .medium, design: .monospaced)).foregroundStyle(LunaColors.secondaryText) }
+                    if !planSteps.isEmpty { Text("\(doneCount) / \(planSteps.count) 完成").font(.system(.caption, design: .monospaced).weight(.medium)).foregroundStyle(LunaColors.secondaryText) }
                 }
                 if planSteps.isEmpty {
                     Text(isPreparing ? "正在整理任务计划…" : "等待拆解步骤")
@@ -703,9 +703,9 @@ struct LunaMausBoardTaskDetailView: View {
                             let isCurrent = isWorking && idx == doneCount
                             HStack(alignment: .top, spacing: 10) {
                                 Image(systemName: step.isDone ? "checkmark.circle.fill" : (isCurrent ? "circle.dashed" : "circle"))
-                                    .font(.system(size: 15, weight: .medium)).foregroundStyle(step.isDone ? LunaColors.success : (isCurrent ? LunaColors.accent : LunaColors.tertiaryText)).padding(.top, 1)
+                                    .font(.subheadline.weight(.medium)).foregroundStyle(step.isDone ? LunaColors.success : (isCurrent ? LunaColors.accent : LunaColors.tertiaryText)).padding(.top, 1)
                                 Text(LunaBoardInlineTextRenderer.formattedPlanStepText(index: idx + 1, title: step.title))
-                                    .font(.system(size: 14, weight: step.isDone ? .regular : .medium))
+                                    .font(.subheadline.weight(step.isDone ? .regular : .medium))
                                     .foregroundStyle(step.isDone ? LunaColors.secondaryText : LunaColors.primaryText)
                                     .tint(LunaColors.accent)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -745,14 +745,14 @@ struct LunaMausBoardTaskDetailView: View {
                 if let s = derivedSnapshot.structuredDeliverable {
                     HStack(alignment: .top, spacing: 10) {
                         RoundedRectangle(cornerRadius: 1.5).fill(LunaColors.success).frame(width: 2.5)
-                        Text(s.headline).font(.system(size: 15, weight: .semibold)).foregroundStyle(LunaColors.primaryText).fixedSize(horizontal: false, vertical: true)
+                        Text(s.headline).font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText).fixedSize(horizontal: false, vertical: true)
                     }.padding(.vertical, 2)
                     if !s.highlights.isEmpty {
                         VStack(alignment: .leading, spacing: 7) {
                             ForEach(Array(s.highlights.enumerated()), id: \.offset) { _, point in
                                 HStack(alignment: .top, spacing: 8) {
                                     Circle().fill(LunaColors.accent).frame(width: 5, height: 5).padding(.top, 6)
-                                    Text(point).font(.system(size: 14)).foregroundStyle(LunaColors.secondaryText).fixedSize(horizontal: false, vertical: true)
+                                    Text(point).font(.subheadline).foregroundStyle(LunaColors.secondaryText).fixedSize(horizontal: false, vertical: true)
                                 }
                             }
                         }.padding(.top, 2)
@@ -761,7 +761,7 @@ struct LunaMausBoardTaskDetailView: View {
                         Button { withAnimation(LunaMotion.snappy) { isDeliverableDetailExpanded.toggle() } } label: {
                             HStack(spacing: 4) {
                                 Text(isDeliverableDetailExpanded ? "收起完整细节" : "查看完整细节").font(.caption.weight(.semibold))
-                                Image(systemName: isDeliverableDetailExpanded ? "chevron.up" : "chevron.right").font(.system(size: 10, weight: .semibold))
+                                Image(systemName: isDeliverableDetailExpanded ? "chevron.up" : "chevron.right").font(.caption2.weight(.semibold))
                             }.foregroundStyle(LunaColors.accent).padding(.vertical, 4)
                         }.buttonStyle(.plain)
                         if isDeliverableDetailExpanded {
@@ -795,19 +795,19 @@ struct LunaMausBoardTaskDetailView: View {
                 }
             } label: {
                 HStack(spacing: 8) {
-                    Text("02").font(.system(size: 13, weight: .semibold, design: .monospaced)).foregroundStyle(LunaColors.accent)
-                    Text("思考与追踪").font(.system(size: isThinkingSectionExpanded ? 16 : 14.5, weight: .semibold)).foregroundStyle(LunaColors.primaryText)
+                    Text("02").font(.system(.footnote, design: .monospaced).weight(.semibold)).foregroundStyle(LunaColors.accent)
+                    Text("思考与追踪").font((isThinkingSectionExpanded ? Font.headline : Font.subheadline).weight(.semibold)).foregroundStyle(LunaColors.primaryText)
                     Spacer(minLength: 8)
                     if isWorking {
                         HStack(spacing: 5) {
                             Circle().fill(LunaColors.accent).frame(width: 6, height: 6)
-                            Text(summary.isEmpty ? "进行中" : "进行中 · \(summary)").font(.system(size: 12, weight: .medium)).foregroundStyle(LunaColors.accent).lineLimit(1)
+                            Text(summary.isEmpty ? "进行中" : "进行中 · \(summary)").font(.caption.weight(.medium)).foregroundStyle(LunaColors.accent).lineLimit(1)
                         }
                     } else {
-                        Text(summary.isEmpty ? "暂无记录" : summary).font(.system(size: 12, weight: summary.isEmpty ? .regular : .medium))
+                        Text(summary.isEmpty ? "暂无记录" : summary).font(.caption.weight(summary.isEmpty ? .regular : .medium))
                             .foregroundStyle(summary.isEmpty ? LunaColors.tertiaryText : LunaColors.secondaryText).lineLimit(1)
                     }
-                    Image(systemName: isThinkingSectionExpanded ? "chevron.up" : "chevron.down").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(LunaColors.secondaryText)
+                    Image(systemName: isThinkingSectionExpanded ? "chevron.up" : "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.secondaryText)
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityLabel(isThinkingSectionExpanded ? "收起思考与追踪" : "展开思考与追踪")
 
@@ -829,7 +829,7 @@ struct LunaMausBoardTaskDetailView: View {
                         Button { LunaHaptics.selection(); withAnimation(LunaMotion.snappy) { isShowingAllThinkingHistory = hidden > 0 } } label: {
                             HStack(spacing: 4) {
                                 Text(hidden > 0 ? "查看全部 \(entries.count) 条记录（还有 \(hidden) 条）" : (isWorking ? "仅看最新 3 条" : "收起较早记录")).font(.caption.weight(.semibold))
-                                Image(systemName: hidden > 0 ? "chevron.down" : "chevron.up").font(.system(size: 9.5, weight: .semibold))
+                                Image(systemName: hidden > 0 ? "chevron.down" : "chevron.up").font(.caption2.weight(.semibold))
                             }.foregroundStyle(hidden > 0 ? LunaColors.accent : LunaColors.secondaryText).padding(.top, 2)
                         }.buttonStyle(.plain)
                     }
@@ -844,27 +844,27 @@ struct LunaMausBoardTaskDetailView: View {
         VStack(alignment: .leading, spacing: 6) {
             let rowHeader = HStack(alignment: .top, spacing: 9) {
                 Group {
-                    if entry.isFailed { Image(systemName: "exclamationmark.circle.fill").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(LunaColors.danger) }
+                    if entry.isFailed { Image(systemName: "exclamationmark.circle.fill").font(.caption.weight(.semibold)).foregroundStyle(LunaColors.danger) }
                     else if isLatestActive { Circle().fill(LunaColors.accent).frame(width: 8, height: 8).padding(2) }
-                    else { Image(systemName: "checkmark.circle.fill").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(LunaColors.success) }
+                    else { Image(systemName: "checkmark.circle.fill").font(.caption.weight(.semibold)).foregroundStyle(LunaColors.success) }
                 }.padding(.top, 2)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(entry.title).font(.system(size: 13.5, weight: isLatestActive ? .semibold : .medium))
+                        Text(entry.title).font(.footnote.weight(isLatestActive ? .semibold : .medium))
                             .foregroundStyle(entry.isFailed ? LunaColors.danger : LunaColors.primaryText).lineLimit(expanded ? nil : 2).multilineTextAlignment(.leading)
                         if entry.repeatCount > 1 {
-                            Text("×\(entry.repeatCount)").font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                            Text("×\(entry.repeatCount)").font(.system(.caption2, design: .monospaced).weight(.semibold))
                                 .foregroundStyle(LunaColors.secondaryText).padding(.horizontal, 5).padding(.vertical, 1).background(LunaColors.secondaryBackground, in: Capsule())
                         }
                     }
                     if !expanded, let brief = entry.detail?.trimmingCharacters(in: .whitespacesAndNewlines), !brief.isEmpty, brief != entry.title {
-                        Text(brief).font(.system(size: 12)).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
+                        Text(brief).font(.caption).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
                     }
                 }
                 Spacer(minLength: 6)
                 HStack(spacing: 5) {
-                    if let d = entry.formattedDuration { Text(d).font(.system(size: 11, weight: .medium, design: .monospaced)).foregroundStyle(LunaColors.tertiaryText).lineLimit(1) }
-                    if canExpand { Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(LunaColors.tertiaryText) }
+                    if let d = entry.formattedDuration { Text(d).font(.system(.caption, design: .monospaced).weight(.medium)).foregroundStyle(LunaColors.tertiaryText).lineLimit(1) }
+                    if canExpand { Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.tertiaryText) }
                 }.padding(.top, 2)
             }.contentShape(Rectangle())
 
@@ -874,8 +874,8 @@ struct LunaMausBoardTaskDetailView: View {
 
             if expanded {
                 VStack(alignment: .leading, spacing: 5) {
-                    if let d = entry.detail, !d.isEmpty, d != entry.title { Text(d).font(.system(size: 12.5)).foregroundStyle(LunaColors.secondaryText).fixedSize(horizontal: false, vertical: true) }
-                    if !entry.changedFiles.isEmpty { Text("涉及文件：" + entry.changedFiles.prefix(6).joined(separator: "、")).font(.system(size: 11.5)).foregroundStyle(LunaColors.secondaryText).fixedSize(horizontal: false, vertical: true) }
+                    if let d = entry.detail, !d.isEmpty, d != entry.title { Text(d).font(.caption).foregroundStyle(LunaColors.secondaryText).fixedSize(horizontal: false, vertical: true) }
+                    if !entry.changedFiles.isEmpty { Text("涉及文件：" + entry.changedFiles.prefix(6).joined(separator: "、")).font(.caption).foregroundStyle(LunaColors.secondaryText).fixedSize(horizontal: false, vertical: true) }
                 }.padding(.leading, 22)
             }
         }.padding(.vertical, 8)
@@ -1045,7 +1045,7 @@ struct LunaMausBoardTaskDetailView: View {
                         HStack(alignment: .center, spacing: 8) {
                             if msg.isUser { Spacer(minLength: 12) }
                             Text(msg.createdDate.formatted(date: .omitted, time: .shortened))
-                                .font(.system(size: 11, design: .monospaced))
+                                .font(.system(.caption, design: .monospaced))
                                 .foregroundStyle(LunaColors.tertiaryText)
                             LunaMessageQuickQuoteButton(isQuoted: pendingQuote?.messageId == msg.id) {
                                 if let draft = LunaChatQuoteDraft.make(messageId: msg.id, senderLabel: senderLabel, rawText: actionText, maxQuoteChars: 360) {

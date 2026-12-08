@@ -455,7 +455,7 @@ struct LunaMarkdownBlockRow: View, Equatable {
             codeBlockView(id: id, lang: lang, code: code, hint: nil)
         case .paragraph(_, let content):
             let p = inlineText(content)
-                .font(.system(size: 15))
+                .font(.subheadline)
                 .lineSpacing(4)
                 .foregroundStyle(LunaColors.primaryText)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -506,10 +506,10 @@ struct LunaMarkdownBlockRow: View, Equatable {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 4) {
                     Image(systemName: "quote.opening")
-                        .font(.system(size: 8.5, weight: .bold))
+                        .font(.caption2.weight(.bold))
                         .foregroundStyle(LunaColors.accent.opacity(0.85))
                     Text("引用")
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .font(.caption2.weight(.semibold))
                         .foregroundStyle(LunaColors.accent.opacity(0.85))
                     Spacer(minLength: 4)
                     if isLong {
@@ -569,7 +569,7 @@ struct LunaMarkdownBlockRow: View, Equatable {
 
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
-                Text(lang.isEmpty ? "代码" : lang).font(.system(size: 11, weight: .medium, design: .monospaced)).foregroundStyle(LunaColors.secondaryText)
+                Text(lang.isEmpty ? "代码" : lang).font(.system(.caption, design: .monospaced).weight(.medium)).foregroundStyle(LunaColors.secondaryText)
                 if isVeryLong {
                     Text("· \(lines.count) 行").font(.caption2).foregroundStyle(LunaColors.tertiaryText)
                 }
@@ -583,7 +583,7 @@ struct LunaMarkdownBlockRow: View, Equatable {
                     }
                 } label: {
                     Label(copiedCodeId == id ? "已复制" : "复制", systemImage: copiedCodeId == id ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 11, weight: .medium)).foregroundStyle(copiedCodeId == id ? LunaColors.success : LunaColors.secondaryText)
+                        .font(.caption.weight(.medium)).foregroundStyle(copiedCodeId == id ? LunaColors.success : LunaColors.secondaryText)
                 }.buttonStyle(.plain)
             }
             .padding(.horizontal, 12).padding(.vertical, 7).background(LunaColors.surfacePrimary)
@@ -598,7 +598,7 @@ struct LunaMarkdownBlockRow: View, Equatable {
                         Text(code)
                     }
                 }
-                .font(.system(size: 12.5, design: .monospaced))
+                .font(.system(.caption, design: .monospaced))
                 .foregroundStyle(LunaColors.primaryText)
                 .textSelection(.enabled)
                 .padding(12)
@@ -616,7 +616,7 @@ struct LunaMarkdownBlockRow: View, Equatable {
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: isCodeExpanded ? "chevron.up" : "chevron.down")
-                                .font(.system(size: 10, weight: .semibold))
+                                .font(.caption2.weight(.semibold))
                             Text(isCodeExpanded ? "收起代码" : "展开完整代码（共 \(lines.count) 行）")
                                 .font(.caption2.weight(.semibold))
                         }

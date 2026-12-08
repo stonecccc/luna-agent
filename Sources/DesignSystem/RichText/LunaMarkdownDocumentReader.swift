@@ -729,7 +729,7 @@ public struct LunaMarkdownDocumentReaderSheet: View {
     private func failedView(message: String, fallbackWebURL: URL?) -> some View {
         VStack(spacing: 14) {
             Image(systemName: "doc.text.magnifyingglass")
-                .font(.system(size: 36))
+                .font(.largeTitle)
                 .foregroundStyle(LunaColors.secondaryText)
             Text("没能打开这篇文档")
                 .font(.headline)
@@ -1213,7 +1213,7 @@ public struct LunaInlineMarkdownPreviewStrip: View, Equatable {
                                 } label: {
                                     HStack(spacing: 4) {
                                         Image(systemName: "doc.richtext")
-                                            .font(.system(size: 10, weight: .semibold))
+                                            .font(.caption2.weight(.semibold))
                                         Text(item.title)
                                             .font(.caption2.weight(isSelected ? .semibold : .medium))
                                             .lineLimit(1)
@@ -1247,7 +1247,7 @@ public struct LunaInlineMarkdownPreviewStrip: View, Equatable {
                         .lineLimit(1)
                     if documents.count > 1 && !isExpanded {
                         Text("\(documents.count) 份")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.caption2.weight(.semibold))
                             .foregroundStyle(LunaColors.secondaryText)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
@@ -1263,7 +1263,7 @@ public struct LunaInlineMarkdownPreviewStrip: View, Equatable {
                     } label: {
                         HStack(spacing: 3) {
                             Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                                .font(.system(size: 9.5, weight: .semibold))
+                                .font(.caption2.weight(.semibold))
                             Text(isExpanded ? "收起" : "展开")
                                 .font(.caption2.weight(.medium))
                         }
@@ -1280,7 +1280,7 @@ public struct LunaInlineMarkdownPreviewStrip: View, Equatable {
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                .font(.system(size: 9.5, weight: .semibold))
+                                .font(.caption2.weight(.semibold))
                             Text("全屏阅读")
                                 .font(.caption2.weight(.semibold))
                         }
@@ -1366,7 +1366,7 @@ public struct LunaInlineMarkdownPreviewStrip: View, Equatable {
                                     Text("点此全屏阅读完整文档")
                                         .font(.caption2.weight(.semibold))
                                     Image(systemName: "chevron.right")
-                                        .font(.system(size: 9, weight: .semibold))
+                                        .font(.caption2.weight(.semibold))
                                 }
                                 .foregroundStyle(LunaColors.accent)
                                 .padding(.bottom, 8)

@@ -508,7 +508,7 @@ struct LunaWhiteboardAIDispatchSheet: View {
                                             .foregroundStyle(LunaColors.primaryText)
                                         if intent.isRecommended {
                                             Text("推荐")
-                                                .font(.system(size: 10, weight: .bold))
+                                                .font(.caption2.weight(.bold))
                                                 .foregroundStyle(LunaColors.accent)
                                                 .padding(.horizontal, 6)
                                                 .padding(.vertical, 2)

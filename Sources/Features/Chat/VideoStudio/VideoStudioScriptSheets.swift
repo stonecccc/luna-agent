@@ -148,14 +148,14 @@ struct LunaVideoScriptDetailSheet: View {
                                                     }
                                                     if let staleBadge = item.shot.effectiveStaleBadge {
                                                         Text(staleBadge)
-                                                            .font(.system(size: 10, weight: .semibold))
+                                                            .font(.caption2.weight(.semibold))
                                                             .foregroundStyle(LunaColors.warning)
                                                             .padding(.horizontal, 6)
                                                             .padding(.vertical, 2)
                                                             .background(LunaColors.warning.opacity(0.14), in: Capsule())
                                                     }
                                                     Image(systemName: "chevron.right")
-                                                        .font(.system(size: 10, weight: .semibold))
+                                                        .font(.caption2.weight(.semibold))
                                                         .foregroundStyle(LunaColors.tertiaryText)
                                                 }
                                                 if let dlg = item.shot.dialogue?.trimmingCharacters(in: .whitespacesAndNewlines), !dlg.isEmpty {
@@ -184,7 +184,7 @@ struct LunaVideoScriptDetailSheet: View {
                                                 if item.shot.canShowScriptDiff {
                                                     HStack(spacing: 4) {
                                                         Image(systemName: "arrow.left.arrow.right")
-                                                            .font(.system(size: 9.5, weight: .semibold))
+                                                            .font(.caption2.weight(.semibold))
                                                         Text("有上一版对比 · 点此查看或一键退回")
                                                             .font(.caption2.weight(.medium))
                                                     }
@@ -270,7 +270,7 @@ struct LunaVideoScriptDetailSheet: View {
                         } else if shotCards.isEmpty {
                             VStack(spacing: 8) {
                                 Image(systemName: "doc.badge.clock")
-                                    .font(.system(size: 28))
+                                    .font(.title)
                                     .foregroundStyle(LunaColors.accent)
                                 Text("等待生成文案")
                                     .font(.subheadline.weight(.semibold))
@@ -976,7 +976,7 @@ struct LunaVideoShotScriptEditSheet: View {
                 onToast("内容未变化，无需重复保存")
             }
         } catch {
-            inlineError = error.localizedDescription
+            inlineError = APIClient.friendlyErrorMessage(error, fallback: "操作未能完成，请稍后重试。")
             lastFailedOperation = .save
         }
     }
@@ -1004,7 +1004,7 @@ struct LunaVideoShotScriptEditSheet: View {
             }
             onToast("已退回上一版文案")
         } catch {
-            inlineError = error.localizedDescription
+            inlineError = APIClient.friendlyErrorMessage(error, fallback: "操作未能完成，请稍后重试。")
             lastFailedOperation = .revert
         }
     }

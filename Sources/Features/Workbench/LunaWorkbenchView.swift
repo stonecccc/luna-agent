@@ -59,7 +59,7 @@ private struct LayerStatTile: View {
         let m = layer.meta
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 4) {
-                Image(systemName: m.icon).font(.system(size: 10, weight: .bold)).foregroundStyle(selected ? .white : m.tint); Spacer(minLength: 0)
+                Image(systemName: m.icon).font(.caption2.weight(.bold)).foregroundStyle(selected ? .white : m.tint); Spacer(minLength: 0)
                 Text("\(count)").font(.subheadline.weight(.bold).monospacedDigit()).foregroundStyle(selected ? .white : LunaColors.primaryText)
             }
             Text(layer.rawValue).font(.caption2.weight(.semibold)).foregroundStyle(selected ? .white.opacity(0.95) : LunaColors.secondaryText).lineLimit(1)
@@ -171,9 +171,9 @@ struct LunaResultsView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
                                 Text(caps.frameworkTitle).font(.headline).foregroundStyle(LunaColors.primaryText)
-                                Text("可调节").font(.system(size: 10, weight: .bold)).foregroundStyle(LunaColors.accent).padding(.horizontal, 6).padding(.vertical, 2).background(LunaColors.accent.opacity(0.12), in: Capsule())
+                                Text("可调节").font(.caption2.weight(.bold)).foregroundStyle(LunaColors.accent).padding(.horizontal, 6).padding(.vertical, 2).background(LunaColors.accent.opacity(0.12), in: Capsule())
                                 if store.totalPendingWorkbenchAdvices > 0 {
-                                    Text("待审 \(store.totalPendingWorkbenchAdvices)").font(.system(size: 10, weight: .bold)).foregroundStyle(.white).padding(.horizontal, 6).padding(.vertical, 2).background(LunaColors.warning, in: Capsule())
+                                    Text("待审 \(store.totalPendingWorkbenchAdvices)").font(.caption2.weight(.bold)).foregroundStyle(.white).padding(.horizontal, 6).padding(.vertical, 2).background(LunaColors.warning, in: Capsule())
                                 }
                             }
                             Text("共 \(m.totalCoreLedgerCount) 项 · 快照 \(store.workbenchLastSyncedDisplay)").font(.caption).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
@@ -211,7 +211,7 @@ struct LunaResultsView: View {
                     Image(systemName: "slider.horizontal.3").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.accent)
                     Text("默认模型：\(m.defaultModelSummary)").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.primaryText).lineLimit(1); Spacer(minLength: 4)
                     Text("展开全部").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.accent)
-                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(LunaColors.accent)
+                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.accent)
                 }.padding(.horizontal, 10).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading).background(LunaColors.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }.buttonStyle(.plain)
         }.wbSectionCard()
@@ -387,7 +387,7 @@ private struct LunaFrameworkHubView: View {
                         let tint = hit.layer.meta.tint
                         NavigationLink { destinationView(for: hit.target) } label: {
                             HStack(spacing: 10) {
-                                Text(hit.layer.rawValue).font(.system(size: 10, weight: .bold)).foregroundStyle(tint).padding(.horizontal, 7).padding(.vertical, 3).background(tint.opacity(0.12), in: Capsule())
+                                Text(hit.layer.rawValue).font(.caption2.weight(.bold)).foregroundStyle(tint).padding(.horizontal, 7).padding(.vertical, 3).background(tint.opacity(0.12), in: Capsule())
                                 VStack(alignment: .leading, spacing: 2) {
                                     HStack(spacing: 5) { Text(hit.title).font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText).lineLimit(1); Text("· \(hit.category)").font(.caption2).foregroundStyle(LunaColors.secondaryText) }
                                     if !hit.subtitle.isEmpty { Text(hit.subtitle).font(.caption).foregroundStyle(LunaColors.secondaryText).lineLimit(1) }
@@ -417,7 +417,7 @@ private struct LunaFrameworkHubView: View {
             HStack(spacing: 8) {
                 Image(systemName: meta.icon).font(.caption.weight(.bold)).foregroundStyle(meta.tint).frame(width: 24, height: 24).background(meta.tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 6) { Text(layer.rawValue).font(.subheadline.weight(.bold)).foregroundStyle(LunaColors.primaryText); Text(meta.tag).font(.system(size: 9, weight: .bold).monospaced()).foregroundStyle(meta.tint) }
+                    HStack(spacing: 6) { Text(layer.rawValue).font(.subheadline.weight(.bold)).foregroundStyle(LunaColors.primaryText); Text(meta.tag).font(.system(.caption2, design: .monospaced).weight(.bold)).foregroundStyle(meta.tint) }
                     Text(meta.subtitle).font(.caption2).foregroundStyle(LunaColors.secondaryText)
                 }
                 Spacer(); Text("\(m.count(for: layer)) 项").font(.caption2.weight(.semibold).monospacedDigit()).foregroundStyle(meta.tint)
@@ -481,7 +481,7 @@ private struct LunaFrameworkHubView: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 4) {
                     Image(systemName: icon).font(.caption.weight(.semibold)).foregroundStyle(tint).frame(width: 26, height: 26).background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    Spacer(minLength: 2); Text(actionHint).font(.system(size: 9, weight: .semibold)).foregroundStyle(tint).padding(.horizontal, 5).padding(.vertical, 2).background(tint.opacity(0.10), in: Capsule())
+                    Spacer(minLength: 2); Text(actionHint).font(.caption2.weight(.semibold)).foregroundStyle(tint).padding(.horizontal, 5).padding(.vertical, 2).background(tint.opacity(0.10), in: Capsule())
                 }
                 Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
                 Text(count).font(.caption2.weight(.semibold).monospacedDigit()).foregroundStyle(tint).lineLimit(1)

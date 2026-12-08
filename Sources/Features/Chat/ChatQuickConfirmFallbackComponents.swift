@@ -185,10 +185,10 @@ struct LunaQuickConfirmFallbackBar: View {
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: isOn ? "checkmark.square.fill" : "square")
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(.caption.weight(.semibold))
                                 .foregroundStyle(isOn ? LunaColors.accent : LunaColors.tertiaryText)
                             Text("\(opt.index). \(opt.label)")
-                                .font(.system(size: 12.5, weight: isOn ? .semibold : .medium))
+                                .font(.caption.weight(isOn ? .semibold : .medium))
                                 .foregroundStyle(LunaColors.primaryText)
                                 .lineLimit(1)
                         }
@@ -221,9 +221,9 @@ struct LunaQuickConfirmFallbackBar: View {
                 } label: {
                     HStack(spacing: 4.5) {
                         Image(systemName: selectedOptionIndices.isEmpty ? "checklist.checked" : "checkmark")
-                            .font(.system(size: 11, weight: .bold))
+                            .font(.caption.weight(.bold))
                         Text(selectedOptionIndices.isEmpty ? "全选执行" : "执行已选（\(selectedOptionIndices.count) 项）")
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(.footnote.weight(.semibold))
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
                     }
@@ -246,7 +246,7 @@ struct LunaQuickConfirmFallbackBar: View {
                     }
                 } label: {
                     Text(allSelected ? "取消全选" : "全选")
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.footnote.weight(.medium))
                         .foregroundStyle(LunaColors.accent)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
@@ -270,9 +270,9 @@ struct LunaQuickConfirmFallbackBar: View {
             } label: {
                 HStack(spacing: 4.5) {
                     Image(systemName: "checkmark")
-                        .font(.system(size: 11, weight: .bold))
+                        .font(.caption.weight(.bold))
                     Text("没问题，继续")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.footnote.weight(.semibold))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                 }
@@ -298,7 +298,7 @@ struct LunaQuickConfirmFallbackBar: View {
             onDefer()
         } label: {
             Text("暂缓")
-                .font(.system(size: 13, weight: .medium))
+                .font(.footnote.weight(.medium))
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(LunaColors.primaryText)
@@ -324,9 +324,9 @@ struct LunaQuickConfirmFallbackBar: View {
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "pencil")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.caption.weight(.semibold))
                 Text("补充说明")
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.footnote.weight(.medium))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
             }

@@ -112,7 +112,7 @@ final class LunaHealthMemoryStore {
             if let decoded = Self.decodeServerMemory(from: data) { memory = decoded; saveToLocalCache() }
             lastSyncedAt = Date(); syncNotice = "已同步保存到健康要点记忆卡，将自动反哺每日快模型分析。"
             PersonalAssistantStore.shared.syncOverviewFromManagers(); return true
-        } catch { syncNotice = "已保存在本机缓存（离线兜底：\(error.localizedDescription)）。"; return false }
+        } catch { syncNotice = "已保存在本机缓存，网络恢复后会自动同步。"; return false }
     }
 
     private func saveToLocalCache() { if let d = try? LunaJSON.encoder.encode(memory) { try? d.write(to: cacheFileURL, options: .atomic) } }
@@ -315,7 +315,7 @@ struct LunaMedicalUploadContentView: View {
                 Text("仅作日常健康参考，不构成医疗诊断").font(.caption2).foregroundStyle(LunaColors.secondaryText)
                 Spacer(minLength: 4)
                 if memoryStore.isLoading || memoryStore.isSaving { ProgressView().controlSize(.mini) }
-                else { Text(PersonalAssistantRefreshTimeFormatter.label(for: memoryStore.lastSyncedAt, prefix: "同步于 ")).font(.system(size: 10).monospacedDigit()).foregroundStyle(LunaColors.secondaryText.opacity(0.85)) }
+                else { Text(PersonalAssistantRefreshTimeFormatter.label(for: memoryStore.lastSyncedAt, prefix: "同步于 ")).font(.caption2.monospacedDigit()).foregroundStyle(LunaColors.secondaryText.opacity(0.85)) }
             }
         }.paSectionCard().overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.teal.opacity(0.22), lineWidth: 1))
     }
@@ -341,7 +341,7 @@ struct LunaMedicalUploadContentView: View {
 
     private func handleFileImport(_ result: Result<[URL], Error>) {
         guard case .success(let urls) = result else {
-            if case .failure(let err) = result { errorMessage = "选择文件失败：\(err.localizedDescription)" }; return
+            if case .failure(let err) = result { errorMessage = APIClient.friendlyErrorMessage(err, fallback: "未能读取所选文件，请重新选择。") }; return
         }
         Task {
             let loaded: [LunaStore.PendingAttachment] = await Task.detached(priority: .userInitiated) {

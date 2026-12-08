@@ -61,7 +61,7 @@ public struct LunaAvatarSkinPickerSheet: View {
                                     VStack(spacing: 10) {
                                         ZStack(alignment: .topTrailing) {
                                             LunaPrimaryBotAvatarView(skin: skin, state: state, size: 62, animated: true, showStatusRing: true).frame(maxWidth: .infinity).padding(.top, 4)
-                                            if isSelected { Image(systemName: "checkmark.circle.fill").font(.system(size: 18, weight: .semibold)).foregroundStyle(skin.previewTint) }
+                                            if isSelected { Image(systemName: "checkmark.circle.fill").font(.title3.weight(.semibold)).foregroundStyle(skin.previewTint) }
                                         }
                                         VStack(spacing: 3) {
                                             Text(skin.displayName).font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText).lineLimit(1).minimumScaleFactor(0.85)

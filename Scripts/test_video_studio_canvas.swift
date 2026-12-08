@@ -199,7 +199,7 @@ let canvasSwift = [
     "Sources/Features/Chat/VideoStudio/VideoStudioScriptSheets.swift"
 ].compactMap { try? String(contentsOf: root.appendingPathComponent($0), encoding: .utf8) }.joined(separator: "\n")
 let transportSwift = (try? String(contentsOf: root.appendingPathComponent("Packages/LunaCore/Sources/LunaCore/LunaNetworkTransport.swift"), encoding: .utf8)) ?? ""
-expect(mediaService.contains("inFlightThumbTasks") && (mediaService.contains("httpMaximumConnectionsPerHost = 6") || transportSwift.contains("httpMaximumConnectionsPerHost = 6")), "LunaMediaCacheService 具备缩略图并发去重与 6 并发连接")
+expect(mediaService.contains("inFlightThumbTasks") && mediaService.contains("LunaNetworkTransport.shared.mediaSession") && (mediaService.contains("httpMaximumConnectionsPerHost = 6") || transportSwift.contains("httpMaximumConnectionsPerHost = 6")), "LunaMediaCacheService 具备缩略图并发去重与 6 并发连接")
 expect(chatImg.contains("LunaImageSkeletonPlaceholder") && chatImg.contains("LunaChatImagePrefetcher"), "聊天图片具备毛玻璃脉冲骨架与 3 路并发限流预取器")
 expect(canvasSwift.contains("LunaMediaCacheService.shared.fetchThumbnailData") && canvasSwift.contains("downsampledThumbnail"), "视频工坊分镜图接入二级磁盘缓存与 ImageIO 降采样解码")
 
@@ -484,7 +484,7 @@ let msgCacheSwift = (try? String(contentsOf: root.appendingPathComponent("Source
 let composerSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/ChatComposerBar.swift"), encoding: .utf8)) ?? ""
 let apiClientSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Core/Network/APIClient.swift"), encoding: .utf8)) ?? ""
 expect(transferSwift.contains("public nonisolated static func resolveSameOriginTusLocation(") && transferSwift.contains("comps.path.hasPrefix(\"/api/media/tus/\")"), "LunaTusUploader 安全重写反代 tus Location 至当前网关同源，杜绝反代协议不一致报错")
-expect(transferSwift.contains("public func uploadLegacyBinary(") && (transferSwift.contains("cfg.timeoutIntervalForResource = 600") || transportSwift.contains("cfg.timeoutIntervalForResource = 600")), "直传附件复用 600 秒长超时上传连接池，不再被 APIClient 45 秒资源超时掐断")
+expect(transferSwift.contains("public func uploadLegacyBinary(") && transferSwift.contains("LunaNetworkTransport.shared.uploadSession") && (transferSwift.contains("cfg.timeoutIntervalForResource = 600") || transportSwift.contains("cfg.timeoutIntervalForResource = 600")), "直传附件复用 600 秒长超时上传连接池，不再被 APIClient 45 秒资源超时掐断")
 expect(transferSwift.contains("public func resetConnectionsForRouteSwitch()") && apiClientSwift.contains("await LunaTusUploader.shared.resetConnectionsForRouteSwitch()") && apiClientSwift.contains("await LunaMediaCacheService.shared.resetConnectionsForRouteSwitch()"), "切网/切道同步重置图片视频上传与下载连接池，杜绝半开连接卡死")
 expect(transferSwift.contains("if let head = try? await headOffset(uploadURLString: saved.uploadURL, token: token)"), "旧 tus 断点探测失败自动新开上传，不卡死新任务")
 expect(msgCacheSwift.contains("private static func shouldFallbackToLegacyUpload(after error: Error, dataSize: Int) -> Bool") && msgCacheSwift.contains("guard Self.shouldFallbackToLegacyUpload(after: error, dataSize: data.count)"), "tus 遇到网关不兼容/反代拦截时自动无缝降级兼容直传")

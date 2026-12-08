@@ -207,7 +207,7 @@ struct LunaChatComposerBar: View {
                     Button { showCameraPicker = true } label: { Label("拍照发送", systemImage: "camera") }
                     Button { showFileImporter = true } label: { Label("选择文件或视频", systemImage: "paperclip") }
                 } label: {
-                    Image(systemName: "plus").font(.system(size: 16, weight: .medium)).foregroundStyle(LunaColors.secondaryText)
+                    Image(systemName: "plus").font(.body.weight(.medium)).foregroundStyle(LunaColors.secondaryText)
                         .frame(width: 34, height: 34).background(LunaColors.surfaceElevated.opacity(0.85), in: Circle())
                 }.accessibilityLabel("发送照片、视频或文件附件")
 
@@ -217,7 +217,7 @@ struct LunaChatComposerBar: View {
                         onMentionTriggerTap()
                     } label: {
                         Text("@")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(LunaColors.accent)
                             .frame(width: 30, height: 34)
                             .background(LunaColors.accent.opacity(0.11), in: Circle())
@@ -228,13 +228,13 @@ struct LunaChatComposerBar: View {
 
                 TextField(placeholder, text: $draftText, axis: .vertical)
                     .lineLimit(1...5).textFieldStyle(.plain)
-                    .font(.system(size: 15)).foregroundStyle(LunaColors.primaryText)
+                    .font(.subheadline).foregroundStyle(LunaColors.primaryText)
                     .frame(minHeight: 34)
                     .padding(.horizontal, 4).padding(.vertical, 5).focused($composerFocused)
 
                 if isBusy && !hasDraftContent {
                     Button(action: onInterrupt) {
-                        Image(systemName: "stop.fill").font(.system(size: 12, weight: .bold)).foregroundStyle(.white)
+                        Image(systemName: "stop.fill").font(.caption.weight(.bold)).foregroundStyle(.white)
                             .frame(width: 34, height: 34).background(LunaColors.danger, in: Circle())
                     }.buttonStyle(LunaTactileButtonStyle(scale: 0.92)).help("停止当前回复")
                 } else if !hasDraftContent, let onStartVoiceCall {
@@ -243,7 +243,7 @@ struct LunaChatComposerBar: View {
                         onStartVoiceCall()
                     } label: {
                         Image(systemName: "waveform")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
                             .frame(width: 34, height: 34)
                             .background(LunaColors.accent, in: Circle())
@@ -253,7 +253,7 @@ struct LunaChatComposerBar: View {
                     .help("实时语音通话")
                 } else {
                     Button(action: sendNow) {
-                        Image(systemName: (isUploading || isSending) ? "hourglass" : "arrow.up").font(.system(size: 15, weight: .semibold))
+                        Image(systemName: (isUploading || isSending) ? "hourglass" : "arrow.up").font(.subheadline.weight(.semibold))
                             .foregroundStyle(canSend ? .white : LunaColors.tertiaryText)
                             .frame(width: 34, height: 34).background(canSend ? LunaColors.accent : LunaColors.surfaceElevated, in: Circle())
                     }
@@ -336,7 +336,7 @@ struct LunaChatComposerBar: View {
                             case .success(let file):
                                 pendingFiles.append(file); added = true
                             case .failure(let err):
-                                failedNote = err.localizedDescription
+                                failedNote = APIClient.friendlyErrorMessage(err, fallback: "附件处理失败，请重新选择。")
                             }
                         } else {
                             failedNote = "有视频未能从相册读取，请确认已在本地下载后再试。"
@@ -383,7 +383,7 @@ struct LunaChatComposerBar: View {
                         case .success(let file):
                             pendingFiles.append(file); added = true
                         case .failure(let err):
-                            failedNote = err.localizedDescription
+                            failedNote = APIClient.friendlyErrorMessage(err, fallback: "附件处理失败，请重新选择。")
                         }
                     }
                     if let failedNote { attachmentNotice = failedNote }

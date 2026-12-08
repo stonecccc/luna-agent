@@ -320,7 +320,7 @@ final class LunaTokenUsageStore {
                 self.lastError = nil
                 self.lastFetchedAt = Date()
             } catch {
-                self.lastError = error.localizedDescription
+                self.lastError = APIClient.friendlyErrorMessage(error, fallback: "使用量数据暂时加载失败，请下拉刷新重试。")
             }
         }
         inFlightTask = task

@@ -116,17 +116,54 @@ struct LunaNetworkAndCryptoCoreTests {
         #expect(gate.remainingCooldownSeconds(forKey: key, now: t0) == nil)
     }
 
-    @Test("IPv6 熔断器连续失败触发冷却并在切网时自动复位")
+    @Test("IPv6 熔断器连续失败触发 60 秒短冷却并在切网时自动复位")
     func ipv6CircuitBreakerTripsAndResetsOnNetworkSwitch() {
-        var breaker = LunaIPv6CircuitBreaker(failureThreshold: 2, cooldownSeconds: 600)
+        var breaker = LunaIPv6CircuitBreaker()
+        #expect(breaker.cooldownSeconds == 60)
+        #expect(breaker.gracePeriodSeconds == 3.0)
         let t0 = Date(timeIntervalSince1970: 2_000)
         #expect(breaker.consecutiveFailures == 0)
         breaker.recordFailure(networkSignature: "wifi-A", now: t0)
         #expect(breaker.openUntil == nil)
         breaker.recordFailure(networkSignature: "wifi-A", now: t0.addingTimeInterval(1))
         #expect(breaker.openUntil != nil)
+        #expect(breaker.isOpen(networkSignature: "wifi-A", now: t0.addingTimeInterval(30)) == true)
+        #expect(breaker.isOpen(networkSignature: "wifi-A", now: t0.addingTimeInterval(62)) == false)
         breaker.recordSuccess(networkSignature: "wifi-B")
         #expect(breaker.consecutiveFailures == 0)
         #expect(breaker.openUntil == nil)
+    }
+
+    @Test("Wi-Fi 切 5G 宽限期内探测失败绝不误触发 IPv6 熔断，且切网立即清零历史熔断")
+    func ipv6CircuitBreakerGracePeriodProtectsCellularSwitch() {
+        var breaker = LunaIPv6CircuitBreaker(failureThreshold: 2, cooldownSeconds: 60, gracePeriodSeconds: 3.0)
+        let t0 = Date(timeIntervalSince1970: 3_000)
+
+        // Wi-Fi 侧先触发熔断
+        breaker.recordFailure(networkSignature: "wifi", now: t0)
+        breaker.recordFailure(networkSignature: "wifi", now: t0.addingTimeInterval(1))
+        #expect(breaker.isOpen(networkSignature: "wifi", now: t0.addingTimeInterval(2)) == true)
+
+        // Wi-Fi 切 5G：立刻清空历史熔断，且开启 3 秒宽限期
+        let switchAt = t0.addingTimeInterval(5)
+        breaker.markNetworkTransition(networkSignature: "cellular", now: switchAt)
+        #expect(breaker.isOpen(networkSignature: "cellular", now: switchAt) == false)
+        #expect(breaker.isInGracePeriod(now: switchAt.addingTimeInterval(1.5)) == true)
+
+        // 切网后 3 秒内连续失败 3 次均不计入熔断
+        breaker.recordFailure(networkSignature: "cellular", now: switchAt.addingTimeInterval(0.5))
+        breaker.recordFailure(networkSignature: "cellular", now: switchAt.addingTimeInterval(1.2))
+        breaker.recordFailure(networkSignature: "cellular", now: switchAt.addingTimeInterval(2.5))
+        #expect(breaker.consecutiveFailures == 0)
+        #expect(breaker.isOpen(networkSignature: "cellular", now: switchAt.addingTimeInterval(2.8)) == false)
+
+        // 宽限期结束后（>=3s）连续失败 2 次才进入 60 秒短冷却
+        let afterGrace = switchAt.addingTimeInterval(3.5)
+        breaker.recordFailure(networkSignature: "cellular", now: afterGrace)
+        #expect(breaker.consecutiveFailures == 1)
+        #expect(breaker.isOpen(networkSignature: "cellular", now: afterGrace) == false)
+        breaker.recordFailure(networkSignature: "cellular", now: afterGrace.addingTimeInterval(1.0))
+        #expect(breaker.isOpen(networkSignature: "cellular", now: afterGrace.addingTimeInterval(2.0)) == true)
+        #expect(breaker.isOpen(networkSignature: "cellular", now: afterGrace.addingTimeInterval(62.0)) == false)
     }
 }

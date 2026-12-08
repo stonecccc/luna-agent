@@ -23,7 +23,7 @@ public struct LunaNotificationBellButton: View {
         } label: {
             ZStack(alignment: .topTrailing) {
                 Image(systemName: hasBadge ? "bell.badge" : "bell")
-                    .font(.system(size: 14, weight: .medium))
+                    .font(.subheadline.weight(.medium))
                     .foregroundStyle(badge.actionableCount > 0 ? LunaColors.primaryText : LunaColors.secondaryText)
                     .frame(width: 30, height: 30)
                     .background(LunaColors.surfaceElevated, in: Circle())
@@ -31,7 +31,7 @@ public struct LunaNotificationBellButton: View {
 
                 if badge.actionableCount > 0 {
                     Text(badge.actionableCount > 99 ? "99+" : "\(badge.actionableCount)")
-                        .font(.system(size: 9.5, weight: .bold).monospacedDigit())
+                        .font(.caption2.weight(.bold).monospacedDigit())
                         .foregroundStyle(.white)
                         .padding(.horizontal, badge.actionableCount >= 10 ? 4.5 : 4)
                         .padding(.vertical, 1.5)
@@ -78,7 +78,7 @@ struct LunaNotificationSidebarRow: View {
             HStack(spacing: 8) {
                 ZStack(alignment: .topTrailing) {
                     Image(systemName: (badge.actionableCount > 0 || badge.hasUnreadDeliverable) ? "bell.badge" : "bell")
-                        .font(.system(size: 14, weight: .medium))
+                        .font(.subheadline.weight(.medium))
                         .foregroundStyle(badge.actionableCount > 0 ? LunaColors.primaryText : LunaColors.secondaryText)
                         .frame(width: 20)
                     if isCollapsed {
@@ -97,12 +97,12 @@ struct LunaNotificationSidebarRow: View {
                 }
                 if !isCollapsed {
                     Text("通知")
-                        .font(.system(size: 12.5, weight: .medium))
+                        .font(.caption.weight(.medium))
                         .foregroundStyle(badge.actionableCount > 0 ? LunaColors.primaryText : LunaColors.secondaryText)
                     Spacer()
                     if badge.actionableCount > 0 {
                         Text(badge.actionableCount > 99 ? "99+" : "\(badge.actionableCount)")
-                            .font(.system(size: 10, weight: .bold).monospacedDigit())
+                            .font(.caption2.weight(.bold).monospacedDigit())
                             .foregroundStyle(.white)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
@@ -113,7 +113,7 @@ struct LunaNotificationSidebarRow: View {
                             .frame(width: 7, height: 7)
                     } else {
                         Text("⌘4")
-                            .font(.system(size: 10, weight: .medium, design: .rounded))
+                            .font(.system(.caption2, design: .rounded).weight(.medium))
                             .foregroundStyle(LunaColors.tertiaryText)
                     }
                 }

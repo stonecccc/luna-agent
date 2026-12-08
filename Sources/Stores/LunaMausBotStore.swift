@@ -669,10 +669,10 @@ public final class LunaMausBotStore {
             let failed = st == "failed" || st == "error" || (job?.counts?.failed ?? 0) > 0
             let cancelled = st == "cancelled" || st == "canceled" || st == "stopped" || st == "aborted"
             let outcome: LunaTaskCompletionOutcome = needs ? .needsInput : (failed ? .failed : .completed)
-            let summary = (job?.reason?.isEmpty == false ? job?.reason : nil) ?? (_messagesByThread[tid] ?? []).last(where: { !$0.isUser && !$0.displayText.isEmpty }).flatMap {
-                LunaWorkNoiseFilter.stripEmbeddedThinkingBlocks($0.displayText).components(separatedBy: .newlines).first { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-            }
-            LunaNotificationManager.shared.notifyTaskTransition(dedupKey: "\(tid):\(outcome.rawValue):\(Int(prev.startedAt.timeIntervalSince1970))", botId: prev.botId, botName: prev.botName, threadId: tid, taskTitle: prev.taskTitle, outcome: outcome, isPrimary: prev.isPrimary, summary: summary)
+            let rawSummary: String? = (job?.reason?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? job?.reason : nil)
+                ?? (_messagesByThread[tid] ?? []).last(where: { !$0.isUser && !$0.displayText.isEmpty })?.displayText
+            let summary = rawSummary.map { LunaNotificationCopySanitizer.sanitizeSummary($0, fallback: "", maxLength: 88) }
+            LunaNotificationManager.shared.notifyTaskTransition(dedupKey: "\(tid):\(outcome.rawValue):\(Int(prev.startedAt.timeIntervalSince1970))", botId: prev.botId, botName: prev.botName, threadId: tid, taskTitle: prev.taskTitle, outcome: outcome, isPrimary: prev.isPrimary, summary: summary?.isEmpty == false ? summary : nil)
             let livePhase: LunaLiveActivityPhase = needs ? .needsInput : (failed ? .failed : (cancelled ? .cancelled : .completed))
             lastTerminal = (prev, livePhase, livePhase.isTerminal ? nil : job?.reason, threadStates[tid]?.liveActivity?.steps.count ?? 0)
         }

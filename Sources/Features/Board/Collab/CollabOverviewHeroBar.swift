@@ -11,7 +11,7 @@ struct CollabOverviewHeroBar: View {
             // 首行：左侧短主句 + 右侧紧凑进度比胶囊（375pt 严格不挤爆）
             HStack(alignment: .center, spacing: 8) {
                 Text(plan.summaryHeadline)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(LunaColors.primaryText)
                     .lineLimit(1)
                     .minimumScaleFactor(0.9)
@@ -19,7 +19,7 @@ struct CollabOverviewHeroBar: View {
                 Spacer(minLength: 6)
 
                 Text(plan.summaryBadgeText)
-                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                    .font(.caption.weight(.semibold).monospacedDigit())
                     .foregroundStyle(plan.summaryBadgeTone.foreground)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 4)
@@ -46,7 +46,7 @@ struct CollabOverviewHeroBar: View {
                             ? " · \(plan.memberSnapshots.count) 位同事分 \(plan.waves.count) 步"
                             : " · 共 \(plan.memberSnapshots.count) 位同事"
                         Text("\(plan.orchestratorShortName)拆分派单\(waveHint)")
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.caption.weight(.medium))
                             .foregroundStyle(LunaColors.secondaryText)
                             .lineLimit(1)
 
@@ -54,9 +54,9 @@ struct CollabOverviewHeroBar: View {
 
                         HStack(spacing: 3) {
                             Text("原始需求")
-                                .font(.system(size: 12, weight: .medium))
+                                .font(.caption.weight(.medium))
                             Image(systemName: isOriginalRequestExpanded ? "chevron.up" : "chevron.right")
-                                .font(.system(size: 10, weight: .semibold))
+                                .font(.caption2.weight(.semibold))
                         }
                         .foregroundStyle(LunaColors.accent)
                     }
@@ -68,7 +68,7 @@ struct CollabOverviewHeroBar: View {
 
                 if isOriginalRequestExpanded {
                     Text(plan.originalRequestText)
-                        .font(.system(size: 13))
+                        .font(.footnote)
                         .foregroundStyle(LunaColors.primaryText)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(10)
@@ -164,10 +164,10 @@ struct CollabPinnedActionArea: View {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(LunaColors.danger)
                         Text("有 \(interruptedCount) 位同事中途停了，前面进度已保留")
-                            .font(.system(size: 14, weight: .medium))
+                            .font(.subheadline.weight(.medium))
                             .foregroundStyle(LunaColors.primaryText)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -180,10 +180,10 @@ struct CollabPinnedActionArea: View {
                                     .tint(.white)
                             } else {
                                 Image(systemName: "play.fill")
-                                    .font(.system(size: 12, weight: .bold))
+                                    .font(.caption.weight(.bold))
                             }
                             Text(isResumingInterrupted ? "正在恢复继续…" : "一键全部继续")
-                                .font(.system(size: 14, weight: .semibold))
+                                .font(.subheadline.weight(.semibold))
                         }
                         .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
@@ -208,20 +208,20 @@ struct CollabPinnedActionArea: View {
                     HStack(spacing: 8) {
                         HStack(spacing: 5) {
                             Image(systemName: "exclamationmark.bubble.fill")
-                                .font(.system(size: 13, weight: .semibold))
+                                .font(.footnote.weight(.semibold))
                                 .foregroundStyle(LunaColors.warning)
                             if pendingDecisions.count > 1 {
                                 Text("等你拍板 \(clampedIndex + 1)/\(pendingDecisions.count)")
-                                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                                    .font(.footnote.weight(.semibold).monospacedDigit())
                                     .foregroundStyle(LunaColors.warning)
                             } else {
                                 Text("等你拍板")
-                                    .font(.system(size: 13, weight: .semibold))
+                                    .font(.footnote.weight(.semibold))
                                     .foregroundStyle(LunaColors.warning)
                             }
                             if let shortName = current.member?.shortName, !shortName.isEmpty {
                                 Text("· \(shortName)")
-                                    .font(.system(size: 12, weight: .medium))
+                                    .font(.caption.weight(.medium))
                                     .foregroundStyle(LunaColors.secondaryText)
                             }
                         }
@@ -237,9 +237,9 @@ struct CollabPinnedActionArea: View {
                             } label: {
                                 HStack(spacing: 3) {
                                     Text("下一项")
-                                        .font(.system(size: 12, weight: .semibold))
+                                        .font(.caption.weight(.semibold))
                                     Image(systemName: "chevron.right")
-                                        .font(.system(size: 10, weight: .semibold))
+                                        .font(.caption2.weight(.semibold))
                                 }
                                 .foregroundStyle(LunaColors.warning)
                                 .padding(.horizontal, 10)

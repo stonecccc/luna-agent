@@ -16,18 +16,18 @@ struct CollabDeliverablesSection: View {
         VStack(alignment: .leading, spacing: 10) {
             if deliverables.isEmpty {
                 Text("成果产出后会自动归集到这里")
-                    .font(.system(size: 12))
+                    .font(.caption)
                     .foregroundStyle(LunaColors.tertiaryText)
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.vertical, 8)
             } else {
                 HStack(alignment: .firstTextBaseline) {
                     Text("本任务成果")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(LunaColors.primaryText)
                     Spacer(minLength: 6)
                     Text("共 \(deliverables.count) 项")
-                        .font(.system(size: 12, weight: .medium).monospacedDigit())
+                        .font(.caption.weight(.medium).monospacedDigit())
                         .foregroundStyle(LunaColors.secondaryText)
                 }
 
@@ -72,18 +72,18 @@ struct CollabDeliverablesSection: View {
                     .frame(width: 34, height: 34)
                     .overlay(
                         Image(systemName: kind.symbolName)
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(iconTint(for: kind))
                     )
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(item.resolvedTitle)
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(LunaColors.primaryText)
                         .lineLimit(1)
 
                     Text(subtitle)
-                        .font(.system(size: 12))
+                        .font(.caption)
                         .foregroundStyle(LunaColors.secondaryText)
                         .lineLimit(1)
                 }
@@ -95,7 +95,7 @@ struct CollabDeliverablesSection: View {
                         .controlSize(.small)
                 } else {
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(LunaColors.tertiaryText)
                 }
             }
@@ -129,7 +129,6 @@ struct CollabImageArtifactPreviewSheet: View {
     @State private var loadedData: Data? = nil
     @State private var isLoading = true
     @State private var loadFailed = false
-    @State private var zoomScale: CGFloat = 1.0
 
     var body: some View {
         NavigationStack {
@@ -143,17 +142,17 @@ struct CollabImageArtifactPreviewSheet: View {
                 } else if loadFailed || loadedData == nil {
                     VStack(spacing: 14) {
                         Image(systemName: "photo.badge.exclamationmark")
-                            .font(.system(size: 36))
+                            .font(.largeTitle)
                             .foregroundStyle(.white.opacity(0.75))
                         Text("这份内容暂时打不开，可能是网络波动")
-                            .font(.system(size: 14, weight: .medium))
+                            .font(.subheadline.weight(.medium))
                             .foregroundStyle(.white.opacity(0.88))
                         Button {
                             LunaHaptics.light()
                             Task { await fetchImage() }
                         } label: {
                             Text("重新加载")
-                                .font(.system(size: 14, weight: .semibold))
+                                .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 18)
                                 .frame(minHeight: 44)
@@ -163,19 +162,9 @@ struct CollabImageArtifactPreviewSheet: View {
                     }
                     .padding(24)
                 } else if let data = loadedData {
-                    imageView(from: data)
-                        .scaleEffect(zoomScale)
-                        .gesture(
-                            MagnificationGesture()
-                                .onChanged { val in
-                                    zoomScale = min(max(val, 1.0), 4.0)
-                                }
-                        )
-                        .onTapGesture(count: 2) {
-                            withAnimation(LunaMotion.snappy) {
-                                zoomScale = zoomScale > 1.2 ? 1.0 : 2.2
-                            }
-                        }
+                    LunaZoomableMediaContainer(minZoomScale: 1.0, maxZoomScale: 4.0) {
+                        imageView(from: data)
+                    }
                 }
             }
             .navigationTitle(request.title)

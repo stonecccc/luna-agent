@@ -60,16 +60,16 @@ struct LunaTokenUsageEntryCard: View {
         NavigationLink { LunaTokenUsageDetailView() } label: {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .center, spacing: 8) {
-                    Text("Token 与配额遥测").font(.system(size: 16, weight: .semibold)).foregroundStyle(LunaColors.primaryText); Spacer(minLength: 6)
-                    Text(badgeInfo.text).font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    Text("使用量与额度").font(.headline.weight(.semibold)).foregroundStyle(LunaColors.primaryText); Spacer(minLength: 6)
+                    Text(badgeInfo.text).font(.system(.caption, design: .monospaced).weight(.semibold))
                         .foregroundStyle(badgeInfo.tone == .neutral ? LunaColors.secondaryText : badgeInfo.tone.foreground)
                         .padding(.horizontal, 10).padding(.vertical, 4).background(badgeInfo.tone.background, in: Capsule())
                         .overlay(Capsule().strokeBorder(badgeInfo.tone.border, lineWidth: 0.5))
                 }
                 HStack(alignment: .lastTextBaseline, spacing: 10) {
-                    Text(heroMetric.value).font(.system(size: 36, weight: .semibold, design: .rounded).monospacedDigit()).tracking(-0.8).foregroundStyle(LunaColors.primaryText).lineLimit(1).minimumScaleFactor(0.65)
+                    Text(heroMetric.value).font(.system(.largeTitle, design: .rounded).weight(.semibold).monospacedDigit()).tracking(-0.8).foregroundStyle(LunaColors.primaryText).lineLimit(1).minimumScaleFactor(0.65)
                     Spacer(minLength: 4)
-                    Text(heroMetric.caption).font(.system(size: 13)).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
+                    Text(heroMetric.caption).font(.footnote).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
                 }
                 VStack(spacing: 6) {
                     ProgressView(value: min(max(progressRatio, 0), 1))
@@ -87,7 +87,7 @@ struct LunaTokenUsageEntryCard: View {
                     footerStat("今日消耗", usage.map { LunaUsageFormat.tokens($0.summary.today.totalTokens) } ?? "—", LunaColors.primaryText)
                     Rectangle().fill(LunaColors.separator).frame(width: 0.5, height: 32).padding(.horizontal, 12)
                     footerStat(thirdMetric.label, thirdMetric.value, thirdMetric.tint)
-                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(LunaColors.tertiaryText)
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(LunaColors.tertiaryText)
                 }
             }.padding(20).lunaCardSurface(cornerRadius: 22)
         }.buttonStyle(LunaTactileButtonStyle(scale: 0.985)).task { await usageStore.refreshIfNeeded() }
@@ -95,8 +95,8 @@ struct LunaTokenUsageEntryCard: View {
 
     private func footerStat(_ label: String, _ value: String, _ tint: Color) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(label).font(.system(size: 12)).foregroundStyle(LunaColors.secondaryText)
-            Text(value).font(.system(size: 15, weight: .semibold, design: .monospaced)).foregroundStyle(tint).lineLimit(1)
+            Text(label).font(.caption).foregroundStyle(LunaColors.secondaryText)
+            Text(value).font(.system(.subheadline, design: .monospaced).weight(.semibold)).foregroundStyle(tint).lineLimit(1)
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -279,7 +279,7 @@ struct LunaTokenUsageDetailView: View {
             HStack { Text("Luna Agent 用量总览").font(.headline).foregroundStyle(LunaColors.primaryText); Spacer(); Text(LunaUsageFormat.usd(stats.costUsd)).font(.subheadline.weight(.bold).monospacedDigit()).foregroundStyle(LunaColors.accent) }
             Picker("统计周期", selection: $selectedPeriod) { ForEach(PeriodTab.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
             HStack(alignment: .lastTextBaseline, spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) { Text("总消耗 Token").font(.caption).foregroundStyle(LunaColors.secondaryText); Text(LunaUsageFormat.tokens(stats.totalTokens)).font(.system(size: 30, weight: .bold, design: .rounded).monospacedDigit()).foregroundStyle(LunaColors.primaryText) }
+                VStack(alignment: .leading, spacing: 2) { Text("总消耗 Token").font(.caption).foregroundStyle(LunaColors.secondaryText); Text(LunaUsageFormat.tokens(stats.totalTokens)).font(.system(.title, design: .rounded).weight(.bold).monospacedDigit()).foregroundStyle(LunaColors.primaryText) }
                 Spacer(minLength: 8)
                 VStack(alignment: .trailing, spacing: 2) { Text("对话轮次").font(.caption).foregroundStyle(LunaColors.secondaryText); Text("\(stats.turns) 轮").font(.title3.weight(.bold).monospacedDigit()).foregroundStyle(LunaColors.accent) }
             }.padding(12).background(LunaColors.background, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -295,7 +295,7 @@ struct LunaTokenUsageDetailView: View {
         VStack(alignment: .leading, spacing: 3) {
             Text(label).font(.caption2).foregroundStyle(LunaColors.secondaryText)
             Text(value).font(.subheadline.weight(.bold).monospacedDigit()).foregroundStyle(LunaColors.primaryText).lineLimit(1).minimumScaleFactor(0.8)
-            if let sub { Text(sub).font(.system(size: 10, weight: .medium).monospacedDigit()).foregroundStyle(LunaColors.success).lineLimit(1) }
+            if let sub { Text(sub).font(.caption2.weight(.medium).monospacedDigit()).foregroundStyle(LunaColors.success).lineLimit(1) }
         }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.vertical, 9).background(LunaColors.background, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 

@@ -31,14 +31,14 @@ extension LunaMausBotChatView {
                 Button { LunaHaptics.selection(); showThreadSwitcherSheet = true } label: {
                     VStack(alignment: .leading, spacing: 1) {
                         HStack(spacing: 4) {
-                            Text(currentThreadTitle).font(.system(size: 16, weight: .semibold)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
-                            Image(systemName: "chevron.down").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(LunaColors.secondaryText)
+                            Text(currentThreadTitle).font(.body.weight(.semibold)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
+                            Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.secondaryText)
                         }
                         if isPrimaryBotChat {
                             HStack(spacing: 4) {
                                 Circle().fill(maus.connectionHealth == .green ? primaryAvatarLiveState.accentColor : LunaColors.warning).frame(width: 5.5, height: 5.5)
                                 Text(primaryAvatarLiveState == .idle ? "在线 · 点头像换肤" : primaryAvatarLiveState.statusHint)
-                                    .font(.system(size: 10.5, weight: .medium))
+                                    .font(.caption2.weight(.medium))
                                     .foregroundStyle(LunaColors.secondaryText)
                                     .lineLimit(1)
                             }
@@ -51,7 +51,7 @@ extension LunaMausBotChatView {
                 Button { LunaHaptics.selection(); showQuickModelPicker = true } label: {
                     HStack(spacing: 5) {
                         Circle().fill(LunaColors.accent).frame(width: 5, height: 5)
-                        Text(bot.modelDisplayText).font(.system(size: 11, weight: .medium, design: .monospaced)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
+                        Text(bot.modelDisplayText).font(.system(.caption, design: .monospaced).weight(.medium)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
                     }
                     .padding(.horizontal, 9).padding(.vertical, 5)
                     .background(LunaColors.surfaceElevated, in: Capsule())
@@ -107,11 +107,11 @@ extension LunaMausBotChatView {
                         let accent = workspaceMode.accentColor, specialized = workspaceMode != .standard
                         HStack(spacing: 4) {
                             Image(systemName: specialized ? workspaceMode.symbolName : "sparkles")
-                                .font(.system(size: 11.5, weight: .semibold))
+                                .font(.caption.weight(.semibold))
                             if let badge = workspaceMode.compactBadgeTitle {
-                                Text(badge).font(.system(size: 11, weight: .semibold))
+                                Text(badge).font(.caption.weight(.semibold))
                             } else {
-                                Text("恢复自动").font(.system(size: 11, weight: .medium))
+                                Text("恢复自动").font(.caption.weight(.medium))
                             }
                         }
                         .foregroundStyle(specialized ? accent : LunaColors.secondaryText)
@@ -128,7 +128,7 @@ extension LunaMausBotChatView {
 
                 if embedded, let onOpenSettings {
                     Button(action: onOpenSettings) {
-                        Image(systemName: "gearshape").font(.system(size: 14, weight: .medium)).foregroundStyle(LunaColors.secondaryText)
+                        Image(systemName: "gearshape").font(.subheadline.weight(.medium)).foregroundStyle(LunaColors.secondaryText)
                             .frame(width: 30, height: 30).background(LunaColors.surfaceElevated, in: Circle())
                             .overlay(Circle().strokeBorder(LunaColors.separator, lineWidth: 0.5))
                     }.buttonStyle(LunaTactileButtonStyle(scale: 0.94)).accessibilityLabel("设置")
@@ -253,7 +253,7 @@ extension LunaMausBotChatView {
                         } label: {
                             VStack(alignment: .leading, spacing: 6) {
                                 Image(systemName: item.icon)
-                                    .font(.system(size: 16, weight: .semibold))
+                                    .font(.body.weight(.semibold))
                                     .foregroundStyle(LunaColors.accent)
                                 Text(item.title)
                                     .font(.subheadline.weight(.semibold))
@@ -286,7 +286,7 @@ extension LunaMausBotChatView {
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "sparkles.rectangle.stack.fill")
-                    .font(.system(size: 18, weight: .semibold))
+                    .font(.title3.weight(.semibold))
                     .foregroundStyle(LunaColors.warning)
                     .padding(.top, 1)
                 VStack(alignment: .leading, spacing: 4) {
@@ -737,7 +737,7 @@ struct LunaChatMessageRowView: View, Equatable {
                     .id(LunaInlineWidgetLayout.widgetAnchorId(for: msg.id))
                     HStack(alignment: .center, spacing: 8) {
                         Text(msg.createdDate.formatted(date: .omitted, time: .shortened))
-                            .font(.system(size: 11, design: .monospaced)).foregroundStyle(LunaColors.tertiaryText)
+                            .font(.system(.caption, design: .monospaced)).foregroundStyle(LunaColors.tertiaryText)
                         if !quoteFallbackText.isEmpty {
                             LunaMessageQuickQuoteButton(isQuoted: isQuoted) {
                                 onQuickQuote(msg.id, botDisplayName, quoteFallbackText)
@@ -904,7 +904,7 @@ struct LunaChatMessageRowView: View, Equatable {
                     HStack(alignment: .center, spacing: 8) {
                         if msg.isUser { Spacer(minLength: 12) }
                         Text(msg.createdDate.formatted(date: .omitted, time: .shortened))
-                            .font(.system(size: 11, design: .monospaced))
+                            .font(.system(.caption, design: .monospaced))
                             .foregroundStyle(LunaColors.tertiaryText)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)

@@ -116,7 +116,7 @@ struct LunaOpsStatusHeaderBar: View {
     var body: some View {
         if snapshot.hasAnyData {
             LunaWorkspaceCollapsibleBar(isCollapsed: $isCollapsed, collapseAccessibilityLabel: "收起巡检状态条") {
-                Image(systemName: "server.rack").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(opsTint)
+                Image(systemName: "server.rack").font(.caption.weight(.semibold)).foregroundStyle(opsTint)
                 if snapshot.hasHealthCounts { compactLightsRow }
                 if snapshot.hasActiveCloudGPU {
                     Circle().fill(LunaColors.warning).frame(width: 6, height: 6)
@@ -142,7 +142,7 @@ struct LunaOpsStatusHeaderBar: View {
                         if snapshot.hasActiveCloudGPU {
                             Button { LunaHaptics.selection(); onTapCloudGPU() } label: {
                                 HStack(spacing: 5) {
-                                    Image(systemName: "flame.fill").font(.system(size: 11, weight: .semibold))
+                                    Image(systemName: "flame.fill").font(.caption.weight(.semibold))
                                     Text(snapshot.activeGPUHint ?? "云端 GPU 运行中").font(.caption.weight(.semibold)).lineLimit(1)
                                     Text("防空挂").font(.caption2.weight(.medium))
                                         .padding(.horizontal, 5).padding(.vertical, 1.5)
@@ -218,7 +218,7 @@ struct LunaOpsEmptyCard: View {
                 ForEach(LunaOpsQuickAction.allCases) { action in
                     Button { LunaHaptics.selection(); onQuickPrompt(action.prompt) } label: {
                         HStack(spacing: 6) {
-                            Image(systemName: action.symbolName).font(.system(size: 12, weight: .semibold)).foregroundStyle(opsTint)
+                            Image(systemName: action.symbolName).font(.caption.weight(.semibold)).foregroundStyle(opsTint)
                             Text(action.rawValue).font(.caption.weight(.medium)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
                             Spacer(minLength: 0)
                         }

@@ -99,12 +99,12 @@ struct LunaReleaseStatusHeaderBar: View {
     var body: some View {
         if snapshot.hasAnyData {
             LunaWorkspaceCollapsibleBar(isCollapsed: $isCollapsed, collapseAccessibilityLabel: "收起发版状态条") {
-                Image(systemName: "shippingbox.fill").font(.system(size: 11, weight: .semibold)).foregroundStyle(releaseTint)
+                Image(systemName: "shippingbox.fill").font(.caption.weight(.semibold)).foregroundStyle(releaseTint)
                 Text(snapshot.compactVersionLabel).font(.caption2.monospacedDigit().weight(.semibold)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
             } expanded: {
                 Button { LunaHaptics.selection(); onCheckTestFlight() } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: "shippingbox.fill").font(.system(size: 12, weight: .semibold)).foregroundStyle(releaseTint)
+                        Image(systemName: "shippingbox.fill").font(.caption.weight(.semibold)).foregroundStyle(releaseTint)
                         Text(snapshot.compactVersionLabel).font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
                         HStack(spacing: 4) {
                             Circle().fill(snapshot.state.color).frame(width: 6, height: 6)
@@ -115,7 +115,7 @@ struct LunaReleaseStatusHeaderBar: View {
                         Spacer(minLength: 4)
                         HStack(spacing: 3) {
                             Text("查 TF 进度").font(.caption2.weight(.semibold))
-                            Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold))
+                            Image(systemName: "chevron.right").font(.caption2.weight(.bold))
                         }
                         .foregroundStyle(releaseTint)
                     }
@@ -173,7 +173,7 @@ struct LunaReleaseEmptyCard: View {
             HStack(spacing: 8) {
                 Button { LunaHaptics.selection(); onPickScreenshot() } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: "photo.badge.plus").font(.system(size: 12, weight: .semibold))
+                        Image(systemName: "photo.badge.plus").font(.caption.weight(.semibold))
                         Text("传截图提需求").font(.caption.weight(.semibold))
                     }
                     .foregroundStyle(.white).frame(maxWidth: .infinity).padding(.vertical, 9.5)
@@ -183,7 +183,7 @@ struct LunaReleaseEmptyCard: View {
 
                 Button { LunaHaptics.selection(); onQuickPrompt(LunaReleasePrompts.checkTestFlightStatus) } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: "airplane.departure").font(.system(size: 12, weight: .semibold)).foregroundStyle(releaseTint)
+                        Image(systemName: "airplane.departure").font(.caption.weight(.semibold)).foregroundStyle(releaseTint)
                         Text("查 TF 状态").font(.caption.weight(.medium)).foregroundStyle(LunaColors.primaryText)
                     }
                     .frame(maxWidth: .infinity).padding(.vertical, 9.5)
@@ -195,10 +195,10 @@ struct LunaReleaseEmptyCard: View {
 
             Button { LunaHaptics.selection(); onQuickPrompt(LunaReleasePrompts.buildMacPackage) } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: "desktopcomputer").font(.system(size: 12, weight: .semibold)).foregroundStyle(releaseTint)
+                    Image(systemName: "desktopcomputer").font(.caption.weight(.semibold)).foregroundStyle(releaseTint)
                     Text("同步打 Mac 版安装包（.dmg）").font(.caption.weight(.medium)).foregroundStyle(LunaColors.primaryText)
                     Spacer(minLength: 0)
-                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(LunaColors.tertiaryText)
+                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.tertiaryText)
                 }
                 .padding(.horizontal, 12).padding(.vertical, 9)
                 .background(LunaColors.surfaceElevated, in: RoundedRectangle(cornerRadius: 11, style: .continuous))

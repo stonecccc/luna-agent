@@ -256,7 +256,7 @@ struct LunaWatchDiaryHomeView: View {
                 .background(LunaColors.background, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
             if let tag = seg.contextTag, !tag.isEmpty {
-                HStack(spacing: 4) { Image(systemName: "location.fill").font(.system(size: 9, weight: .semibold)); Text(tag).font(.caption2.weight(.medium)).lineLimit(1) }
+                HStack(spacing: 4) { Image(systemName: "location.fill").font(.caption2.weight(.semibold)); Text(tag).font(.caption2.weight(.medium)).lineLimit(1) }
                     .foregroundStyle(LunaColors.accent).padding(.horizontal, 8).padding(.vertical, 3).background(LunaColors.accent.opacity(0.10), in: Capsule())
             }
             if seg.status == .transcribing { HStack(spacing: 8) { ProgressView().controlSize(.small); Text("正在转成文字…").font(.caption).foregroundStyle(LunaColors.secondaryText) } }

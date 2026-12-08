@@ -59,7 +59,7 @@ struct LunaChatWorkspacesSettingsView: View {
         )) {
             HStack(spacing: 11) {
                 Image(systemName: mode.symbolName)
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(mode.accentColor)
                     .frame(width: 30, height: 30)
                     .background(mode.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -69,7 +69,7 @@ struct LunaChatWorkspacesSettingsView: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(LunaColors.primaryText)
                         Text(modeStore.enabledSourceLabel(for: mode))
-                            .font(.system(size: 10, weight: .medium))
+                            .font(.caption2.weight(.medium))
                             .foregroundStyle(LunaColors.secondaryText)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)

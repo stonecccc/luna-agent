@@ -79,9 +79,9 @@ struct LunaFinanceFilterHeaderBar: View {
                 HStack(spacing: 8) {
                     Button { LunaHaptics.selection(); withAnimation(.easeInOut(duration: 0.18)) { isCollapsed = false } } label: {
                         HStack(spacing: 6) {
-                            Image(systemName: "line.3.horizontal.decrease.circle.fill").font(.system(size: 12, weight: .semibold)).foregroundStyle(financeTint)
+                            Image(systemName: "line.3.horizontal.decrease.circle.fill").font(.caption.weight(.semibold)).foregroundStyle(financeTint)
                             Text(filter.summaryText).font(.caption.weight(.medium)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
-                            Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold)).foregroundStyle(LunaColors.tertiaryText)
+                            Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.tertiaryText)
                         }
                         .padding(.horizontal, 10).padding(.vertical, 5)
                         .background(LunaColors.surfaceElevated, in: Capsule())
@@ -107,7 +107,7 @@ struct LunaFinanceFilterHeaderBar: View {
                         Spacer(minLength: 4)
                         queryButton(compact: false)
                         Button { LunaHaptics.selection(); withAnimation(.easeInOut(duration: 0.18)) { isCollapsed = true } } label: {
-                            Image(systemName: "chevron.up").font(.system(size: 11, weight: .semibold)).foregroundStyle(LunaColors.tertiaryText)
+                            Image(systemName: "chevron.up").font(.caption.weight(.semibold)).foregroundStyle(LunaColors.tertiaryText)
                                 .frame(width: 26, height: 26).background(LunaColors.surfaceElevated, in: Circle())
                         }.buttonStyle(.plain).accessibilityLabel("收起快捷筛选条")
                     }
@@ -126,7 +126,7 @@ struct LunaFinanceFilterHeaderBar: View {
     private func queryButton(compact: Bool) -> some View {
         Button { LunaHaptics.light(); onQuery() } label: {
             HStack(spacing: 4) {
-                Image(systemName: "magnifyingglass").font(.system(size: 11, weight: .bold))
+                Image(systemName: "magnifyingglass").font(.caption.weight(.bold))
                 Text(compact ? "查询" : "一键查询").font(.caption.weight(.semibold))
             }
             .foregroundStyle(.white).padding(.horizontal, compact ? 10 : 12).padding(.vertical, 5.5)
@@ -136,11 +136,11 @@ struct LunaFinanceFilterHeaderBar: View {
 
     private func compactField(icon: String, placeholder: String, text: Binding<String>) -> some View {
         HStack(spacing: 6) {
-            Image(systemName: icon).font(.system(size: 11, weight: .medium)).foregroundStyle(LunaColors.tertiaryText)
+            Image(systemName: icon).font(.caption.weight(.medium)).foregroundStyle(LunaColors.tertiaryText)
             TextField(placeholder, text: text).font(.caption).foregroundStyle(LunaColors.primaryText).textFieldStyle(.plain)
                 .submitLabel(.search).onSubmit { if !isBusy { onQuery() } }
             if !text.wrappedValue.isEmpty {
-                Button { text.wrappedValue = "" } label: { Image(systemName: "xmark.circle.fill").font(.system(size: 12)).foregroundStyle(LunaColors.tertiaryText) }.buttonStyle(.plain)
+                Button { text.wrappedValue = "" } label: { Image(systemName: "xmark.circle.fill").font(.caption).foregroundStyle(LunaColors.tertiaryText) }.buttonStyle(.plain)
             }
         }
         .padding(.horizontal, 10).padding(.vertical, 6)
@@ -182,7 +182,7 @@ struct LunaFinanceEmptyCard: View {
                 ForEach(starters, id: \.title) { item in
                     Button { LunaHaptics.light(); onQuickPrompt(item.prompt) } label: {
                         HStack(spacing: 10) {
-                            Image(systemName: item.icon).font(.system(size: 13, weight: .semibold)).foregroundStyle(financeTint)
+                            Image(systemName: item.icon).font(.footnote.weight(.semibold)).foregroundStyle(financeTint)
                                 .frame(width: 28, height: 28).background(financeTint.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(item.title).font(.subheadline.weight(.medium)).foregroundStyle(LunaColors.primaryText)
@@ -281,7 +281,7 @@ struct LunaFinanceHighlightCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Image(systemName: "chart.bar.fill").font(.system(size: 11, weight: .semibold)).foregroundStyle(financeTint)
+                Image(systemName: "chart.bar.fill").font(.caption.weight(.semibold)).foregroundStyle(financeTint)
                 Text("财务关键数字").font(.caption.weight(.semibold)).foregroundStyle(LunaColors.secondaryText)
                 Spacer()
                 if summary.hasTable { Text("下方表格支持左右滑动或全屏查看").font(.caption2).foregroundStyle(LunaColors.tertiaryText) }
@@ -292,7 +292,7 @@ struct LunaFinanceHighlightCard: View {
                         let c = color(for: item.tone)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(item.label).font(.caption2.weight(.medium)).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
-                            Text(item.value).font(.system(size: 16, weight: .bold, design: .rounded)).monospacedDigit().foregroundStyle(c).lineLimit(1)
+                            Text(item.value).font(.system(.body, design: .rounded).weight(.bold)).monospacedDigit().foregroundStyle(c).lineLimit(1)
                         }
                         .padding(.horizontal, 12).padding(.vertical, 9).frame(minWidth: 104, alignment: .leading)
                         .background(LunaColors.surfacePrimary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))

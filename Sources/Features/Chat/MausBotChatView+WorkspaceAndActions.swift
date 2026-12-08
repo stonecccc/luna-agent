@@ -488,7 +488,7 @@ struct LunaActiveStreamingBubbleRow: View {
                     // P1-3：预留与正式消息底部时间栏等高的 20pt 轻态栏，防止流式结束切换正式气泡时底部骤增弹跳
                     HStack(spacing: 4) {
                         Text("正在输入…")
-                            .font(.system(size: 11))
+                            .font(.caption)
                             .foregroundStyle(LunaColors.tertiaryText)
                         Spacer(minLength: 0)
                     }

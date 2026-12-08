@@ -91,7 +91,7 @@ struct LunaPersonalAssistantView: View {
                 Text(value).font(.caption.weight(.bold).monospacedDigit()).foregroundStyle(LunaColors.primaryText)
                     .lineLimit(1).minimumScaleFactor(0.75)
                 Text(PersonalAssistantRefreshTimeFormatter.label(for: updatedAt))
-                    .font(.system(size: 10).monospacedDigit()).foregroundStyle(LunaColors.secondaryText.opacity(0.85))
+                    .font(.caption2.monospacedDigit()).foregroundStyle(LunaColors.secondaryText.opacity(0.85))
                     .lineLimit(1).minimumScaleFactor(0.8)
             }
             .frame(maxWidth: .infinity, alignment: .leading)

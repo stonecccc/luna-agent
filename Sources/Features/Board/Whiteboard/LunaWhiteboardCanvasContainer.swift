@@ -412,7 +412,7 @@ struct LunaWhiteboardEdgesLayer: View {
                     } label: {
                         if let label = edge.label, !label.isEmpty {
                             Text(label)
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.caption.weight(.semibold))
                                 .foregroundStyle(LunaColors.primaryText)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
@@ -424,7 +424,7 @@ struct LunaWhiteboardEdgesLayer: View {
                                 .frame(width: 18, height: 18)
                                 .overlay(
                                     Image(systemName: "arrow.right")
-                                        .font(.system(size: 8, weight: .bold))
+                                        .font(.caption2.weight(.bold))
                                         .foregroundStyle(LunaColors.secondaryText)
                                 )
                                 .overlay(Circle().strokeBorder(LunaColors.separator, lineWidth: 0.6))

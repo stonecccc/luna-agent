@@ -170,7 +170,7 @@ struct LunaLocationTrackDetailView: View {
 
     private func routeEndpointPin(_ label: String, _ color: Color) -> some View {
         VStack(spacing: 0) {
-            Text(label).font(.system(size: 11, weight: .bold)).foregroundStyle(.white).frame(width: 26, height: 26)
+            Text(label).font(.caption.weight(.bold)).foregroundStyle(.white).frame(width: 26, height: 26)
                 .background(color, in: Circle()).overlay(Circle().stroke(.white, lineWidth: 2)).shadow(color: .black.opacity(0.22), radius: 3, y: 1)
             TrianglePointer().fill(color).frame(width: 8, height: 5).offset(y: -1)
         }

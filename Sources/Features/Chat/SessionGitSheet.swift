@@ -187,7 +187,7 @@ public struct SessionGitToolbarButton: View {
                                 Text("⎇ Git").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
                                 Text("· 点此查看").font(.caption2.weight(.medium)).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
                             } else { Text("⎇ Git…").font(.caption2.weight(.medium)).foregroundStyle(LunaColors.secondaryText).lineLimit(1) }
-                            Image(systemName: "chevron.right").font(.system(size: 8.5, weight: .bold)).foregroundStyle(LunaColors.secondaryText.opacity(0.85))
+                            Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(LunaColors.secondaryText.opacity(0.85))
                         }
                         .padding(.horizontal, 9).padding(.vertical, 4.5)
                         .background(Capsule(style: .continuous).fill(hasDirtyChanges ? LunaColors.warning.opacity(0.12) : LunaColors.secondaryBackground))
@@ -266,7 +266,7 @@ struct SessionGitSheet: View {
                 } label: {
                     HStack(spacing: 5) {
                         Text("⎇ \(status.branch.isEmpty ? "HEAD" : status.branch)").font(.subheadline.weight(.medium)).foregroundStyle(LunaColors.accent).lineLimit(1)
-                        Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold)).foregroundStyle(LunaColors.accent)
+                        Image(systemName: "chevron.down").font(.caption2.weight(.bold)).foregroundStyle(LunaColors.accent)
                     }.padding(.horizontal, 10).padding(.vertical, 5).background(LunaColors.accent.opacity(0.12), in: Capsule())
                 }.disabled(store.isPerformingAction || branches.count <= 1)
                 Spacer(minLength: 4)
@@ -295,7 +295,7 @@ struct SessionGitSheet: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     HStack(spacing: 6) {
                                         Text(file.fileName).font(.subheadline.weight(.medium)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
-                                        if file.staged { Text("已暂存").font(.system(size: 10, weight: .semibold)).foregroundStyle(LunaColors.success).padding(.horizontal, 5).padding(.vertical, 1).background(LunaColors.success.opacity(0.14), in: Capsule()) }
+                                        if file.staged { Text("已暂存").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.success).padding(.horizontal, 5).padding(.vertical, 1).background(LunaColors.success.opacity(0.14), in: Capsule()) }
                                     }
                                     if let dir = file.directoryPath { Text(dir).font(.caption2).foregroundStyle(LunaColors.secondaryText).lineLimit(1).truncationMode(.middle) }
                                 }
@@ -380,7 +380,7 @@ private struct SessionGitDiffView: View {
                         if isTruncated { Text("内容较长，仅展示前段差异").font(.caption2.weight(.medium)).foregroundStyle(LunaColors.warning).padding(.horizontal, 12).padding(.bottom, 6) }
                         ForEach(Array(diffLines.enumerated()), id: \.offset) { _, line in
                             let st = lineStyle(for: line)
-                            Text(line.isEmpty ? " " : line).font(.system(size: 12, weight: st.isBold ? .semibold : .regular, design: .monospaced))
+                            Text(line.isEmpty ? " " : line).font(.system(.caption, design: .monospaced).weight(st.isBold ? .semibold : .regular))
                                 .foregroundStyle(st.foreground).padding(.horizontal, 12).padding(.vertical, 2).frame(maxWidth: .infinity, alignment: .leading).background(st.background)
                         }
                     }.frame(minWidth: 360, alignment: .leading).padding(.bottom, 20)

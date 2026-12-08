@@ -481,6 +481,8 @@ public struct LunaVideoScriptItem: Codable, Identifiable, Equatable, Sendable {
         return trimmedContent.count > 140 ? String(trimmedContent.prefix(140)) + "…" : trimmedContent
     }
 
+    private static let inlineLinkRegex = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\([^)]+\)"#)
+
     /// 将 Markdown 摘要/正文清洗为干净可读的纯文本，供折叠态预览与节点画布卡片展示，避免裸露 `###`/`**`/`>`/反引号源码。
     public static func stripMarkdownForSummary(_ raw: String) -> String {
         let normalized = raw
@@ -521,7 +523,7 @@ public struct LunaVideoScriptItem: Codable, Identifiable, Equatable, Sendable {
             }
             // 剥离行内链接 `[label](url)` -> `label`
             if line.contains("]("),
-               let linkRegex = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\([^)]+\)"#) {
+               let linkRegex = Self.inlineLinkRegex {
                 let ns = line as NSString
                 line = linkRegex.stringByReplacingMatches(in: line, range: NSRange(location: 0, length: ns.length), withTemplate: "$1")
             }
