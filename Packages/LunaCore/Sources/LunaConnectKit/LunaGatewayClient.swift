@@ -199,8 +199,8 @@ public enum LunaDirectRouteTier: String, Codable, CaseIterable, Sendable, Equata
 
     public var displayName: String {
         switch self {
-        case .lan: return "家里局域网直连"
-        case .ipv6Domain, .ipv6Literal: return "家庭直连"
+        case .lan: return "局域网直连"
+        case .ipv6Domain, .ipv6Literal: return "IPv6 直连"
         case .relay: return "云端中转"
         }
     }
@@ -500,6 +500,8 @@ public struct LunaGatewayDiagnosticsSnapshot: Codable, Equatable, Sendable {
 public actor LunaGatewayClient {
     public private(set) var defaults: LunaDirectEndpointDefaults
     public let nodeId: String?
+    private let transportPoolId: String
+    private let ownsExclusiveTransportPool: Bool
     public let pingPath: String
     private let customSession: URLSession?
     private let customPingSession: URLSession?
@@ -597,7 +599,16 @@ public actor LunaGatewayClient {
     ) {
         self.defaults = defaults
         let trimmedNodeId = nodeId?.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.nodeId = (trimmedNodeId?.isEmpty == false) ? trimmedNodeId : nil
+        if let trimmed = trimmedNodeId, !trimmed.isEmpty {
+            self.nodeId = trimmed
+            self.transportPoolId = trimmed
+            self.ownsExclusiveTransportPool = false
+        } else {
+            let exclusiveId = "exclusive-\(UUID().uuidString)"
+            self.nodeId = exclusiveId
+            self.transportPoolId = exclusiveId
+            self.ownsExclusiveTransportPool = true
+        }
         self.pingPath = pingPath
         self.customSession = session
         self.customPingSession = pingSession ?? session
@@ -609,13 +620,9 @@ public actor LunaGatewayClient {
         self.onRouteSelected = onRouteSelected
         self.onRouteFailover = onRouteFailover
 
-        if usesSharedTransport && !defaults.endpoints.isEmpty {
-            for ep in defaults.endpoints where ep.certFingerprint != nil {
-                LunaDirectTLSPinningStore.shared.registerPin(
-                    urlString: ep.baseURL.absoluteString,
-                    fingerprint: ep.certFingerprint
-                )
-            }
+        if usesSharedTransport {
+            let pool = LunaNetworkTransport.shared.nodePool(for: self.transportPoolId)
+            pool.pinStore.replacePins(from: defaults.endpoints.map { $0.toPairEndpointSpec() })
         }
 
         if startNetworkMonitor && defaults.isConfigured {
@@ -705,29 +712,25 @@ public actor LunaGatewayClient {
             NSWorkspace.shared.notificationCenter.removeObserver(token)
             #endif
         }
+        if ownsExclusiveTransportPool && usesSharedTransport {
+            LunaNetworkTransport.shared.removeNodePool(nodeId: transportPoolId)
+        }
     }
 
     private func activeSession(for profile: LunaGatewayRequestProfile) -> URLSession {
         if let customSession { return customSession }
-        if let nodeId {
-            let pool = LunaNetworkTransport.shared.nodePool(for: nodeId)
-            return profile == .longAI ? pool.gatewayLongAISession : pool.gatewayRPCSession
-        }
-        return profile == .longAI
-            ? LunaNetworkTransport.shared.gatewayLongAISession
-            : LunaNetworkTransport.shared.gatewayRPCSession
+        let pool = LunaNetworkTransport.shared.nodePool(for: transportPoolId)
+        return profile == .longAI ? pool.gatewayLongAISession : pool.gatewayRPCSession
     }
 
     private var activeSSESession: URLSession {
         if let customSession { return customSession }
-        if let nodeId { return LunaNetworkTransport.shared.nodePool(for: nodeId).sseSession }
-        return LunaNetworkTransport.shared.sseSession
+        return LunaNetworkTransport.shared.nodePool(for: transportPoolId).sseSession
     }
 
     private var activeProbeSession: URLSession {
         if let customPingSession { return customPingSession }
-        if let nodeId { return LunaNetworkTransport.shared.nodePool(for: nodeId).probeSession }
-        return LunaNetworkTransport.shared.probeSession
+        return LunaNetworkTransport.shared.nodePool(for: transportPoolId).probeSession
     }
 
     /// 返回指定请求画像实际使用的底层 `URLSessionConfiguration`（供单测与诊断核验超时天花板与 `waitsForConnectivity`）。
@@ -737,10 +740,12 @@ public actor LunaGatewayClient {
 
     /// 供多节点并发验证与诊断读取当前节点的连接池代数（隔离节点互不影响）。
     public var activeTransportRouteGeneration: UInt64 {
-        if let nodeId {
-            return LunaNetworkTransport.shared.nodePool(for: nodeId).routeGeneration
-        }
-        return LunaNetworkTransport.shared.routeGeneration
+        LunaNetworkTransport.shared.nodePool(for: transportPoolId).routeGeneration
+    }
+
+    /// 返回当前节点独占的 TLS SPKI 指纹表（用于多设备隔离验证与诊断，绝不污染全局 `.shared`）。
+    public var transportPinStore: LunaDirectTLSPinningStore {
+        LunaNetworkTransport.shared.nodePool(for: transportPoolId).pinStore
     }
 
     /// 最近一次连接池切网重置采用的模式（供测试与诊断核验软排空 vs 硬取消）。
@@ -761,13 +766,9 @@ public actor LunaGatewayClient {
     /// 动态热更新节点候选端点与 SPKI 证书指纹（IPv6 重拨 / Bonjour 发现 / Mesh 目录同步时秒级生效）。
     public func updateEndpoints(_ nextDefaults: LunaDirectEndpointDefaults) {
         self.defaults = nextDefaults
-        if usesSharedTransport && !nextDefaults.endpoints.isEmpty {
-            for ep in nextDefaults.endpoints where ep.certFingerprint != nil {
-                LunaDirectTLSPinningStore.shared.registerPin(
-                    urlString: ep.baseURL.absoluteString,
-                    fingerprint: ep.certFingerprint
-                )
-            }
+        if usesSharedTransport {
+            let pool = LunaNetworkTransport.shared.nodePool(for: transportPoolId)
+            pool.pinStore.replacePins(from: nextDefaults.endpoints.map { $0.toPairEndpointSpec() })
         }
         ipv6CircuitBreaker.reset()
         invalidateActiveRoute()
@@ -860,6 +861,8 @@ public actor LunaGatewayClient {
 
     public func invalidateActiveRoute() {
         routeStateGeneration &+= 1
+        inFlightResolveTask?.cancel()
+        inFlightResolveTask = nil
         activeEndpoint = nil
         lastVerifiedAt = nil
         lastActiveLatencyMs = nil
@@ -1017,11 +1020,7 @@ public actor LunaGatewayClient {
         lastSessionResetMode = resetMode
 
         if usesSharedTransport {
-            if let nodeId {
-                LunaNetworkTransport.shared.resetNodePoolForRouteSwitch(nodeId: nodeId, mode: resetMode)
-            } else {
-                LunaNetworkTransport.shared.resetAllSessionsForRouteSwitch(mode: resetMode)
-            }
+            LunaNetworkTransport.shared.resetNodePoolForRouteSwitch(nodeId: transportPoolId, mode: resetMode)
         }
 
         appendEvent(
@@ -1142,11 +1141,7 @@ public actor LunaGatewayClient {
         if isOnCellularOnly && prevActiveTier == .lan {
             lastSessionResetMode = .forceCancel
             if usesSharedTransport {
-                if let nodeId {
-                    LunaNetworkTransport.shared.resetNodePoolForRouteSwitch(nodeId: nodeId, mode: .forceCancel)
-                } else {
-                    LunaNetworkTransport.shared.resetAllSessionsForRouteSwitch(mode: .forceCancel)
-                }
+                LunaNetworkTransport.shared.resetNodePoolForRouteSwitch(nodeId: transportPoolId, mode: .forceCancel)
             }
             invalidateActiveRoute()
             appendEvent(action: "foreground_lan_invalidated_on_cellular", tier: .lan, detail: "sig=\(currentNetworkSignature)")
@@ -1157,14 +1152,21 @@ public actor LunaGatewayClient {
         }
 
         if networkChanged {
-            let mode: LunaSessionResetMode = (!isNetworkSatisfied && activeStreamCount == 0) ? .forceCancel : .gracefulDrain
+            let isStaleLANOnNetworkChange = (prevActiveTier == .lan)
+            let mode: LunaSessionResetMode = ((!isNetworkSatisfied && activeStreamCount == 0) || isStaleLANOnNetworkChange)
+                ? .forceCancel
+                : .gracefulDrain
             lastSessionResetMode = mode
             if usesSharedTransport {
-                if let nodeId {
-                    LunaNetworkTransport.shared.resetNodePoolForRouteSwitch(nodeId: nodeId, mode: mode)
-                } else {
-                    LunaNetworkTransport.shared.resetAllSessionsForRouteSwitch(mode: mode)
+                LunaNetworkTransport.shared.resetNodePoolForRouteSwitch(nodeId: transportPoolId, mode: mode)
+            }
+            if isStaleLANOnNetworkChange {
+                invalidateActiveRoute()
+                appendEvent(action: "foreground_lan_invalidated_on_network_change", tier: .lan, detail: "mode=\(mode.rawValue)|sig=\(currentNetworkSignature)")
+                if triggerProbe && isNetworkSatisfied {
+                    scheduleBackgroundReprobe()
                 }
+                return
             }
             appendEvent(action: "foreground_network_changed", tier: prevActiveTier, detail: "mode=\(mode.rawValue)")
         }
@@ -1244,6 +1246,7 @@ public actor LunaGatewayClient {
     public func probeLANUpgradeNow(now: Date = Date()) async -> LunaDirectRouteEndpoint? {
         guard isNetworkSatisfied, isOnWiFi, !isOnCellularOnly else { return nil }
         if activeEndpoint?.tier == .lan { return activeEndpoint }
+        let startGen = routeStateGeneration
         let lanCandidates = defaults.endpoints.filter { $0.tier == .lan }
         guard !lanCandidates.isEmpty else { return nil }
 
@@ -1260,17 +1263,19 @@ public actor LunaGatewayClient {
                 now: now
             )
             if outcome == .reachable {
+                guard startGen == routeStateGeneration,
+                      isNetworkSatisfied,
+                      isOnWiFi,
+                      !isOnCellularOnly else {
+                    return activeEndpoint
+                }
                 activeEndpoint = lan
                 lastVerifiedAt = now
                 lastActiveLatencyMs = latency
                 cancelRelayDirectRecoveryTask()
                 if usesSharedTransport {
                     lastSessionResetMode = .gracefulDrain
-                    if let nodeId {
-                        LunaNetworkTransport.shared.resetNodePoolForRouteSwitch(nodeId: nodeId, mode: .gracefulDrain)
-                    } else {
-                        LunaNetworkTransport.shared.resetAllSessionsForRouteSwitch(mode: .gracefulDrain)
-                    }
+                    LunaNetworkTransport.shared.resetNodePoolForRouteSwitch(nodeId: transportPoolId, mode: .gracefulDrain)
                 }
                 appendEvent(action: "lan_upgrade_success", tier: .lan, detail: "latencyMs=\(latency)")
                 onRouteSelected?(.lan)
@@ -1334,6 +1339,7 @@ public actor LunaGatewayClient {
         if let cur = activeEndpoint, cur.tier != .relay {
             return cur
         }
+        let startGen = routeStateGeneration
         let directCandidates = defaults.endpoints.filter { ep in
             switch ep.tier {
             case .lan:
@@ -1414,6 +1420,10 @@ public actor LunaGatewayClient {
         )
         guard allowSwitch else { return nil }
 
+        guard startGen == routeStateGeneration else {
+            return activeEndpoint
+        }
+
         if matched.tier == .ipv6Domain || matched.tier == .ipv6Literal {
             ipv6CircuitBreaker.applyProbeOutcome(
                 succeeded: true,
@@ -1463,7 +1473,7 @@ public actor LunaGatewayClient {
         cfg.timeoutIntervalForResource = timeoutIntervalForResource
         return URLSession(
             configuration: cfg,
-            delegate: LunaDirectTLSURLSessionDelegate.shared,
+            delegate: LunaNetworkTransport.shared.nodePool(for: transportPoolId).tlsDelegate,
             delegateQueue: nil
         )
     }
@@ -1524,6 +1534,7 @@ public actor LunaGatewayClient {
         candidates: [LunaDirectRouteEndpoint],
         now: Date
     ) async throws -> LunaDirectRouteEndpoint? {
+        let startGen = routeStateGeneration
         let probeSig = currentNetworkSignature
         let skipIPv6 = !pathSupportsIPv6 || ipv6CircuitBreaker.isOpen(networkSignature: probeSig, now: now)
 
@@ -1544,6 +1555,9 @@ public actor LunaGatewayClient {
             case .offline:
                 throw LunaGatewayError.offline
             case .reachable:
+                guard startGen == routeStateGeneration else {
+                    return activeEndpoint
+                }
                 if only.tier == .ipv6Domain || only.tier == .ipv6Literal {
                     ipv6CircuitBreaker.applyProbeOutcome(
                         succeeded: true,
@@ -1558,6 +1572,9 @@ public actor LunaGatewayClient {
                 onRouteSelected?(only.tier)
                 return only
             case .unreachable:
+                guard startGen == routeStateGeneration else {
+                    return activeEndpoint
+                }
                 if only.tier == .ipv6Domain || only.tier == .ipv6Literal {
                     ipv6CircuitBreaker.applyProbeOutcome(
                         succeeded: false,
@@ -1710,6 +1727,10 @@ public actor LunaGatewayClient {
 
         if offlineFlag.isOffline && winnerOutcome == nil {
             throw LunaGatewayError.offline
+        }
+
+        guard startGen == routeStateGeneration else {
+            return activeEndpoint
         }
 
         if let winnerOutcome,

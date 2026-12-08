@@ -39,6 +39,7 @@ FORBIDDEN_EXTENSIONS = {
 
 SKIP_DIRS = {
     ".git",
+    ".build",
     "node_modules",
     "DerivedData",
     "__pycache__",

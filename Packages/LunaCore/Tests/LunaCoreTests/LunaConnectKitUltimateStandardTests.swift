@@ -594,5 +594,297 @@ struct LunaConnectKitUltimateStandardTests {
             #expect(!probe.redactedTarget.contains("lan.home.local"))
             #expect(!probe.redactedTarget.contains("relay.example.test"))
         }
+        #expect(LunaDirectRouteTier.lan.displayName == "局域网直连")
+        #expect(LunaDirectRouteTier.ipv6Domain.displayName == "IPv6 直连")
+        #expect(LunaDirectRouteTier.ipv6Literal.displayName == "IPv6 直连")
+    }
+
+    // 11. 多设备并发隔离单测（P0-1 + P1-1）
+    @Test("11. 多设备并发隔离：同私网 IP 不同 SPKI 互不串台、并发三路竞速与 IPv6 熔断隔离、独占池 deinit 自动清理")
+    func multiDeviceConcurrentIsolationForTLSRouteGenerationAndCircuitBreaker() async throws {
+        UltimateMockURLProtocol.reset()
+        let sharedPrivateLAN = URL(string: "https://10.20.30.40:46619")!
+        let fpA = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let fpB = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+        // 11a. 默认不传 nodeId 自动分配独占隔离池，且同私网 host:port 的 SPKI 指纹在各自节点池完全隔离
+        let defaultsA = LunaDirectEndpointDefaults(
+            endpoints: [
+                LunaDirectRouteEndpoint(tier: .lan, baseURL: sharedPrivateLAN, certFingerprint: fpA),
+                LunaDirectRouteEndpoint(tier: .relay, baseURL: URL(string: "https://relay-a.example.test")!)
+            ],
+            expectedServerId: "srv-home"
+        )
+        let defaultsB = LunaDirectEndpointDefaults(
+            endpoints: [
+                LunaDirectRouteEndpoint(tier: .lan, baseURL: sharedPrivateLAN, certFingerprint: fpB),
+                LunaDirectRouteEndpoint(tier: .relay, baseURL: URL(string: "https://relay-b.example.test")!)
+            ],
+            expectedServerId: "srv-office"
+        )
+
+        var ephemeralPoolId: String?
+        do {
+            let clientA = LunaGatewayClient(
+                defaults: defaultsA,
+                startNetworkMonitor: false,
+                observeAppLifecycle: false
+            )
+            let clientB = LunaGatewayClient(
+                defaults: defaultsB,
+                nodeId: "office-node-\(UUID().uuidString)",
+                startNetworkMonitor: false,
+                observeAppLifecycle: false
+            )
+            let idA = await clientA.nodeId
+            let idB = await clientB.nodeId
+            ephemeralPoolId = idA
+            defer {
+                if let idB {
+                    LunaNetworkTransport.shared.removeNodePool(nodeId: idB)
+                }
+            }
+
+            #expect(idA != nil)
+            #expect(idA?.hasPrefix("exclusive-") == true)
+            #expect(idA != idB)
+            #expect(LunaNetworkTransport.shared.hasNodePool(for: idA!) == true)
+
+            let storeA = await clientA.transportPinStore
+            let storeB = await clientB.transportPinStore
+            #expect(storeA.expectedFingerprint(host: "10.20.30.40", port: 46619) == fpA)
+            #expect(storeB.expectedFingerprint(host: "10.20.30.40", port: 46619) == fpB)
+            #expect(LunaDirectTLSPinningStore.shared.expectedFingerprint(host: "10.20.30.40", port: 46619) == nil)
+
+            // 节点 A 替换端点清空自身 SPKI 钉扎，绝不误清节点 B
+            await clientA.updateEndpoints(
+                LunaDirectEndpointDefaults(
+                    endpoints: [LunaDirectRouteEndpoint(tier: .relay, baseURL: URL(string: "https://relay-a.example.test")!)],
+                    expectedServerId: "srv-home"
+                )
+            )
+            #expect(storeA.expectedFingerprint(host: "10.20.30.40", port: 46619) == nil)
+            #expect(storeB.expectedFingerprint(host: "10.20.30.40", port: 46619) == fpB)
+
+            // 节点 B 切网递增自身连接池代数，绝不改变节点 A 的连接池代数
+            let genABefore = await clientA.activeTransportRouteGeneration
+            let genBBefore = await clientB.activeTransportRouteGeneration
+            await clientB.handleNetworkPathUpdateForTesting(
+                isSatisfied: true,
+                isOnWiFi: true,
+                isOnCellularOnly: false,
+                supportsIPv6: true,
+                pathFingerprint: "wifi-1"
+            )
+            await clientB.handleNetworkPathUpdateForTesting(
+                isSatisfied: true,
+                isOnWiFi: false,
+                isOnCellularOnly: true,
+                supportsIPv6: true,
+                pathFingerprint: "cell-2"
+            )
+            let genAAfter = await clientA.activeTransportRouteGeneration
+            let genBAfter = await clientB.activeTransportRouteGeneration
+            #expect(genAAfter == genABefore)
+            #expect(genBAfter == genBBefore + 1)
+        }
+        // clientA 离开作用域触发 deinit，独占池应被自动清理
+        #expect(ephemeralPoolId != nil)
+        #expect(LunaNetworkTransport.shared.hasNodePool(for: ephemeralPoolId!) == false)
+
+        // 11b. 双节点同时三路并发竞速：节点 A IPv6 连续失败触发熔断，绝不影响节点 B 正常走 IPv6 直连
+        let raceDefaultsA = LunaDirectEndpointDefaults(
+            endpoints: [
+                LunaDirectRouteEndpoint(tier: .lan, baseURL: URL(string: "https://lan-a.home.local:46619")!, certFingerprint: fpA),
+                LunaDirectRouteEndpoint(tier: .ipv6Domain, baseURL: URL(string: "https://v6-node-a.example.test:46619")!),
+                LunaDirectRouteEndpoint(tier: .relay, baseURL: URL(string: "https://relay-node-a.example.test")!)
+            ],
+            expectedServerId: "srv-a"
+        )
+        let raceDefaultsB = LunaDirectEndpointDefaults(
+            endpoints: [
+                LunaDirectRouteEndpoint(tier: .lan, baseURL: URL(string: "https://lan-b.office.local:46619")!, certFingerprint: fpB),
+                LunaDirectRouteEndpoint(tier: .ipv6Domain, baseURL: URL(string: "https://v6-node-b.example.test:46619")!),
+                LunaDirectRouteEndpoint(tier: .relay, baseURL: URL(string: "https://relay-node-b.example.test")!)
+            ],
+            expectedServerId: "srv-b"
+        )
+
+        UltimateMockURLProtocol.handler = { req in
+            let url = req.url!
+            let host = url.host ?? ""
+            if host == "lan-a.home.local" || host == "lan-b.office.local" || host == "v6-node-a.example.test" {
+                throw URLError(.cannotConnectToHost)
+            }
+            if host == "relay-node-a.example.test" {
+                return (
+                    HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+                    Data("{\"ok\":true,\"serverId\":\"srv-a\"}".utf8)
+                )
+            }
+            if host == "v6-node-b.example.test" || host == "relay-node-b.example.test" {
+                return (
+                    HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+                    Data("{\"ok\":true,\"serverId\":\"srv-b\"}".utf8)
+                )
+            }
+            throw URLError(.cannotFindHost)
+        }
+
+        let raceClientA = LunaGatewayClient(
+            defaults: raceDefaultsA,
+            nodeId: "race-node-a",
+            session: makeMockSession(),
+            startNetworkMonitor: false,
+            observeAppLifecycle: false,
+            cellularFollowUpDelayMs: 0,
+            directRecoveryProbeIntervalSeconds: 0
+        )
+        let raceClientB = LunaGatewayClient(
+            defaults: raceDefaultsB,
+            nodeId: "race-node-b",
+            session: makeMockSession(),
+            startNetworkMonitor: false,
+            observeAppLifecycle: false,
+            cellularFollowUpDelayMs: 0,
+            directRecoveryProbeIntervalSeconds: 0
+        )
+
+        let baseTime = Date(timeIntervalSince1970: 1_700_600_000)
+        await raceClientA.handleNetworkPathUpdateForTesting(
+            isSatisfied: true,
+            isOnWiFi: false,
+            isOnCellularOnly: true,
+            supportsIPv6: true,
+            pathFingerprint: "cell-a",
+            now: baseTime
+        )
+        await raceClientB.handleNetworkPathUpdateForTesting(
+            isSatisfied: true,
+            isOnWiFi: false,
+            isOnCellularOnly: true,
+            supportsIPv6: true,
+            pathFingerprint: "cell-b",
+            now: baseTime
+        )
+
+        // 并发跑 3 轮：节点 A 的 IPv6 连续 3 次失败后熔断，节点 B 每次都稳定走 IPv6 直连
+        for round in 1...3 {
+            let probeTime = baseTime.addingTimeInterval(Double(round) * 10.0)
+            async let tierA = raceClientA.resolveBestEndpoint(forceRefresh: true, now: probeTime)?.tier
+            async let tierB = raceClientB.resolveBestEndpoint(forceRefresh: true, now: probeTime)?.tier
+            let (resA, resB) = try await (tierA, tierB)
+            #expect(resA == .relay)
+            #expect(resB == .ipv6Domain)
+        }
+
+        let diagA = await raceClientA.diagnosticsSnapshot(now: baseTime.addingTimeInterval(35))
+        let diagB = await raceClientB.diagnosticsSnapshot(now: baseTime.addingTimeInterval(35))
+        #expect(diagA.ipv6Circuit.isOpen == true)
+        #expect(diagA.ipv6CircuitRemainingSeconds > 0)
+        #expect(diagB.ipv6Circuit.isOpen == false)
+        #expect(diagB.ipv6Circuit.consecutiveFailures == 0)
+        #expect(diagB.ipv6CircuitRemainingSeconds == 0)
+    }
+
+    // 12. 换 Wi-Fi 回前台作废旧 .lan 路由 + 过时代际写回竞态防线（P1-2 + P1-3）
+    @Test("12. 家 Wi-Fi 锁屏到公司 Wi-Fi 回前台立即作废旧 .lan，且切网期间过时探测结果绝不写回")
+    func switchingWiFiInBackgroundInvalidatesStaleLANAndBlocksStaleWriteBack() async throws {
+        UltimateMockURLProtocol.reset()
+        let lan = LunaDirectRouteEndpoint(tier: .lan, baseURL: URL(string: "https://lan.home.local:46619")!, certFingerprint: sampleFP)
+        let ipv6 = LunaDirectRouteEndpoint(tier: .ipv6Domain, baseURL: URL(string: "https://v6.example.test:46619")!)
+        let relay = LunaDirectRouteEndpoint(tier: .relay, baseURL: URL(string: "https://relay.example.test")!)
+        let defaults = LunaDirectEndpointDefaults(endpoints: [lan, ipv6, relay], expectedServerId: "srv-1")
+
+        final class NetworkPhase: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _lanReachable = true
+            private var _lanDelaySeconds: TimeInterval = 0
+            func set(lanReachable: Bool, lanDelaySeconds: TimeInterval = 0) {
+                lock.lock()
+                _lanReachable = lanReachable
+                _lanDelaySeconds = lanDelaySeconds
+                lock.unlock()
+            }
+            var snapshot: (lanReachable: Bool, lanDelaySeconds: TimeInterval) {
+                lock.lock()
+                defer { lock.unlock() }
+                return (_lanReachable, _lanDelaySeconds)
+            }
+        }
+        let phase = NetworkPhase()
+
+        UltimateMockURLProtocol.handler = { req in
+            let url = req.url!
+            let state = phase.snapshot
+            if url.host == "lan.home.local" {
+                if state.lanDelaySeconds > 0 {
+                    Thread.sleep(forTimeInterval: state.lanDelaySeconds)
+                }
+                if !state.lanReachable {
+                    throw URLError(.cannotConnectToHost)
+                }
+            }
+            return (
+                HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+                Data("{\"ok\":true,\"serverId\":\"srv-1\"}".utf8)
+            )
+        }
+
+        let client = LunaGatewayClient(
+            defaults: defaults,
+            nodeId: "wifi-switch-test",
+            session: makeMockSession(),
+            startNetworkMonitor: false,
+            observeAppLifecycle: false,
+            cellularFollowUpDelayMs: 0,
+            directRecoveryProbeIntervalSeconds: 0
+        )
+
+        // 12a. 在家 Wi-Fi 选通 .lan
+        await client.handleNetworkPathUpdateForTesting(
+            isSatisfied: true,
+            isOnWiFi: true,
+            isOnCellularOnly: false,
+            supportsIPv6: true,
+            pathFingerprint: "wifi-home-ssid"
+        )
+        let homeSelected = try await client.resolveBestEndpoint(forceRefresh: true)
+        #expect(homeSelected?.tier == .lan)
+
+        // 锁屏到公司连上公司 Wi-Fi（仍为 Wi-Fi，但路径指纹改变）后回前台
+        phase.set(lanReachable: false)
+        await client.notifyAppDidBecomeActiveForTesting(
+            triggerProbe: false,
+            isSatisfied: true,
+            isOnWiFi: true,
+            isOnCellularOnly: false,
+            supportsIPv6: true,
+            pathFingerprint: "wifi-office-ssid"
+        )
+        #expect(await client.currentTier == nil)
+        #expect(await client.lastTransportResetMode == .forceCancel)
+        let diagAfterSwitch = await client.diagnosticsSnapshot()
+        #expect(diagAfterSwitch.recentEvents.contains(where: { $0.action == "foreground_lan_invalidated_on_network_change" }))
+
+        // 公司 Wi-Fi 下重新选路应无缝切到 IPv6 直连
+        let officeSelected = try await client.resolveBestEndpoint(forceRefresh: true)
+        #expect(officeSelected?.tier == .ipv6Domain)
+
+        // 12b. 过时代际写回竞态防线：发起慢速 probeLANUpgradeNow 期间切网到 5G 蜂窝，旧 .lan 探通结果绝不能写回 activeEndpoint
+        phase.set(lanReachable: true, lanDelaySeconds: 0.15)
+        let upgradeTask = Task {
+            await client.probeLANUpgradeNow()
+        }
+        try? await Task.sleep(for: .milliseconds(30))
+        await client.handleNetworkPathUpdateForTesting(
+            isSatisfied: true,
+            isOnWiFi: false,
+            isOnCellularOnly: true,
+            supportsIPv6: true,
+            pathFingerprint: "cell-after-upgrade-start"
+        )
+        _ = await upgradeTask.value
+        #expect(await client.currentTier != .lan)
     }
 }
