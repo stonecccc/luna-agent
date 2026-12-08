@@ -497,5 +497,18 @@ expect(videoCompSwift.contains("private struct LunaInlineAVPlayerLayerView: UIVi
 expect(videoCompSwift.contains("LunaInlineVideoPlaybackStage(") && videoCompSwift.contains("Slider(") && videoCompSwift.contains("onPlaybackFailed:"), "内联视频播放具备原生可拖动进度条、播放暂停、静音、全屏与失败大白话回调")
 expect(videoCompSwift.contains("private static func ensurePlayableExtensionURL(for rawURL: URL) -> URL") && videoCompSwift.contains("private static func isPlayableLocalVideo(at url: URL) async -> Bool") && videoCompSwift.contains("forceRedownload: true"), "本地缓存视频自动保障 .mp4 等有效扩展名并校验 AVURLAsset 可播性，损坏缓存自动重下")
 
-print("▶ 20. 总结：通过 \(passed) 项，失败 \(failed) 项")
+print("▶ 20. 独立「定妆」模块（人物主角/配角 + 场景动态背景多角度参考）与老项目向后兼容")
+let lookbookSwift = (try? String(contentsOf: root.appendingPathComponent("Sources/Features/Chat/VideoStudio/VideoStudioLookbookView.swift"), encoding: .utf8)) ?? ""
+expect(!lookbookSwift.isEmpty, "独立定妆模块源码 VideoStudioLookbookView.swift 存在且非空")
+expect(workbenchSwift.contains("case lookbook = \"定妆\"") && workbenchSwift.contains("if effectiveViewMode == .lookbook {") && workbenchSwift.contains("LunaVideoLookbookModuleView("), "视频工坊顶栏与主画布支持独立「定妆」模块与分镜/画布并列切换")
+expect(workbenchSwift.contains("if activeProject?.isCastingStage == true { return .lookbook }"), "处于定妆阶段时自动默认进入独立定妆模块，首屏一步直达")
+expect(lookbookSwift.contains("Label(\"人物定妆\"") && lookbookSwift.contains("Label(\"场景 · 动态背景参考\"") && lookbookSwift.contains("characterSubgroup(title: \"主角\"") && lookbookSwift.contains("characterSubgroup(title: \"配角\""), "独立定妆模块清晰分为「人物（主角/配角）」与「场景（动态背景参考）」两个子区块")
+expect(lookbookSwift.contains("struct LunaVideoLookbookInspectSheet: View") && lookbookSwift.contains("LunaZoomableMediaContainer(") && lookbookSwift.contains("PhotosPicker("), "定妆大图预览弹窗支持双指缩放、多角度切换、一键确认与附参考图单独重画")
+expect(lookbookSwift.contains("当前项目暂未单独拆分场景定妆") && lookbookSwift.contains("补做多角度场景"), "老项目缺少场景定妆数据时平滑兼容显示已有定妆照并给出一键补做入口")
+expect(videoModelsSwift.contains("public enum LunaVideoLookbookRole") && videoModelsSwift.contains("public struct LunaVideoSceneAngleRef") && videoModelsSwift.contains("public struct LunaVideoSceneLookbookItem") && videoModelsSwift.contains("public struct LunaVideoLookbookSnapshot"), "视频项目模型支持人物角色分层与场景多角度动态背景结构")
+expect(videoModelsSwift.contains("public var effectiveCharacterLookbookItems: [LunaVideoCastOption]") && videoModelsSwift.contains("public var effectiveSceneLookbookItems: [LunaVideoSceneLookbookItem]") && videoModelsSwift.contains("public func applyingSelectedScene(sceneId: String) -> LunaVideoProjectSnapshot"), "LunaVideoProjectSnapshot 提供人物/场景合并去重与场景乐观选中更新")
+expect(videoModelsSwift.contains("case redrawCast = \"redraw_cast\"") && videoModelsSwift.contains("case selectScene = \"select_scene\"") && videoModelsSwift.contains("case redrawScene = \"redraw_scene\""), "静默动作载荷支持人物重画、场景确认与场景重画")
+expect(videoStoreSwift.contains("public func applyOptimisticSceneSelection(projectId: String, sceneId: String)") && videoStoreSwift.contains("if summary.lookbook != nil && cached.lookbook != summary.lookbook { return true }"), "LunaVideoProjectStore 支持场景乐观选中与定妆详情缓存自动失效")
+
+print("▶ 21. 总结：通过 \(passed) 项，失败 \(failed) 项")
 if failed > 0 { exit(1) }
