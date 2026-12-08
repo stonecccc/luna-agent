@@ -124,8 +124,7 @@ struct LunaInboxView: View {
         HStack(spacing: 10) {
             LunaLivePrimaryBotAvatar(size: 30)
             Text(mainBot?.name ?? maus.primaryBotName).font(.headline.weight(.bold)).foregroundStyle(LunaColors.primaryText); Spacer()
-            LunaConnectionStatusLight()
-            LunaNotificationBellButton()
+            LunaNetworkTrafficLightButton()
             Button { showSettings = true } label: {
                 Image(systemName: "slider.horizontal.3").font(.subheadline.weight(.medium)).foregroundStyle(LunaColors.primaryText)
                     .frame(width: 30, height: 30).background(LunaColors.secondaryBackground, in: Circle())

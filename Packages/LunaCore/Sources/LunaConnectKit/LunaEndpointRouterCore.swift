@@ -1102,6 +1102,8 @@ public enum LunaEndpointRaceSelector {
 
 public enum LunaHappyEyeballsRacer {
     public static let defaultLeadWindowMs: Int = 250
+    /// 直连（局域网 / IPv6）优先等待窗口：即使公网中转先返回，也最多等待在途直连 1500ms，只要直连可用即优先走直连
+    public static let directPreferenceWindowMs: Int = 1500
     public static let defaultTier1DelayMs: Int = 0
     public static let defaultTier2DelayMs: Int = 200
     public static let defaultTier3DelayMs: Int = 500
@@ -1386,6 +1388,8 @@ public enum LunaHappyEyeballsRacer {
             var pendingTier1 = tier1Specs.count
             var pendingTier2 = tier2Specs.count
             var remainingTotal = active.count
+            var pendingRelayFallback: LunaEndpointProbeOutcome? = nil
+            var directPreferenceTimerStarted = false
 
             func launchTier(_ specs: [LunaPairEndpointSpec]) {
                 for cand in specs {
@@ -1434,7 +1438,10 @@ public enum LunaHappyEyeballsRacer {
             while let event = await group.next() {
                 switch event {
                 case .leadWindowElapsed:
-                    break
+                    if let fallback = pendingRelayFallback {
+                        group.cancelAll()
+                        return fallback
+                    }
 
                 case .wakeTier(let tier):
                     if tier == 2, !startedTier2, !tier2Specs.isEmpty {
@@ -1455,8 +1462,39 @@ public enum LunaHappyEyeballsRacer {
                     }
 
                     if isOutcomeAuthorized(outcome, expectedEnvId: expectedEnvId, expectedServerId: expectedServerId) {
+                        if outcome.endpoint.kind.isDirectChannel {
+                            // 直连（LAN / IPv6）一旦连通立刻胜出，取消中转与低优先级探测
+                            group.cancelAll()
+                            return outcome
+                        }
+                        // 公网中转先返回时：若仍有直连（LAN / IPv6）在途，暂存中转兜底并最多等待 directPreferenceWindowMs（1500ms），绝不抢跑扼杀 IPv6 握手
+                        if pendingRelayFallback == nil || outcome.latencyMs < (pendingRelayFallback?.latencyMs ?? Int.max) {
+                            pendingRelayFallback = outcome
+                        }
+                        let hasDirectPending = pendingTier1 > 0 || pendingTier2 > 0
+                        if !hasDirectPending {
+                            group.cancelAll()
+                            return pendingRelayFallback
+                        }
+                        if !startedTier2 && pendingTier1 == 0 && !tier2Specs.isEmpty {
+                            startedTier2 = true
+                            launchTier(tier2Specs)
+                        }
+                        if !directPreferenceTimerStarted {
+                            directPreferenceTimerStarted = true
+                            let waitMs = directPreferenceWindowMs
+                            group.addTask {
+                                try? await Task.sleep(nanoseconds: UInt64(waitMs) * 1_000_000)
+                                return .leadWindowElapsed
+                            }
+                        }
+                        continue
+                    }
+
+                    // 直连全部结束且无一可用时，若有已连通的中转兜底则立即返回（零干等）
+                    if let fallback = pendingRelayFallback, pendingTier1 == 0, pendingTier2 == 0 {
                         group.cancelAll()
-                        return outcome
+                        return fallback
                     }
 
                     // 高层级全部失败后，立即提前唤醒下一层级（不干等阶梯定时器）
@@ -1470,11 +1508,11 @@ public enum LunaHappyEyeballsRacer {
 
                     if remainingTotal <= 0 {
                         group.cancelAll()
-                        return nil
+                        return pendingRelayFallback
                     }
                 }
             }
-            return nil
+            return pendingRelayFallback
         }
     }
 }
@@ -1603,6 +1641,11 @@ public struct LunaIPv6CircuitBreaker: Sendable {
         graceUntil = nil
     }
 
+    public func remainingCooldownSeconds(now: Date = Date()) -> Int {
+        guard let until = openUntil, until > now else { return 0 }
+        return max(1, Int(ceil(until.timeIntervalSince(now))))
+    }
+
     public mutating func reset() {
         consecutiveFailures = 0
         tripCount = 0
@@ -1613,7 +1656,8 @@ public struct LunaIPv6CircuitBreaker: Sendable {
 
 public enum LunaRouteHysteresisPolicy {
     /// 当前通道健康（SSE 在线且延迟 < 1500ms）时，避免同层/相邻层抖动切流：
-    /// - 局域网（LAN/Bonjour）胜出时立即切回极速直连；
+    /// - 局域网（LAN/Bonjour）或 IPv6 直连胜出（且延迟 < 1500ms）时，立即从公网中转切回直连，杜绝粘在中转；
+    /// - 当前已在直连且健康时，不降级到公网中转；
     /// - 否则需连续 2 次探测延迟降低 >= 40% 且绝对差 >= 150ms 才允许切换。
     public static func shouldSwitchRoute(
         currentKind: LunaPairEndpointKind?,
@@ -1627,8 +1671,15 @@ public enum LunaRouteHysteresisPolicy {
         if candidateKind.isLocalNetwork && !curKind.isLocalNetwork {
             return true
         }
+        if candidateKind.isDirectChannel && !curKind.isDirectChannel && candidateLatencyMs < 1500 {
+            return true
+        }
         if curKind.isLocalNetwork && !candidateKind.isLocalNetwork {
             // 当前局域网健康时不降级到远程
+            return false
+        }
+        if curKind.isDirectChannel && !candidateKind.isDirectChannel {
+            // 当前 IPv6/局域网直连健康时不降级到公网中转
             return false
         }
         guard let curMs = currentLatencyMs, curMs < 1500 else { return true }

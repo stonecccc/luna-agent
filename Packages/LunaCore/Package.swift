@@ -10,20 +10,31 @@ let package = Package(
     ],
     products: [
         .library(
+            name: "LunaConnectKit",
+            targets: ["LunaConnectKit"]
+        ),
+        .library(
             name: "LunaCore",
             targets: ["LunaCore"]
         )
     ],
     targets: [
         .target(
+            name: "LunaConnectKit",
+            swiftSettings: [
+                .swiftLanguageMode(.v6)
+            ]
+        ),
+        .target(
             name: "LunaCore",
+            dependencies: ["LunaConnectKit"],
             swiftSettings: [
                 .swiftLanguageMode(.v6)
             ]
         ),
         .testTarget(
             name: "LunaCoreTests",
-            dependencies: ["LunaCore"],
+            dependencies: ["LunaCore", "LunaConnectKit"],
             swiftSettings: [
                 .swiftLanguageMode(.v6)
             ]

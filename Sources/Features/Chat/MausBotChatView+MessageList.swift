@@ -23,7 +23,7 @@ extension LunaMausBotChatView {
                     .buttonStyle(LunaTactileButtonStyle(scale: 0.93))
                     .accessibilityLabel("切换主助手形象")
                 } else if embedded {
-                    LunaConnectionStatusLight()
+                    LunaMausBotAvatar(bot: bot, size: 30)
                 } else {
                     Circle().fill(maus.connectionHealth == .green ? LunaColors.success : LunaColors.warning).frame(width: 7, height: 7)
                 }
@@ -123,7 +123,7 @@ extension LunaMausBotChatView {
                 }
 
                 if embedded {
-                    LunaNotificationBellButton()
+                    LunaNetworkTrafficLightButton()
                 }
 
                 if embedded, let onOpenSettings {
