@@ -137,7 +137,7 @@ struct LunaChatCollectionView: UIViewRepresentable {
     let bridge: LunaChatCollectionBridge
     let onNearBottomChanged: (Bool) -> Void
     let onUserScrolledUp: () -> Void
-    let onUnreadBelowDetected: () -> Void
+    let onUnreadBelowDetected: (Int) -> Void
     let onLoadOlder: () -> Void
     let onRefresh: () async -> Void
 
@@ -207,6 +207,9 @@ struct LunaChatCollectionView: UIViewRepresentable {
         private var reportedNearBottom: Bool = true
         private var hasPerformedInitialPin: Bool = false
         private var lastLoadOlderTriggerAt: Date = .distantPast
+        private var focusState: LunaChatScrollFocusState = .followingBottom
+        private var dragStartOffsetY: CGFloat = 0
+        private var isTrackingUserDrag: Bool = false
 
         init(parent: LunaChatCollectionView) {
             self.parent = parent
@@ -274,8 +277,10 @@ struct LunaChatCollectionView: UIViewRepresentable {
             let prependAnchorId = threadSwitched
                 ? nil
                 : LunaChatCollectionAnchorPolicy.detectPrependAnchor(oldMessageIds: oldMessageIds, newMessageIds: newMessageIds)
-            let appendedNewTail = !threadSwitched
-                && LunaChatCollectionAnchorPolicy.didAppendNewTailMessage(oldMessageIds: oldMessageIds, newMessageIds: newMessageIds)
+            let appendedTailCount = threadSwitched
+                ? 0
+                : LunaChatCollectionAnchorPolicy.appendedTailMessageCount(oldMessageIds: oldMessageIds, newMessageIds: newMessageIds)
+            let appendedNewTail = appendedTailCount > 0
             let initialHydration = !threadSwitched && oldMessageIds.isEmpty && !newMessageIds.isEmpty
 
             // 构建新渲染表并计算真正需要 reconfigure 的条目（未变行 0 重绘）
@@ -314,6 +319,8 @@ struct LunaChatCollectionView: UIViewRepresentable {
 
             if threadSwitched {
                 hasPerformedInitialPin = false
+                focusState = .followingBottom
+                isTrackingUserDrag = false
                 cv.isPinnedToBottom = true
                 reportedNearBottom = true
             }
@@ -341,6 +348,7 @@ struct LunaChatCollectionView: UIViewRepresentable {
                     hasPerformedInitialPin = true
                     cv.isPinnedToBottom = false
                     updateNearBottomIfNeeded(false)
+                    focusState = .readingHistory
                     if let anchorIndexPath = dataSource?.indexPath(for: .message(anchorId)),
                        let oldAttrs = cv.layoutAttributesForItem(at: anchorIndexPath) {
                         // 上滑加载更早历史：锁定原首条消息相对视口顶部的距离，插入后瞬间补偿偏移，画面纹丝不动
@@ -377,13 +385,18 @@ struct LunaChatCollectionView: UIViewRepresentable {
             // 首次进入会话或首屏历史落盘：0ms 立即落底
             if (threadSwitched || initialHydration || !hasPerformedInitialPin), !newMessageIds.isEmpty {
                 hasPerformedInitialPin = true
+                focusState = .followingBottom
                 cv.isPinnedToBottom = true
                 scrollToBottomImmediate(cv)
             } else if appendedNewTail {
-                if cv.isPinnedToBottom {
+                let userInteracting = cv.isTracking || cv.isDragging || cv.isDecelerating
+                if LunaChatCollectionAnchorPolicy.shouldAutoFollowOnTailEvent(
+                    focusState: focusState,
+                    isUserInteracting: userInteracting
+                ), cv.isPinnedToBottom {
                     scrollToBottomImmediate(cv)
                 } else {
-                    parent.onUnreadBelowDetected()
+                    parent.onUnreadBelowDetected(appendedTailCount)
                 }
             }
 
@@ -397,10 +410,12 @@ struct LunaChatCollectionView: UIViewRepresentable {
         private func executeScrollCommand(_ cmd: LunaChatScrollCommand, on cv: LunaBottomAnchoredCollectionView) {
             switch cmd.target {
             case .bottom(let animated):
+                focusState = LunaChatCollectionAnchorPolicy.nextFocusStateOnUserSendOrJumpBottom()
                 cv.isPinnedToBottom = true
                 updateNearBottomIfNeeded(true)
                 scrollToBottom(cv, animated: animated)
             case .item(let targetId, let animated):
+                focusState = LunaChatCollectionAnchorPolicy.nextFocusStateOnLocateAnchor()
                 cv.isPinnedToBottom = false
                 updateNearBottomIfNeeded(false)
                 cv.layoutIfNeeded()
@@ -445,9 +460,12 @@ struct LunaChatCollectionView: UIViewRepresentable {
             if abs(cv.contentOffset.y - targetY) > 0.5 {
                 cv.setContentOffset(CGPoint(x: cv.contentOffset.x, y: targetY), animated: false)
             }
-            // 首帧自撑高 Cell 测完高度后做一次静默零动画校准（仅在仍贴底且未触屏时生效）
+            // 首帧自撑高 Cell 测完高度后做一次静默零动画校准（仅在仍贴底且未触屏/惯性滑行时生效）
             DispatchQueue.main.async { [weak self, weak cv] in
-                guard let self, let cv, cv.isPinnedToBottom, !cv.isTracking, !cv.isDragging else { return }
+                guard let self, let cv,
+                      self.focusState == .followingBottom,
+                      cv.isPinnedToBottom,
+                      !cv.isTracking, !cv.isDragging, !cv.isDecelerating else { return }
                 cv.layoutIfNeeded()
                 let settledY = LunaChatCollectionAnchorPolicy.maxBottomOffsetY(
                     contentHeight: cv.contentSize.height,
@@ -488,13 +506,16 @@ struct LunaChatCollectionView: UIViewRepresentable {
 
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
             guard let cv = scrollView as? LunaBottomAnchoredCollectionView else { return }
-            let near = LunaChatCollectionAnchorPolicy.isNearBottom(
+            dragStartOffsetY = cv.contentOffset.y
+            isTrackingUserDrag = true
+            let distance = LunaChatCollectionAnchorPolicy.distanceFromBottom(
                 contentHeight: cv.contentSize.height,
                 contentOffsetY: cv.contentOffset.y,
                 viewportHeight: cv.bounds.height,
                 bottomInset: cv.adjustedContentInset.bottom
             )
-            if !near {
+            if distance > LunaChatCollectionAnchorPolicy.leaveBottomDistance {
+                focusState = .readingHistory
                 cv.isPinnedToBottom = false
             }
         }
@@ -504,7 +525,7 @@ struct LunaChatCollectionView: UIViewRepresentable {
             guard !cv.isApplyingPrependAdjustment, !cv.isAdjustingBottomOffset else { return }
 
             let userActive = cv.isTracking || cv.isDragging || cv.isDecelerating
-            let near = LunaChatCollectionAnchorPolicy.isNearBottom(
+            let distance = LunaChatCollectionAnchorPolicy.distanceFromBottom(
                 contentHeight: cv.contentSize.height,
                 contentOffsetY: cv.contentOffset.y,
                 viewportHeight: cv.bounds.height,
@@ -512,16 +533,27 @@ struct LunaChatCollectionView: UIViewRepresentable {
             )
 
             if userActive {
-                if !near {
-                    if cv.isPinnedToBottom {
-                        cv.isPinnedToBottom = false
+                let upwardDelta = isTrackingUserDrag ? max(0, dragStartOffsetY - cv.contentOffset.y) : 0
+                let next = LunaChatCollectionAnchorPolicy.nextFocusStateOnUserScroll(
+                    current: focusState,
+                    distanceFromBottom: distance,
+                    upwardDelta: upwardDelta,
+                    isUserInteracting: true,
+                    isSettled: false
+                )
+                if next != focusState {
+                    focusState = next
+                    cv.isPinnedToBottom = next.isPinnedToBottom
+                    if !next.isPinnedToBottom {
                         let cb = parent.onUserScrolledUp
                         DispatchQueue.main.async { cb() }
+                        updateNearBottomIfNeeded(false)
+                    } else {
+                        updateNearBottomIfNeeded(true)
                     }
+                } else if !focusState.isPinnedToBottom {
+                    cv.isPinnedToBottom = false
                     updateNearBottomIfNeeded(false)
-                } else {
-                    cv.isPinnedToBottom = true
-                    updateNearBottomIfNeeded(true)
                 }
 
                 // 上滑接近顶部时静默触发游标分页拉取更早 40 条
@@ -542,6 +574,23 @@ struct LunaChatCollectionView: UIViewRepresentable {
             }
         }
 
+        func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
+            guard let cv = scrollView as? LunaBottomAnchoredCollectionView else { return true }
+            focusState = LunaChatCollectionAnchorPolicy.nextFocusStateOnStatusBarScrollToTop()
+            cv.isPinnedToBottom = false
+            updateNearBottomIfNeeded(false)
+            let cb = parent.onUserScrolledUp
+            DispatchQueue.main.async { cb() }
+            return true
+        }
+
+        func scrollViewDidScrollToTop(_ scrollView: UIScrollView) {
+            guard let cv = scrollView as? LunaBottomAnchoredCollectionView else { return }
+            focusState = LunaChatCollectionAnchorPolicy.nextFocusStateOnStatusBarScrollToTop()
+            cv.isPinnedToBottom = false
+            updateNearBottomIfNeeded(false)
+        }
+
         func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
             syncSettledBottomState(scrollView)
         }
@@ -554,14 +603,23 @@ struct LunaChatCollectionView: UIViewRepresentable {
 
         private func syncSettledBottomState(_ scrollView: UIScrollView) {
             guard let cv = scrollView as? LunaBottomAnchoredCollectionView else { return }
-            let near = LunaChatCollectionAnchorPolicy.isNearBottom(
+            isTrackingUserDrag = false
+            let distance = LunaChatCollectionAnchorPolicy.distanceFromBottom(
                 contentHeight: cv.contentSize.height,
                 contentOffsetY: cv.contentOffset.y,
                 viewportHeight: cv.bounds.height,
                 bottomInset: cv.adjustedContentInset.bottom
             )
-            cv.isPinnedToBottom = near
-            updateNearBottomIfNeeded(near)
+            let next = LunaChatCollectionAnchorPolicy.nextFocusStateOnUserScroll(
+                current: focusState,
+                distanceFromBottom: distance,
+                upwardDelta: 0,
+                isUserInteracting: false,
+                isSettled: true
+            )
+            focusState = next
+            cv.isPinnedToBottom = next.isPinnedToBottom
+            updateNearBottomIfNeeded(next.isPinnedToBottom)
         }
 
         @objc func handlePullToRefresh(_ sender: UIRefreshControl) {

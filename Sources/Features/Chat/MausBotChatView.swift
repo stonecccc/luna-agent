@@ -53,6 +53,8 @@ public struct LunaMausBotChatView: View {
     @State var isNearBottom = true
     @State var hasUserScrolledUpInThread = false
     @State var hasUnreadBelow = false
+    @State var unreadBelowCount = 0
+    @State var lastKnownMessageIdsForWindow: [String] = []
     @State var wasDisconnected = false
     @State var disconnectedSince: Date? = nil
     @State var videoParams = LunaVideoCreativeParams()
@@ -950,7 +952,12 @@ public struct LunaMausBotChatView: View {
             _ = await (m, j)
             guard !Task.isCancelled, currentThreadId == tid else { return }
             let now = Date()
-            if LunaChatFileCardStabilityPolicy.shouldRecenterAfterThreadFetch(
+            let currentFocus: LunaChatScrollFocusState = (isNearBottom && !hasUserScrolledUpInThread) ? .followingBottom : .readingHistory
+            if LunaChatCollectionAnchorPolicy.shouldFollowAfterThreadHydration(
+                focusState: currentFocus,
+                hasUserScrolledUp: hasUserScrolledUpInThread
+            ),
+               LunaChatFileCardStabilityPolicy.shouldRecenterAfterThreadFetch(
                 beforeCount: beforeCount,
                 afterCount: messages.count,
                 beforeLastId: beforeLastId,
@@ -1098,14 +1105,19 @@ public struct LunaMausBotChatView: View {
                     if isNearBottom != near { isNearBottom = near }
                     if near {
                         if hasUnreadBelow { hasUnreadBelow = false }
+                        if unreadBelowCount != 0 { unreadBelowCount = 0 }
                         if hasUserScrolledUpInThread { hasUserScrolledUpInThread = false }
+                        if visibleWindowSize > LunaChatPaginationPolicy.defaultPageSize {
+                            visibleWindowSize = LunaChatPaginationPolicy.defaultPageSize
+                        }
                     }
                 },
                 onUserScrolledUp: {
                     hasUserScrolledUpInThread = true
                     if isNearBottom { isNearBottom = false }
                 },
-                onUnreadBelowDetected: {
+                onUnreadBelowDetected: { delta in
+                    unreadBelowCount += max(1, delta)
                     if !hasUnreadBelow { hasUnreadBelow = true }
                 },
                 onLoadOlder: {
@@ -1118,8 +1130,28 @@ public struct LunaMausBotChatView: View {
                 }
             )
             .onAppear {
+                lastKnownMessageIdsForWindow = messages.map(\.id)
                 maus.preloadThreadFromDiskIfNeeded(threadId: currentThreadId)
                 if isThreadBusy && workingStartedAt == nil { workingStartedAt = Date() }
+            }
+            .onChange(of: messages.map(\.id)) { _, newIds in
+                let oldTotal = lastKnownMessageIdsForWindow.count
+                let appended = LunaChatCollectionAnchorPolicy.appendedTailMessageCount(
+                    oldMessageIds: lastKnownMessageIdsForWindow,
+                    newMessageIds: newIds
+                )
+                lastKnownMessageIdsForWindow = newIds
+                guard appended > 0, (hasUserScrolledUpInThread || !isNearBottom) else { return }
+                let nextWindow = LunaChatCollectionAnchorPolicy.reconcileVisibleWindow(
+                    currentWindow: visibleWindowSize,
+                    defaultPageSize: LunaChatPaginationPolicy.defaultPageSize,
+                    oldTotal: oldTotal,
+                    newTotal: newIds.count,
+                    focusState: .readingHistory
+                )
+                if nextWindow != visibleWindowSize {
+                    visibleWindowSize = nextWindow
+                }
             }
             .onChange(of: scenePhase) { _, newPhase in
                 guard newPhase == .active, !hasUserScrolledUpInThread, isNearBottom else { return }
@@ -1128,6 +1160,8 @@ public struct LunaMausBotChatView: View {
             .onChange(of: currentThreadId) { _, newTid in
                 visibleWindowSize = LunaChatPaginationPolicy.defaultPageSize
                 hasUnreadBelow = false
+                unreadBelowCount = 0
+                lastKnownMessageIdsForWindow = messages.map(\.id)
                 pendingQuote = nil
                 highlightDismissTask?.cancel(); highlightedWidgetId = nil
                 hiddenPendingBannerSignature = nil
@@ -1170,7 +1204,7 @@ public struct LunaMausBotChatView: View {
             .onChange(of: scrollRequestToken) { _, _ in
                 widgetLocateTask?.cancel()
                 hasUserScrolledUpInThread = false
-                isNearBottom = true; hasUnreadBelow = false
+                isNearBottom = true; hasUnreadBelow = false; unreadBelowCount = 0
                 issueCollectionScroll(.bottom(animated: false))
             }
             .onChange(of: widgetJumpToken) { _, _ in
@@ -1211,10 +1245,15 @@ public struct LunaMausBotChatView: View {
             }
 
             if !isNearBottom && !messages.isEmpty {
-                LunaChatScrollToBottomButton(hasUnreadBelow: hasUnreadBelow) {
+                LunaChatScrollToBottomButton(
+                    hasUnreadBelow: hasUnreadBelow,
+                    unreadCount: unreadBelowCount,
+                    isStreamingOrWorking: isThreadBusy || threadState.activeStreamBubble.hasVisibleStreamingText
+                ) {
                     hasUserScrolledUpInThread = false
                     isNearBottom = true
                     hasUnreadBelow = false
+                    unreadBelowCount = 0
                     issueCollectionScroll(.bottom(animated: true))
                 }
                 .padding(.trailing, 16).padding(.bottom, 14)
