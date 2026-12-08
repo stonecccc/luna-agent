@@ -203,4 +203,340 @@ struct LunaGatewayClientTests {
             #expect(err == .unauthorized)
         }
     }
+
+    @Test("熔断后关 VPN（含代理/网关指纹变化）或回前台立即复位熔断并切回 IPv6 直连")
+    func ipv6ResetOnVPNCloseProxyFingerprintChangeAndForeground() async throws {
+        GatewayMockURLProtocol.reset()
+        let ipv6 = LunaDirectRouteEndpoint(tier: .ipv6Domain, baseURL: URL(string: "https://v6.example.test:46619")!)
+        let relay = LunaDirectRouteEndpoint(tier: .relay, baseURL: URL(string: "https://relay.example.test")!)
+        let defaults = LunaDirectEndpointDefaults(endpoints: [ipv6, relay], expectedServerId: "srv-1")
+
+        final class IPv6Switch: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _reachable = false
+            var reachable: Bool {
+                get { lock.lock(); defer { lock.unlock() }; return _reachable }
+                set { lock.lock(); _reachable = newValue; lock.unlock() }
+            }
+        }
+        let ipv6Switch = IPv6Switch()
+
+        GatewayMockURLProtocol.handler = { req in
+            let url = req.url!
+            if url.host == "v6.example.test" {
+                if !ipv6Switch.reachable {
+                    throw URLError(.cannotConnectToHost)
+                }
+                let body = Data("{\"ok\":true,\"serverId\":\"srv-1\"}".utf8)
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, body)
+            }
+            let body = Data("{\"ok\":true,\"serverId\":\"srv-1\"}".utf8)
+            return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, body)
+        }
+
+        let client = LunaGatewayClient(
+            defaults: defaults,
+            session: makeMockSession(),
+            cellularFollowUpDelayMs: 0,
+            directRecoveryProbeIntervalSeconds: 0
+        )
+        let t0 = Date(timeIntervalSince1970: 1_700_100_000)
+
+        // 1. 初始在 5G + HTTP 代理开启态，连续 3 次 IPv6 失败触发熔断并落在中转
+        await client.handleNetworkPathUpdateForTesting(
+            isSatisfied: true,
+            isOnWiFi: false,
+            isOnCellularOnly: true,
+            supportsIPv6: true,
+            vpnSignature: "",
+            pathFingerprint: "satisfied|if=pdp_ip0:cell|v6=1|gw=10.0.0.1|vpn=|proxy=HTTPEnable=1;HTTPPort=7890",
+            now: t0
+        )
+        _ = try await client.resolveBestEndpoint(forceRefresh: true, now: t0.addingTimeInterval(10))
+        _ = try await client.resolveBestEndpoint(forceRefresh: true, now: t0.addingTimeInterval(11))
+        let onRelay = try await client.resolveBestEndpoint(forceRefresh: true, now: t0.addingTimeInterval(12))
+        #expect(onRelay?.tier == .relay)
+        #expect(await client.circuitBreakerSnapshot(now: t0.addingTimeInterval(13)).isOpen == true)
+
+        // 2. 仅关闭系统代理/网关变化（vpnSignature 仍为空）且 IPv6 已恢复 -> 立即复位熔断并切回 IPv6 直连
+        ipv6Switch.reachable = true
+        let tCloseProxy = t0.addingTimeInterval(15)
+        await client.handleNetworkPathUpdateForTesting(
+            isSatisfied: true,
+            isOnWiFi: false,
+            isOnCellularOnly: true,
+            supportsIPv6: true,
+            vpnSignature: "",
+            pathFingerprint: "satisfied|if=pdp_ip0:cell|v6=1|gw=fe80::1|vpn=|proxy=",
+            now: tCloseProxy
+        )
+        let snapAfterCloseProxy = await client.circuitBreakerSnapshot(now: tCloseProxy.addingTimeInterval(0.2))
+        #expect(snapAfterCloseProxy.isOpen == false)
+        #expect(snapAfterCloseProxy.tripCount == 0)
+        #expect(await client.currentTier == nil)
+
+        let recoveredByPathChange = try await client.resolveBestEndpoint(forceRefresh: false, now: tCloseProxy.addingTimeInterval(0.5))
+        #expect(recoveredByPathChange?.tier == .ipv6Domain)
+        #expect(await client.currentTier == .ipv6Domain)
+
+        // 3. 再次模拟熔断落中转后，通过回前台 notifyAppDidBecomeActive 立刻复位并后台无缝切回 IPv6
+        ipv6Switch.reachable = false
+        let tTripAgain = tCloseProxy.addingTimeInterval(10)
+        _ = try await client.resolveBestEndpoint(forceRefresh: true, now: tTripAgain)
+        _ = try await client.resolveBestEndpoint(forceRefresh: true, now: tTripAgain.addingTimeInterval(1))
+        _ = try await client.resolveBestEndpoint(forceRefresh: true, now: tTripAgain.addingTimeInterval(2))
+        #expect(await client.currentTier == .relay)
+        #expect(await client.circuitBreakerSnapshot(now: tTripAgain.addingTimeInterval(3)).isOpen == true)
+
+        ipv6Switch.reachable = true
+        await client.notifyAppDidBecomeActive(triggerProbe: true)
+        #expect(await client.circuitBreakerSnapshot(now: tTripAgain.addingTimeInterval(4)).isOpen == false)
+
+        // 等待后台重探完成并自动切回 IPv6 直连
+        var reachedIPv6 = false
+        for _ in 0..<25 {
+            if await client.currentTier == .ipv6Domain {
+                reachedIPv6 = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(reachedIPv6 == true)
+    }
+
+    @Test("中转期间 IPv6 恢复后后台定期轻探自动无缝回切直连，不因持续中转业务请求死粘")
+    func relayPeriodicBackgroundProbeAutoRecoversToIPv6() async throws {
+        GatewayMockURLProtocol.reset()
+        let ipv6 = LunaDirectRouteEndpoint(tier: .ipv6Domain, baseURL: URL(string: "https://v6.example.test:46619")!)
+        let relay = LunaDirectRouteEndpoint(tier: .relay, baseURL: URL(string: "https://relay.example.test")!)
+        let defaults = LunaDirectEndpointDefaults(endpoints: [ipv6, relay], expectedServerId: "srv-1")
+
+        final class IPv6State: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _reachable = false
+            private var _selectedTiers: [LunaDirectRouteTier] = []
+            var reachable: Bool {
+                get { lock.lock(); defer { lock.unlock() }; return _reachable }
+                set { lock.lock(); _reachable = newValue; lock.unlock() }
+            }
+            func recordSelection(_ tier: LunaDirectRouteTier) {
+                lock.lock()
+                _selectedTiers.append(tier)
+                lock.unlock()
+            }
+            var selectedTiers: [LunaDirectRouteTier] {
+                lock.lock()
+                defer { lock.unlock() }
+                return _selectedTiers
+            }
+        }
+        let state = IPv6State()
+
+        GatewayMockURLProtocol.handler = { req in
+            let url = req.url!
+            if url.host == "v6.example.test" {
+                if !state.reachable {
+                    throw URLError(.cannotConnectToHost)
+                }
+                let body = Data("{\"ok\":true,\"serverId\":\"srv-1\"}".utf8)
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, body)
+            }
+            let body = Data("{\"ok\":true,\"serverId\":\"srv-1\"}".utf8)
+            return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, body)
+        }
+
+        let client = LunaGatewayClient(
+            defaults: defaults,
+            session: makeMockSession(),
+            cellularFollowUpDelayMs: 0,
+            directRecoveryProbeIntervalSeconds: 0.06,
+            onRouteSelected: { tier in
+                state.recordSelection(tier)
+            }
+        )
+
+        // 1. 初始 IPv6 不可达，落到公网中转并正常完成一笔业务请求
+        let (_, resp1, tier1) = try await client.performRequest(path: "/api/bots", method: "GET", bearerToken: "tok")
+        #expect(resp1.statusCode == 200)
+        #expect(tier1 == .relay)
+        #expect(await client.currentTier == .relay)
+
+        // 2. IPv6 恢复畅通后，不手动重连，等待后台周期轻探自动无缝切回 IPv6 直连
+        state.reachable = true
+        var autoRecovered = false
+        for _ in 0..<30 {
+            if await client.currentTier == .ipv6Domain {
+                autoRecovered = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        #expect(autoRecovered == true)
+        #expect(state.selectedTiers.last == .ipv6Domain)
+
+        // 3. 后续业务请求自动直接走 IPv6 直连，不再粘在中转上
+        let (_, resp2, tier2) = try await client.performRequest(path: "/api/bots", method: "GET", bearerToken: "tok")
+        #expect(resp2.statusCode == 200)
+        #expect(tier2 == .ipv6Domain)
+    }
+
+    @Test("invalidateActiveRoute 导致周期任务自然退出后，再落回中转仍自动重启周期轻探且不洗白熔断退避")
+    func invalidateActiveRouteNaturalExitAllowsRestartingPeriodicRecovery() async throws {
+        GatewayMockURLProtocol.reset()
+        let ipv6 = LunaDirectRouteEndpoint(tier: .ipv6Domain, baseURL: URL(string: "https://v6.example.test:46619")!)
+        let relay = LunaDirectRouteEndpoint(tier: .relay, baseURL: URL(string: "https://relay.example.test")!)
+        let defaults = LunaDirectEndpointDefaults(endpoints: [ipv6, relay], expectedServerId: "srv-1")
+
+        final class IPv6Flag: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _reachable = false
+            var reachable: Bool {
+                get { lock.lock(); defer { lock.unlock() }; return _reachable }
+                set { lock.lock(); _reachable = newValue; lock.unlock() }
+            }
+        }
+        let flag = IPv6Flag()
+
+        GatewayMockURLProtocol.handler = { req in
+            let url = req.url!
+            if url.host == "v6.example.test" {
+                if !flag.reachable {
+                    throw URLError(.cannotConnectToHost)
+                }
+                let body = Data("{\"ok\":true,\"serverId\":\"srv-1\"}".utf8)
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, body)
+            }
+            let body = Data("{\"ok\":true,\"serverId\":\"srv-1\"}".utf8)
+            return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, body)
+        }
+
+        let client = LunaGatewayClient(
+            defaults: defaults,
+            session: makeMockSession(),
+            cellularFollowUpDelayMs: 0,
+            directRecoveryProbeIntervalSeconds: 0.04
+        )
+        let t0 = Date(timeIntervalSince1970: 1_700_200_000)
+
+        // 1. 连续 3 次 IPv6 失败落到中转并触发熔断，同时启动周期轻探
+        _ = try await client.resolveBestEndpoint(forceRefresh: true, now: t0)
+        _ = try await client.resolveBestEndpoint(forceRefresh: true, now: t0.addingTimeInterval(1))
+        let onRelay1 = try await client.resolveBestEndpoint(forceRefresh: true, now: t0.addingTimeInterval(2))
+        #expect(onRelay1?.tier == .relay)
+        #expect(await client.hasActiveRelayDirectRecoveryTask == true)
+        #expect(await client.circuitBreakerSnapshot(now: t0.addingTimeInterval(3)).isOpen == true)
+
+        // 无 IPv6 环境下 probeDirectRecoveryNow 失败不得洗白已触发的阶梯退避
+        let failedProbe = await client.probeDirectRecoveryNow(now: t0.addingTimeInterval(4))
+        #expect(failedProbe == nil)
+        #expect(await client.circuitBreakerSnapshot(now: t0.addingTimeInterval(5)).isOpen == true)
+
+        // 2. 使当前活跃路由失效，等待旧周期任务在下一拍发现 !stillRelay 自然退出并清空句柄
+        await client.invalidateActiveRoute()
+        var clearedAfterNaturalExit = false
+        for _ in 0..<25 {
+            if await client.hasActiveRelayDirectRecoveryTask == false {
+                clearedAfterNaturalExit = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(clearedAfterNaturalExit == true)
+
+        // 3. 再次落回中转后，周期轻探任务必须重新启动，且 IPv6 恢复后能自动回切直连
+        let onRelay2 = try await client.resolveBestEndpoint(forceRefresh: true, now: t0.addingTimeInterval(6))
+        #expect(onRelay2?.tier == .relay)
+        #expect(await client.hasActiveRelayDirectRecoveryTask == true)
+
+        flag.reachable = true
+        var autoRecovered = false
+        for _ in 0..<30 {
+            if await client.currentTier == .ipv6Domain {
+                autoRecovered = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(autoRecovered == true)
+        #expect(await client.hasActiveRelayDirectRecoveryTask == false)
+    }
+
+    @Test("周期任务快速取消重建时旧任务退出不擦除新任务句柄，新周期仍正常回切 IPv6")
+    func rapidCancelAndRecreatePeriodicRecoveryDoesNotClearNewTaskHandle() async throws {
+        GatewayMockURLProtocol.reset()
+        let ipv6 = LunaDirectRouteEndpoint(tier: .ipv6Domain, baseURL: URL(string: "https://v6.example.test:46619")!)
+        let relay = LunaDirectRouteEndpoint(tier: .relay, baseURL: URL(string: "https://relay.example.test")!)
+        let defaults = LunaDirectEndpointDefaults(endpoints: [ipv6, relay], expectedServerId: "srv-1")
+
+        final class IPv6Flag: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _reachable = false
+            var reachable: Bool {
+                get { lock.lock(); defer { lock.unlock() }; return _reachable }
+                set { lock.lock(); _reachable = newValue; lock.unlock() }
+            }
+        }
+        let flag = IPv6Flag()
+
+        GatewayMockURLProtocol.handler = { req in
+            let url = req.url!
+            if url.host == "v6.example.test" {
+                if !flag.reachable {
+                    throw URLError(.cannotConnectToHost)
+                }
+                let body = Data("{\"ok\":true,\"serverId\":\"srv-1\"}".utf8)
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, body)
+            }
+            let body = Data("{\"ok\":true,\"serverId\":\"srv-1\"}".utf8)
+            return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, body)
+        }
+
+        let client = LunaGatewayClient(
+            defaults: defaults,
+            session: makeMockSession(),
+            cellularFollowUpDelayMs: 0,
+            directRecoveryProbeIntervalSeconds: 0.05
+        )
+
+        // 1. 首次落到中转，启动第 1 个周期任务
+        let first = try await client.resolveBestEndpoint(forceRefresh: true)
+        #expect(first?.tier == .relay)
+        #expect(await client.hasActiveRelayDirectRecoveryTask == true)
+
+        // 2. 连续快速前后台切换（取消旧任务并立刻重建新任务），验证旧任务退出收尾不会擦除新任务句柄
+        for _ in 0..<3 {
+            await client.notifyAppDidEnterBackground()
+            await client.notifyAppDidBecomeActive(triggerProbe: false)
+            let onRelay = try await client.resolveBestEndpoint(forceRefresh: true)
+            #expect(onRelay?.tier == .relay)
+            #expect(await client.hasActiveRelayDirectRecoveryTask == true)
+        }
+
+        // 让出调度确保所有已取消旧任务的清理路径全部跑完，新任务句柄仍必须存活
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(await client.hasActiveRelayDirectRecoveryTask == true)
+
+        // 3. IPv6 恢复后，当前存活的新周期任务应自动切回 IPv6 直连
+        flag.reachable = true
+        var autoRecovered = false
+        for _ in 0..<30 {
+            if await client.currentTier == .ipv6Domain {
+                autoRecovered = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(autoRecovered == true)
+    }
+
+    @Test("统一熔断复位原因表覆盖切网、回前台与中转态周期恢复")
+    func ipv6ResetReasonPolicyCoversTransitionsAndIdleRecovery() {
+        #expect(LunaNetworkPathClassifier.shouldResetIPv6CircuitBreaker(forReason: "network-path-change") == true)
+        #expect(LunaNetworkPathClassifier.shouldResetIPv6CircuitBreaker(forReason: "idle-direct-upgrade") == true)
+        #expect(LunaNetworkPathClassifier.shouldResetIPv6CircuitBreaker(forReason: "app-became-active") == true)
+        #expect(LunaNetworkPathClassifier.shouldResetIPv6CircuitBreaker(forReason: "回前台同步") == true)
+        #expect(LunaNetworkPathClassifier.shouldResetIPv6CircuitBreaker(forReason: "cellular-ipv6-followup") == true)
+        #expect(LunaNetworkPathClassifier.shouldResetIPv6CircuitBreaker(forReason: "force-direct-retest") == true)
+        #expect(LunaNetworkPathClassifier.shouldResetIPv6CircuitBreaker(forReason: "initial-network-path") == false)
+    }
 }

@@ -119,6 +119,8 @@ public final class LunaEndpointRouter {
         resolvedActiveEndpointKind.channelSymbolName
     }
 
+    public private(set) var lastIPv6RawErrorCode: String? = nil
+    public private(set) var lastIPv6RawErrorDetail: String? = nil
     @ObservationIgnored private let monitor = NWPathMonitor()
     @ObservationIgnored private let monitorQueue = DispatchQueue(label: "com.lunaagent.endpoint-router.nwpath", qos: .utility)
     @ObservationIgnored private let bonjourQueue = DispatchQueue(label: "com.lunaagent.endpoint-router.bonjour", qos: .utility)
@@ -130,12 +132,17 @@ public final class LunaEndpointRouter {
     @ObservationIgnored private var bonjourTimeoutTask: Task<Void, Never>? = nil
     @ObservationIgnored private var networkDebounceTask: Task<Void, Never>? = nil
     @ObservationIgnored private var directUpgradeTask: Task<Void, Never>? = nil
+    @ObservationIgnored private var directUpgradeTaskToken: UInt64 = 0
     @ObservationIgnored private var cellularIPv6FollowUpTask: Task<Void, Never>? = nil
     @ObservationIgnored private var pendingRouteEvaluationAfterStream = false
+    @ObservationIgnored private var pendingForcedReevaluationReason: String? = nil
+    @ObservationIgnored private var pendingForcedReevaluationIsForce: Bool = false
+    @ObservationIgnored private var isAppActive: Bool = true
     @ObservationIgnored private var lastRouteEvaluationAt: Date = .distantPast
     @ObservationIgnored private var serverPingPath: String = "/api/luna/ping"
     @ObservationIgnored private var pathSupportsIPv6: Bool = true
     @ObservationIgnored private var pathVPNInterfaceSignature: String = ""
+    @ObservationIgnored private var pathTransitionFingerprint: String = ""
     @ObservationIgnored private var lastRelayCapabilityRefreshAt: Date = .distantPast
     @ObservationIgnored private var ipv6CircuitBreaker = LunaNetworkPathClassifier.makeStandardIPv6CircuitBreaker()
     @ObservationIgnored private var lastBetterCandidateURL: String? = nil
@@ -167,6 +174,7 @@ public final class LunaEndpointRouter {
             let cellular = path.usesInterfaceType(.cellular) && !wifi
             let supportsIPv6 = path.supportsIPv6
             let vpnSig = LunaNetworkPathClassifier.vpnInterfaceSignature(from: path)
+            let pathFingerprint = LunaNetworkPathClassifier.pathTransitionFingerprint(from: path)
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let firstPath = !self.hasReceivedInitialPath
@@ -175,6 +183,7 @@ public final class LunaEndpointRouter {
                 let prevCellular = self.isOnCellularOnly
                 let prevSupportsIPv6 = self.pathSupportsIPv6
                 let prevVPNSig = self.pathVPNInterfaceSignature
+                let prevPathFingerprint = self.pathTransitionFingerprint
                 self.hasReceivedInitialPath = true
                 let changed = firstPath
                     || prevSatisfied != satisfied
@@ -182,6 +191,7 @@ public final class LunaEndpointRouter {
                     || prevCellular != cellular
                     || prevSupportsIPv6 != supportsIPv6
                     || prevVPNSig != vpnSig
+                    || (!prevPathFingerprint.isEmpty && prevPathFingerprint != pathFingerprint)
                 self.hasNetworkPath = satisfied
                 self.isOnWiredEthernet = wired
                 self.isOnWiFi = wifi
@@ -189,6 +199,7 @@ public final class LunaEndpointRouter {
                 self.pathSupportsIPv6 = supportsIPv6
                 self.isPathIPv6Supported = supportsIPv6
                 self.pathVPNInterfaceSignature = vpnSig
+                self.pathTransitionFingerprint = pathFingerprint
                 self.isVPNActive = !vpnSig.isEmpty
                 if !satisfied {
                     if self.noNetworkSince == nil {
@@ -213,7 +224,7 @@ public final class LunaEndpointRouter {
                     self.stopBonjourDiscovery()
                 }
                 if changed {
-                    if !firstPath && (prevSatisfied != satisfied || prevWiFi != wifi || prevCellular != cellular || prevSupportsIPv6 != supportsIPv6 || prevVPNSig != vpnSig) {
+                    if !firstPath {
                         self.ipv6CircuitBreaker.markNetworkTransition(networkSignature: self.currentNetworkSignature)
                         self.ipv6CooldownUntil = self.ipv6CircuitBreaker.openUntil
                         self.lastIPv6ProbeStatus = .untested
@@ -248,8 +259,80 @@ public final class LunaEndpointRouter {
         networkDebounceTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: delayNs)
             guard let self, !Task.isCancelled else { return }
-            await self.evaluateBestEndpointIfNeeded(reason: reason)
+            await self.evaluateBestEndpointIfNeeded(reason: reason, force: true)
         }
+    }
+
+    /// App 回到前台或从控制中心恢复活跃（`.inactive -> .active`）时调用：
+    /// 立刻核对最新系统网络与代理指纹（补齐后台/控制中心关 VPN 未触发 NWPathMonitor 的盲区），
+    /// 若网络变化或当前处于公网中转且存在直连候选，立即清空 IPv6 熔断并触发重新竞速。
+    public func handleAppBecameActive(fromBackground: Bool) {
+        isAppActive = true
+        var networkChanged = false
+        if monitorStarted {
+            let path = monitor.currentPath
+            let satisfied = (path.status == .satisfied)
+            let wired = path.usesInterfaceType(.wiredEthernet)
+            let wifi = path.usesInterfaceType(.wifi) || wired
+            let cellular = path.usesInterfaceType(.cellular) && !wifi
+            let supportsIPv6 = path.supportsIPv6
+            let vpnSig = LunaNetworkPathClassifier.vpnInterfaceSignature(from: path)
+            let nextFingerprint = LunaNetworkPathClassifier.pathTransitionFingerprint(from: path)
+
+            networkChanged = hasReceivedInitialPath && (
+                hasNetworkPath != satisfied
+                || isOnWiFi != wifi
+                || isOnCellularOnly != cellular
+                || pathSupportsIPv6 != supportsIPv6
+                || pathVPNInterfaceSignature != vpnSig
+                || (!pathTransitionFingerprint.isEmpty && pathTransitionFingerprint != nextFingerprint)
+            )
+            hasReceivedInitialPath = true
+            hasNetworkPath = satisfied
+            isOnWiredEthernet = wired
+            isOnWiFi = wifi
+            isOnCellularOnly = cellular
+            pathSupportsIPv6 = supportsIPv6
+            isPathIPv6Supported = supportsIPv6
+            pathVPNInterfaceSignature = vpnSig
+            pathTransitionFingerprint = nextFingerprint
+            isVPNActive = !vpnSig.isEmpty
+        }
+
+        let isOnRelay = !resolvedActiveEndpointKind.isDirectChannel
+        if networkChanged || fromBackground || (isOnRelay && hasIPv6Candidate) {
+            ipv6CircuitBreaker.reset()
+            ipv6CooldownUntil = nil
+            if networkChanged {
+                lastIPv6ProbeStatus = .untested
+                lastBetterCandidateURL = nil
+                consecutiveBetterCandidateCount = 0
+            }
+            if !fromBackground && hasNetworkPath {
+                // `.inactive -> .active`（如拉控制中心关 VPN）不走 AppSyncCoordinator.foreground，由路由器直接触发重评；
+                // 未检测到网络路径变化时仅跳过 2 秒节流，保留流式防打断与滞回门控。
+                let reason = networkChanged ? "network-path-change" : "app-became-active"
+                let shouldForce = networkChanged
+                Task { @MainActor [weak self] in
+                    await self?.evaluateBestEndpointIfNeeded(reason: reason, force: shouldForce, bypassThrottle: true)
+                }
+            }
+        }
+        // 确保中转态回到前台后恢复周期轻探
+        if isOnRelay {
+            let api = AppConfigStore.shared.config.api
+            let allSpecs = LunaEndpointListMerger.merge(
+                existing: seededBaselineSpecs(api: api),
+                discovered: discoveredBonjourEndpoints
+            )
+            scheduleDirectUpgradeCheckIfNeeded(currentKind: resolvedActiveEndpointKind, allSpecs: allSpecs)
+        }
+    }
+
+    /// App 进入后台时暂停中转态后台周期轻探省电
+    public func handleAppEnteredBackground() {
+        isAppActive = false
+        cancelDirectUpgradeTask()
     }
 
     /// Wi-Fi 切蜂窝后 1.8 秒自动补一次 IPv6 探测（覆盖蜂窝 IPv6 晚 1–2 秒就绪场景，通则平滑切上直连）
@@ -274,8 +357,7 @@ public final class LunaEndpointRouter {
         stopBonjourDiscovery()
         networkDebounceTask?.cancel()
         networkDebounceTask = nil
-        directUpgradeTask?.cancel()
-        directUpgradeTask = nil
+        cancelDirectUpgradeTask()
         cellularIPv6FollowUpTask?.cancel()
         cellularIPv6FollowUpTask = nil
         hasReceivedInitialPath = false
@@ -573,8 +655,12 @@ public final class LunaEndpointRouter {
                     self.ipv6CooldownUntil = self.ipv6CircuitBreaker.openUntil
                     if ok {
                         self.lastIPv6ProbeStatus = .ok(latencyMs: outcome.latencyMs)
+                        self.lastIPv6RawErrorCode = nil
+                        self.lastIPv6RawErrorDetail = nil
                     } else {
                         self.lastIPv6ProbeStatus = .failed(reason: failureReason)
+                        self.lastIPv6RawErrorCode = outcome.errorCode
+                        self.lastIPv6RawErrorDetail = outcome.errorDetail
                     }
                 }
             }
@@ -649,17 +735,24 @@ public final class LunaEndpointRouter {
                     }
                     // 403 / 429 等明确拦截状态直接判定不可达，绝不回退
                     if http.statusCode == 403 || http.statusCode == 429 {
-                        return LunaEndpointProbeOutcome(endpoint: endpoint, reachable: false, latencyMs: ms)
+                        return LunaEndpointProbeOutcome(endpoint: endpoint, reachable: false, latencyMs: ms, errorCode: "HTTP_\(http.statusCode)", errorDetail: "HTTP status \(http.statusCode)")
                     }
                     // 仅当旧服务端返回 404 未实现 /api/luna/ping 时回退 .well-known
                     if http.statusCode != 404 {
-                        return LunaEndpointProbeOutcome(endpoint: endpoint, reachable: false, latencyMs: ms)
+                        return LunaEndpointProbeOutcome(endpoint: endpoint, reachable: false, latencyMs: ms, errorCode: "HTTP_\(http.statusCode)", errorDetail: "HTTP status \(http.statusCode)")
                     }
                 }
             } catch {
-                // TLS 指纹校验失败 / 超时 / 拒连：直接返回不可达，绝不降级
+                // TLS 指纹校验失败 / 超时 / 拒连：直接返回不可达并透传真实底层错误码，绝不降级
                 let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
-                return LunaEndpointProbeOutcome(endpoint: endpoint, reachable: false, latencyMs: ms)
+                let classified = LunaClientDiagnosticsErrorClassifier.classify(error: error)
+                return LunaEndpointProbeOutcome(
+                    endpoint: endpoint,
+                    reachable: false,
+                    latencyMs: ms,
+                    errorCode: classified.code,
+                    errorDetail: classified.message
+                )
             }
         }
 
@@ -705,10 +798,17 @@ public final class LunaEndpointRouter {
                     return LunaEndpointProbeOutcome(endpoint: endpoint, reachable: true, latencyMs: hMs)
                 }
             }
-            return LunaEndpointProbeOutcome(endpoint: endpoint, reachable: false, latencyMs: ms)
+            return LunaEndpointProbeOutcome(endpoint: endpoint, reachable: false, latencyMs: ms, errorCode: "HTTP_\(http.statusCode)", errorDetail: "HTTP status \(http.statusCode)")
         } catch {
             let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
-            return LunaEndpointProbeOutcome(endpoint: endpoint, reachable: false, latencyMs: ms)
+            let classified = LunaClientDiagnosticsErrorClassifier.classify(error: error)
+            return LunaEndpointProbeOutcome(
+                endpoint: endpoint,
+                reachable: false,
+                latencyMs: ms,
+                errorCode: classified.code,
+                errorDetail: classified.message
+            )
         }
     }
 
@@ -861,8 +961,15 @@ public final class LunaEndpointRouter {
     }
 
     /// Wi-Fi ↔ 5G 切流或断连自愈：共享同一把 Keychain Bearer Token 无感切换端点
-    public func evaluateBestEndpointIfNeeded(reason: String, force: Bool = false) async {
-        if !force, Date().timeIntervalSince(lastRouteEvaluationAt) < 2.0 { return }
+    /// - Parameters:
+    ///   - force: 强切开关（跳过节流、流式防打断与滞回门控，仅用于手动重连/强制重测/真实切网等明确场景）
+    ///   - bypassThrottle: 仅跳过 2 秒节流窗口，仍完整保留流式防打断保护与滞回门控
+    public func evaluateBestEndpointIfNeeded(
+        reason: String,
+        force: Bool = false,
+        bypassThrottle: Bool = false
+    ) async {
+        if !force && !bypassThrottle, Date().timeIntervalSince(lastRouteEvaluationAt) < 2.0 { return }
         let api = AppConfigStore.shared.config.api
         let persistedSpecs = seededBaselineSpecs(api: api)
         let allSpecs = LunaEndpointListMerger.merge(existing: persistedSpecs, discovered: discoveredBonjourEndpoints)
@@ -882,14 +989,8 @@ public final class LunaEndpointRouter {
             return
         }
 
-        // 手动重连、强制重测直连、横幅重试、回前台或网络路径变化时，解除历史 IPv6 熔断并允许重新竞速
-        let shouldResetIPv6Breaker = reason == "manualReconnect"
-            || reason == "force-direct-retest"
-            || reason == "banner-retry"
-            || reason == AppSyncTrigger.manualReconnect.rawValue
-            || reason == AppSyncTrigger.foreground.rawValue
-            || reason == "network-path-change"
-            || reason == "cellular-ipv6-followup"
+        // 手动重连、强制重测直连、横幅重试、回前台、网络路径变化或中转态周期恢复时，解除历史 IPv6 熔断并允许重新竞速
+        let shouldResetIPv6Breaker = LunaNetworkPathClassifier.shouldResetIPv6CircuitBreaker(forReason: reason)
         if shouldResetIPv6Breaker {
             ipv6CircuitBreaker.reset()
             ipv6CooldownUntil = nil
@@ -917,7 +1018,14 @@ public final class LunaEndpointRouter {
             LunaMausBotStore.shared.wakeSSEIfReconnectingOrStale()
             return
         }
-        guard !isProbingRoutes else { return }
+        guard !isProbingRoutes else {
+            // 若高优先级事件（切网 / 关 VPN / 回前台 / 强制重测）恰好撞上旧探测在途，排队在当前探测结束后补跑，绝不静默丢弃
+            if force || shouldResetIPv6Breaker {
+                pendingForcedReevaluationReason = reason
+                pendingForcedReevaluationIsForce = pendingForcedReevaluationIsForce || force
+            }
+            return
+        }
         isProbingRoutes = true
         // P0-5：仅当前已断连或断连恢复时才展示切道提示，后台静默择优全程零横幅打扰
         let shouldSurfaceRecovering = !LunaMausBotStore.shared.isConnected || isDisconnectRecovery
@@ -928,6 +1036,18 @@ public final class LunaEndpointRouter {
         defer {
             isProbingRoutes = false
             isActivelyRecoveringRoute = false
+            if let queuedReason = pendingForcedReevaluationReason {
+                let queuedForce = pendingForcedReevaluationIsForce
+                pendingForcedReevaluationReason = nil
+                pendingForcedReevaluationIsForce = false
+                Task { @MainActor [weak self] in
+                    await self?.evaluateBestEndpointIfNeeded(
+                        reason: queuedReason,
+                        force: queuedForce,
+                        bypassThrottle: true
+                    )
+                }
+            }
         }
 
         let expectedEnv = api.serverEnvironmentId.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1024,14 +1144,17 @@ public final class LunaEndpointRouter {
                let fallbackRelay = allSpecs.first(where: { !$0.kind.isDirectChannel }) {
                 let fallbackURL = APIClient.trimBaseURL(fallbackRelay.url)
                 if !fallbackURL.isEmpty {
+                    let fallbackKind = LunaEndpointKind(rawValue: fallbackRelay.kind.rawValue)
                     applySwitchedEndpoint(
                         cleanURL: fallbackURL,
-                        resolvedKind: LunaEndpointKind(rawValue: fallbackRelay.kind.rawValue),
+                        resolvedKind: fallbackKind,
                         allSpecs: allSpecs
                     )
+                    scheduleDirectUpgradeCheckIfNeeded(currentKind: fallbackKind, allSpecs: allSpecs)
                     return
                 }
             }
+            scheduleDirectUpgradeCheckIfNeeded(currentKind: resolvedActiveEndpointKind, allSpecs: allSpecs)
             if hasOnlyLocal {
                 activeNetworkHint = "当前不在家里的 Wi-Fi，连回后会自动恢复。"
             }
@@ -1048,22 +1171,43 @@ public final class LunaEndpointRouter {
         await evaluateBestEndpointIfNeeded(reason: "force-direct-retest", force: true)
     }
 
-    /// 中转态每 30 秒静默探活直连（LAN / IPv6），一旦连通立刻无感切回直连，不打断正在生成的对话流
+    private func cancelDirectUpgradeTask() {
+        directUpgradeTaskToken &+= 1
+        directUpgradeTask?.cancel()
+        directUpgradeTask = nil
+    }
+
+    /// 中转态活跃期间每 60 秒静默探活直连（LAN / IPv6），一旦恢复且延迟更优立刻无感切回直连，不打断正在生成的对话流
     private func scheduleDirectUpgradeCheckIfNeeded(
         currentKind: LunaEndpointKind?,
         allSpecs: [LunaPairEndpointSpec]
     ) {
-        directUpgradeTask?.cancel()
-        directUpgradeTask = nil
-        guard let kind = currentKind, !kind.isDirectChannel else { return }
+        let effectiveKind = currentKind ?? resolvedActiveEndpointKind
+        guard isAppActive, !effectiveKind.isDirectChannel else {
+            cancelDirectUpgradeTask()
+            return
+        }
         let hasDirectCandidate = allSpecs.contains { spec in
             spec.kind.isDirectChannel && !(isOnCellularOnly && spec.kind.isLocalNetwork)
         }
-        guard hasDirectCandidate else { return }
+        guard hasDirectCandidate else {
+            cancelDirectUpgradeTask()
+            return
+        }
+        guard directUpgradeTask == nil else { return }
+        let probeInterval = LunaNetworkPathClassifier.relayDirectRecoveryProbeIntervalSeconds
+        directUpgradeTaskToken &+= 1
+        let token = directUpgradeTaskToken
         directUpgradeTask = Task { @MainActor [weak self] in
+            defer {
+                if self?.directUpgradeTaskToken == token {
+                    self?.directUpgradeTask = nil
+                }
+            }
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(30))
-                guard let self, !Task.isCancelled else { return }
+                try? await Task.sleep(for: .seconds(probeInterval))
+                guard let self, !Task.isCancelled, self.isAppActive else { return }
+                guard self.hasNetworkPath else { continue }
                 // 若已经切回直连则自动收口退出
                 if self.resolvedActiveEndpointKind.isDirectChannel {
                     return
@@ -1073,7 +1217,11 @@ public final class LunaEndpointRouter {
                     self.pendingRouteEvaluationAfterStream = true
                     continue
                 }
-                await self.evaluateBestEndpointIfNeeded(reason: "idle-direct-upgrade", force: true)
+                await self.evaluateBestEndpointIfNeeded(
+                    reason: "idle-direct-upgrade",
+                    force: false,
+                    bypassThrottle: true
+                )
                 if self.resolvedActiveEndpointKind.isDirectChannel {
                     return
                 }
@@ -1326,6 +1474,7 @@ public final class LunaClientDiagnosticsBridge {
     @ObservationIgnored private var streamTask: Task<Void, Never>? = nil
     @ObservationIgnored private var passiveReportTask: Task<Void, Never>? = nil
     @ObservationIgnored private var lastPassiveReportAt: Date = .distantPast
+    @ObservationIgnored private var lastFullProbeReportAt: Date = .distantPast
     @ObservationIgnored private var streamGeneration: UInt64 = 0
 
     private init() {
@@ -1391,8 +1540,19 @@ public final class LunaClientDiagnosticsBridge {
                 try? await Task.sleep(for: .milliseconds(800))
             }
             guard let self, !Task.isCancelled, self.isEnabled else { return }
-            self.lastPassiveReportAt = Date()
-            await self.sendDiagnosticReport(commandId: nil, runFullProbes: false)
+            let reportNow = Date()
+            self.lastPassiveReportAt = reportNow
+            let isIPv6Failed: Bool = {
+                if case .failed = LunaEndpointRouter.shared.lastIPv6ProbeStatus { return true }
+                return false
+            }()
+            let runFullProbes = LunaClientDiagnosticsErrorClassifier.shouldRunPassiveFullProbes(
+                reason: reason,
+                isIPv6Failed: isIPv6Failed,
+                lastFullProbeAt: self.lastFullProbeReportAt,
+                now: reportNow
+            )
+            await self.sendDiagnosticReport(commandId: nil, runFullProbes: runFullProbes)
         }
     }
 
@@ -1490,7 +1650,7 @@ public final class LunaClientDiagnosticsBridge {
 
     /// 执行网络诊断上报（`runFullProbes == true` 时并发探测 LAN / IPv6 / Relay 并记录 DNS IP、耗时与精确错误码）
     public func sendDiagnosticReport(commandId: String?, runFullProbes: Bool) async {
-        let snapshot: (enabled: Bool, baseURL: String, token: String, specs: [LunaPairEndpointSpec], activeRoute: String, latencyMs: Int?, vpnActive: Bool, networkType: String, lastIPv6Status: LunaIPv6ProbeStatus) = await MainActor.run {
+        let snapshot: (enabled: Bool, baseURL: String, token: String, specs: [LunaPairEndpointSpec], activeRoute: String, latencyMs: Int?, vpnActive: Bool, networkType: String, lastIPv6Status: LunaIPv6ProbeStatus, lastIPv6RawErrorCode: String?, lastIPv6RawErrorDetail: String?) = await MainActor.run {
             let maus = LunaMausBotStore.shared
             let router = LunaEndpointRouter.shared
             return (
@@ -1502,13 +1662,16 @@ public final class LunaClientDiagnosticsBridge {
                 maus.lastLatencyMs,
                 router.isVPNActive,
                 self.currentNetworkType,
-                router.lastIPv6ProbeStatus
+                router.lastIPv6ProbeStatus,
+                router.lastIPv6RawErrorCode,
+                router.lastIPv6RawErrorDetail
             )
         }
         guard snapshot.enabled, !snapshot.baseURL.isEmpty else { return }
 
         let probes: [LunaClientDiagnosticProbe]
         if runFullProbes {
+            await MainActor.run { self.lastFullProbeReportAt = Date() }
             probes = await Self.probeAllCandidates(specs: snapshot.specs)
         } else {
             probes = []
@@ -1516,16 +1679,18 @@ public final class LunaClientDiagnosticsBridge {
 
         let ipv6Probe = probes.first(where: { $0.route == "ipv6_direct" })
         let ipv6Resolved = ipv6Probe?.resolvedIp
-        let ipv6Error: String? = {
-            if let ipv6Probe {
-                if ipv6Probe.ok { return nil }
-                return ipv6Probe.error ?? ipv6Probe.errorCode
-            }
+        let fallbackReasonRaw: String? = {
             switch snapshot.lastIPv6Status {
             case .ok, .untested: return nil
             case .failed(let reason): return reason.rawValue
             }
         }()
+        let ipv6Error = LunaClientDiagnosticsErrorClassifier.formatIPv6DiagnosticError(
+            probe: ipv6Probe,
+            fallbackReasonRaw: fallbackReasonRaw,
+            rawErrorCode: snapshot.lastIPv6RawErrorCode,
+            rawErrorDetail: snapshot.lastIPv6RawErrorDetail
+        )
 
         let report = LunaClientDiagnosticsReport(
             deviceId: deviceId,
