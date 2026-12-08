@@ -184,6 +184,14 @@ struct LunaChatComposerBar: View {
     }
     private var canSend: Bool { hasDraftContent && !isUploading && !isSending }
 
+    private var composerButtonSize: CGFloat {
+        #if os(macOS)
+        32
+        #else
+        36
+        #endif
+    }
+
     @ViewBuilder
     private var composerTextField: some View {
         #if os(macOS)
@@ -192,9 +200,9 @@ struct LunaChatComposerBar: View {
             .textFieldStyle(.plain)
             .font(LunaTypography.chatBody)
             .foregroundStyle(LunaColors.primaryText)
-            .frame(minHeight: 38)
             .padding(.horizontal, 4)
-            .padding(.vertical, 5)
+            .padding(.vertical, 6)
+            .frame(minHeight: composerButtonSize, alignment: .center)
             .focused($composerFocused)
             .onKeyPress(keys: [.return]) { press in
                 guard !isIMEMarkedTextActive else { return .ignored }
@@ -220,9 +228,9 @@ struct LunaChatComposerBar: View {
             .textFieldStyle(.plain)
             .font(.subheadline)
             .foregroundStyle(LunaColors.primaryText)
-            .frame(minHeight: 34)
             .padding(.horizontal, 4)
-            .padding(.vertical, 5)
+            .padding(.vertical, 8)
+            .frame(minHeight: composerButtonSize, alignment: .center)
             .focused($composerFocused)
         #endif
     }
@@ -263,9 +271,19 @@ struct LunaChatComposerBar: View {
                     #endif
                     Button { showFileImporter = true } label: { Label("选择文件或视频", systemImage: "paperclip") }
                 } label: {
-                    Image(systemName: "plus").font(.body.weight(.medium)).foregroundStyle(LunaColors.secondaryText)
-                        .frame(width: 34, height: 34).background(LunaColors.surfaceElevated.opacity(0.85), in: Circle())
-                }.accessibilityLabel("发送照片、视频或文件附件")
+                    Image(systemName: "plus")
+                        .font(.system(size: composerButtonSize == 36 ? 16 : 14.5, weight: .semibold))
+                        .foregroundStyle(LunaColors.secondaryText)
+                        .frame(width: composerButtonSize, height: composerButtonSize)
+                        .background(LunaColors.surfaceElevated.opacity(0.88), in: Circle())
+                        .contentShape(Circle())
+                }
+                #if os(macOS)
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                #endif
+                .fixedSize()
+                .accessibilityLabel("发送照片、视频或文件附件")
 
                 if let onMentionTriggerTap {
                     Button {
@@ -275,8 +293,9 @@ struct LunaChatComposerBar: View {
                         Text("@")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(LunaColors.accent)
-                            .frame(width: 30, height: 34)
+                            .frame(width: composerButtonSize, height: composerButtonSize)
                             .background(LunaColors.accent.opacity(0.11), in: Circle())
+                            .contentShape(Circle())
                     }
                     .buttonStyle(LunaTactileButtonStyle(scale: 0.92))
                     .accessibilityLabel("点名指定某位同事")
@@ -290,14 +309,19 @@ struct LunaChatComposerBar: View {
                         .font(LunaTypography.micro)
                         .foregroundStyle(LunaColors.tertiaryText)
                         .fixedSize(horizontal: true, vertical: false)
+                        .frame(height: composerButtonSize)
                         .padding(.trailing, 2)
                 }
                 #endif
 
                 if isBusy && !hasDraftContent {
                     Button(action: onInterrupt) {
-                        Image(systemName: "stop.fill").font(.caption.weight(.bold)).foregroundStyle(.white)
-                            .frame(width: 34, height: 34).background(LunaColors.danger, in: Circle())
+                        Image(systemName: "stop.fill")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.white)
+                            .frame(width: composerButtonSize, height: composerButtonSize)
+                            .background(LunaColors.danger, in: Circle())
+                            .contentShape(Circle())
                     }.buttonStyle(LunaTactileButtonStyle(scale: 0.92)).help("停止当前回复")
                 } else if !hasDraftContent, let onStartVoiceCall {
                     Button {
@@ -307,17 +331,21 @@ struct LunaChatComposerBar: View {
                         Image(systemName: "waveform")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
-                            .frame(width: 34, height: 34)
+                            .frame(width: composerButtonSize, height: composerButtonSize)
                             .background(LunaColors.accent, in: Circle())
+                            .contentShape(Circle())
                     }
                     .buttonStyle(LunaTactileButtonStyle(scale: 0.92))
                     .accessibilityLabel("实时语音通话")
                     .help("实时语音通话")
                 } else {
                     Button(action: sendNow) {
-                        Image(systemName: (isUploading || isSending) ? "hourglass" : "arrow.up").font(.subheadline.weight(.semibold))
+                        Image(systemName: (isUploading || isSending) ? "hourglass" : "arrow.up")
+                            .font(.system(size: composerButtonSize == 36 ? 15.5 : 14, weight: .semibold))
                             .foregroundStyle(canSend ? .white : LunaColors.tertiaryText)
-                            .frame(width: 34, height: 34).background(canSend ? LunaColors.accent : LunaColors.surfaceElevated, in: Circle())
+                            .frame(width: composerButtonSize, height: composerButtonSize)
+                            .background(canSend ? LunaColors.accent : LunaColors.surfaceElevated.opacity(0.88), in: Circle())
+                            .contentShape(Circle())
                     }
                     .buttonStyle(LunaTactileButtonStyle(scale: 0.92)).disabled(!canSend)
                     #if os(macOS)
@@ -329,13 +357,13 @@ struct LunaChatComposerBar: View {
                 }
             }
             #if os(macOS)
-            .padding(.horizontal, 12).padding(.vertical, 9)
-            .background(LunaColors.surfacePrimary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .padding(.horizontal, 8).padding(.vertical, 8)
+            .background(LunaColors.surfacePrimary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .strokeBorder(
                         isDropTargeted ? LunaColors.accent : (composerFocused ? LunaColors.accent.opacity(0.55) : LunaColors.rimTop),
-                        lineWidth: isDropTargeted ? 1.8 : 0.5
+                        lineWidth: isDropTargeted ? 1.8 : 0.6
                     )
                     .animation(LunaMotion.snappy, value: composerFocused)
                     .animation(LunaMotion.snappy, value: isDropTargeted)
@@ -346,11 +374,11 @@ struct LunaChatComposerBar: View {
             .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
             .padding(.horizontal, 24).padding(.top, 8).padding(.bottom, 14)
             #else
-            .padding(.horizontal, 10).padding(.vertical, 7)
-            .background(LunaColors.glassSurface, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .padding(.horizontal, 6).padding(.vertical, 6)
+            .background(LunaColors.glassSurface, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
                     .strokeBorder(
                         isDropTargeted ? LunaColors.accent : (composerFocused ? LunaColors.accent.opacity(0.55) : LunaColors.rimTop),
                         lineWidth: isDropTargeted ? 1.8 : (composerFocused ? 0.75 : 0.5)
@@ -358,7 +386,7 @@ struct LunaChatComposerBar: View {
                     .animation(LunaMotion.snappy, value: composerFocused)
                     .animation(LunaMotion.snappy, value: isDropTargeted)
             )
-            .shadow(color: .black.opacity(0.28), radius: 14, y: 6)
+            .shadow(color: .black.opacity(0.24), radius: 14, y: 6)
             .padding(.horizontal, 14).padding(.top, 6).padding(.bottom, 10)
             #endif
         }
