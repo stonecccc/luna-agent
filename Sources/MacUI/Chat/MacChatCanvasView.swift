@@ -10,7 +10,6 @@ struct MacChatCanvasView: View {
     let onOpenBoardTask: ((LunaMausUnifiedBoardItem) -> Void)?
 
     private var maus = LunaMausBotStore.shared
-    private var workspaceModeStore = LunaChatWorkspaceModeStore.shared
     @Bindable private var router = AppRouter.shared
     @Environment(\.colorScheme) private var scheme
 

@@ -12,7 +12,6 @@ struct MacSettingsWindowView: View {
     enum SettingsCategory: String, CaseIterable, Identifiable {
         case general = "通用与连接"
         case models = "模型档位"
-        case workspaces = "专属工作台"
         case notifications = "通知与提醒"
         case about = "关于"
 
@@ -22,7 +21,6 @@ struct MacSettingsWindowView: View {
             switch self {
             case .general: return "link.circle"
             case .models: return "cpu"
-            case .workspaces: return "square.grid.2x2"
             case .notifications: return "bell.badge"
             case .about: return "info.circle"
             }
@@ -45,9 +43,6 @@ struct MacSettingsWindowView: View {
                     MacSettingsGeneralPane()
                 case .models:
                     LunaSystemModelTiersView()
-                        .padding(.top, 4)
-                case .workspaces:
-                    LunaChatWorkspacesSettingsView()
                         .padding(.top, 4)
                 case .notifications:
                     LunaNotificationPreferencesView()

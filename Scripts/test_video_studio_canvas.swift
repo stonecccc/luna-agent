@@ -20,8 +20,7 @@ let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
 let checkedFiles = [
     "Sources/Features/Chat/VideoStudioChatComponents.swift",
     "Sources/Features/Chat/MausBotChatView.swift",
-    "Sources/Features/Chat/ChatImageComponents.swift",
-    "Sources/Features/Chat/ChatWorkspaceModeFramework.swift"
+    "Sources/Features/Chat/ChatImageComponents.swift"
 ]
 
 let forbiddenTokens = [

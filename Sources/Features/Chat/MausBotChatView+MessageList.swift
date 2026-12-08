@@ -80,27 +80,6 @@ extension LunaMausBotChatView {
                             }
                         }
                     }
-
-                    if workspaceMode != .standard || !isWorkspaceModeAuto {
-                        Section("专属界面") {
-                            Button {
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    workspaceModeStore.setSessionOverride(nil, for: currentThreadId, previousMode: workspaceMode)
-                                }
-                            } label: {
-                                Label("自动跟随场景（推荐）", systemImage: isWorkspaceModeAuto ? "checkmark" : "sparkles")
-                            }
-                            if workspaceMode != .standard {
-                                Button {
-                                    withAnimation(.easeInOut(duration: 0.2)) {
-                                        workspaceModeStore.setSessionOverride(.standard, for: currentThreadId, previousMode: workspaceMode)
-                                    }
-                                } label: {
-                                    Label("暂时收起专属界面", systemImage: !isWorkspaceModeAuto && workspaceMode == .standard ? "checkmark" : "bubble.left.and.bubble.right")
-                                }
-                            }
-                        }
-                    }
                 } label: {
                     Image(systemName: "ellipsis.circle")
                         .font(.system(size: 13, weight: .medium))
@@ -233,69 +212,6 @@ extension LunaMausBotChatView {
                     .overlay(Capsule().strokeBorder(LunaColors.separator, lineWidth: 0.5))
                     .frame(maxWidth: 96)
                 }.buttonStyle(LunaTactileButtonStyle(scale: 0.95)).layoutPriority(-1).accessibilityLabel("快速切换模型")
-
-                if workspaceMode != .standard || !isWorkspaceModeAuto {
-                    Menu {
-                        Button {
-                            LunaHaptics.selection()
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                workspaceModeStore.setSessionOverride(nil, for: currentThreadId, previousMode: workspaceMode)
-                            }
-                        } label: {
-                            Label("自动跟随场景（推荐）", systemImage: isWorkspaceModeAuto ? "checkmark" : "sparkles")
-                        }
-                        if workspaceMode != .standard {
-                            Button {
-                                LunaHaptics.selection()
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    workspaceModeStore.setSessionOverride(.standard, for: currentThreadId, previousMode: workspaceMode)
-                                }
-                            } label: {
-                                Label("暂时收起专属界面", systemImage: !isWorkspaceModeAuto && workspaceMode == .standard ? "checkmark" : "bubble.left.and.bubble.right")
-                            }
-                        }
-                        Menu("切换当前工作台") {
-                            ForEach(LunaChatWorkspaceMode.specializedModes) { mode in
-                                Button {
-                                    LunaHaptics.selection()
-                                    withAnimation(.easeInOut(duration: 0.2)) {
-                                        workspaceModeStore.setSessionOverride(mode, for: currentThreadId, previousMode: workspaceMode)
-                                    }
-                                } label: {
-                                    Label(mode.displayName, systemImage: (!isWorkspaceModeAuto && workspaceMode == mode) ? "checkmark" : mode.symbolName)
-                                }
-                            }
-                        }
-                        if let stripTitle = workspaceMode.topStripTitle {
-                            let collapsed = workspaceModeStore.isTopStripCollapsed(for: workspaceMode)
-                            Divider()
-                            Button {
-                                LunaHaptics.selection()
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    workspaceModeStore.setTopStripCollapsed(!collapsed, for: workspaceMode)
-                                }
-                            } label: {
-                                Label(collapsed ? "展开\(stripTitle)" : "收起\(stripTitle)", systemImage: collapsed ? "chevron.down" : "chevron.up")
-                            }
-                        }
-                    } label: {
-                        let accent = workspaceMode.accentColor, specialized = workspaceMode != .standard
-                        HStack(spacing: 4) {
-                            Image(systemName: specialized ? workspaceMode.symbolName : "sparkles")
-                                .font(.caption.weight(.semibold))
-                            if let badge = workspaceMode.compactBadgeTitle {
-                                Text(badge).font(.caption.weight(.semibold))
-                            } else {
-                                Text("恢复自动").font(.caption.weight(.medium))
-                            }
-                        }
-                        .foregroundStyle(specialized ? accent : LunaColors.secondaryText)
-                        .padding(.horizontal, 9).padding(.vertical, 5)
-                        .background(specialized ? accent.opacity(0.14) : LunaColors.surfaceElevated, in: Capsule())
-                        .overlay(Capsule().strokeBorder(specialized ? accent.opacity(0.4) : LunaColors.separator, lineWidth: 0.5))
-                    }
-                    .accessibilityLabel("当前专属界面设置")
-                }
 
                 if embedded {
                     LunaNetworkTrafficLightButton()
@@ -543,8 +459,7 @@ extension LunaMausBotChatView {
 
     func resolveFallbackConfirm(
         displayRows: [LunaInlineWidgetRow],
-        englishMap: [String: Bool],
-        activeMode: LunaChatWorkspaceMode
+        englishMap: [String: Bool]
     ) -> LunaQuickConfirmFallbackResolver.Resolution {
         let latch = threadState.fallbackConfirmLatch
         let candidateIds: Set<String> = {
@@ -604,7 +519,7 @@ extension LunaMausBotChatView {
         )
     }
 
-    func messageRow(_ msg: LunaMausMessage, attachedWidgets: [LunaMausMessage], attachedMediaMessages: [LunaMausMessage] = [], allowPureEnglish: Bool, activeWorkspaceMode: LunaChatWorkspaceMode, latestAssistantId: String?, activeFallbackConfirmMessageId: String?, supersededWidgetIds: Set<String> = []) -> some View {
+    func messageRow(_ msg: LunaMausMessage, attachedWidgets: [LunaMausMessage], attachedMediaMessages: [LunaMausMessage] = [], allowPureEnglish: Bool, latestAssistantId: String?, activeFallbackConfirmMessageId: String?, supersededWidgetIds: Set<String> = []) -> some View {
         let baseRecord = msg.isCompaction ? nil : threadState.completedProcessRecord(for: msg, digestsByTurnId: maus.digestsByTurnId)
         let isExpanded = expandedDigestIds.contains(msg.id)
         let isStreamingMsg = LunaStreamBubbleCoordinator.isMessageActivelyStreaming(
@@ -635,7 +550,6 @@ extension LunaMausBotChatView {
             attachedWidgets: attachedWidgets,
             attachedMediaMessages: attachedMediaMessages,
             allowPureEnglish: allowPureEnglish,
-            activeWorkspaceMode: activeWorkspaceMode,
             isLatestAssistant: isLatestAssistant,
             isStreamingMsg: isStreamingMsg,
             isFallbackConfirmActive: isFallbackActive,
@@ -650,7 +564,6 @@ extension LunaMausBotChatView {
             botDisplayName: botDisplayName,
             threadId: currentThreadId,
             completedProcessRecord: baseRecord,
-            isComposerLocked: activeWorkspaceMode == .meetingMinutes ? isComposerLocked : false,
             isSending: isFallbackActive ? threadState.isSending : false,
             progressSnapshot: isStreamingMsg ? progressSnapshot : nil,
             onToggleDigest: {
@@ -827,7 +740,6 @@ struct LunaChatMessageRowView: View, Equatable {
     let attachedWidgets: [LunaMausMessage]
     let attachedMediaMessages: [LunaMausMessage]
     let allowPureEnglish: Bool
-    let activeWorkspaceMode: LunaChatWorkspaceMode
     let isLatestAssistant: Bool
     let isStreamingMsg: Bool
     let isFallbackConfirmActive: Bool
@@ -842,7 +754,6 @@ struct LunaChatMessageRowView: View, Equatable {
     let botDisplayName: String
     let threadId: String
     let completedProcessRecord: LunaCompletedProcessRecord?
-    let isComposerLocked: Bool
     let isSending: Bool
     let progressSnapshot: LunaChatProgressSnapshot?
 
@@ -864,7 +775,6 @@ struct LunaChatMessageRowView: View, Equatable {
             && lhs.attachedWidgets == rhs.attachedWidgets
             && lhs.attachedMediaMessages == rhs.attachedMediaMessages
             && lhs.allowPureEnglish == rhs.allowPureEnglish
-            && lhs.activeWorkspaceMode == rhs.activeWorkspaceMode
             && lhs.isLatestAssistant == rhs.isLatestAssistant
             && lhs.isStreamingMsg == rhs.isStreamingMsg
             && lhs.isFallbackConfirmActive == rhs.isFallbackConfirmActive
@@ -879,7 +789,6 @@ struct LunaChatMessageRowView: View, Equatable {
             && lhs.botDisplayName == rhs.botDisplayName
             && lhs.threadId == rhs.threadId
             && lhs.completedProcessRecord == rhs.completedProcessRecord
-            && lhs.isComposerLocked == rhs.isComposerLocked
             && lhs.isSending == rhs.isSending
             && lhs.progressSnapshot == rhs.progressSnapshot
     }
@@ -987,10 +896,6 @@ struct LunaChatMessageRowView: View, Equatable {
                         }.padding(.horizontal, rowHPad)
                     }
 
-                    if !msg.isUser, !isStreamingMsg, activeWorkspaceMode == .businessFinance, let fs = LunaFinanceReplyParser.parse(text: renderedText) {
-                        LunaFinanceHighlightCard(summary: fs).padding(.horizontal, rowHPad)
-                    }
-
                     ForEach(cached.segments) { segment in
                         switch segment {
                         case .text(_, let textBlocks):
@@ -1065,14 +970,6 @@ struct LunaChatMessageRowView: View, Equatable {
                             .equatable()
                             .padding(.horizontal, rowHPad)
                             .padding(.top, 2)
-                    }
-
-                    if !msg.isUser, !isStreamingMsg, activeWorkspaceMode == .meetingMinutes,
-                       let minutes = LunaMeetingMinutesParser.parse(messageId: msg.id, text: renderedText) {
-                        LunaMeetingStructuredCard(data: minutes, isBusy: isComposerLocked) { items in
-                            let numbered = items.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
-                            onSendWorkspaceQuickCommand("请帮我把以下勾选的会议待办同步到任务中心，并确认每一项的负责人与截止时间：\n\(numbered)")
-                        }.padding(.horizontal, rowHPad)
                     }
 
                     if !nonPureAttachedWidgets.isEmpty {

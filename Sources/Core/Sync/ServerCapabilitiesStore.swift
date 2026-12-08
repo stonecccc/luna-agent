@@ -426,16 +426,6 @@ public final class ServerCapabilitiesStore {
         return payload?.capabilities?.geminiLive
     }
 
-    /// 服务端显式声明启用的聊天工作台模式（nil 表示服务端未声明，走客户端默认消费级策略）
-    public var serverEnabledChatWorkspaceModes: Set<String>? {
-        guard LunaMausBotStore.shared.isConfigured,
-              profile == .companion,
-              let modes = payload?.chatWorkspaces?.enabledModes else {
-            return nil
-        }
-        return Set(modes.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty })
-    }
-
     // MARK: - 参数化中性文案（支持服务端 branding 覆盖，默认零私有黑话）
 
     public var workspaceName: String {

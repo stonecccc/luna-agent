@@ -76,39 +76,6 @@ struct LunaChatAndStreamingCoreTests {
         #expect(LunaChatCollectionAnchorPolicy.isNearBottom(contentHeight: 1500, contentOffsetY: 200, viewportHeight: 500, bottomInset: 0) == false)
     }
 
-    @Test("专属工作台意图识别：元讨论与健康语境不误跳，明确视频创作意图命中视频工坊")
-    func workspaceIntentEngineDetection() {
-        // 元讨论屏蔽
-        let metaDecision = LunaWorkspaceIntentEngine.detectDecision(
-            threadTitle: nil,
-            messages: [
-                .init(isUser: true, text: "为什么刚才又无故跳到视频工坊了，修 bug 一下跳转逻辑")
-            ],
-            currentMode: .standard
-        )
-        #expect(metaDecision.mode == .standard)
-
-        // 健康咨询不误跳
-        let healthDecision = LunaWorkspaceIntentEngine.detectDecision(
-            threadTitle: nil,
-            messages: [
-                .init(isUser: true, text: "帮我看下今日健康打分和睡眠趋势、心率变异性 HRV")
-            ],
-            currentMode: .standard
-        )
-        #expect(healthDecision.mode == .standard)
-
-        // 明确视频制作意图
-        let videoDecision = LunaWorkspaceIntentEngine.detectDecision(
-            threadTitle: nil,
-            messages: [
-                .init(isUser: true, text: "帮我做条视频，先写剧本分镜和定妆照，准备用可灵生成大片")
-            ],
-            currentMode: .standard
-        )
-        #expect(videoDecision.mode == .videoStudio)
-    }
-
     @Test("图片气泡尺寸锁框与分页路径构造稳定")
     func chatImageMetricsAndPagination() {
         let key = LunaChatImageLayoutMetrics.normalizedCacheKey(urlOrPath: "/api/attachments/a.png?thumb=1", fallbackName: "a.png")

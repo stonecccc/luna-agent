@@ -111,7 +111,7 @@ struct LunaInboxView: View {
             ScrollView(.vertical, showsIndicators: false) {
                 LazyVStack(spacing: 4) {
                     ForEach(maus.bots) { bot in
-                        let isSelected = (bot.id == selectedId), mode = LunaChatWorkspaceModeStore.shared.effectiveMode(for: bot)
+                        let isSelected = (bot.id == selectedId)
                         Button { LunaHaptics.selection(); selectedBotId = bot.id } label: {
                             HStack(spacing: 9) {
                                 LunaMausBotAvatar(bot: bot, size: 30)
@@ -122,7 +122,7 @@ struct LunaInboxView: View {
                                             Text("主").font(.caption2.weight(.bold)).foregroundStyle(LunaColors.accent).padding(.horizontal, 4).padding(.vertical, 1).background(LunaColors.accentSoft, in: Capsule())
                                         }
                                     }
-                                    Text(mode.compactBadgeTitle ?? (bot.title ?? "标准聊天")).font(.caption).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
+                                    Text(bot.title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? (bot.title ?? "标准聊天") : "标准聊天").font(.caption).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
                                 }
                                 Spacer(minLength: 2)
                                 if bot.isWorking { Circle().fill(LunaColors.warning).frame(width: 7, height: 7) }

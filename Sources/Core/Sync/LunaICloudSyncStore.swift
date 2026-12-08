@@ -275,7 +275,6 @@ public final class LunaICloudSyncService {
 
     private func readCurrentLocalSnapshot() -> LunaICloudLocalPreferencesSnapshot {
         let officeSnap = boundLunaStore?.exportOfficeOverridesForSync()
-        let wsStore = LunaChatWorkspaceModeStore.shared
         let maus = LunaMausBotStore.shared
         return LunaICloudLocalPreferencesSnapshot(
             deviceTag: Self.safePlatformTag,
@@ -283,8 +282,8 @@ public final class LunaICloudSyncService {
             botAvatarOverrides: LunaBotAvatarStore.shared.overrides,
             officeNameOverrides: officeSnap?.names,
             officeAppearanceOverrides: officeSnap?.appearances,
-            chatWorkspaceOverrides: wsStore.overrides,
-            chatWorkspaceEnabledOverrides: wsStore.enabledOverrides,
+            chatWorkspaceOverrides: [:],
+            chatWorkspaceEnabledOverrides: [:],
             contextAutoCompactMode: maus.contextAutoCompactMode.rawValue,
             hiddenBoardThreadIds: Array(maus.hiddenBoardThreadIds).sorted()
         )
@@ -315,12 +314,7 @@ public final class LunaICloudSyncService {
             lunaStore.applySyncedOfficeOverrides(names: merged.officeNameOverrides, appearances: merged.officeAppearanceOverrides)
         }
 
-        if changedSections.contains("chatWorkspace") {
-            LunaChatWorkspaceModeStore.shared.applySyncedPreferences(
-                overrides: merged.chatWorkspaceOverrides,
-                enabledOverrides: merged.chatWorkspaceEnabledOverrides
-            )
-        }
+        // chatWorkspace 已彻底下线，保留 payload 字段以向后兼容老设备同步，此处静默忽略
 
         if changedSections.contains("contextAutoCompact"),
            let raw = merged.contextAutoCompactMode,

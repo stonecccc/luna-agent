@@ -233,8 +233,6 @@ struct LunaSettingsView: View {
                             }
                         }.padding(.vertical, 4)
 
-                        LunaSettingsNavRow(title: "聊天工作台", subtitle: LunaChatWorkspaceModeStore.shared.settingsSummaryText, icon: "rectangle.3.group") { LunaChatWorkspacesSettingsView() }
-                            .accessibilityIdentifier("settings.chatWorkspaces")
                         LunaSettingsNavRow(title: "AI 账号与模型来源", subtitle: modelSourcesSummaryText, icon: "person.2.badge.key") { LunaModelSourcesView() }
                             .accessibilityIdentifier("settings.modelSources")
 

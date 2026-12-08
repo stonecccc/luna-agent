@@ -1,107 +1,6 @@
 import SwiftUI
 
 extension LunaMausBotChatView {
-    // MARK: - 统一专属工作台会话插槽
-
-    func topStripCollapsedBinding(for mode: LunaChatWorkspaceMode) -> Binding<Bool> {
-        Binding(get: { workspaceModeStore.isTopStripCollapsed(for: mode) }, set: { workspaceModeStore.setTopStripCollapsed($0, for: mode) })
-    }
-
-    @ViewBuilder
-    var workspaceTopSlot: some View {
-        switch workspaceMode {
-        case .standard, .videoStudio: EmptyView()
-        case .businessFinance:
-            LunaFinanceFilterHeaderBar(filter: $financeFilter, isCollapsed: topStripCollapsedBinding(for: .businessFinance), isBusy: isComposerLocked) {
-                sendWorkspaceQuickCommand(financeFilter.buildQueryCommand())
-            }.transition(.move(edge: .top).combined(with: .opacity))
-        case .meetingMinutes:
-            LunaMeetingStatusHeaderBar(recorder: meetingRecorder, isCollapsed: topStripCollapsedBinding(for: .meetingMinutes), isBusy: isComposerLocked) {
-                if let res = meetingRecorder.finishAndBuildFile() { sendWorkspaceAudioAttachment(res.file, prompt: LunaMeetingPrompts.transcribeAndSummarize) }
-            }.transition(.move(edge: .top).combined(with: .opacity))
-        case .opsConsole:
-            LunaOpsStatusHeaderBar(
-                snapshot: cachedOpsSnapshot,
-                isCollapsed: topStripCollapsedBinding(for: .opsConsole), isBusy: isComposerLocked,
-                onTapAlerts: { sendWorkspaceQuickCommand(LunaOpsQuickAction.inspectAlerts.prompt) },
-                onTapCloudGPU: { sendWorkspaceQuickCommand(LunaOpsQuickAction.checkCloudGPU.prompt) }
-            ).transition(.move(edge: .top).combined(with: .opacity))
-        case .releaseDesk:
-            LunaReleaseStatusHeaderBar(
-                snapshot: cachedReleaseSnapshot,
-                isCollapsed: topStripCollapsedBinding(for: .releaseDesk), isBusy: isComposerLocked
-            ) { sendWorkspaceQuickCommand(LunaReleasePrompts.checkTestFlightStatus) }
-            .transition(.move(edge: .top).combined(with: .opacity))
-        }
-    }
-
-    func refreshWorkspaceState(immediate: Bool) {
-        workspaceRefreshTask?.cancel()
-        let curBot = bot, curTid = currentThreadId, curTitle = currentTask?.displayTitle, curMsgs = messages
-        let applyResolved: @MainActor () -> Void = {
-            let res = workspaceModeStore.resolvedMode(for: curBot, threadId: curTid, threadTitle: curTitle, messages: curMsgs)
-            if cachedWorkspaceMode != res.mode || cachedWorkspaceIsAuto != res.isAuto {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    cachedWorkspaceMode = res.mode
-                    cachedWorkspaceIsAuto = res.isAuto
-                }
-            }
-            switch res.mode {
-            case .opsConsole:
-                let next = LunaOpsStatusSnapshot.extract(from: curMsgs)
-                if cachedOpsSnapshot != next { cachedOpsSnapshot = next }
-            case .releaseDesk:
-                let next = LunaReleaseStatusSnapshot.extract(from: curMsgs)
-                if cachedReleaseSnapshot != next { cachedReleaseSnapshot = next }
-            case .standard, .videoStudio, .businessFinance, .meetingMinutes:
-                break
-            }
-        }
-        let hasManualOrRole = (!curTid.isEmpty && workspaceModeStore.sessionOverrides[curTid] != nil)
-            || workspaceModeStore.recommendedMode(for: curBot) != .standard
-        if immediate || hasManualOrRole {
-            applyResolved()
-        } else {
-            workspaceRefreshTask = Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(140))
-                guard !Task.isCancelled else { return }
-                applyResolved()
-            }
-        }
-    }
-
-    @ViewBuilder
-    var workspaceEmptyCard: some View {
-        switch workspaceMode {
-        case .standard, .videoStudio: emptyConversationCard
-        case .businessFinance: LunaFinanceEmptyCard(botName: botDisplayName, onQuickPrompt: sendWorkspaceQuickCommand)
-        case .meetingMinutes:
-            LunaMeetingEmptyCard(botName: botDisplayName, isBusy: isComposerLocked, onStartRecording: { Task { await meetingRecorder.startRecording() } }, onQuickPrompt: sendWorkspaceQuickCommand)
-        case .opsConsole: LunaOpsEmptyCard(botName: botDisplayName, onQuickPrompt: sendWorkspaceQuickCommand)
-        case .releaseDesk: LunaReleaseEmptyCard(botName: botDisplayName, onPickScreenshot: { composerPhotoPickerToken += 1 }, onQuickPrompt: sendWorkspaceQuickCommand)
-        }
-    }
-
-    @ViewBuilder
-    var workspaceComposerAccessorySlot: some View {
-        switch workspaceMode {
-        case .standard, .videoStudio: EmptyView()
-        case .businessFinance:
-            LunaFinanceComposerAccessoryBar(filter: financeFilter, isBusy: isComposerLocked, onSendCommand: sendWorkspaceQuickCommand)
-        case .meetingMinutes:
-            LunaMeetingComposerAccessoryBar(recorder: meetingRecorder, isBusy: isComposerLocked, onSendCommand: sendWorkspaceQuickCommand, onSendAudioFile: sendWorkspaceAudioAttachment)
-        case .opsConsole:
-            LunaOpsComposerAccessoryBar(isBusy: isComposerLocked, onSendCommand: sendWorkspaceQuickCommand)
-        case .releaseDesk:
-            LunaReleaseComposerAccessoryBar(
-                skipTestFlightPush: $releaseSkipTestFlightPush, isBusy: isComposerLocked,
-                onPickScreenshot: { composerPhotoPickerToken += 1 },
-                onCheckTestFlight: { sendWorkspaceQuickCommand(LunaReleasePrompts.checkTestFlightStatus) },
-                onBuildMacPackage: { sendWorkspaceQuickCommand(LunaReleasePrompts.buildMacPackage) }
-            )
-        }
-    }
-
     // MARK: - 发送、上下文压缩与滚动辅助
 
     func switchThread(to nextTid: String) {
@@ -119,10 +18,6 @@ extension LunaMausBotChatView {
         let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         dispatchWorkspaceMessage(text: trimmed, files: [], errorFallback: "发送失败，请检查网络后重试。")
-    }
-
-    func sendWorkspaceAudioAttachment(_ file: LunaPendingChatFile, prompt: String) {
-        dispatchWorkspaceMessage(text: prompt, files: [file], errorFallback: "音频发送失败，请检查网络后重试。")
     }
 
     func dispatchWorkspaceMessage(text: String, files: [LunaPendingChatFile], errorFallback: String) {
