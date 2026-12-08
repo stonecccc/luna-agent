@@ -34,6 +34,7 @@ public final class LunaEndpointRouter {
 
     public private(set) var activeEndpointKind: LunaEndpointKind? = nil
     public private(set) var isOnWiFi: Bool = false
+    public private(set) var isOnWiredEthernet: Bool = false
     public private(set) var isOnCellularOnly: Bool = false
     public private(set) var hasNetworkPath: Bool = true
     public private(set) var noNetworkSince: Date? = nil
@@ -161,7 +162,8 @@ public final class LunaEndpointRouter {
         syncTLSPinsFromConfig()
         monitor.pathUpdateHandler = { [weak self] path in
             let satisfied = (path.status == .satisfied)
-            let wifi = path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)
+            let wired = path.usesInterfaceType(.wiredEthernet)
+            let wifi = path.usesInterfaceType(.wifi) || wired
             let cellular = path.usesInterfaceType(.cellular) && !wifi
             let supportsIPv6 = path.supportsIPv6
             let vpnSig = LunaNetworkPathClassifier.vpnInterfaceSignature(from: path)
@@ -181,6 +183,7 @@ public final class LunaEndpointRouter {
                     || prevSupportsIPv6 != supportsIPv6
                     || prevVPNSig != vpnSig
                 self.hasNetworkPath = satisfied
+                self.isOnWiredEthernet = wired
                 self.isOnWiFi = wifi
                 self.isOnCellularOnly = cellular
                 self.pathSupportsIPv6 = supportsIPv6
@@ -842,6 +845,8 @@ public final class LunaEndpointRouter {
             $0.mausBotURL = cleanURL
         }, message: "已自动切换到最优连接通道")
         LunaMausBotStore.shared.applyConfig(baseURL: cleanURL, token: nil)
+        LunaClientDiagnosticsBridge.shared.startStreamIfNeeded()
+        LunaClientDiagnosticsBridge.shared.schedulePassiveReportIfEnabled(reason: "route-switch")
 
         // 降级到中转通道时，若本地存在 IPv6 直连候选，静默刷新一次 /api/capabilities 拉取最新裸 IPv6 地址；
         // 由 ServerCapabilitiesStore.applyResult -> applyServerDirectConnectCapabilities 统一合并对比并触发单次复位重评，避免重复探测。
@@ -1256,6 +1261,19 @@ public final class LunaEndpointRouter {
         }
     }
 
+    /// 返回当前已合并的 LAN / IPv6 / Relay 候选端点（供双端实时联调通道 `probe_all` 并发探测使用）
+    public func currentDiagnosticSpecs() -> [LunaPairEndpointSpec] {
+        let api = AppConfigStore.shared.config.api
+        let persistedSpecs = seededBaselineSpecs(api: api)
+        var merged = LunaEndpointListMerger.merge(existing: persistedSpecs, discovered: discoveredBonjourEndpoints)
+        let currentBase = APIClient.trimBaseURL(LunaMausBotStore.shared.baseURL)
+        if !currentBase.isEmpty && !merged.contains(where: { APIClient.trimBaseURL($0.url).caseInsensitiveCompare(currentBase) == .orderedSame }) {
+            let inferred = LunaPairPayloadParser.inferEndpointKind(from: currentBase)
+            merged.append(LunaPairEndpointSpec(kind: inferred, url: currentBase, priority: inferred.defaultPriority))
+        }
+        return merged
+    }
+
     /// 轮询检查某个一次性 pairingId 是否已被手机端兑换成功
     public func checkLocalPairingRedeemed(localBaseURL: String = "http://127.0.0.1:8799", pairingId: String) async -> Bool {
         let base = APIClient.trimBaseURL(localBaseURL)
@@ -1274,5 +1292,379 @@ public final class LunaEndpointRouter {
             }
         }
         return false
+    }
+}
+
+// MARK: - 6. 双端实时联调通道（网络诊断快照上报 + 远程 `probe_all` 指令接收；开源默认关闭，绝不传任何聊天内容）
+
+@MainActor
+@Observable
+public final class LunaClientDiagnosticsBridge {
+    public static let shared = LunaClientDiagnosticsBridge()
+
+    private static let enabledKey = "luna.remoteDiagnostics.enabled.v1"
+    private static let deviceIdKey = "luna.remoteDiagnostics.deviceId.v1"
+
+    public var isEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(isEnabled, forKey: Self.enabledKey)
+            if isEnabled {
+                startStreamIfNeeded()
+                schedulePassiveReportIfEnabled(reason: "enabled", immediate: true)
+            } else {
+                stopStream()
+            }
+        }
+    }
+
+    public private(set) var isStreamConnected: Bool = false
+    public private(set) var lastReportAt: Date? = nil
+    public private(set) var lastCommandSummary: String? = nil
+
+    public let deviceId: String
+
+    @ObservationIgnored private var streamTask: Task<Void, Never>? = nil
+    @ObservationIgnored private var passiveReportTask: Task<Void, Never>? = nil
+    @ObservationIgnored private var lastPassiveReportAt: Date = .distantPast
+    @ObservationIgnored private var streamGeneration: UInt64 = 0
+
+    private init() {
+        let defaults = UserDefaults.standard
+        // 开源默认关闭，仅用户主动在「设置 → 高级」开启后才工作
+        self.isEnabled = defaults.bool(forKey: Self.enabledKey)
+        if let existing = defaults.string(forKey: Self.deviceIdKey), !existing.isEmpty {
+            self.deviceId = existing
+        } else {
+            let fresh = UUID().uuidString.lowercased()
+            defaults.set(fresh, forKey: Self.deviceIdKey)
+            self.deviceId = fresh
+        }
+    }
+
+    public var currentPlatform: String {
+        #if os(macOS)
+        return "macos"
+        #else
+        return "ios"
+        #endif
+    }
+
+    public var currentAppBuild: String {
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String)
+            ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+            ?? "0"
+    }
+
+    public var currentNetworkType: String {
+        let router = LunaEndpointRouter.shared
+        guard router.hasNetworkPath else { return "unknown" }
+        if router.isOnWiredEthernet { return "wired" }
+        if router.isOnWiFi { return "wifi" }
+        if router.isOnCellularOnly { return "cellular" }
+        return "unknown"
+    }
+
+    public func startIfEnabled() {
+        guard isEnabled else { return }
+        startStreamIfNeeded()
+        schedulePassiveReportIfEnabled(reason: "cold-start")
+    }
+
+    public func resumeIfEnabled() {
+        guard isEnabled else { return }
+        startStreamIfNeeded(forceRestart: true)
+        schedulePassiveReportIfEnabled(reason: "foreground")
+    }
+
+    public func stopStreamForBackground() {
+        stopStream()
+    }
+
+    public func schedulePassiveReportIfEnabled(reason: String, immediate: Bool = false) {
+        guard isEnabled else { return }
+        guard LunaMausBotStore.shared.isConfigured else { return }
+        let now = Date()
+        if !immediate && now.timeIntervalSince(lastPassiveReportAt) < 5.0 { return }
+        passiveReportTask?.cancel()
+        passiveReportTask = Task { @MainActor [weak self] in
+            if !immediate {
+                try? await Task.sleep(for: .milliseconds(800))
+            }
+            guard let self, !Task.isCancelled, self.isEnabled else { return }
+            self.lastPassiveReportAt = Date()
+            await self.sendDiagnosticReport(commandId: nil, runFullProbes: false)
+        }
+    }
+
+    private func stopStream() {
+        streamGeneration &+= 1
+        streamTask?.cancel()
+        streamTask = nil
+        passiveReportTask?.cancel()
+        passiveReportTask = nil
+        isStreamConnected = false
+    }
+
+    public func startStreamIfNeeded(forceRestart: Bool = false) {
+        guard isEnabled else { return }
+        guard LunaMausBotStore.shared.isConfigured else { return }
+        if streamTask != nil {
+            if forceRestart { stopStream() } else { return }
+        }
+        streamGeneration &+= 1
+        let myGen = streamGeneration
+        let devId = self.deviceId
+
+        streamTask = Task.detached(priority: .utility) { [weak self] in
+            var backoffSec: Double = 2.0
+            while !Task.isCancelled {
+                let creds: (enabled: Bool, baseURL: String, token: String)? = await MainActor.run { [weak self] in
+                    guard let self, self.isEnabled, self.streamGeneration == myGen else { return nil }
+                    let maus = LunaMausBotStore.shared
+                    guard maus.isConfigured else { return (true, "", "") }
+                    return (true, maus.baseURL, maus.resolvedToken)
+                }
+                guard let creds, creds.enabled else { break }
+                let cleanBase = APIClient.trimBaseURL(creds.baseURL)
+                guard !cleanBase.isEmpty else {
+                    try? await Task.sleep(for: .seconds(5))
+                    continue
+                }
+                let encodedId = devId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? devId
+                let path = "/api/client-diagnostics/commands/stream?deviceId=\(encodedId)"
+                do {
+                    let (bytes, http) = try await APIClient.shared.openSSEStream(
+                        baseURL: cleanBase,
+                        token: creds.token,
+                        path: path
+                    )
+                    guard !Task.isCancelled else { break }
+                    guard (200...299).contains(http.statusCode) else {
+                        await MainActor.run { [weak self] in
+                            if self?.streamGeneration == myGen { self?.isStreamConnected = false }
+                        }
+                        try? await Task.sleep(for: .seconds(backoffSec))
+                        backoffSec = min(backoffSec * 1.8, 30.0)
+                        continue
+                    }
+
+                    backoffSec = 2.0
+                    await MainActor.run { [weak self] in
+                        if self?.streamGeneration == myGen { self?.isStreamConnected = true }
+                    }
+
+                    var parser = LunaClientDiagnosticsSSEParser()
+                    for try await line in bytes.lines {
+                        guard !Task.isCancelled else { break }
+                        if let cmd = parser.feedLine(line) {
+                            await self?.handleRemoteCommand(cmd)
+                        }
+                    }
+                    if let tailCmd = parser.flushEvent() {
+                        await self?.handleRemoteCommand(tailCmd)
+                    }
+                } catch {
+                    // 静默退避重连，绝不打扰用户正常使用
+                }
+
+                await MainActor.run { [weak self] in
+                    if self?.streamGeneration == myGen { self?.isStreamConnected = false }
+                }
+                guard !Task.isCancelled else { break }
+                try? await Task.sleep(for: .seconds(backoffSec))
+                backoffSec = min(backoffSec * 1.8, 30.0)
+            }
+        }
+    }
+
+    private func handleRemoteCommand(_ command: LunaClientDiagnosticCommand) async {
+        let action = command.action.lowercased()
+        guard action == "probe_all" else { return }
+        let stillEnabled = await MainActor.run { self.isEnabled }
+        guard stillEnabled else { return }
+        await MainActor.run {
+            self.lastCommandSummary = "收到三路自测指令，正在探测…"
+        }
+        await sendDiagnosticReport(commandId: command.commandId.isEmpty ? nil : command.commandId, runFullProbes: true)
+    }
+
+    /// 执行网络诊断上报（`runFullProbes == true` 时并发探测 LAN / IPv6 / Relay 并记录 DNS IP、耗时与精确错误码）
+    public func sendDiagnosticReport(commandId: String?, runFullProbes: Bool) async {
+        let snapshot: (enabled: Bool, baseURL: String, token: String, specs: [LunaPairEndpointSpec], activeRoute: String, latencyMs: Int?, vpnActive: Bool, networkType: String, lastIPv6Status: LunaIPv6ProbeStatus) = await MainActor.run {
+            let maus = LunaMausBotStore.shared
+            let router = LunaEndpointRouter.shared
+            return (
+                self.isEnabled,
+                APIClient.trimBaseURL(maus.baseURL),
+                maus.resolvedToken,
+                router.currentDiagnosticSpecs(),
+                LunaClientDiagnosticsErrorClassifier.routeLabel(for: router.resolvedActiveEndpointKind.rawValue),
+                maus.lastLatencyMs,
+                router.isVPNActive,
+                self.currentNetworkType,
+                router.lastIPv6ProbeStatus
+            )
+        }
+        guard snapshot.enabled, !snapshot.baseURL.isEmpty else { return }
+
+        let probes: [LunaClientDiagnosticProbe]
+        if runFullProbes {
+            probes = await Self.probeAllCandidates(specs: snapshot.specs)
+        } else {
+            probes = []
+        }
+
+        let ipv6Probe = probes.first(where: { $0.route == "ipv6_direct" })
+        let ipv6Resolved = ipv6Probe?.resolvedIp
+        let ipv6Error: String? = {
+            if let ipv6Probe {
+                if ipv6Probe.ok { return nil }
+                return ipv6Probe.error ?? ipv6Probe.errorCode
+            }
+            switch snapshot.lastIPv6Status {
+            case .ok, .untested: return nil
+            case .failed(let reason): return reason.rawValue
+            }
+        }()
+
+        let report = LunaClientDiagnosticsReport(
+            deviceId: deviceId,
+            platform: currentPlatform,
+            appBuild: currentAppBuild,
+            networkType: snapshot.networkType,
+            vpnActive: snapshot.vpnActive,
+            activeRoute: snapshot.activeRoute,
+            latencyMs: snapshot.latencyMs,
+            ipv6Resolved: ipv6Resolved,
+            ipv6Error: ipv6Error,
+            commandId: commandId,
+            timestamp: LunaClientDiagnosticsTimestamp.isoNow(),
+            probes: probes
+        )
+
+        guard let reportURL = URL(string: snapshot.baseURL + "/api/client-diagnostics/report"),
+              APIClient.isSecureBearerDestination(reportURL),
+              let body = try? JSONEncoder().encode(report) else { return }
+
+        let req = APIClient.makeBearerRequest(
+            url: reportURL,
+            method: "POST",
+            token: snapshot.token,
+            timeout: 8.0,
+            headers: ["Content-Type": "application/json", "Accept": "application/json"],
+            body: body
+        )
+        if let (_, resp) = try? await APIClient.shared.data(for: req),
+           let http = resp as? HTTPURLResponse,
+           (200...299).contains(http.statusCode) {
+            await MainActor.run {
+                self.lastReportAt = Date()
+                if runFullProbes {
+                    let okCount = probes.filter(\.ok).count
+                    self.lastCommandSummary = "已完成三路自测（\(okCount)/\(probes.count) 通道可用）并回传"
+                }
+            }
+        }
+    }
+
+    private nonisolated static func probeAllCandidates(
+        specs: [LunaPairEndpointSpec]
+    ) async -> [LunaClientDiagnosticProbe] {
+        guard !specs.isEmpty else { return [] }
+        return await withTaskGroup(of: (Int, LunaClientDiagnosticProbe).self) { group in
+            for (idx, spec) in specs.enumerated() {
+                group.addTask {
+                    let probe = await probeSingleCandidate(spec: spec)
+                    return (idx, probe)
+                }
+            }
+            var collected: [(Int, LunaClientDiagnosticProbe)] = []
+            for await item in group {
+                collected.append(item)
+            }
+            return collected.sorted { $0.0 < $1.0 }.map(\.1)
+        }
+    }
+
+    private nonisolated static func probeSingleCandidate(
+        spec: LunaPairEndpointSpec
+    ) async -> LunaClientDiagnosticProbe {
+        let route = LunaClientDiagnosticsErrorClassifier.routeLabel(for: spec.kind.rawValue)
+        let cleanBase = APIClient.trimBaseURL(spec.url)
+        guard let baseURL = URL(string: cleanBase), let host = baseURL.host else {
+            return LunaClientDiagnosticProbe(
+                route: route,
+                target: cleanBase,
+                ok: false,
+                errorCode: "INVALID_URL",
+                error: "invalid endpoint url"
+            )
+        }
+
+        let preferIPv6 = (route == "ipv6_direct")
+        let dns = await Task.detached(priority: .utility) {
+            LunaClientDiagnosticsDNSResolver.resolveBlocking(host: host, preferIPv6: preferIPv6)
+        }.value
+
+        guard let pingURL = URL(string: cleanBase + "/api/luna/ping") else {
+            return LunaClientDiagnosticProbe(
+                route: route,
+                target: cleanBase,
+                ok: false,
+                dnsMs: dns.dnsMs,
+                resolvedIp: dns.resolvedIp,
+                errorCode: "INVALID_PING_URL",
+                error: "invalid ping url"
+            )
+        }
+
+        let session = LunaNetworkTransport.shared.probeSession
+        let start = Date()
+        var req = URLRequest(url: pingURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 4.5)
+        req.httpMethod = "GET"
+        req.httpShouldHandleCookies = false
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        do {
+            let (_, resp) = try await session.data(for: req)
+            let latencyMs = max(1, Int(Date().timeIntervalSince(start) * 1000))
+            if let http = resp as? HTTPURLResponse {
+                let ok = (200...299).contains(http.statusCode)
+                return LunaClientDiagnosticProbe(
+                    route: route,
+                    target: cleanBase,
+                    ok: ok,
+                    latencyMs: latencyMs,
+                    dnsMs: dns.dnsMs,
+                    statusCode: http.statusCode,
+                    resolvedIp: dns.resolvedIp,
+                    errorCode: ok ? nil : "HTTP_\(http.statusCode)",
+                    error: ok ? nil : "HTTP status \(http.statusCode)"
+                )
+            }
+            return LunaClientDiagnosticProbe(
+                route: route,
+                target: cleanBase,
+                ok: false,
+                latencyMs: latencyMs,
+                dnsMs: dns.dnsMs,
+                resolvedIp: dns.resolvedIp,
+                errorCode: "INVALID_RESPONSE",
+                error: "non-HTTP response"
+            )
+        } catch {
+            let latencyMs = max(1, Int(Date().timeIntervalSince(start) * 1000))
+            let classified = LunaClientDiagnosticsErrorClassifier.classify(error: error)
+            return LunaClientDiagnosticProbe(
+                route: route,
+                target: cleanBase,
+                ok: false,
+                latencyMs: latencyMs,
+                dnsMs: dns.dnsMs,
+                resolvedIp: dns.resolvedIp,
+                errorCode: dns.errorCode ?? classified.code,
+                error: dns.error ?? classified.message
+            )
+        }
     }
 }

@@ -232,7 +232,21 @@ struct LunaUnpairedHeroCard: View {
             Button {
                 if let onPrimaryScan { onPrimaryScan() } else { LunaOnboardingState.shared.reopen() }
             } label: {
-                Label("扫码直连电脑", systemImage: "qrcode.viewfinder")
+                let buttonTitle: String = {
+                    #if os(macOS)
+                    return "打开配对引导"
+                    #else
+                    return "扫码直连电脑"
+                    #endif
+                }()
+                let buttonIcon: String = {
+                    #if os(macOS)
+                    return "qrcode"
+                    #else
+                    return "qrcode.viewfinder"
+                    #endif
+                }()
+                Label(buttonTitle, systemImage: buttonIcon)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
@@ -304,6 +318,7 @@ struct LunaOnboardingView: View {
     @State private var macCopiedCommand = false
     @State private var macPairedSuccess = false
     @State private var macBreath = false
+    @State private var showMacInstallCommandFoldout = false
     #endif
 
     private enum ScanPhase: Equatable {
@@ -399,119 +414,153 @@ struct LunaOnboardingView: View {
         .lunaAdaptiveSheetFrame(minWidth: 520, minHeight: 560)
     }
 
-    // MARK: - macOS 首次打开：免前置选文件夹，1.5s 自动探测并直接亮出高清二维码
+    // MARK: - macOS 首次打开：零门槛大号纯白底二维码 + 3 步大白话指引（高级选项折入底部）
 
     #if os(macOS)
+    private var macFormattedCountdown: String {
+        let sec = max(1, macRemainingSeconds)
+        return String(format: "%d:%02d", sec / 60, sec % 60)
+    }
+
     private var macZeroFrictionView: some View {
-        VStack(spacing: 20) {
-            VStack(spacing: 10) {
-                LunaBrandMark(size: 60, showGlow: true)
-                Text("手机扫一扫，3 秒直连")
+        VStack(spacing: 22) {
+            VStack(spacing: 8) {
+                LunaBrandMark(size: 56, showGlow: true)
+                Text("手机扫一扫，3 秒连上这台电脑")
                     .font(.title2.weight(.bold))
                     .foregroundStyle(LunaColors.primaryText)
-                Text("打开手机上的 Luna 对准下方二维码即可开聊")
+                Text("连上后，手机、iPad 和电脑的对话与任务实时同步")
                     .font(.subheadline)
                     .foregroundStyle(LunaColors.secondaryText)
             }
             .padding(.top, 8)
 
-            deploymentModePickerCard
-
             if macPairedSuccess {
                 VStack(spacing: 14) {
                     Image(systemName: "checkmark.circle.fill")
-                        .font(.largeTitle)
+                        .font(.system(size: 48))
                         .foregroundStyle(LunaColors.success)
-                    Text("已连上你的 iPhone！")
+                    Text("已连上你的手机 / iPad！")
                         .font(.title3.weight(.bold))
                         .foregroundStyle(LunaColors.primaryText)
-                    Text("正在为你进入主聊天界面…")
-                        .font(.subheadline)
-                        .foregroundStyle(LunaColors.secondaryText)
-                }
-                .padding(32)
-                .frame(maxWidth: .infinity)
-                .background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                .transition(.scale.combined(with: .opacity))
-            } else if macDiscoveryState == .probing {
-                VStack(spacing: 12) {
-                    ProgressView()
-                    Text("正在唤醒电脑助手…")
+                    Text("正在为你打开主会话…")
                         .font(.subheadline)
                         .foregroundStyle(LunaColors.secondaryText)
                 }
                 .padding(36)
                 .frame(maxWidth: .infinity)
                 .background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .transition(.scale.combined(with: .opacity))
+            } else if macDiscoveryState == .probing {
+                VStack(spacing: 12) {
+                    ProgressView()
+                    Text("正在连接本机助手并生成安全二维码…")
+                        .font(.subheadline)
+                        .foregroundStyle(LunaColors.secondaryText)
+                }
+                .padding(40)
+                .frame(maxWidth: .infinity)
+                .background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             } else if let ticket = macTicket, let qrCG = LunaPairQRCodeGenerator.renderCGImage(from: ticket.qrURL, dimension: 560) {
-                VStack(spacing: 14) {
-                    Image(uiImage: UIImage(cgImage: qrCG))
-                        .interpolation(.none)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 248, height: 248)
-                        .padding(16)
-                        .background(Color.white, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                        .shadow(color: .black.opacity(0.08), radius: 10, y: 4)
+                HStack(alignment: .center, spacing: 24) {
+                    VStack(spacing: 12) {
+                        Image(decorative: qrCG, scale: 1.0)
+                            .interpolation(.none)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 240, height: 240)
+                            .padding(20)
+                            .background(Color.white, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                            .shadow(color: .black.opacity(0.10), radius: 10, y: 4)
 
-                    HStack(spacing: 8) {
-                        Circle()
-                            .fill(LunaColors.success)
-                            .frame(width: 8, height: 8)
-                            .scaleEffect(macBreath ? 1.25 : 0.85)
-                            .opacity(macBreath ? 1.0 : 0.45)
-                            .onAppear {
-                                withAnimation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true)) { macBreath = true }
-                            }
-                        Text("等待手机扫码直连…（\(max(1, macRemainingSeconds)) 秒后自动刷新）")
-                            .font(.caption)
-                            .foregroundStyle(LunaColors.secondaryText)
+                        HStack(spacing: 7) {
+                            Circle()
+                                .fill(LunaColors.success)
+                                .frame(width: 8, height: 8)
+                                .scaleEffect(macBreath ? 1.25 : 0.85)
+                                .opacity(macBreath ? 1.0 : 0.45)
+                                .onAppear {
+                                    withAnimation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true)) { macBreath = true }
+                                }
+                            Text("等待扫码…（\(macFormattedCountdown) 换新）")
+                                .font(.caption)
+                                .foregroundStyle(LunaColors.secondaryText)
+                        }
+
+                        Label("已加密 · 安全码 \(ticket.e2eeFingerprint)", systemImage: "lock.shield.fill")
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(LunaColors.success)
                     }
 
-                    Label("端到端加密 · 安全码 \(ticket.e2eeFingerprint)", systemImage: "lock.shield.fill")
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(LunaColors.success)
+                    Divider().frame(height: 220)
+
+                    VStack(alignment: .leading, spacing: 18) {
+                        Text("只需 3 步，马上连通")
+                            .font(.headline.weight(.semibold))
+                            .foregroundStyle(LunaColors.primaryText)
+
+                        macGuideStepRow(number: "1", text: "打开手机或 iPad 上的 Luna Agent")
+                        macGuideStepRow(number: "2", text: "点首页「扫一扫」对准左侧二维码")
+                        macGuideStepRow(number: "3", text: "滴一声立即连通，无需填任何地址和密码")
+                    }
+                    .frame(maxWidth: 240, alignment: .leading)
                 }
                 .padding(24)
                 .frame(maxWidth: .infinity)
                 .background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             } else {
                 VStack(alignment: .leading, spacing: 14) {
-                    HStack(spacing: 10) {
-                        Image(systemName: "terminal.fill").font(.title3).foregroundStyle(LunaColors.accent)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("还没检测到本机助手运行")
+                    HStack(spacing: 12) {
+                        Image(systemName: "bolt.horizontal.circle.fill")
+                            .font(.title2)
+                            .foregroundStyle(LunaColors.warning)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("电脑端助手还没启动")
                                 .font(.headline)
                                 .foregroundStyle(LunaColors.primaryText)
-                            Text("复制下面这行口令到「终端」粘贴回车，装好后这里会自动弹出二维码。")
+                            Text("启动好电脑端助手后，点下方按钮立即生成配对二维码。")
                                 .font(.caption)
                                 .foregroundStyle(LunaColors.secondaryText)
                         }
                     }
-                    Text(LunaInstallCommandConstants.macOneLiner)
-                        .font(.caption.monospaced())
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(LunaColors.background, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .textSelection(.enabled)
-                    HStack(spacing: 10) {
-                        Button {
-                            LunaAppServices.shared.copyToClipboard(LunaInstallCommandConstants.macOneLiner, successHaptic: true)
-                            macCopiedCommand = true
-                            Task { try? await Task.sleep(for: .seconds(2)); macCopiedCommand = false }
-                        } label: {
-                            Label(macCopiedCommand ? "已复制安装口令" : "一键复制安装口令", systemImage: macCopiedCommand ? "checkmark" : "doc.on.doc")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.borderedProminent).tint(LunaColors.accent)
 
-                        Button("重新检测") {
-                            Task { await probeAndMintMacTicket() }
-                        }
-                        .buttonStyle(.bordered)
+                    Button {
+                        macDiscoveryState = .probing
+                        Task { await probeAndMintMacTicket() }
+                    } label: {
+                        Label("重新检测本机助手", systemImage: "arrow.clockwise")
+                            .frame(maxWidth: .infinity)
                     }
+                    .buttonStyle(.borderedProminent)
+                    .tint(LunaColors.accent)
+                    .controlSize(.large)
+
+                    DisclosureGroup("还没装好？查看安装口令", isExpanded: $showMacInstallCommandFoldout) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("复制下面这行口令，在电脑的「终端」粘贴回车，装好后这里会自动出现二维码。")
+                                .font(.caption)
+                                .foregroundStyle(LunaColors.secondaryText)
+                            Text(LunaInstallCommandConstants.macOneLiner)
+                                .font(.caption.monospaced())
+                                .padding(10)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(LunaColors.background, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .textSelection(.enabled)
+                            Button {
+                                LunaAppServices.shared.copyToClipboard(LunaInstallCommandConstants.macOneLiner, successHaptic: true)
+                                macCopiedCommand = true
+                                Task { try? await Task.sleep(for: .seconds(2)); macCopiedCommand = false }
+                            } label: {
+                                Label(macCopiedCommand ? "已复制安装口令" : "复制安装口令", systemImage: macCopiedCommand ? "checkmark" : "doc.on.doc")
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                        .padding(.top, 8)
+                    }
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(LunaColors.secondaryText)
                 }
-                .padding(18)
+                .padding(20)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             }
@@ -521,16 +570,30 @@ struct LunaOnboardingView: View {
                 store.selectedTab = .inbox
                 onFinish()
             } label: {
-                Text("仅在电脑上使用，直接进入聊天")
+                Text("先在电脑上直接使用，稍后再连")
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(LunaColors.primaryText)
-                    .padding(.horizontal, 20)
+                    .padding(.horizontal, 22)
                     .padding(.vertical, 10)
                     .background(LunaColors.secondaryBackground, in: Capsule())
             }
             .buttonStyle(.plain)
 
             advancedFoldout
+        }
+    }
+
+    private func macGuideStepRow(number: String, text: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text(number)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.white)
+                .frame(width: 22, height: 22)
+                .background(LunaColors.accent, in: Circle())
+            Text(text)
+                .font(.subheadline)
+                .foregroundStyle(LunaColors.primaryText)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -731,6 +794,10 @@ struct LunaOnboardingView: View {
     private var advancedFoldout: some View {
         DisclosureGroup(deploymentMode == .privateDeployment ? "手动填写私有服务器" : "高级连接", isExpanded: $showAdvancedSetup) {
             VStack(alignment: .leading, spacing: 12) {
+                #if os(macOS)
+                deploymentModePickerCard
+                #endif
+
                 if let clip = clipboardPairCode, !clip.isEmpty {
                     Button {
                         Task { await handleScannedQRCode(clip) }

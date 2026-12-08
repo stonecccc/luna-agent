@@ -4,6 +4,8 @@ import PhotosUI
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
+#elseif os(macOS)
+import AppKit
 #endif
 import UniformTypeIdentifiers
 
@@ -166,7 +168,16 @@ struct LunaChatComposerBar: View {
     @State private var isUploading = false
     @State private var isPreparingAttachment = false
     @State private var attachmentNotice: String? = nil
+    @State private var isDropTargeted = false
     @FocusState private var composerFocused: Bool
+
+    #if os(macOS)
+    private var router = AppRouter.shared
+    private var isIMEMarkedTextActive: Bool {
+        guard let responder = NSApp.keyWindow?.firstResponder as? NSTextInputClient else { return false }
+        return responder.hasMarkedText()
+    }
+    #endif
 
     private var hasDraftContent: Bool {
         !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingImages.isEmpty || !pendingFiles.isEmpty
@@ -231,6 +242,26 @@ struct LunaChatComposerBar: View {
                     .font(.subheadline).foregroundStyle(LunaColors.primaryText)
                     .frame(minHeight: 34)
                     .padding(.horizontal, 4).padding(.vertical, 5).focused($composerFocused)
+                    #if os(macOS)
+                    .onKeyPress(keys: [.return]) { press in
+                        guard !isIMEMarkedTextActive else { return .ignored }
+                        if router.macReturnSendsMessage {
+                            if press.modifiers.contains(.shift) {
+                                return .ignored
+                            }
+                            if press.modifiers.isEmpty || press.modifiers.contains(.command) {
+                                guard canSend else { return .handled }
+                                sendNow()
+                                return .handled
+                            }
+                        } else if press.modifiers.contains(.command) {
+                            guard canSend else { return .handled }
+                            sendNow()
+                            return .handled
+                        }
+                        return .ignored
+                    }
+                    #endif
 
                 if isBusy && !hasDraftContent {
                     Button(action: onInterrupt) {
@@ -259,7 +290,8 @@ struct LunaChatComposerBar: View {
                     }
                     .buttonStyle(LunaTactileButtonStyle(scale: 0.92)).disabled(!canSend)
                     #if os(macOS)
-                    .keyboardShortcut(.return, modifiers: .command).help("发送消息 (⌘↩)")
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .help(router.macReturnSendsMessage ? "发送消息 (↩ 发送 · ⇧↩ 换行)" : "发送消息 (⌘↩)")
                     #else
                     .help("发送消息")
                     #endif
@@ -270,9 +302,18 @@ struct LunaChatComposerBar: View {
             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .strokeBorder(composerFocused ? LunaColors.accent.opacity(0.55) : LunaColors.rimTop, lineWidth: composerFocused ? 0.75 : 0.5)
+                    .strokeBorder(
+                        isDropTargeted ? LunaColors.accent : (composerFocused ? LunaColors.accent.opacity(0.55) : LunaColors.rimTop),
+                        lineWidth: isDropTargeted ? 1.8 : (composerFocused ? 0.75 : 0.5)
+                    )
                     .animation(LunaMotion.snappy, value: composerFocused)
+                    .animation(LunaMotion.snappy, value: isDropTargeted)
             )
+            #if os(macOS)
+            .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+                handleMacDroppedProviders(providers)
+            }
+            #endif
             .shadow(color: .black.opacity(0.28), radius: 14, y: 6)
             .padding(.horizontal, 14).padding(.top, 6).padding(.bottom, 10)
         }
@@ -416,4 +457,81 @@ struct LunaChatComposerBar: View {
             }
         }
     }
+
+    #if os(macOS)
+    private func handleMacDroppedProviders(_ providers: [NSItemProvider]) -> Bool {
+        let validProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+        guard !validProviders.isEmpty else { return false }
+        Task {
+            isPreparingAttachment = true
+            attachmentNotice = nil
+            defer { isPreparingAttachment = false }
+            var added = false
+            var failedNote: String? = nil
+            for provider in validProviders {
+                let url: URL? = await withCheckedContinuation { continuation in
+                    provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                        if let data = item as? Data, let decoded = URL(dataRepresentation: data, relativeTo: nil) {
+                            continuation.resume(returning: decoded)
+                        } else if let direct = item as? URL {
+                            continuation.resume(returning: direct)
+                        } else {
+                            continuation.resume(returning: nil)
+                        }
+                    }
+                }
+                guard let url else { continue }
+                let ext = url.pathExtension.lowercased()
+                let isImageExt = ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif"].contains(ext)
+                if isImageExt {
+                    let maxImageBytes = LunaPendingChatFile.maxAttachmentBytes
+                    let loadResult: Result<LunaPendingChatImage, LunaPendingChatFile.LoadError> = await Task.detached(priority: .userInitiated) {
+                        let accessed = url.startAccessingSecurityScopedResource()
+                        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                        let filename = url.lastPathComponent
+                        if let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue,
+                           size > maxImageBytes {
+                            return .failure(.tooLarge(filename: filename, maxMB: maxImageBytes / (1024 * 1024)))
+                        }
+                        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
+                            return .failure(.unreadable(filename))
+                        }
+                        guard !data.isEmpty else {
+                            return .failure(.empty(filename))
+                        }
+                        if data.count > maxImageBytes {
+                            return .failure(.tooLarge(filename: filename, maxMB: maxImageBytes / (1024 * 1024)))
+                        }
+                        if let thumb = LunaChatImageMemoryCache.downsampledThumbnail(from: data, maxPixelSize: 1600),
+                           let img = LunaPendingChatImage.from(image: thumb) {
+                            return .success(img)
+                        }
+                        if let fallback = UIImage(data: data).flatMap({ LunaPendingChatImage.from(image: $0) }) {
+                            return .success(fallback)
+                        }
+                        return .failure(.unreadable(filename))
+                    }.value
+                    switch loadResult {
+                    case .success(let pending):
+                        pendingImages.append(pending)
+                        added = true
+                    case .failure(let err):
+                        failedNote = APIClient.friendlyErrorMessage(err, fallback: "拖入的图片暂时无法读取，请改用「+」选择图片。")
+                    }
+                } else {
+                    switch await LunaPendingChatFile.fromSecurityScopedURLAsync(url) {
+                    case .success(let file):
+                        pendingFiles.append(file)
+                        added = true
+                    case .failure(let err):
+                        failedNote = APIClient.friendlyErrorMessage(err, fallback: "拖入的文件暂时无法读取，请改用「+」选择文件。")
+                    }
+                }
+            }
+            if let failedNote { attachmentNotice = failedNote }
+            if added { composerFocused = true }
+        }
+        return true
+    }
+    #endif
 }

@@ -31,6 +31,7 @@ struct LunaSettingsView: View {
     private var watchDiary = LunaWatchDiaryManager.shared
     private var iCloudSync = LunaICloudSyncService.shared
     private var endpointRouter = LunaEndpointRouter.shared
+    private var diagnosticsBridge = LunaClientDiagnosticsBridge.shared
     #if os(macOS)
     private var directConnectSettings = LunaDirectConnectSettingsStore.shared
     #endif
@@ -143,7 +144,13 @@ struct LunaSettingsView: View {
                             if syncResultIsError { Button("重试") { Task { await runManualSync() } }.font(.caption.weight(.semibold)) }
                         }
                     }
-                } header: { Text("我的电脑连接") } footer: { Text("下拉页面即可随时刷新助手、模型与通知状态。") }
+                } header: { Text("我的电脑连接") } footer: {
+                    #if os(macOS)
+                    Text("按 ⌘R 或点连接状态按钮可随时刷新助手、模型与通知状态。")
+                    #else
+                    Text("下拉页面即可随时刷新助手、模型与通知状态。")
+                    #endif
+                }
 
                 Section {
                     LunaSettingsNavRow(title: "主力与备选模型", subtitle: "当前主力：\(modelTiers.primaryPreviewText)", icon: "square.stack.3d.up.fill") { LunaSystemModelTiersView() }
@@ -221,6 +228,46 @@ struct LunaSettingsView: View {
                             .accessibilityIdentifier("settings.chatWorkspaces")
                         LunaSettingsNavRow(title: "AI 账号与模型来源", subtitle: modelSourcesSummaryText, icon: "person.2.badge.key") { LunaModelSourcesView() }
                             .accessibilityIdentifier("settings.modelSources")
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Toggle(isOn: Binding(
+                                get: { diagnosticsBridge.isEnabled },
+                                set: { next in
+                                    LunaHaptics.selection()
+                                    diagnosticsBridge.isEnabled = next
+                                }
+                            )) {
+                                Label {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack(spacing: 6) {
+                                            Text("允许电脑端远程联调测试")
+                                            if diagnosticsBridge.isEnabled {
+                                                LunaStatusBadge(
+                                                    text: diagnosticsBridge.isStreamConnected ? "已连接" : "等待连接",
+                                                    tone: diagnosticsBridge.isStreamConnected ? .success : .neutral
+                                                )
+                                            }
+                                        }
+                                        Text("默认关闭。开启后仅向已配对本机网关上报网络诊断状态，绝不上传任何聊天内容。")
+                                            .font(.caption)
+                                            .foregroundStyle(LunaColors.secondaryText)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                } icon: {
+                                    Image(systemName: "antenna.radiowaves.left.and.right")
+                                        .foregroundStyle(diagnosticsBridge.isEnabled ? LunaColors.accent : LunaColors.secondaryText)
+                                }
+                            }
+                            .accessibilityIdentifier("settings.remoteDiagnosticsToggle")
+
+                            if diagnosticsBridge.isEnabled, let summary = diagnosticsBridge.lastCommandSummary, !summary.isEmpty {
+                                Text(summary)
+                                    .font(.caption2)
+                                    .foregroundStyle(LunaColors.secondaryText)
+                                    .padding(.leading, 28)
+                            }
+                        }
+                        .padding(.vertical, 2)
                         #if !os(macOS)
                         if isUnifiedPaired {
                             Button { showQRScanner = true } label: { Label("重新扫码切换电脑", systemImage: "qrcode.viewfinder") }
@@ -251,7 +298,9 @@ struct LunaSettingsView: View {
                     #endif
                 } else { _ = await (t, n) }
             }
+            #if !os(macOS)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            #endif
             .sheet(isPresented: $showPairQRCode) { LunaPairQRCodeSheet() }
             .sheet(isPresented: $showAvatarSkinPicker) { LunaAvatarSkinPickerSheet() }
             .sheet(isPresented: $showQRScanner) {

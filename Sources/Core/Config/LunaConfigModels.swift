@@ -347,7 +347,7 @@ public struct LunaAgentModelCatalogConfig: Codable, Hashable, Sendable {
 }
 
 public struct LunaAgentConfigFile: Codable, Hashable, Sendable {
-    public static let currentSchemaVersion = 4
+    public static let currentSchemaVersion = 5
     private static let prettyEncoder: JSONEncoder = { let e = JSONEncoder(); e.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]; return e }()
     private static let compactEncoder: JSONEncoder = { let e = JSONEncoder(); e.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]; return e }()
 
@@ -355,14 +355,15 @@ public struct LunaAgentConfigFile: Codable, Hashable, Sendable {
     public var profileId, profileName, userNickname, appDisplayName, updatedAt: String
     public var api: LunaAPIConfig; public var offices: [LunaOfficeConfig]
     public var customPaths: LunaEnvCustomPaths; public var agentCatalog: LunaAgentModelCatalogConfig
+    public var mesh: LunaMeshConfig
     public var paths: LunaEnvCustomPaths { get { customPaths } set { customPaths = newValue } }
 
-    public init(schemaVersion: Int = Self.currentSchemaVersion, profileId: String = "default", profileName: String = "默认环境", userNickname: String = "", appDisplayName: String = "Luna Agent", updatedAt: String = Self.isoNow(), api: LunaAPIConfig = LunaAPIConfig(), offices: [LunaOfficeConfig] = Self.defaultOffices, customPaths: LunaEnvCustomPaths = LunaEnvCustomPaths(), agentCatalog: LunaAgentModelCatalogConfig = .defaultSeed()) {
+    public init(schemaVersion: Int = Self.currentSchemaVersion, profileId: String = "default", profileName: String = "默认环境", userNickname: String = "", appDisplayName: String = "Luna Agent", updatedAt: String = Self.isoNow(), api: LunaAPIConfig = LunaAPIConfig(), offices: [LunaOfficeConfig] = Self.defaultOffices, customPaths: LunaEnvCustomPaths = LunaEnvCustomPaths(), agentCatalog: LunaAgentModelCatalogConfig = .defaultSeed(), mesh: LunaMeshConfig = .empty) {
         self.schemaVersion = schemaVersion; self.profileId = profileId; self.profileName = profileName; self.userNickname = userNickname
-        self.appDisplayName = appDisplayName; self.updatedAt = updatedAt; self.api = api; self.offices = offices; self.customPaths = customPaths; self.agentCatalog = agentCatalog
+        self.appDisplayName = appDisplayName; self.updatedAt = updatedAt; self.api = api; self.offices = offices; self.customPaths = customPaths; self.agentCatalog = agentCatalog; self.mesh = mesh
     }
 
-    enum CodingKeys: String, CodingKey { case schemaVersion, profileId, profileName, userNickname, appDisplayName, updatedAt, api, offices, customPaths, agentCatalog }
+    enum CodingKeys: String, CodingKey { case schemaVersion, profileId, profileName, userNickname, appDisplayName, updatedAt, api, offices, customPaths, agentCatalog, mesh }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -376,6 +377,7 @@ public struct LunaAgentConfigFile: Codable, Hashable, Sendable {
         offices = (try? c.decode([LunaOfficeConfig].self, forKey: .offices)) ?? []
         customPaths = (try? c.decode(LunaEnvCustomPaths.self, forKey: .customPaths)) ?? LunaEnvCustomPaths()
         agentCatalog = (try? c.decode(LunaAgentModelCatalogConfig.self, forKey: .agentCatalog)) ?? .defaultSeed()
+        mesh = (try? c.decodeIfPresent(LunaMeshConfig.self, forKey: .mesh)) ?? .empty
     }
 
     public static func isoNow() -> String { LunaFormatters.iso8601Basic.string(from: Date()) }
@@ -388,6 +390,39 @@ public struct LunaAgentConfigFile: Codable, Hashable, Sendable {
         userNickname = userNickname.trimmingCharacters(in: .whitespacesAndNewlines)
         appDisplayName = "Luna Agent"; updatedAt = Self.isoNow()
         api.normalize(); customPaths.normalize(); agentCatalog.normalize()
+        syncPrimaryMeshNodeFromSingleNodeAPI()
+        mesh.normalize()
+    }
+
+    /// 单节点模式下（`!mesh.isMultiNode`），根据 `api` 同步初始化或更新 `mesh` 主节点端点与身份，防止重配对/切网后 `mesh` 残留旧端点。
+    public mutating func syncPrimaryMeshNodeFromSingleNodeAPI() {
+        guard !mesh.isMultiNode else { return }
+        guard !api.mausBotURL.isEmpty || !api.mausBotEndpoints.isEmpty else { return }
+        let existingPrimary = mesh.primaryNode
+        let legacyEndpoints = api.mausBotEndpoints.map {
+            LunaMeshNodeEndpoint(kindRaw: $0.kind.rawValue, url: $0.url, priority: $0.priority, certFingerprint: $0.certFingerprint)
+        }
+        let isLocal = LunaAPIConfig.isLoopbackURL(api.mausBotURL)
+        var migrated = LunaMeshConfig.migratedFromLegacySingleNode(
+            baseURL: api.mausBotURL,
+            endpoints: legacyEndpoints,
+            directConnectServerId: api.directConnectServerId,
+            serverEnvironmentId: api.serverEnvironmentId,
+            certFingerprint: api.directConnectCertFingerprint,
+            displayName: existingPrimary?.displayName ?? "我的电脑",
+            isLocalHost: isLocal
+        )
+        if let existingPrimary, !migrated.nodes.isEmpty {
+            migrated.networkId = mesh.networkId
+            if existingPrimary.nodeId == migrated.nodes[0].nodeId {
+                migrated.nodes[0].platform = existingPrimary.platform
+                migrated.nodes[0].e2eePublicKeyBase64 = existingPrimary.e2eePublicKeyBase64
+                migrated.nodes[0].ed25519PublicKeyBase64 = existingPrimary.ed25519PublicKeyBase64
+                migrated.nodes[0].relayNodePath = existingPrimary.relayNodePath
+                migrated.nodes[0].lastSeenAt = existingPrimary.lastSeenAt
+            }
+        }
+        mesh = migrated
     }
 
     public func redacted(includeSecrets: Bool = false) -> LunaAgentConfigFile {

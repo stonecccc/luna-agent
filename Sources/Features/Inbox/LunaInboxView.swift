@@ -3,6 +3,9 @@ import SwiftUI
 struct LunaInboxView: View {
     @Environment(LunaStore.self) private var store
     @Environment(\.lunaLayoutClass) private var layoutClass
+    #if os(macOS)
+    @Environment(\.openSettings) private var openSettings
+    #endif
     private var maus = LunaMausBotStore.shared
     @State private var router = AppRouter.shared
 
@@ -15,8 +18,21 @@ struct LunaInboxView: View {
 
     private var mainBot: LunaMausBot? { maus.primaryBot }
     private var activeBot: LunaMausBot? {
+        #if os(macOS)
+        if let id = router.selectedMacBotId, let found = maus.bots.first(where: { $0.id == id }) { return found }
+        return mainBot
+        #else
         if layoutClass.isRegular, let id = selectedBotId, let found = maus.bots.first(where: { $0.id == id }) { return found }
         return mainBot
+        #endif
+    }
+
+    private func handleOpenSettings() {
+        #if os(macOS)
+        openSettings()
+        #else
+        showSettings = true
+        #endif
     }
 
     var body: some View {
@@ -26,22 +42,31 @@ struct LunaInboxView: View {
                     fallbackTopBar; Divider()
                     ScrollView { unconfiguredCard.lunaReadableWidth(540).padding(16) }.background(LunaColors.background)
                 } else if let bot = activeBot {
+                    #if os(macOS)
+                    // macOS 彻底消灭双左侧栏套娃：团队助手折叠在原生侧边栏二级分组或通过 ⌘K 快速切换
+                    LunaMausBotChatView(bot: bot, threadId: bot.id == mainBot?.id ? requestedThreadId : nil, embedded: true, onOpenSettings: handleOpenSettings, onOpenBoardTask: { activeInFlightBoardItem = $0 })
+                        .id(bot.id)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    #else
                     if layoutClass.isRegular && maus.bots.count > 1 {
                         HStack(spacing: 0) {
                             botDirectorySidebar(selectedId: bot.id).frame(width: 228)
                             Rectangle().fill(LunaColors.separator.opacity(0.65)).frame(width: 1)
-                            LunaMausBotChatView(bot: bot, threadId: bot.id == mainBot?.id ? requestedThreadId : nil, embedded: true, onOpenSettings: { showSettings = true }, onOpenBoardTask: { activeInFlightBoardItem = $0 })
+                            LunaMausBotChatView(bot: bot, threadId: bot.id == mainBot?.id ? requestedThreadId : nil, embedded: true, onOpenSettings: handleOpenSettings, onOpenBoardTask: { activeInFlightBoardItem = $0 })
                                 .id(bot.id).frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
                     } else {
-                        LunaMausBotChatView(bot: bot, threadId: requestedThreadId, embedded: true, onOpenSettings: { showSettings = true }, onOpenBoardTask: { activeInFlightBoardItem = $0 })
+                        LunaMausBotChatView(bot: bot, threadId: requestedThreadId, embedded: true, onOpenSettings: handleOpenSettings, onOpenBoardTask: { activeInFlightBoardItem = $0 })
                             .id(bot.id)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
+                    #endif
                 } else {
                     fallbackTopBar; Divider()
                     ScrollView { emptyBotsCard.lunaReadableWidth(540).padding(16) }.background(LunaColors.background)
+                        #if !os(macOS)
                         .refreshable { await maus.refreshBots(); await maus.refreshInstances() }
+                        #endif
                 }
             }
             .background(LunaColors.background).lunaHideNavigationBar()
@@ -125,7 +150,7 @@ struct LunaInboxView: View {
             LunaLivePrimaryBotAvatar(size: 30)
             Text(mainBot?.name ?? maus.primaryBotName).font(.headline.weight(.bold)).foregroundStyle(LunaColors.primaryText); Spacer()
             LunaNetworkTrafficLightButton()
-            Button { showSettings = true } label: {
+            Button { handleOpenSettings() } label: {
                 Image(systemName: "slider.horizontal.3").font(.subheadline.weight(.medium)).foregroundStyle(LunaColors.primaryText)
                     .frame(width: 30, height: 30).background(LunaColors.secondaryBackground, in: Circle())
             }.accessibilityLabel("设置")
@@ -137,7 +162,11 @@ struct LunaInboxView: View {
             if maus.isLoadingBots { HStack(spacing: 8) { ProgressView(); Text("正在连接主助手…").font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText) } }
             else {
                 Text("暂未找到主助手").font(.headline).foregroundStyle(LunaColors.primaryText)
+                #if os(macOS)
+                Text(maus.lastError ?? "请点击下方按钮重新连接，或按 ⌘R 刷新本机助手状态。").font(.caption).foregroundStyle(LunaColors.secondaryText)
+                #else
                 Text(maus.lastError ?? "请下拉刷新或前往设置检查电脑端连接状态。").font(.caption).foregroundStyle(LunaColors.secondaryText)
+                #endif
                 Button("重新连接") { Task { await maus.refreshBots(); await maus.refreshInstances() } }.buttonStyle(.borderedProminent)
             }
         }.frame(maxWidth: .infinity, alignment: .leading).padding(16).background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -146,19 +175,23 @@ struct LunaInboxView: View {
     private var unconfiguredCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let hint = autoSyncHint, !hint.isEmpty { LunaNoticeBanner(title: "连接提示", message: hint, tone: .accent) }
+            #if os(macOS)
+            LunaUnpairedHeroCard(
+                title: "亮出二维码，让手机 / iPad 3 秒连上这台电脑",
+                subtitle: "打开配对引导即可自动连上本机助手并生成高清二维码，无需手动填地址。",
+                showAdvancedEntry: true,
+                onPrimaryScan: { LunaOnboardingState.shared.reopen() },
+                onOpenAdvanced: { showMausConfig = true }
+            )
+            #else
             LunaUnpairedHeroCard(
                 title: "扫码直连电脑，马上开始聊天",
                 subtitle: "对准电脑屏幕二维码，3 秒建立加密直连，手机电脑同步对话。",
                 showAdvancedEntry: true,
-                onPrimaryScan: {
-                    #if os(macOS)
-                    LunaOnboardingState.shared.reopen()
-                    #else
-                    showQRScanner = true
-                    #endif
-                },
+                onPrimaryScan: { showQRScanner = true },
                 onOpenAdvanced: { showMausConfig = true }
             )
+            #endif
         }
     }
 

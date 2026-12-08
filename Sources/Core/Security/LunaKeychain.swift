@@ -96,6 +96,92 @@ enum LunaKeychain {
         deleteSecret(account: e2eeRelayWSURLAccount)
     }
 
+    // MARK: - Multi-Node Mesh Isolated Credentials (Keyed by nodeId, backwards-compatible with legacy single-node keys)
+
+    private static let meshRosterKeyAccount = "mesh-roster-key-v1"
+
+    private static func normalizedNodeKey(_ nodeId: String) -> String? {
+        let cleaned = nodeId.trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? nil : cleaned
+    }
+
+    static func meshAccountName(nodeId: String, field: String) -> String {
+        "mesh-node::\(nodeId.trimmingCharacters(in: .whitespacesAndNewlines))::\(field)"
+    }
+
+    static func saveNodeToken(_ token: String, nodeId: String) {
+        guard let nid = normalizedNodeKey(nodeId) else { return }
+        saveSecret(token, account: meshAccountName(nodeId: nid, field: "token"))
+    }
+
+    static func loadNodeToken(nodeId: String, fallbackToLegacy: Bool = false) -> String? {
+        LunaMeshCredentialResolver.resolveNodeSecret(
+            nodeId: nodeId,
+            field: "token",
+            fallbackToLegacy: fallbackToLegacy,
+            loadIsolated: { loadSecret(account: $0) },
+            loadLegacy: { loadMausBotToken() }
+        )
+    }
+
+    static func deleteNodeToken(nodeId: String) {
+        guard let nid = normalizedNodeKey(nodeId) else { return }
+        deleteSecret(account: meshAccountName(nodeId: nid, field: "token"))
+    }
+
+    static func saveNodeCertFingerprint(_ fingerprint: String, nodeId: String) {
+        guard let nid = normalizedNodeKey(nodeId) else { return }
+        saveSecret(fingerprint.lowercased(), account: meshAccountName(nodeId: nid, field: "cert-fp"))
+    }
+
+    static func loadNodeCertFingerprint(nodeId: String) -> String? {
+        guard let nid = normalizedNodeKey(nodeId) else { return nil }
+        return loadSecret(account: meshAccountName(nodeId: nid, field: "cert-fp"))
+    }
+
+    static func deleteNodeCertFingerprint(nodeId: String) {
+        guard let nid = normalizedNodeKey(nodeId) else { return }
+        deleteSecret(account: meshAccountName(nodeId: nid, field: "cert-fp"))
+    }
+
+    static func saveNodeE2EEPeerPublicKey(_ base64: String, nodeId: String) {
+        guard let nid = normalizedNodeKey(nodeId) else { return }
+        saveSecret(base64, account: meshAccountName(nodeId: nid, field: "e2ee-peer-pub"))
+    }
+
+    static func loadNodeE2EEPeerPublicKey(nodeId: String, fallbackToLegacy: Bool = false) -> String? {
+        LunaMeshCredentialResolver.resolveNodeSecret(
+            nodeId: nodeId,
+            field: "e2ee-peer-pub",
+            fallbackToLegacy: fallbackToLegacy,
+            loadIsolated: { loadSecret(account: $0) },
+            loadLegacy: { loadE2EEPeerPublicKeyBase64() }
+        )
+    }
+
+    static func saveNodeEd25519PublicKey(_ base64: String, nodeId: String) {
+        guard let nid = normalizedNodeKey(nodeId) else { return }
+        saveSecret(base64, account: meshAccountName(nodeId: nid, field: "ed25519-pub"))
+    }
+
+    static func loadNodeEd25519PublicKey(nodeId: String) -> String? {
+        guard let nid = normalizedNodeKey(nodeId) else { return nil }
+        return loadSecret(account: meshAccountName(nodeId: nid, field: "ed25519-pub"))
+    }
+
+    /// 单节点一键吊销：仅清除目标 nodeId 的隔离凭证与指纹，绝不影响其他节点与旧单机默认凭证。
+    static func revokeNodeCredentials(nodeId: String) {
+        guard let nid = normalizedNodeKey(nodeId) else { return }
+        deleteSecret(account: meshAccountName(nodeId: nid, field: "token"))
+        deleteSecret(account: meshAccountName(nodeId: nid, field: "cert-fp"))
+        deleteSecret(account: meshAccountName(nodeId: nid, field: "e2ee-peer-pub"))
+        deleteSecret(account: meshAccountName(nodeId: nid, field: "ed25519-pub"))
+    }
+
+    static func saveMeshRosterKey(_ base64: String) { saveSecret(base64, account: meshRosterKeyAccount) }
+    static func loadMeshRosterKey() -> String? { loadSecret(account: meshRosterKeyAccount) }
+    static func deleteMeshRosterKey() { deleteSecret(account: meshRosterKeyAccount) }
+
     private static func baseQuery(account: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
     }

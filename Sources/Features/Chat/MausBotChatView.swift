@@ -521,7 +521,11 @@ public struct LunaMausBotChatView: View {
                                         }
                                     }
                             }
+                            #if os(macOS)
+                            .lunaReadableWidth(780)
+                            #else
                             .lunaReadableWidth(860)
+                            #endif
                             .padding(.vertical, 14)
                         }
                         .defaultScrollAnchor(.bottom)
@@ -698,7 +702,11 @@ public struct LunaMausBotChatView: View {
             .layoutPriority(0)
 
             VStack(spacing: 0) {
+                #if os(macOS)
+                workspaceComposerAccessorySlot.lunaReadableWidth(780)
+                #else
                 workspaceComposerAccessorySlot.lunaReadableWidth(860)
+                #endif
 
                 LunaChatComposerBar(
                     placeholder: workspaceMode.composerPlaceholder(botName: botDisplayName),
@@ -735,7 +743,12 @@ public struct LunaMausBotChatView: View {
                         }
                         return nil
                     }
-                ).lunaReadableWidth(860)
+                )
+                #if os(macOS)
+                .lunaReadableWidth(780)
+                #else
+                .lunaReadableWidth(860)
+                #endif
             }
             .frame(maxWidth: .infinity)
             .fixedSize(horizontal: false, vertical: true)
@@ -848,7 +861,13 @@ public struct LunaMausBotChatView: View {
         .task(id: currentThreadId) {
             await videoProjectStore.refresh(threadId: currentThreadId)
         }
-        .toolbar { if !embedded { ToolbarItem(placement: .topBarTrailing) { LunaConnectionStatusLight() } } }
+        .toolbar { if !embedded { ToolbarItem(placement: .topBarTrailing) { LunaNetworkTrafficLightButton() } } }
+        #if os(macOS)
+        .inspector(isPresented: Binding(get: { router.showChatInspector }, set: { router.showChatInspector = $0 })) {
+            macChatInspectorPanel
+                .inspectorColumnWidth(min: 320, ideal: 380, max: 520)
+        }
+        #endif
         .onChange(of: router.primaryNavigationNonce) { _, _ in
             if maus.isPrimaryBot(bot) {
                 switchThread(to: (router.pendingPrimaryThreadId?.isEmpty == false) ? router.pendingPrimaryThreadId! : bot.activeThreadId)
@@ -1452,6 +1471,109 @@ public struct LunaMausBotChatView: View {
         }
 
         return entries
+    }
+    #endif
+
+    #if os(macOS)
+    @ViewBuilder
+    var macChatInspectorPanel: some View {
+        let activeTasks = Array(maus.trackedActiveTasks.values.prefix(5))
+        let latestAssistantMessage = threadState.messages.last(where: { !$0.isUser && !($0.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Label("双栏详情", systemImage: "sidebar.right")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(LunaColors.primaryText)
+                Spacer()
+                Button {
+                    withAnimation(LunaMotion.snappy) {
+                        router.showChatInspector = false
+                    }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(LunaColors.secondaryText)
+                        .frame(width: 24, height: 24)
+                        .background(LunaColors.surfaceElevated, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .help("关闭右侧双栏 (⌘\\)")
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if !activeTasks.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("正在进行的任务")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(LunaColors.tertiaryText)
+                            ForEach(activeTasks, id: \.threadId) { task in
+                                HStack(spacing: 8) {
+                                    Circle()
+                                        .fill(LunaColors.warning)
+                                        .frame(width: 7, height: 7)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(task.botName)
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(LunaColors.primaryText)
+                                        if !task.taskTitle.isEmpty {
+                                            Text(task.taskTitle)
+                                                .font(.caption2)
+                                                .foregroundStyle(LunaColors.secondaryText)
+                                                .lineLimit(2)
+                                        }
+                                    }
+                                    Spacer()
+                                }
+                                .padding(10)
+                                .background(LunaColors.surfacePrimary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("最新回复速览")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(LunaColors.tertiaryText)
+                            Spacer()
+                            if let msg = latestAssistantMessage, let text = msg.text, !text.isEmpty {
+                                Button {
+                                    LunaAppServices.shared.copyToClipboard(text, successHaptic: true)
+                                    showContextToast(.init(message: "已复制完整回复", isError: false))
+                                } label: {
+                                    Label("复制全文", systemImage: "doc.on.doc")
+                                        .font(.caption2.weight(.medium))
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            }
+                        }
+
+                        if let msg = latestAssistantMessage, let text = msg.text, !text.isEmpty {
+                            LunaMarkdownView(text: text, isUser: false)
+                                .padding(12)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(LunaColors.surfacePrimary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .textSelection(.enabled)
+                        } else {
+                            Text("对话开始后，这里会同步展示最新报告、表格和文档全文，方便左聊右看。")
+                                .font(.caption)
+                                .foregroundStyle(LunaColors.secondaryText)
+                                .padding(12)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(LunaColors.surfacePrimary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                    }
+                }
+                .padding(14)
+            }
+        }
+        .background(LunaColors.background)
     }
     #endif
 

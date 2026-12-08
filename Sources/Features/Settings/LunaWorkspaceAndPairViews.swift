@@ -270,10 +270,10 @@ struct LunaPairQRCodeSheet: View {
                             Image(systemName: "checkmark.circle.fill")
                                 .font(.largeTitle)
                                 .foregroundStyle(LunaColors.success)
-                            Text("已连上你的 iPhone！")
+                            Text("已连上你的手机 / iPad！")
                                 .font(.title3.weight(.bold))
                                 .foregroundStyle(LunaColors.primaryText)
-                            Text("现在手机和电脑已经建立端到端加密直连。")
+                            Text("现在手机 / iPad 和电脑已经建立端到端加密直连。")
                                 .font(.subheadline)
                                 .foregroundStyle(LunaColors.secondaryText)
                         }
@@ -282,23 +282,23 @@ struct LunaPairQRCodeSheet: View {
                         .background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                     } else if let qrString = activeQRString, let cgImage = LunaPairQRCodeGenerator.renderCGImage(from: qrString, dimension: 560) {
                         VStack(spacing: 14) {
-                            Image(uiImage: UIImage(cgImage: cgImage)).interpolation(.none).resizable().scaledToFit()
-                                .frame(width: 248, height: 248).padding(16)
+                            if let summary = fallbackSummary, summary.knowledgeCount > 0 || summary.projectCount > 0 {
+                                Label("扫码会自动带上你选好的 \(summary.knowledgeCount) 个知识库、\(summary.projectCount) 个项目文件夹", systemImage: "folder.fill")
+                                    .font(.caption).foregroundStyle(LunaColors.accent)
+                            }
+                            Image(decorative: cgImage, scale: 1.0).interpolation(.none).resizable().scaledToFit()
+                                .frame(width: 240, height: 240).padding(20)
                                 .background(Color.white, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                                 .shadow(color: .black.opacity(0.08), radius: 10, y: 4)
-                            Text("打开手机上的 Luna，对准下方二维码，3 秒建立加密直连。")
+                            Text("打开手机或 iPad 上的 Luna Agent，对准下方二维码，3 秒建立加密直连。")
                                 .font(.subheadline).foregroundStyle(LunaColors.primaryText).multilineTextAlignment(.center)
                             HStack(spacing: 8) {
                                 Circle().fill(LunaColors.success).frame(width: 8, height: 8)
-                                Text(v3Ticket != nil ? "等待手机扫码直连…（\(max(1, remainingSeconds)) 秒后自动换新码）" : "等待手机扫码直连…")
+                                Text(v3Ticket != nil ? "等待手机 / iPad 扫码直连…（\(max(1, remainingSeconds)) 秒后自动换新码）" : "等待手机 / iPad 扫码直连…")
                                     .font(.caption).foregroundStyle(LunaColors.secondaryText)
                             }
                             Label("端到端加密 · 安全码 \(activeFingerprint)", systemImage: "lock.shield.fill")
                                 .font(.caption2.monospaced()).foregroundStyle(LunaColors.success)
-                            if let summary = fallbackSummary, summary.knowledgeCount > 0 || summary.projectCount > 0 {
-                                Label("扫码会自动带上你选好的 \(summary.knowledgeCount) 个知识库、\(summary.projectCount) 个项目", systemImage: "folder.fill")
-                                    .font(.caption).foregroundStyle(LunaColors.accent)
-                            }
                         }
                         .padding(20).frame(maxWidth: .infinity)
                         .background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 18, style: .continuous))

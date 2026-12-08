@@ -8,11 +8,19 @@ import AppKit
 // MARK: - Design Tokens (Apple Pro Titanium — Dark Pro & Ceramic Light)
 
 enum LunaColors {
+    #if os(macOS)
+    static let background = Color.lunaDynamic(light: 0xFFFFFF, dark: 0x121214)
+    static let surfacePrimary = Color.lunaDynamic(light: 0xF5F5F7, dark: 0x1A1A1D)
+    static let surfaceSecondary = Color.lunaDynamic(light: 0xF5F5F7, dark: 0x1D1D1F)
+    static let surfaceElevated = Color.lunaDynamic(light: 0xE8E8ED, dark: 0x2C2C2E)
+    static let surfaceRecessed = Color.lunaDynamic(light: 0xF0F0F5, dark: 0x0E0E10)
+    #else
     static let background = Color.lunaDynamic(light: 0xFFFFFF, dark: 0x000000)
     static let surfacePrimary = Color.lunaDynamic(light: 0xF5F5F7, dark: 0x161617)
     static let surfaceSecondary = Color.lunaDynamic(light: 0xF5F5F7, dark: 0x1D1D1F)
     static let surfaceElevated = Color.lunaDynamic(light: 0xE8E8ED, dark: 0x2C2C2E)
     static let surfaceRecessed = Color.lunaDynamic(light: 0xF0F0F5, dark: 0x111113)
+    #endif
     static let glassSurface = Color.lunaDynamicRGBA(light: (1, 1, 1, 0.82), dark: (29.0 / 255, 29.0 / 255, 31.0 / 255, 0.78))
 
     static let secondaryBackground = surfacePrimary, tertiaryBackground = surfaceElevated
@@ -21,7 +29,11 @@ enum LunaColors {
 
     static let primaryText = Color.lunaDynamic(light: 0x1D1D1F, dark: 0xF5F5F7)
     static let secondaryText = Color.lunaDynamic(light: 0x6E6E73, dark: 0x86868B)
+    #if os(macOS)
+    static let tertiaryText = Color.lunaDynamic(light: 0x6E6E73, dark: 0x98989D)
+    #else
     static let tertiaryText = Color.lunaDynamic(light: 0x86868B, dark: 0x6E6E73)
+    #endif
     static let textPrimary = primaryText, textSecondary = secondaryText, textTertiary = tertiaryText
 
     static let separator = Color.lunaDynamicRGBA(light: (0, 0, 0, 0.08), dark: (1, 1, 1, 0.08))
