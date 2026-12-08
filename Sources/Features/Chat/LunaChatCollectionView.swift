@@ -51,6 +51,16 @@ struct LunaChatCollectionEntry {
     let id: LunaChatCollectionItemID
     let signature: Int
     let makeView: () -> AnyView
+
+    init<V: View>(
+        id: LunaChatCollectionItemID,
+        signature: Int,
+        @ViewBuilder makeView: @escaping () -> V
+    ) {
+        self.id = id
+        self.signature = signature
+        self.makeView = { AnyView(makeView()) }
+    }
 }
 
 /// 底部锚定自撑高 UICollectionView：键盘避让/流式增高时自动保持贴底，用户上滑时绝不抢手势。

@@ -198,7 +198,7 @@ struct LunaGroupBoardSummaryCard: View {
                     HStack(spacing: 6) {
                         Text("集团公告板").font(.subheadline.weight(.bold)).foregroundStyle(LunaColors.primaryText)
                         if let badge = triggerAlertBadge {
-                            Text(badge.text).font(.system(size: 10, weight: .bold)).foregroundStyle(badge.color)
+                            Text(badge.text).font(.caption2.weight(.bold)).foregroundStyle(badge.color)
                                 .padding(.horizontal, 6).padding(.vertical, 2).background(badge.color.opacity(0.14), in: Capsule()).lineLimit(1)
                         }
                     }

@@ -158,10 +158,10 @@ public struct LunaMausCreateBotSheet: View {
                         }
 
                         if filteredInstances.isEmpty {
-                            Text(selectedSourceType == .account ? "暂无可用登录账号，可切换到 API" : "暂无可用 API 线路，可切换到登录账号")
+                            Text(selectedSourceType == .account ? "暂无可用登录账号，可切换到模型服务" : "暂无可用模型服务，可切换到登录账号")
                                 .font(.caption).foregroundStyle(.secondary)
                         } else {
-                            Picker(selectedSourceType == .account ? "登录账号" : "API 线路", selection: $selectedInstanceId) {
+                            Picker(selectedSourceType == .account ? "登录账号" : "模型服务", selection: $selectedInstanceId) {
                                 ForEach(filteredInstances) { inst in
                                     Text(inst.cleanSourceName).tag(inst.id)
                                 }

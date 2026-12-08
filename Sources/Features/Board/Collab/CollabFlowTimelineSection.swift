@@ -87,14 +87,14 @@ struct CollabFlowTimelineSection: View {
                     .frame(width: 22, height: 22)
                     .overlay(
                         Text(String(plan.orchestratorShortName.prefix(1)))
-                            .font(.system(size: 11, weight: .bold))
+                            .font(.caption.weight(.bold))
                             .foregroundStyle(LunaColors.accent)
                     )
             }
 
             let count = max(plan.memberSnapshots.count, 1)
             Text("\(plan.orchestratorShortName)收到任务，分派给 \(count) 位同事")
-                .font(.system(size: 12, weight: .medium))
+                .font(.caption.weight(.medium))
                 .foregroundStyle(LunaColors.secondaryText)
                 .lineLimit(1)
 
@@ -102,7 +102,7 @@ struct CollabFlowTimelineSection: View {
 
             if let time = plan.dispatchTimeLabel {
                 Text(time)
-                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .font(.caption.weight(.medium).monospacedDigit())
                     .foregroundStyle(LunaColors.tertiaryText)
             }
         }
@@ -117,7 +117,7 @@ struct CollabFlowTimelineSection: View {
                 .padding(.leading, 7)
 
             Text(wave.title)
-                .font(.system(size: 12, weight: .semibold))
+                .font(.caption.weight(.semibold))
                 .foregroundStyle(LunaColors.secondaryText)
                 .lineLimit(1)
 
@@ -125,7 +125,7 @@ struct CollabFlowTimelineSection: View {
 
             if let sub = wave.subtitle, !sub.isEmpty {
                 Text(sub)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(LunaColors.tertiaryText)
                     .lineLimit(1)
             }
@@ -171,7 +171,7 @@ struct CollabBotActivityCard: View {
                         memberAvatar
 
                         Text(snapshot.member.botName)
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(LunaColors.primaryText)
                             .lineLimit(1)
 
@@ -180,13 +180,13 @@ struct CollabBotActivityCard: View {
                         statePill
 
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(LunaColors.tertiaryText)
                     }
 
                     // 分工标题（15pt Semibold）
                     Text(snapshot.cleanTaskTitle)
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(LunaColors.primaryText)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
@@ -198,10 +198,10 @@ struct CollabBotActivityCard: View {
                     if let note = snapshot.consultNote, !note.isEmpty {
                         HStack(spacing: 5) {
                             Image(systemName: "arrow.left.arrow.right")
-                                .font(.system(size: 11, weight: .medium))
+                                .font(.caption.weight(.medium))
                                 .foregroundStyle(LunaColors.accent)
                             Text(note)
-                                .font(.system(size: 12, weight: .medium))
+                                .font(.caption.weight(.medium))
                                 .foregroundStyle(LunaColors.secondaryText)
                                 .lineLimit(1)
                         }
@@ -254,7 +254,7 @@ struct CollabBotActivityCard: View {
                 .frame(width: 24, height: 24)
                 .overlay(
                     Text(String(snapshot.member.shortName.prefix(1)))
-                        .font(.system(size: 11, weight: .bold))
+                        .font(.caption.weight(.bold))
                         .foregroundStyle(state.color)
                 )
         }
@@ -269,35 +269,35 @@ struct CollabBotActivityCard: View {
                     .frame(width: 6, height: 6)
                     .scaleEffect(reduceMotion ? 1.0 : (pulseActive ? 1.12 : 0.88))
                 Text(snapshot.elapsedLabel.map { "干活中 \($0)" } ?? "干活中")
-                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .font(.caption.weight(.semibold).monospacedDigit())
                     .foregroundStyle(LunaColors.accent)
             case .done:
                 Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(LunaColors.success)
                 Text("已完成")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(LunaColors.success)
             case .blocked:
                 Image(systemName: "exclamationmark.bubble.fill")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(LunaColors.warning)
                 Text("待确认")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(LunaColors.warning)
             case .interrupted:
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(LunaColors.danger)
                 Text("停住了")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(LunaColors.danger)
             case .idle:
                 Image(systemName: "clock")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(LunaColors.secondaryText)
                 Text(snapshot.waitingUpstreamShortName != nil ? "等交接" : "待开工")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(LunaColors.secondaryText)
             }
         }
@@ -331,7 +331,7 @@ struct CollabBotActivityCard: View {
                         .padding(.top, 1)
 
                     Text(snapshot.liveActionText)
-                        .font(.system(size: 14))
+                        .font(.subheadline)
                         .foregroundStyle(LunaColors.primaryText)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
@@ -339,7 +339,7 @@ struct CollabBotActivityCard: View {
 
                 if let recentDone = snapshot.latestDoneStepText, !recentDone.isEmpty {
                     Text("刚完成：\(recentDone)")
-                        .font(.system(size: 12))
+                        .font(.caption)
                         .foregroundStyle(LunaColors.secondaryText)
                         .lineLimit(1)
                         .padding(.leading, 11)
@@ -349,7 +349,7 @@ struct CollabBotActivityCard: View {
         case .done:
             if let conclusion = snapshot.conclusionText, !conclusion.isEmpty {
                 Text(conclusion)
-                    .font(.system(size: 14))
+                    .font(.subheadline)
                     .foregroundStyle(LunaColors.secondaryText)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
@@ -358,19 +358,19 @@ struct CollabBotActivityCard: View {
         case .idle:
             if let upstream = snapshot.waitingUpstreamShortName, !upstream.isEmpty {
                 Text("等 \(upstream) 交接后开工")
-                    .font(.system(size: 14))
+                    .font(.subheadline)
                     .foregroundStyle(LunaColors.secondaryText)
                     .lineLimit(1)
             } else {
                 Text("已领到任务，马上开始")
-                    .font(.system(size: 14))
+                    .font(.subheadline)
                     .foregroundStyle(LunaColors.secondaryText)
                     .lineLimit(1)
             }
 
         case .blocked:
             Text(snapshot.pendingDecision?.summary ?? "有事项需要你确认后继续")
-                .font(.system(size: 14))
+                .font(.subheadline)
                 .foregroundStyle(LunaColors.primaryText)
                 .lineLimit(2)
                 .multilineTextAlignment(.leading)
@@ -379,7 +379,7 @@ struct CollabBotActivityCard: View {
             Text(snapshot.member.interruptionReason?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
                  ? snapshot.member.interruptionReason!
                  : "刚才中断，前面进度已保存")
-                .font(.system(size: 14))
+                .font(.subheadline)
                 .foregroundStyle(LunaColors.secondaryText)
                 .lineLimit(2)
                 .multilineTextAlignment(.leading)
@@ -397,9 +397,9 @@ struct CollabBotActivityCard: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "hand.tap.fill")
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(.footnote.weight(.semibold))
                         Text("去拍板")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.subheadline.weight(.semibold))
                     }
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
@@ -416,9 +416,9 @@ struct CollabBotActivityCard: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "play.fill")
-                        .font(.system(size: 12, weight: .bold))
+                        .font(.caption.weight(.bold))
                     Text("继续干活")
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.subheadline.weight(.semibold))
                 }
                 .foregroundStyle(.white)
                 .frame(maxWidth: .infinity)
@@ -436,15 +436,15 @@ struct CollabBotActivityCard: View {
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: kind.symbolName)
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(LunaColors.accent)
                         Text(artifact.resolvedTitle)
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(.footnote.weight(.semibold))
                             .foregroundStyle(LunaColors.primaryText)
                             .lineLimit(1)
                         Spacer(minLength: 4)
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(LunaColors.tertiaryText)
                     }
                     .padding(.horizontal, 12)
@@ -475,7 +475,7 @@ struct CollabHandoffConnector: View {
                     .fill(LunaColors.accent.opacity(0.45))
                     .frame(width: 2, height: 14)
                 Image(systemName: "arrowtriangle.down.fill")
-                    .font(.system(size: 8))
+                    .font(.caption2)
                     .foregroundStyle(LunaColors.accent)
             }
             .padding(.leading, 6)
@@ -501,14 +501,14 @@ struct CollabHandoffConnector: View {
             // 第 1 行：谁交接给谁
             HStack(spacing: 5) {
                 Text(edge.kind == .summary ? "\(edge.fromShortName)汇总" : edge.fromShortName)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(LunaColors.secondaryText)
                     .lineLimit(1)
                 Image(systemName: "arrow.right")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.caption2.weight(.semibold))
                     .foregroundStyle(LunaColors.accent)
                 Text(edge.toShortName)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(LunaColors.secondaryText)
                     .lineLimit(1)
                 Spacer(minLength: 4)
@@ -517,16 +517,16 @@ struct CollabHandoffConnector: View {
             // 第 2 行：交接物（≥44pt 整体热区）
             HStack(spacing: 6) {
                 Image(systemName: edge.artifact.map { CollabDeliverableKind.detect(from: $0).symbolName } ?? "doc.text.fill")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(LunaColors.accent)
                 Text(edge.artifactTitle.map { "交接《\($0)》" } ?? (edge.summary ?? "交接上一阶段成果"))
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(LunaColors.primaryText)
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 if hasArtifact {
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(LunaColors.tertiaryText)
                 }
             }

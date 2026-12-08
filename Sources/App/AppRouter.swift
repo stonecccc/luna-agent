@@ -439,11 +439,11 @@ public struct LunaBotJumpChip: View {
                     Text(target.primaryReturnLabel).font(.caption.weight(.semibold)).foregroundStyle(LunaColors.accent).lineLimit(1)
                 } else {
                     Circle().fill(target.isWorking ? LunaColors.warning : LunaColors.success).frame(width: 6, height: 6)
-                    Image(systemName: target.bot.avatarSymbol).font(.system(size: 10, weight: .semibold)).foregroundStyle(target.bot.badgeColor)
+                    Image(systemName: target.bot.avatarSymbol).font(.caption2.weight(.semibold)).foregroundStyle(target.bot.badgeColor)
                     Text(target.bot.name).font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
                     if target.isWorking { Text("· 进行中").font(.caption2).foregroundStyle(LunaColors.warning).lineLimit(1) }
                 }
-                Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold))
+                Image(systemName: "chevron.right").font(.caption2.weight(.bold))
                     .foregroundStyle(target.isPrimaryReturn ? LunaColors.accent.opacity(0.8) : LunaColors.secondaryText.opacity(0.75))
             }
             .padding(.horizontal, 10).padding(.vertical, 6)

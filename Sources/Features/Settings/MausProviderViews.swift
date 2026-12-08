@@ -61,7 +61,7 @@ public struct LunaModelSourceTypeBadge: View {
         let label = (customLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let tint: Color = sourceType == .account ? LunaColors.accent : .orange
         HStack(spacing: 3) {
-            Image(systemName: sourceType.symbolName).font(.system(size: 10, weight: .semibold))
+            Image(systemName: sourceType.symbolName).font(.caption2.weight(.semibold))
             Text(label.isEmpty ? sourceType.displayLabel : label).font(.caption2.weight(.semibold))
         }.padding(.horizontal, 7).padding(.vertical, 2.5).foregroundStyle(tint).background(tint.opacity(0.14), in: Capsule())
     }
@@ -257,9 +257,9 @@ public struct LunaModelSourcesSections: View {
           footer: { Text("使用官方订阅登录的模型账号，可在「主力与备选模型」中直接选用。") }
 
         Section {
-            if apis.isEmpty { Text("暂无已配置的 API 线路，可点击下方按钮新增。").font(.caption).foregroundStyle(LunaColors.secondaryText) }
+            if apis.isEmpty { Text("还没有添加模型服务，点下方按钮即可添加。").font(.caption).foregroundStyle(LunaColors.secondaryText) }
             else { ForEach(apis, content: sourceRow) }
-            Button { showAddAPI = true } label: { Label("新增 API 线路", systemImage: "plus.circle.fill").font(.subheadline.weight(.medium)) }
+            Button { showAddAPI = true } label: { Label("添加模型服务", systemImage: "plus.circle.fill").font(.subheadline.weight(.medium)) }
         } header: { HStack(spacing: 6) { Image(systemName: LunaModelSourceType.api.symbolName).foregroundStyle(.orange); Text("API（\(apis.count)）") } }
           footer: { Text("包含中转站线路、官方接口与自定义兼容线路。") }
     }
@@ -323,7 +323,7 @@ public struct LunaAddCustomAPISheet: View {
                     }
                 }
             }
-            .navigationTitle("新增 API 线路").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("添加模型服务").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) { Button(isSaving ? "保存中…" : "保存") { Task { await submitAddAPI() } }.disabled(!canSave) }
@@ -336,7 +336,7 @@ public struct LunaAddCustomAPISheet: View {
         let models = modelsText.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         let res = await maus.addOpenAICompatEndpoint(displayName: displayName, url: endpointURL, key: apiKey, models: models)
         isSaving = false
-        if res.ok { LunaHaptics.success(); dismiss() } else { errorMessage = res.message.isEmpty ? "没能添加这条 API 线路，请检查地址和密钥后重试。" : res.message }
+        if res.ok { LunaHaptics.success(); dismiss() } else { errorMessage = res.message.isEmpty ? "没能添加这项模型服务，请检查地址和密钥后重试。" : res.message }
     }
 }
 
@@ -351,8 +351,8 @@ public struct LunaTeamAssistantsEntryCard: View {
                 HStack(spacing: 10) {
                     Image(systemName: "person.3.fill").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
                         .frame(width: 34, height: 34).background(LinearGradient(colors: [LunaColors.accent, .blue], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    Text("我的助手团队").font(.system(size: 16, weight: .semibold)).foregroundStyle(LunaColors.primaryText); Spacer()
-                    Text(maus.bots.isEmpty ? "管理助手" : "共 \(maus.bots.count) 位助手").font(.system(size: 11.5, weight: .medium, design: .monospaced)).foregroundStyle(LunaColors.secondaryText)
+                    Text("我的助手团队").font(.body.weight(.semibold)).foregroundStyle(LunaColors.primaryText); Spacer()
+                    Text(maus.bots.isEmpty ? "管理助手" : "共 \(maus.bots.count) 位助手").font(.system(.caption, design: .monospaced).weight(.medium)).foregroundStyle(LunaColors.secondaryText)
                 }
                 if maus.bots.isEmpty {
                     Text(maus.isConfigured ? "点这里查看、新建或调整你的 AI 助手" : "连上电脑后，你的助手团队会显示在这里").font(.caption).foregroundStyle(LunaColors.secondaryText).padding(.vertical, 4)
@@ -364,15 +364,15 @@ public struct LunaTeamAssistantsEntryCard: View {
                                 LunaMausBotAvatar(bot: bot, size: 28)
                                 VStack(alignment: .leading, spacing: 1) {
                                     HStack(spacing: 4) {
-                                        Text(bot.name).font(.system(size: 14, weight: .medium)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
+                                        Text(bot.name).font(.subheadline.weight(.medium)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
                                         if bot.chiefOfStaff == true {
-                                            Text("主控").font(.system(size: 9, weight: .bold)).foregroundStyle(LunaColors.accent).padding(.horizontal, 5).padding(.vertical, 1).background(LunaColors.accentSoft, in: Capsule())
+                                            Text("主控").font(.caption2.weight(.bold)).foregroundStyle(LunaColors.accent).padding(.horizontal, 5).padding(.vertical, 1).background(LunaColors.accentSoft, in: Capsule())
                                         }
                                     }
                                     Text(bot.roleSummary).font(.caption2).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
                                 }
                                 Spacer(minLength: 6)
-                                Text(bot.modelDisplayText).font(.system(size: 11, weight: .medium, design: .monospaced)).foregroundStyle(LunaColors.accent)
+                                Text(bot.modelDisplayText).font(.system(.caption, design: .monospaced).weight(.medium)).foregroundStyle(LunaColors.accent)
                                     .padding(.horizontal, 8).padding(.vertical, 3.5).background(LunaColors.surfaceElevated, in: Capsule())
                                     .overlay(Capsule().strokeBorder(LunaColors.separator, lineWidth: 0.5)).lineLimit(1)
                             }.padding(.vertical, 8)
@@ -460,7 +460,7 @@ public struct LunaTeamAssistantsView: View {
                     HStack(spacing: 5) {
                         LunaModelSourceTypeBadge(sourceType: matched?.sourceType ?? LunaModelSourceType.infer(provider: instId))
                         Text("\(bot.modelDisplayText)\(effortLabel)").font(.caption.weight(.medium)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
-                        Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(LunaColors.secondaryText)
+                        Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.secondaryText)
                     }.padding(.horizontal, 8).padding(.vertical, 5).background(LunaColors.secondaryBackground, in: Capsule())
                 }.buttonStyle(.plain)
                 Spacer()
@@ -514,7 +514,7 @@ public struct LunaMausBotModelEditorSheet: View {
                         Button { withAnimation(.easeInOut(duration: 0.2)) { showAvatarPicker.toggle() } } label: {
                             ZStack(alignment: .bottomTrailing) {
                                 LunaMausBotAvatar(bot: bot, size: 54, previewOverride: selectedAvatarValue.isEmpty ? nil : selectedAvatarValue)
-                                Image(systemName: "pencil.circle.fill").font(.system(size: 16)).foregroundStyle(LunaColors.accent).background(Color.white, in: Circle())
+                                Image(systemName: "pencil.circle.fill").font(.body).foregroundStyle(LunaColors.accent).background(Color.white, in: Circle())
                             }
                         }.buttonStyle(.plain).accessibilityLabel("更换助手头像")
                         VStack(alignment: .leading, spacing: 6) {
@@ -642,7 +642,7 @@ public struct LunaMausBotModelEditorSheet: View {
 
     @ViewBuilder private func avatarOptionCell<Icon: View>(tag: String, label: String, selected: Bool, @ViewBuilder icon: () -> Icon) -> some View {
         Button { LunaHaptics.selection(); selectedAvatarValue = tag } label: {
-            VStack(spacing: 4) { icon(); Text(label).font(.system(size: 10.5, weight: selected ? .semibold : .regular)).foregroundStyle(selected ? LunaColors.accent : LunaColors.secondaryText).lineLimit(1) }.frame(maxWidth: .infinity)
+            VStack(spacing: 4) { icon(); Text(label).font(.caption2.weight(selected ? .semibold : .regular)).foregroundStyle(selected ? LunaColors.accent : LunaColors.secondaryText).lineLimit(1) }.frame(maxWidth: .infinity)
         }.buttonStyle(.plain)
     }
 

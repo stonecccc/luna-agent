@@ -77,9 +77,9 @@ struct CollabMemberDrilldownSheet: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "bubble.left.and.text.bubble.right.fill")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.subheadline.weight(.semibold))
                         Text("单独给 \(member.shortName) 传句话")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.subheadline.weight(.semibold))
                     }
                     .foregroundStyle(LunaColors.accent)
                     .frame(maxWidth: .infinity)
@@ -114,18 +114,18 @@ struct CollabMemberDrilldownSheet: View {
                         .frame(width: 30, height: 30)
                         .overlay(
                             Text(String(member.shortName.prefix(1)))
-                                .font(.system(size: 13, weight: .bold))
+                                .font(.footnote.weight(.bold))
                                 .foregroundStyle(member.state.color)
                         )
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(member.botName)
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(.body.weight(.semibold))
                         .foregroundStyle(LunaColors.primaryText)
                         .lineLimit(1)
                     Text(statusSubtitle)
-                        .font(.system(size: 12, weight: .medium).monospacedDigit())
+                        .font(.caption.weight(.medium).monospacedDigit())
                         .foregroundStyle(LunaColors.secondaryText)
                         .lineLimit(1)
                 }
@@ -139,9 +139,9 @@ struct CollabMemberDrilldownSheet: View {
                     } label: {
                         HStack(spacing: 3) {
                             Text("进入单聊")
-                                .font(.system(size: 13, weight: .semibold))
+                                .font(.footnote.weight(.semibold))
                             Image(systemName: "chevron.right")
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.caption.weight(.semibold))
                         }
                         .foregroundStyle(LunaColors.accent)
                         .padding(.horizontal, 10)
@@ -154,7 +154,7 @@ struct CollabMemberDrilldownSheet: View {
             }
 
             Text(snapshot.cleanTaskTitle)
-                .font(.system(size: 14, weight: .medium))
+                .font(.subheadline.weight(.medium))
                 .foregroundStyle(LunaColors.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -185,7 +185,7 @@ struct CollabMemberDrilldownSheet: View {
             // 当前实时动作块
             VStack(alignment: .leading, spacing: 6) {
                 Text(member.state == .working ? "正在做" : "当前状态")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(LunaColors.secondaryText)
 
                 HStack(alignment: .top, spacing: 8) {
@@ -194,7 +194,7 @@ struct CollabMemberDrilldownSheet: View {
                         .frame(width: 8, height: 8)
                         .padding(.top, 5)
                     Text(snapshot.liveActionText)
-                        .font(.system(size: 14, weight: .medium))
+                        .font(.subheadline.weight(.medium))
                         .foregroundStyle(LunaColors.primaryText)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -207,10 +207,10 @@ struct CollabMemberDrilldownSheet: View {
             if let conclusion = snapshot.conclusionText, !conclusion.isEmpty, conclusion != snapshot.liveActionText {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("阶段结论")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(LunaColors.secondaryText)
                     Text(conclusion)
-                        .font(.system(size: 14))
+                        .font(.subheadline)
                         .foregroundStyle(LunaColors.primaryText)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(12)
@@ -223,26 +223,26 @@ struct CollabMemberDrilldownSheet: View {
             if !snapshot.recentSteps.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("最近步骤")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(LunaColors.secondaryText)
 
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(snapshot.recentSteps) { step in
                             HStack(alignment: .top, spacing: 8) {
                                 Image(systemName: step.isDone ? "checkmark.circle.fill" : "circle.inset.filled")
-                                    .font(.system(size: 13))
+                                    .font(.footnote)
                                     .foregroundStyle(step.isDone ? LunaColors.success : LunaColors.accent)
                                     .padding(.top, 2)
 
                                 if let time = step.timeLabel, !time.isEmpty {
                                     Text(time)
-                                        .font(.system(size: 12, weight: .medium).monospacedDigit())
+                                        .font(.caption.weight(.medium).monospacedDigit())
                                         .foregroundStyle(LunaColors.tertiaryText)
                                         .padding(.top, 1)
                                 }
 
                                 Text(step.title)
-                                    .font(.system(size: 13))
+                                    .font(.footnote)
                                     .foregroundStyle(LunaColors.primaryText)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
@@ -258,7 +258,7 @@ struct CollabMemberDrilldownSheet: View {
             if !snapshot.deliverables.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("已产出成果")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(LunaColors.secondaryText)
 
                     VStack(spacing: 8) {
@@ -270,15 +270,15 @@ struct CollabMemberDrilldownSheet: View {
                             } label: {
                                 HStack(spacing: 10) {
                                     Image(systemName: kind.symbolName)
-                                        .font(.system(size: 15, weight: .semibold))
+                                        .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(LunaColors.accent)
                                     Text(item.resolvedTitle)
-                                        .font(.system(size: 14, weight: .semibold))
+                                        .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(LunaColors.primaryText)
                                         .lineLimit(1)
                                     Spacer(minLength: 6)
                                     Image(systemName: "chevron.right")
-                                        .font(.system(size: 11, weight: .semibold))
+                                        .font(.caption.weight(.semibold))
                                         .foregroundStyle(LunaColors.tertiaryText)
                                 }
                                 .padding(.horizontal, 12)
@@ -301,14 +301,14 @@ struct CollabMemberDrilldownSheet: View {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     Text("正在拉取完整对话记录…")
-                        .font(.system(size: 13))
+                        .font(.footnote)
                         .foregroundStyle(LunaColors.secondaryText)
                 }
                 .frame(maxWidth: .infinity, alignment: .center)
                 .padding(.vertical, 28)
             } else if fullChatMessages.isEmpty {
                 Text("这位同事还没有对外发言记录")
-                    .font(.system(size: 13))
+                    .font(.footnote)
                     .foregroundStyle(LunaColors.secondaryText)
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.vertical, 28)
@@ -317,7 +317,7 @@ struct CollabMemberDrilldownSheet: View {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.mini)
                         Text("正在同步最新对话…")
-                            .font(.system(size: 11))
+                            .font(.caption)
                             .foregroundStyle(LunaColors.tertiaryText)
                     }
                 }
@@ -363,7 +363,7 @@ struct CollabMemberDrilldownSheet: View {
                             LunaMarkdownView(blocks: allTextBlocks, isUser: msg.isUser, isStreaming: false)
                         } else {
                             Text(renderedText)
-                                .font(.system(size: 14))
+                                .font(.subheadline)
                                 .foregroundStyle(msg.isUser ? .white : LunaColors.primaryText)
                         }
                     }
@@ -393,7 +393,7 @@ struct CollabMemberDrilldownSheet: View {
                 HStack(spacing: 8) {
                     if msg.isUser { Spacer(minLength: 12) }
                     Text(msg.createdDate.formatted(date: .omitted, time: .shortened))
-                        .font(.system(size: 11, design: .monospaced))
+                        .font(.system(.caption, design: .monospaced))
                         .foregroundStyle(LunaColors.tertiaryText)
                     LunaMessageQuickCopyButton(textToCopy: copyText)
                 }

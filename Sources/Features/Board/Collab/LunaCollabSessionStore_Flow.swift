@@ -128,14 +128,9 @@ public enum CollabFlowBuilder {
     public static func stripBracketPrefix(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
-        let patterns = [
-            #"^\[[^\]]{1,24}\]\s*"#,
-            #"^【[^】]{1,24}】\s*"#
-        ]
         var result = trimmed
-        for pattern in patterns {
-            if let regex = try? NSRegularExpression(pattern: pattern),
-               let match = regex.firstMatch(in: result, range: NSRange(result.startIndex..<result.endIndex, in: result)),
+        for regex in Self.bracketPrefixRegexes {
+            if let match = regex.firstMatch(in: result, range: NSRange(result.startIndex..<result.endIndex, in: result)),
                let range = Range(match.range, in: result) {
                 let candidate = String(result[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
                 if !candidate.isEmpty {
@@ -145,6 +140,11 @@ public enum CollabFlowBuilder {
         }
         return result
     }
+
+    private static let bracketPrefixRegexes: [NSRegularExpression] = [
+        #"^\[[^\]]{1,24}\]\s*"#,
+        #"^【[^】]{1,24}】\s*"#
+    ].compactMap { try? NSRegularExpression(pattern: $0) }
 
     /// 清理分工标题，确保大白话且绝不只显示机器人名
     public static func cleanMemberTaskTitle(

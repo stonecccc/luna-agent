@@ -145,12 +145,13 @@ public final class LunaNetworkTransport: @unchecked Sendable {
         guard let timeout = resourceTimeout, timeout > 0 else {
             return try await activeSession.data(for: request)
         }
+        let clampedTimeout = min(timeout, 86_400)
         return try await withThrowingTaskGroup(of: (Data, URLResponse).self) { group in
             group.addTask {
                 try await activeSession.data(for: request)
             }
             group.addTask {
-                try await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                try await Task.sleep(nanoseconds: UInt64(clampedTimeout * 1_000_000_000))
                 throw URLError(.timedOut)
             }
             defer { group.cancelAll() }

@@ -187,7 +187,7 @@ public struct LunaWidgetCardView: View {
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(isImplicitlySuperseded ? LunaColors.secondaryText : LunaColors.success)
 
                 Text(isImplicitlySuperseded ? "已处理" : "已选：\(settledDisplayLabel)")
@@ -214,7 +214,7 @@ public struct LunaWidgetCardView: View {
                 Spacer(minLength: 4)
 
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 9.5, weight: .semibold))
+                    .font(.caption2.weight(.semibold))
                     .foregroundStyle(LunaColors.tertiaryText)
             }
             .padding(.horizontal, 10)
@@ -330,9 +330,9 @@ public struct LunaWidgetCardView: View {
                     withAnimation(.easeInOut(duration: 0.18)) { isSettledExpanded = false }
                 } label: {
                     HStack(spacing: 3) {
-                        Image(systemName: "checkmark.circle.fill").font(.system(size: 10, weight: .semibold))
+                        Image(systemName: "checkmark.circle.fill").font(.caption2.weight(.semibold))
                         Text("收起").font(.caption2.weight(.semibold))
-                        Image(systemName: "chevron.up").font(.system(size: 8.5, weight: .bold))
+                        Image(systemName: "chevron.up").font(.caption2.weight(.bold))
                     }
                     .foregroundStyle(LunaColors.success)
                     .padding(.horizontal, 6.5).padding(.vertical, 2.5)
@@ -365,62 +365,96 @@ public struct LunaWidgetCardView: View {
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func renderNode(_ node: LunaWidgetNode, formSubmitAction: LunaWidgetAction?) -> AnyView {
-        guard !shouldSkipNodeInBody(node) else { return AnyView(EmptyView()) }
-        switch node.type {
-        case "Col", "Box", "Transition":
-            return AnyView(renderChildrenList(node.children ?? [], spacing: 8, formSubmitAction: formSubmitAction))
-        case "Form":
-            return AnyView(renderChildrenList(node.children ?? [], spacing: 10, formSubmitAction: node.onSubmitAction ?? formSubmitAction))
-        case "Row":
-            let visible = (node.children ?? []).filter { !shouldSkipNodeInBody($0) }
-            if !visible.isEmpty && visible.allSatisfy({ $0.type == "Button" }) {
-                return AnyView(renderButtonGroup(visible, formSubmitAction: formSubmitAction))
+    private struct RecursiveNodeHost: View {
+        let card: LunaWidgetCardView
+        let node: LunaWidgetNode
+        let formSubmitAction: LunaWidgetAction?
+        var body: some View {
+            card.renderNodeBody(node, formSubmitAction: formSubmitAction)
+        }
+    }
+
+    private func renderNode(_ node: LunaWidgetNode, formSubmitAction: LunaWidgetAction?) -> RecursiveNodeHost {
+        RecursiveNodeHost(card: self, node: node, formSubmitAction: formSubmitAction)
+    }
+
+    @ViewBuilder
+    private func renderNodeBody(_ node: LunaWidgetNode, formSubmitAction: LunaWidgetAction?) -> some View {
+        if shouldSkipNodeInBody(node) {
+            EmptyView()
+        } else {
+            switch node.type {
+            case "Col", "Box", "Transition":
+                renderChildrenList(node.children ?? [], spacing: 8, formSubmitAction: formSubmitAction)
+            case "Form":
+                renderChildrenList(node.children ?? [], spacing: 10, formSubmitAction: node.onSubmitAction ?? formSubmitAction)
+            case "Row":
+                let visible = (node.children ?? []).filter { !shouldSkipNodeInBody($0) }
+                if !visible.isEmpty && visible.allSatisfy({ $0.type == "Button" }) {
+                    renderButtonGroup(visible, formSubmitAction: formSubmitAction)
+                } else {
+                    HStack(alignment: .center, spacing: 8) {
+                        ForEach(Array(visible.enumerated()), id: \.offset) { _, child in renderNode(child, formSubmitAction: formSubmitAction) }
+                    }
+                }
+            case "ListView":
+                renderListView(node)
+            case "Title":
+                Text(node.value ?? node.title ?? "").font(titleFont(for: node.size))
+                    .foregroundStyle(inkColor(for: node.color, defaultColor: LunaColors.primaryText)).fixedSize(horizontal: false, vertical: true)
+            case "Text":
+                Text(node.value ?? "").font(bodyFont(for: node.size, weight: node.weight))
+                    .foregroundStyle(inkColor(for: node.color, defaultColor: LunaColors.primaryText)).fixedSize(horizontal: false, vertical: true)
+            case "Caption":
+                Text(node.value ?? "").font(.caption)
+                    .foregroundStyle(inkColor(for: node.color, defaultColor: LunaColors.secondaryText)).fixedSize(horizontal: false, vertical: true)
+            case "Label":
+                Text(node.value ?? "").font(.caption.weight(.semibold))
+                    .foregroundStyle(inkColor(for: node.color, defaultColor: LunaColors.secondaryText)).fixedSize(horizontal: false, vertical: true)
+            case "Markdown":
+                LunaMarkdownView(text: node.value ?? "", isUser: false, isStreaming: false).equatable()
+            case "Badge":
+                renderBadge(node)
+            case "Progress":
+                renderProgress(node)
+            case "Divider":
+                Rectangle().fill(LunaColors.separator).frame(height: 0.5).padding(.vertical, 2)
+            case "Spacer":
+                Spacer(minLength: 4)
+            case "Icon":
+                Image(systemName: Self.sfSymbol(for: node.name ?? "dot")).font(.subheadline.weight(.medium))
+                    .foregroundStyle(inkColor(for: node.color, defaultColor: LunaColors.accent))
+            case "Image":
+                renderImage(node)
+            case "Button":
+                renderButton(node, formSubmitAction: formSubmitAction)
+            case "Input":
+                renderTextInput(node, multiline: false)
+            case "Textarea":
+                renderTextInput(node, multiline: true)
+            case "RadioGroup":
+                renderRadioGroup(node)
+            case "Select":
+                renderSelect(node)
+            case "Checkbox":
+                renderCheckbox(node)
+            case "DatePicker":
+                renderDateTimePicker(node, components: .date, formatter: LunaFormatters.ymd)
+            case "TimePicker":
+                renderDateTimePicker(node, components: .hourAndMinute, formatter: Self.timeFormatter)
+            case "DayPicker":
+                renderDayPicker(node)
+            default:
+                if let children = node.children, !children.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(Array(children.enumerated()), id: \.offset) { _, child in renderNode(child, formSubmitAction: formSubmitAction) }
+                    }
+                } else if let text = node.firstReadableText, !text.isEmpty {
+                    Text(text).font(.subheadline).foregroundStyle(LunaColors.secondaryText).fixedSize(horizontal: false, vertical: true)
+                } else {
+                    EmptyView()
+                }
             }
-            return AnyView(HStack(alignment: .center, spacing: 8) {
-                ForEach(Array(visible.enumerated()), id: \.offset) { _, child in renderNode(child, formSubmitAction: formSubmitAction) }
-            })
-        case "ListView": return AnyView(renderListView(node))
-        case "Title":
-            return AnyView(Text(node.value ?? node.title ?? "").font(titleFont(for: node.size))
-                .foregroundStyle(inkColor(for: node.color, defaultColor: LunaColors.primaryText)).fixedSize(horizontal: false, vertical: true))
-        case "Text":
-            return AnyView(Text(node.value ?? "").font(bodyFont(for: node.size, weight: node.weight))
-                .foregroundStyle(inkColor(for: node.color, defaultColor: LunaColors.primaryText)).fixedSize(horizontal: false, vertical: true))
-        case "Caption":
-            return AnyView(Text(node.value ?? "").font(.caption)
-                .foregroundStyle(inkColor(for: node.color, defaultColor: LunaColors.secondaryText)).fixedSize(horizontal: false, vertical: true))
-        case "Label":
-            return AnyView(Text(node.value ?? "").font(.caption.weight(.semibold))
-                .foregroundStyle(inkColor(for: node.color, defaultColor: LunaColors.secondaryText)).fixedSize(horizontal: false, vertical: true))
-        case "Markdown": return AnyView(LunaMarkdownView(text: node.value ?? "", isUser: false, isStreaming: false).equatable())
-        case "Badge": return AnyView(renderBadge(node))
-        case "Progress": return AnyView(renderProgress(node))
-        case "Divider": return AnyView(Rectangle().fill(LunaColors.separator).frame(height: 0.5).padding(.vertical, 2))
-        case "Spacer": return AnyView(Spacer(minLength: 4))
-        case "Icon":
-            return AnyView(Image(systemName: Self.sfSymbol(for: node.name ?? "dot")).font(.subheadline.weight(.medium))
-                .foregroundStyle(inkColor(for: node.color, defaultColor: LunaColors.accent)))
-        case "Image": return AnyView(renderImage(node))
-        case "Button": return AnyView(renderButton(node, formSubmitAction: formSubmitAction))
-        case "Input": return AnyView(renderTextInput(node, multiline: false))
-        case "Textarea": return AnyView(renderTextInput(node, multiline: true))
-        case "RadioGroup": return AnyView(renderRadioGroup(node))
-        case "Select": return AnyView(renderSelect(node))
-        case "Checkbox": return AnyView(renderCheckbox(node))
-        case "DatePicker": return AnyView(renderDateTimePicker(node, components: .date, formatter: LunaFormatters.ymd))
-        case "TimePicker": return AnyView(renderDateTimePicker(node, components: .hourAndMinute, formatter: Self.timeFormatter))
-        case "DayPicker": return AnyView(renderDayPicker(node))
-        default:
-            if let children = node.children, !children.isEmpty {
-                return AnyView(VStack(alignment: .leading, spacing: 6) {
-                    ForEach(Array(children.enumerated()), id: \.offset) { _, child in renderNode(child, formSubmitAction: formSubmitAction) }
-                })
-            }
-            if let text = node.firstReadableText, !text.isEmpty {
-                return AnyView(Text(text).font(.subheadline).foregroundStyle(LunaColors.secondaryText).fixedSize(horizontal: false, vertical: true))
-            }
-            return AnyView(EmptyView())
         }
     }
 
@@ -445,7 +479,7 @@ public struct LunaWidgetCardView: View {
                 } label: {
                     HStack(alignment: .center, spacing: 10) {
                         if selectableFn != nil {
-                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle").font(.system(size: 17, weight: .medium))
+                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle").font(.body.weight(.medium))
                                 .foregroundStyle(isSelected ? LunaColors.accent : LunaColors.tertiaryText)
                         }
                         VStack(alignment: .leading, spacing: 3) {
@@ -573,16 +607,16 @@ public struct LunaWidgetCardView: View {
         } label: {
             HStack(spacing: 4.5) {
                 if isThisSubmitting { ProgressView().controlSize(.mini).tint(fg) }
-                else if isPicked { Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)) }
-                else if let startIcon { Image(systemName: Self.sfSymbol(for: startIcon)).font(.system(size: 10.5, weight: .semibold)) }
+                else if isPicked { Image(systemName: "checkmark").font(.caption2.weight(.bold)) }
+                else if let startIcon { Image(systemName: Self.sfSymbol(for: startIcon)).font(.caption2.weight(.semibold)) }
                 Text(label)
-                    .font(.system(size: 13, weight: role == .cancel ? .regular : .medium))
+                    .font(.footnote.weight(role == .cancel ? .regular : .medium))
                     .lineLimit(isCapsule ? 1 : 2)
                     .multilineTextAlignment(.center)
                     .minimumScaleFactor(0.88)
                     .fixedSize(horizontal: isCapsule, vertical: false)
-                if isOpenURL { Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .semibold)).opacity(0.85) }
-                else if let endIcon { Image(systemName: Self.sfSymbol(for: endIcon)).font(.system(size: 10, weight: .semibold)) }
+                if isOpenURL { Image(systemName: "arrow.up.right").font(.caption2.weight(.semibold)).opacity(0.85) }
+                else if let endIcon { Image(systemName: Self.sfSymbol(for: endIcon)).font(.caption2.weight(.semibold)) }
             }
             .foregroundStyle(fg)
             .padding(.horizontal, isCapsule ? 13 : 12)
@@ -637,7 +671,7 @@ public struct LunaWidgetCardView: View {
                         let isSelected = !hasOther && selectedVal == opt.value
                         Button { LunaHaptics.selection(); fieldValues[fn] = .text(opt.value); otherValues[fn] = "" } label: {
                             HStack(spacing: 9) {
-                                Image(systemName: isSelected ? "largecircle.fill.circle" : "circle").font(.system(size: 16, weight: .medium))
+                                Image(systemName: isSelected ? "largecircle.fill.circle" : "circle").font(.body.weight(.medium))
                                     .foregroundStyle(isSelected ? LunaColors.accent : LunaColors.tertiaryText)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(opt.label).font(.subheadline.weight(isSelected ? .semibold : .regular)).foregroundStyle(LunaColors.primaryText)
@@ -746,7 +780,7 @@ public struct LunaWidgetCardView: View {
             LunaHaptics.selection(); fieldValues[fn] = .bool(!checked)
         } label: {
             HStack(spacing: 9) {
-                Image(systemName: checked ? "checkmark.square.fill" : "square").font(.system(size: 17, weight: .medium))
+                Image(systemName: checked ? "checkmark.square.fill" : "square").font(.body.weight(.medium))
                     .foregroundStyle(checked ? LunaColors.accent : LunaColors.tertiaryText)
                 Text(node.label ?? fn).font(.subheadline).foregroundStyle(LunaColors.primaryText)
                 Spacer(minLength: 4)
@@ -829,15 +863,17 @@ public struct LunaWidgetCardView: View {
         }
     }
 
+    @ViewBuilder
     private func renderImage(_ node: LunaWidgetNode) -> some View {
-        guard let src = node.src, let url = URL(string: src) else { return AnyView(EmptyView()) }
-        return AnyView(AsyncImage(url: url) { phase in
-            switch phase {
-            case .success(let image): image.resizable().scaledToFit().frame(maxHeight: 200).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            case .failure: if let alt = node.alt, !alt.isEmpty { Text(alt).font(.caption).foregroundStyle(LunaColors.secondaryText) }
-            default: ProgressView().frame(height: 60)
+        if let src = node.src, let url = URL(string: src) {
+            AsyncImage(url: url) { phase in
+                switch phase {
+                case .success(let image): image.resizable().scaledToFit().frame(maxHeight: 200).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                case .failure: if let alt = node.alt, !alt.isEmpty { Text(alt).font(.caption).foregroundStyle(LunaColors.secondaryText) }
+                default: ProgressView().frame(height: 60)
+                }
             }
-        })
+        }
     }
 
     private func renderOptionButtonGroup(options: [LunaWidgetOption], selectedValue: String, hasOtherText: Bool, disabled: Bool, onSelect: @escaping (LunaWidgetOption) -> Void) -> some View {
@@ -849,7 +885,7 @@ public struct LunaWidgetCardView: View {
             let isSelected = !hasOtherText && selectedValue == opt.value
             Button { onSelect(opt) } label: {
                 HStack(spacing: 4) {
-                    if isSelected { Image(systemName: "checkmark").font(.system(size: 9.5, weight: .bold)) }
+                    if isSelected { Image(systemName: "checkmark").font(.caption2.weight(.bold)) }
                     Text(opt.label).font(.caption.weight(isSelected ? .semibold : .medium))
                         .lineLimit(useFlow ? 1 : 2).multilineTextAlignment(.center).minimumScaleFactor(0.85)
                 }
@@ -903,7 +939,7 @@ public struct LunaWidgetCardView: View {
         return HStack(spacing: 6) {
             HStack(spacing: 5) {
                 Image(systemName: "note.text")
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(.caption2.weight(.semibold))
                     .foregroundStyle(isNoteFocused || hasText ? LunaColors.accent : LunaColors.tertiaryText)
 
                 TextField(placeholderText, text: currentNoteBinding)
@@ -925,7 +961,7 @@ public struct LunaWidgetCardView: View {
                         currentNoteBinding.wrappedValue = ""
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 12.5))
+                            .font(.caption)
                             .foregroundStyle(LunaColors.tertiaryText)
                     }
                     .buttonStyle(.plain)

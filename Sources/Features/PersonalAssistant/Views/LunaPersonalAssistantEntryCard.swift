@@ -31,14 +31,14 @@ struct LunaPersonalAssistantEntryCard: View {
                             .stroke(ringColor, style: StrokeStyle(lineWidth: 5, lineCap: .round))
                             .rotationEffect(.degrees(-90))
                         Text(overview.healthScore.map { "\($0)" } ?? "--")
-                            .font(.system(size: 16, weight: .semibold, design: .rounded).monospacedDigit())
+                            .font(.system(.body, design: .rounded).weight(.semibold).monospacedDigit())
                             .foregroundStyle(LunaColors.primaryText)
                     }
                     .frame(width: 48, height: 48)
                     Spacer(minLength: 4)
                     HStack(spacing: 4) {
-                        Image(systemName: "location.fill").font(.system(size: 10, weight: .semibold)).foregroundStyle(LunaColors.accent)
-                        Text(overview.locationText).font(.system(size: 11, weight: .medium)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
+                        Image(systemName: "location.fill").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.accent)
+                        Text(overview.locationText).font(.caption.weight(.medium)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
                     }
                     .padding(.horizontal, 9).padding(.vertical, 5)
                     .background(LunaColors.surfaceElevated, in: Capsule())
@@ -47,12 +47,12 @@ struct LunaPersonalAssistantEntryCard: View {
                 Spacer(minLength: 0)
                 HStack(alignment: .bottom, spacing: 6) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("个人助理").font(.system(size: 11.5, weight: .medium)).foregroundStyle(LunaColors.secondaryText)
-                        Text(nextFocusTitle).font(.system(size: 14, weight: .semibold)).foregroundStyle(LunaColors.primaryText)
+                        Text("个人助理").font(.caption.weight(.medium)).foregroundStyle(LunaColors.secondaryText)
+                        Text(nextFocusTitle).font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText)
                             .lineLimit(2).multilineTextAlignment(.leading)
                     }
                     Spacer(minLength: 4)
-                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(LunaColors.tertiaryText).padding(.bottom, 2)
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(LunaColors.tertiaryText).padding(.bottom, 2)
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 148, alignment: .leading)
@@ -108,7 +108,7 @@ struct PAStatTile: View {
                 Text(title).font(.caption2).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
                 if showChevron {
                     Spacer(minLength: 2)
-                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(LunaColors.tertiaryText)
+                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.tertiaryText)
                 }
             }
             Text(value).font(.subheadline.weight(.bold).monospacedDigit())
@@ -116,7 +116,7 @@ struct PAStatTile: View {
                 .lineLimit(updatedAt != nil ? 2 : 1).minimumScaleFactor(0.8)
             if let updatedAt {
                 Text(PersonalAssistantRefreshTimeFormatter.label(for: updatedAt))
-                    .font(.system(size: 10).monospacedDigit())
+                    .font(.caption2.monospacedDigit())
                     .foregroundStyle(LunaColors.secondaryText.opacity(0.85)).lineLimit(1)
             }
         }
@@ -166,7 +166,7 @@ struct PABotSwitchMenu: View {
         } label: {
             HStack(spacing: 3) {
                 Text("切换助手").font(.caption2.weight(.semibold))
-                Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold))
+                Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold))
             }
             .foregroundStyle(LunaColors.accent)
         }

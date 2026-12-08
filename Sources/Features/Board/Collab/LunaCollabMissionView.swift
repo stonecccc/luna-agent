@@ -127,7 +127,7 @@ struct LunaCollabMissionView: View {
                 dismiss()
             } label: {
                 Image(systemName: "chevron.left")
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.body.weight(.semibold))
                     .foregroundStyle(LunaColors.primaryText)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
@@ -139,7 +139,7 @@ struct LunaCollabMissionView: View {
 
             HStack(spacing: 6) {
                 Text(title)
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.body.weight(.semibold))
                     .foregroundStyle(LunaColors.primaryText)
                     .lineLimit(1)
 
@@ -364,7 +364,7 @@ struct LunaCollabMissionView: View {
                                 )
                                 if plan.deliverables.isEmpty {
                                     Text("点击左侧任意同事卡片，可在此直接查看工作进展与完整对话")
-                                        .font(.system(size: 13))
+                                        .font(.footnote)
                                         .foregroundStyle(LunaColors.secondaryText)
                                         .frame(maxWidth: .infinity, alignment: .center)
                                         .padding(.top, 24)

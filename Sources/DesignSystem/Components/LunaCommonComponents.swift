@@ -90,7 +90,7 @@ struct LunaStatusCapsule: View {
         HStack(spacing: 4) {
             if let systemImage, !systemImage.isEmpty {
                 Image(systemName: systemImage)
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.caption2.weight(.semibold))
             }
             Text(text)
                 .font(.caption2.weight(.semibold))
@@ -216,3 +216,179 @@ struct LunaLoadingStateView: View {
         .frame(maxWidth: .infinity, minHeight: 120)
     }
 }
+
+// MARK: - 6. 统一原生媒体缩放容器（复用 UIScrollView / NSScrollView，取代手写捏合缩放手势）
+
+#if canImport(UIKit)
+import UIKit
+
+struct LunaZoomableMediaContainer<Content: View>: UIViewRepresentable {
+    let minZoomScale: CGFloat
+    let maxZoomScale: CGFloat
+    let resetToken: AnyHashable
+    let content: Content
+
+    init(
+        minZoomScale: CGFloat = 1.0,
+        maxZoomScale: CGFloat = 4.0,
+        resetToken: AnyHashable = 0,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.minZoomScale = minZoomScale
+        self.maxZoomScale = maxZoomScale
+        self.resetToken = resetToken
+        self.content = content()
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(lastResetToken: resetToken) }
+
+    func makeUIView(context: Context) -> UIScrollView {
+        let scroll = UIScrollView()
+        scroll.delegate = context.coordinator
+        scroll.minimumZoomScale = minZoomScale
+        scroll.maximumZoomScale = maxZoomScale
+        scroll.bouncesZoom = true
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.showsVerticalScrollIndicator = false
+        scroll.backgroundColor = .clear
+
+        let host = UIHostingController(rootView: content)
+        host.view.backgroundColor = .clear
+        host.view.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(host.view)
+        NSLayoutConstraint.activate([
+            host.view.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            host.view.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            host.view.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            host.view.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            host.view.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
+            host.view.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor)
+        ])
+        context.coordinator.hostingController = host
+
+        let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleDoubleTap(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        scroll.addGestureRecognizer(doubleTap)
+        return scroll
+    }
+
+    func updateUIView(_ scroll: UIScrollView, context: Context) {
+        scroll.minimumZoomScale = minZoomScale
+        scroll.maximumZoomScale = maxZoomScale
+        context.coordinator.hostingController?.rootView = content
+        if context.coordinator.lastResetToken != resetToken {
+            context.coordinator.lastResetToken = resetToken
+            if abs(scroll.zoomScale - minZoomScale) > 0.01 {
+                scroll.setZoomScale(minZoomScale, animated: false)
+            }
+        }
+    }
+
+    final class Coordinator: NSObject, UIScrollViewDelegate {
+        var hostingController: UIHostingController<Content>?
+        var lastResetToken: AnyHashable
+
+        init(lastResetToken: AnyHashable) {
+            self.lastResetToken = lastResetToken
+        }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+            hostingController?.view
+        }
+
+        @objc func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
+            guard let scroll = gesture.view as? UIScrollView else { return }
+            if scroll.zoomScale > scroll.minimumZoomScale + 0.1 {
+                scroll.setZoomScale(scroll.minimumZoomScale, animated: true)
+            } else {
+                let targetScale = min(2.2, scroll.maximumZoomScale)
+                let point = gesture.location(in: hostingController?.view)
+                let size = CGSize(
+                    width: scroll.bounds.width / targetScale,
+                    height: scroll.bounds.height / targetScale
+                )
+                let origin = CGPoint(x: point.x - size.width / 2, y: point.y - size.height / 2)
+                scroll.zoom(to: CGRect(origin: origin, size: size), animated: true)
+            }
+        }
+    }
+}
+#elseif canImport(AppKit)
+import AppKit
+
+struct LunaZoomableMediaContainer<Content: View>: NSViewRepresentable {
+    let minZoomScale: CGFloat
+    let maxZoomScale: CGFloat
+    let resetToken: AnyHashable
+    let content: Content
+
+    init(
+        minZoomScale: CGFloat = 1.0,
+        maxZoomScale: CGFloat = 4.0,
+        resetToken: AnyHashable = 0,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.minZoomScale = minZoomScale
+        self.maxZoomScale = maxZoomScale
+        self.resetToken = resetToken
+        self.content = content()
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(lastResetToken: resetToken) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.allowsMagnification = true
+        scroll.minMagnification = minZoomScale
+        scroll.maxMagnification = maxZoomScale
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = false
+        scroll.hasHorizontalScroller = false
+
+        let host = NSHostingView(rootView: content)
+        host.autoresizingMask = [.width, .height]
+        scroll.documentView = host
+
+        let doubleClick = NSClickGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleDoubleClick(_:)))
+        doubleClick.numberOfClicksRequired = 2
+        scroll.addGestureRecognizer(doubleClick)
+        context.coordinator.scrollView = scroll
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        scroll.minMagnification = minZoomScale
+        scroll.maxMagnification = maxZoomScale
+        if let host = scroll.documentView as? NSHostingView<Content> {
+            host.rootView = content
+        }
+        if context.coordinator.lastResetToken != resetToken {
+            context.coordinator.lastResetToken = resetToken
+            if abs(scroll.magnification - minZoomScale) > 0.01 {
+                scroll.magnification = minZoomScale
+            }
+        }
+    }
+
+    final class Coordinator: NSObject {
+        weak var scrollView: NSScrollView?
+        var lastResetToken: AnyHashable
+
+        init(lastResetToken: AnyHashable) {
+            self.lastResetToken = lastResetToken
+        }
+
+        @objc func handleDoubleClick(_ gesture: NSClickGestureRecognizer) {
+            guard let scroll = scrollView else { return }
+            let nextMag: CGFloat = scroll.magnification > scroll.minMagnification + 0.1
+                ? scroll.minMagnification
+                : min(2.2, scroll.maxMagnification)
+            let point = gesture.location(in: scroll.documentView)
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.22
+                scroll.animator().setMagnification(nextMag, centeredAt: point)
+            }
+        }
+    }
+}
+#endif

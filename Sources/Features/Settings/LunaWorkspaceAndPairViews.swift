@@ -268,7 +268,7 @@ struct LunaPairQRCodeSheet: View {
                     if isPairedSuccess {
                         VStack(spacing: 14) {
                             Image(systemName: "checkmark.circle.fill")
-                                .font(.system(size: 56))
+                                .font(.largeTitle)
                                 .foregroundStyle(LunaColors.success)
                             Text("已连上你的 iPhone！")
                                 .font(.title3.weight(.bold))
@@ -333,7 +333,7 @@ struct LunaPairQRCodeSheet: View {
                         .padding(36)
                     } else {
                         VStack(spacing: 12) {
-                            Image(systemName: "wifi.exclamationmark").font(.system(size: 40)).foregroundStyle(LunaColors.warning)
+                            Image(systemName: "wifi.exclamationmark").font(.largeTitle).foregroundStyle(LunaColors.warning)
                             Text("暂时没检测到可供手机直连的网络").font(.headline)
                             Text(repairHint ?? "请确认这台电脑已连上 Wi-Fi，且 Luna 电脑端正在运行。")
                                 .font(.caption).foregroundStyle(LunaColors.secondaryText).multilineTextAlignment(.center)

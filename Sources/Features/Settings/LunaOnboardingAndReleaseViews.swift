@@ -100,15 +100,15 @@ struct LunaFriendlyErrorCard: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 18, weight: .semibold))
+                    .font(.title3.weight(.semibold))
                     .foregroundStyle(LunaColors.warning)
                     .padding(.top, 1)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(error.title)
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(.body.weight(.semibold))
                         .foregroundStyle(LunaColors.primaryText)
                     Text(error.detail)
-                        .font(.system(size: 14))
+                        .font(.subheadline)
                         .foregroundStyle(LunaColors.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -348,7 +348,7 @@ struct LunaOnboardingView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { isTorchOn.toggle() } label: {
                         Image(systemName: isTorchOn ? "flashlight.on.fill" : "flashlight.off.fill")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(isTorchOn ? LunaColors.accent : LunaColors.primaryText)
                             .frame(width: 40, height: 40)
                             .background(.ultraThinMaterial, in: Circle())
@@ -420,7 +420,7 @@ struct LunaOnboardingView: View {
             if macPairedSuccess {
                 VStack(spacing: 14) {
                     Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 56))
+                        .font(.largeTitle)
                         .foregroundStyle(LunaColors.success)
                     Text("已连上你的 iPhone！")
                         .font(.title3.weight(.bold))
@@ -590,10 +590,10 @@ struct LunaOnboardingView: View {
         VStack(spacing: 18) {
             VStack(spacing: 6) {
                 Text("扫码直连你的电脑")
-                    .font(.system(size: 24, weight: .semibold))
+                    .font(.title2.weight(.semibold))
                     .foregroundStyle(LunaColors.primaryText)
                 Text("对准电脑上的二维码，3 秒连上")
-                    .font(.system(size: 14))
+                    .font(.subheadline)
                     .foregroundStyle(LunaColors.secondaryText)
             }
             .padding(.top, 4)
@@ -670,7 +670,7 @@ struct LunaOnboardingView: View {
             VStack(spacing: 12) {
                 if scanPhase == .succeeded {
                     Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 46))
+                        .font(.largeTitle)
                         .foregroundStyle(LunaColors.success)
                     Text("直连成功")
                         .font(.headline.weight(.semibold))
@@ -806,7 +806,7 @@ struct LunaOnboardingView: View {
             }
             .padding(.top, 10)
         }
-        .font(.system(size: 13, weight: .medium))
+        .font(.footnote.weight(.medium))
         .foregroundStyle(LunaColors.secondaryText)
         .padding(14)
         .background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))

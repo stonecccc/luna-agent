@@ -56,13 +56,27 @@ struct LunaBoardView: View {
         }
     }
 
-    private func buildColumnEntries(from items: [LunaMausUnifiedBoardItem]) -> [LunaMausBoardColumn: [BoardColumnEntry]] {
-        let collabSplit = maus.buildCollabGroups(from: items)
+    private struct BoardSnapshotResult {
+        let allCollabGroups: [LunaBoardCollabGroup]
+        let entriesByColumn: [LunaMausBoardColumn: [BoardColumnEntry]]
+    }
+
+    private final class BoardSnapshotCache {
+        var lastKey: Int = 0
+        var lastResult = BoardSnapshotResult(allCollabGroups: [], entriesByColumn: [:])
+        var hasValue = false
+    }
+
+    @State private var boardSnapshotCache = BoardSnapshotCache()
+
+    private func buildColumnBuckets(
+        from split: (groups: [LunaBoardCollabGroup], standaloneItems: [LunaMausUnifiedBoardItem])
+    ) -> [LunaMausBoardColumn: [BoardColumnEntry]] {
         var buckets: [LunaMausBoardColumn: [BoardColumnEntry]] = [:]
-        for group in collabSplit.groups {
+        for group in split.groups {
             buckets[group.resolvedColumn, default: []].append(.collabGroup(group))
         }
-        for item in collabSplit.standaloneItems {
+        for item in split.standaloneItems {
             buckets[item.column, default: []].append(.singleItem(item))
         }
         for col in LunaMausBoardColumn.allCases {
@@ -76,11 +90,75 @@ struct LunaBoardView: View {
         return buckets
     }
 
+    private func resolveBoardSnapshot(
+        allItems: [LunaMausUnifiedBoardItem],
+        selectedBotId: String,
+        now: Date = Date()
+    ) -> BoardSnapshotResult {
+        let minuteBucket = Int(now.timeIntervalSince1970 / 60)
+        var hasher = Hasher()
+        hasher.combine(minuteBucket)
+        hasher.combine(selectedBotId)
+        hasher.combine(allItems.count)
+        for item in allItems {
+            hasher.combine(item.id)
+            hasher.combine(item.column.rawValue)
+            hasher.combine(item.updatedAtMs)
+            hasher.combine(item.title)
+            hasher.combine(item.subtitle)
+            hasher.combine(item.isWorking)
+            hasher.combine(item.needsAttention)
+            hasher.combine(item.priority)
+            hasher.combine(item.bot?.id)
+            let tid = item.threadId ?? ""
+            hasher.combine(tid)
+            if let bid = item.bot?.id, let liveBot = maus.bots.first(where: { $0.id == bid }) {
+                hasher.combine(liveBot.name)
+                hasher.combine(liveBot.isWorking)
+                hasher.combine(liveBot.activeThreadId)
+                if !tid.isEmpty, let task = liveBot.tasks?.first(where: { $0.threadId == tid }) {
+                    hasher.combine(task)
+                    hasher.combine(task.isTaskWorking)
+                }
+            }
+            if !tid.isEmpty, let job = maus.jobByThread[tid] {
+                hasher.combine(job.state)
+                hasher.combine(job.isAwaitingUserConfirmation)
+                hasher.combine(job.reason)
+                hasher.combine(job.counts?.failed)
+            }
+            hasher.combine(maus.boardItemInterruptionReason(item, now: now))
+        }
+        let key = hasher.finalize()
+        if boardSnapshotCache.hasValue && boardSnapshotCache.lastKey == key {
+            return boardSnapshotCache.lastResult
+        }
+
+        let allSplit = maus.buildCollabGroups(from: allItems, now: now)
+        let entriesByColumn: [LunaMausBoardColumn: [BoardColumnEntry]]
+        if selectedBotId.isEmpty {
+            entriesByColumn = buildColumnBuckets(from: allSplit)
+        } else {
+            let scopedItems = allItems.filter { $0.bot?.id == selectedBotId }
+            let scopedSplit = maus.buildCollabGroups(from: scopedItems, now: now)
+            entriesByColumn = buildColumnBuckets(from: scopedSplit)
+        }
+        let result = BoardSnapshotResult(
+            allCollabGroups: allSplit.groups,
+            entriesByColumn: entriesByColumn
+        )
+        boardSnapshotCache.lastKey = key
+        boardSnapshotCache.lastResult = result
+        boardSnapshotCache.hasValue = true
+        return result
+    }
+
     var body: some View {
         let allItems = baseItems
-        let allCollabGroups = maus.buildCollabGroups(from: allItems).groups
         let botScopedItems = selectedBotId.isEmpty ? allItems : allItems.filter { $0.bot?.id == selectedBotId }
-        let entriesByColumn = buildColumnEntries(from: botScopedItems)
+        let snapshot = resolveBoardSnapshot(allItems: allItems, selectedBotId: selectedBotId)
+        let allCollabGroups = snapshot.allCollabGroups
+        let entriesByColumn = snapshot.entriesByColumn
 
         Group {
             if displayMode == .videoStudio {
@@ -145,7 +223,7 @@ struct LunaBoardView: View {
                             LunaMausBoardTaskDetailView(item: detail).id(detail.id)
                         } else {
                             VStack(spacing: 10) {
-                                Image(systemName: "rectangle.3.group").font(.system(size: 32, weight: .light)).foregroundStyle(LunaColors.tertiaryText)
+                                Image(systemName: "rectangle.3.group").font(.largeTitle.weight(.light)).foregroundStyle(LunaColors.tertiaryText)
                                 Text("从左侧选择任务查看详情").font(.subheadline).foregroundStyle(LunaColors.secondaryText)
                             }.frame(maxWidth: .infinity, maxHeight: .infinity).background(LunaColors.background)
                         }
@@ -782,7 +860,7 @@ private struct LunaBoardTaskCard: View {
                     HStack(spacing: 6) {
                         Text(item.priority.label).font(.caption2.weight(.semibold)).foregroundStyle(item.priority.tint).padding(.horizontal, 6).padding(.vertical, 2).background(item.priority.tint.opacity(0.12), in: Capsule())
                         if snapshot.toolCallCount > 0 {
-                            HStack(spacing: 2) { Image(systemName: "wrench.and.screwdriver").font(.system(size: 9, weight: .semibold)); Text("\(snapshot.toolCallCount)").font(.caption2.weight(.medium).monospacedDigit()) }.foregroundStyle(LunaColors.secondaryText)
+                            HStack(spacing: 2) { Image(systemName: "wrench.and.screwdriver").font(.caption2.weight(.semibold)); Text("\(snapshot.toolCallCount)").font(.caption2.weight(.medium).monospacedDigit()) }.foregroundStyle(LunaColors.secondaryText)
                         }
                         Text(footerHintText).font(.caption2).foregroundStyle(isAlertState ? snapshot.state.color : LunaColors.secondaryText).lineLimit(1); Spacer(minLength: 4)
                         Text("进入 ›").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.accent)
@@ -836,7 +914,7 @@ private struct LunaBoardCollabGroupCard: View {
                                     .multilineTextAlignment(.leading)
                                 HStack(spacing: 5) {
                                     Text("\(group.distinctSpecialistCount) 人协作")
-                                        .font(.system(size: 10, weight: .semibold))
+                                        .font(.caption2.weight(.semibold))
                                         .foregroundStyle(LunaColors.accent)
                                         .padding(.horizontal, 5.5)
                                         .padding(.vertical, 1)
@@ -891,7 +969,7 @@ private struct LunaBoardCollabGroupCard: View {
                             if isResuming {
                                 ProgressView().controlSize(.mini).tint(.white)
                             } else {
-                                Image(systemName: "play.fill").font(.system(size: 10, weight: .bold))
+                                Image(systemName: "play.fill").font(.caption2.weight(.bold))
                             }
                             Text(isResuming ? "续跑中…" : "一键续跑（\(group.interruptedItems.count)）")
                                 .font(.caption.weight(.semibold))
@@ -962,7 +1040,7 @@ private struct LunaBoardCollabGroupCard: View {
                 .foregroundStyle(LunaColors.primaryText)
                 .lineLimit(1)
             Text(shortStatus)
-                .font(.system(size: 10, weight: .semibold))
+                .font(.caption2.weight(.semibold))
                 .foregroundStyle(dotColor)
         }
         .padding(.horizontal, 8)
@@ -994,14 +1072,14 @@ private struct LunaBoardCollabGroupCard: View {
                             .lineLimit(1)
                         if member.isInterrupted {
                             Text("中断")
-                                .font(.system(size: 10, weight: .bold))
+                                .font(.caption2.weight(.bold))
                                 .foregroundStyle(LunaColors.danger)
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1)
                                 .background(LunaColors.danger.opacity(0.12), in: Capsule())
                         } else if member.isStalled {
                             Text("\(member.silentMinutes)分钟无更新")
-                                .font(.system(size: 10, weight: .semibold))
+                                .font(.caption2.weight(.semibold))
                                 .foregroundStyle(LunaColors.warning)
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1)
@@ -1014,7 +1092,7 @@ private struct LunaBoardCollabGroupCard: View {
                         .lineLimit(1)
                     if let reason = member.interruptionReason {
                         Text(reason)
-                            .font(.system(size: 10, weight: .medium))
+                            .font(.caption2.weight(.medium))
                             .foregroundStyle(LunaColors.danger)
                             .lineLimit(1)
                     }
@@ -1180,7 +1258,7 @@ private struct LunaBoardQueuedTaskCard: View {
                 TimelineView(.periodic(from: .now, by: 30)) { ctx in
                     HStack(spacing: 3) {
                         Image(systemName: "clock")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.caption2.weight(.semibold))
                         Text(task.waitingDurationText(now: ctx.date))
                             .font(.caption2.weight(.medium).monospacedDigit())
                     }

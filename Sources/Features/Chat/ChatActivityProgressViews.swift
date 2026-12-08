@@ -43,12 +43,12 @@ public struct LunaGlobalInFlightTaskBar: View {
                     HStack(spacing: 7) {
                         Circle().fill(accent).frame(width: 6, height: 6)
                         Text(primarySnapshot.focusDetailText.isEmpty ? "\(primaryBotName) 处理中" : primarySnapshot.focusDetailText)
-                            .font(.system(size: 13, weight: .medium)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
+                            .font(.footnote.weight(.medium)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
                         Spacer(minLength: 6)
                         if let startedAt = primarySnapshot.startedAt {
                             TimelineView(.periodic(from: startedAt, by: 1.0)) { ctx in
                                 Text(LunaSessionActivityState.formatElapsed(max(0, Int(ctx.date.timeIntervalSince(startedAt)))))
-                                    .font(.system(size: 11.5, weight: .medium, design: .monospaced)).foregroundStyle(LunaColors.accent)
+                                    .font(.system(.caption, design: .monospaced).weight(.medium)).foregroundStyle(LunaColors.accent)
                             }
                         }
                         inFlightCapsuleButton(accent: accent)
@@ -57,7 +57,7 @@ public struct LunaGlobalInFlightTaskBar: View {
                         HStack(spacing: 8) {
                             if primarySnapshot.totalSteps > 0 {
                                 Text("计划进度 \(primarySnapshot.doneSteps)/\(primarySnapshot.totalSteps) · \(primarySnapshot.percentInt)%")
-                                    .font(.system(size: 11, weight: .medium, design: .monospaced)).foregroundStyle(LunaColors.secondaryText)
+                                    .font(.system(.caption, design: .monospaced).weight(.medium)).foregroundStyle(LunaColors.secondaryText)
                             } else {
                                 Text(primarySnapshot.currentPhaseLabel).font(.caption2).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
                             }
@@ -68,7 +68,7 @@ public struct LunaGlobalInFlightTaskBar: View {
                 } else if let lead = subBotTasks.first {
                     HStack(spacing: 8) {
                         Circle().fill(LunaColors.accent).frame(width: 6, height: 6)
-                        Text("后台处理中 · \(lead.bot.name) · \(lead.title)").font(.system(size: 12.5, weight: .medium)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
+                        Text("后台处理中 · \(lead.bot.name) · \(lead.title)").font(.caption.weight(.medium)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
                         Spacer(minLength: 4)
                         inFlightCapsuleButton(accent: LunaColors.accent)
                     }
@@ -83,12 +83,12 @@ public struct LunaGlobalInFlightTaskBar: View {
                                 onSelectTask(item)
                             } label: {
                                 HStack(spacing: 8) {
-                                    Image(systemName: item.bot.avatarSymbol).font(.system(size: 11, weight: .semibold)).foregroundStyle(LunaColors.accent)
+                                    Image(systemName: item.bot.avatarSymbol).font(.caption.weight(.semibold)).foregroundStyle(LunaColors.accent)
                                         .frame(width: 24, height: 24).background(LunaColors.surfaceElevated, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                                     VStack(alignment: .leading, spacing: 2) {
                                         HStack(spacing: 5) {
                                             Text(item.bot.name).font(.caption.weight(.semibold)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
-                                            Text(item.phaseLabel).font(.system(size: 10.5, weight: .medium)).foregroundStyle(LunaColors.accent)
+                                            Text(item.phaseLabel).font(.caption2.weight(.medium)).foregroundStyle(LunaColors.accent)
                                                 .padding(.horizontal, 6).padding(.vertical, 1.5).background(LunaColors.accentSoft, in: Capsule()).lineLimit(1)
                                         }
                                         Text(item.title).font(.caption2).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
@@ -97,10 +97,10 @@ public struct LunaGlobalInFlightTaskBar: View {
                                     if let startedAt = item.startedAt {
                                         TimelineView(.periodic(from: startedAt, by: 1.0)) { ctx in
                                             Text(LunaSessionActivityState.formatElapsed(max(0, Int(ctx.date.timeIntervalSince(startedAt)))))
-                                                .font(.system(size: 11, weight: .medium, design: .monospaced)).foregroundStyle(LunaColors.secondaryText)
+                                                .font(.system(.caption, design: .monospaced).weight(.medium)).foregroundStyle(LunaColors.secondaryText)
                                         }
                                     }
-                                    Image(systemName: item.isPrimary ? "checkmark.circle" : "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(LunaColors.tertiaryText)
+                                    Image(systemName: item.isPrimary ? "checkmark.circle" : "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.tertiaryText)
                                 }
                                 .padding(.horizontal, 8).padding(.vertical, 6)
                                 .background(LunaColors.surfaceRecessed, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -113,7 +113,7 @@ public struct LunaGlobalInFlightTaskBar: View {
                                     Image(systemName: "text.magnifyingglass").font(.caption2)
                                     Text("查看已收起的 \(hiddenProcessCount) 条思考与过程记录").font(.caption2.weight(.medium))
                                     Spacer()
-                                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+                                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
                                 }.foregroundStyle(LunaColors.secondaryText).padding(.horizontal, 8).padding(.vertical, 5)
                             }.buttonStyle(.plain)
                         }
@@ -140,7 +140,7 @@ public struct LunaGlobalInFlightTaskBar: View {
             HStack(spacing: 4) {
                 ProgressView().controlSize(.mini).tint(accent)
                 Text(capsuleTitle).font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
-                Image(systemName: isExpanded ? "chevron.up" : "chevron.down").font(.system(size: 8.5, weight: .bold)).foregroundStyle(LunaColors.secondaryText)
+                Image(systemName: isExpanded ? "chevron.up" : "chevron.down").font(.caption2.weight(.bold)).foregroundStyle(LunaColors.secondaryText)
             }
             .padding(.horizontal, 9).padding(.vertical, 4)
             .background(LunaColors.tertiaryBackground.opacity(0.92), in: Capsule())
@@ -200,9 +200,9 @@ public struct LunaLiveActivityBubble: View {
                             ForEach(recent) { step in
                                 HStack(alignment: .center, spacing: 6) {
                                     if step.isFailed {
-                                        Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10, weight: .semibold)).foregroundStyle(LunaColors.danger).frame(width: 13)
+                                        Image(systemName: "exclamationmark.triangle.fill").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.danger).frame(width: 13)
                                     } else if step.isDone {
-                                        Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(LunaColors.success).frame(width: 13)
+                                        Image(systemName: "checkmark").font(.caption2.weight(.bold)).foregroundStyle(LunaColors.success).frame(width: 13)
                                     } else {
                                         ProgressView().controlSize(.mini).tint(LunaColors.accent).scaleEffect(0.75).frame(width: 13, height: 13)
                                     }
@@ -234,9 +234,9 @@ public struct LunaCompletedProcessStrip: View {
         VStack(alignment: .leading, spacing: 6) {
             Button(action: onToggle) {
                 HStack(spacing: 5) {
-                    Image(systemName: "checkmark.circle.fill").font(.system(size: 11, weight: .semibold)).foregroundStyle(LunaColors.success)
+                    Image(systemName: "checkmark.circle.fill").font(.caption.weight(.semibold)).foregroundStyle(LunaColors.success)
                     Text(record.summaryLabel).font(.caption2.weight(.medium)).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
-                    Image(systemName: isExpanded ? "chevron.up" : "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(LunaColors.secondaryText.opacity(0.8))
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.secondaryText.opacity(0.8))
                 }
                 .padding(.horizontal, 9).padding(.vertical, 4).background(LunaColors.secondaryBackground.opacity(0.85), in: Capsule())
             }.buttonStyle(.plain)
@@ -245,14 +245,14 @@ public struct LunaCompletedProcessStrip: View {
                 VStack(alignment: .leading, spacing: 5) {
                     ForEach(record.steps) { step in
                         HStack(alignment: .center, spacing: 6) {
-                            Image(systemName: step.isFailed ? "exclamationmark.triangle.fill" : "checkmark").font(.system(size: 10, weight: .bold))
+                            Image(systemName: step.isFailed ? "exclamationmark.triangle.fill" : "checkmark").font(.caption2.weight(.bold))
                                 .foregroundStyle(step.isFailed ? LunaColors.danger : LunaColors.success).frame(width: 12)
                             Text(step.displayLine).font(.caption2).foregroundStyle(step.isFailed ? LunaColors.danger : LunaColors.primaryText).lineLimit(2)
                         }
                     }
                     if !record.changedFiles.isEmpty {
                         HStack(alignment: .top, spacing: 6) {
-                            Image(systemName: "doc.text").font(.system(size: 10, weight: .semibold)).foregroundStyle(LunaColors.secondaryText).frame(width: 12)
+                            Image(systemName: "doc.text").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.secondaryText).frame(width: 12)
                             Text("改动文件：\(record.changedFiles.map { ($0 as NSString).lastPathComponent }.joined(separator: "、"))")
                                 .font(.caption2).foregroundStyle(LunaColors.secondaryText).lineLimit(2)
                         }

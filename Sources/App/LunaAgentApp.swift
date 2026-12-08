@@ -389,10 +389,10 @@ private struct LunaAdaptiveSidebarView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous)).shadow(color: .black.opacity(0.18), radius: 4, y: 2)
                 if !isCollapsed {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Luna Agent").font(.system(size: 14, weight: .semibold)).foregroundStyle(LunaColors.primaryText)
+                        Text("Luna Agent").font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText)
                         HStack(spacing: 5) {
                             Circle().fill(isConnected ? LunaColors.success : LunaColors.tertiaryText).frame(width: 6, height: 6)
-                            Text(isConnected ? (primaryBotName ?? "已连接") : "未连接").font(.system(size: 11)).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
+                            Text(isConnected ? (primaryBotName ?? "已连接") : "未连接").font(.caption).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
                         }
                     }
                     Spacer(minLength: 4); collapseToggleButton
@@ -407,17 +407,17 @@ private struct LunaAdaptiveSidebarView: View {
                     Button { LunaHaptics.selection(); withAnimation(LunaMotion.snappy) { selectedTab = tab } } label: {
                         HStack(spacing: 10) {
                             ZStack(alignment: .topTrailing) {
-                                Image(systemName: isSelected ? tab.selectedSystemImage : tab.systemImage).font(.system(size: 16, weight: isSelected ? .semibold : .regular))
+                                Image(systemName: isSelected ? tab.selectedSystemImage : tab.systemImage).font(.body.weight(isSelected ? .semibold : .regular))
                                     .foregroundStyle(isSelected ? LunaColors.accent : LunaColors.secondaryText).frame(width: 22)
                                 if isCollapsed && badgeCount > 0 { Circle().fill(LunaColors.warning).frame(width: 7, height: 7).offset(x: 3, y: -2) }
                             }
                             if !isCollapsed {
-                                Text(tab.title).font(.system(size: 13.5, weight: isSelected ? .semibold : .medium)).foregroundStyle(isSelected ? LunaColors.primaryText : LunaColors.secondaryText)
+                                Text(tab.title).font(.footnote.weight(isSelected ? .semibold : .medium)).foregroundStyle(isSelected ? LunaColors.primaryText : LunaColors.secondaryText)
                                 Spacer()
                                 if badgeCount > 0 {
-                                    Text(badgeCount > 99 ? "99+" : "\(badgeCount)").font(.system(size: 10, weight: .bold).monospacedDigit()).foregroundStyle(.white)
+                                    Text(badgeCount > 99 ? "99+" : "\(badgeCount)").font(.caption2.weight(.bold).monospacedDigit()).foregroundStyle(.white)
                                         .padding(.horizontal, 6).padding(.vertical, 2).background(LunaColors.warning, in: Capsule())
-                                } else { Text(shortcutLabel(for: tab)).font(.system(size: 10, weight: .medium, design: .rounded)).foregroundStyle(LunaColors.tertiaryText) }
+                                } else { Text(shortcutLabel(for: tab)).font(.system(.caption2, design: .rounded).weight(.medium)).foregroundStyle(LunaColors.tertiaryText) }
                             }
                         }
                         .padding(.horizontal, isCollapsed ? 10 : 11).padding(.vertical, 9).frame(maxWidth: isCollapsed ? nil : .infinity)
@@ -431,12 +431,12 @@ private struct LunaAdaptiveSidebarView: View {
             VStack(spacing: 6) {
                 Button(action: onOpenPairAction) {
                     HStack(spacing: 8) {
-                        Image(systemName: "qrcode").font(.system(size: 14, weight: .semibold)).foregroundStyle(LunaColors.accent).frame(width: 20)
+                        Image(systemName: "qrcode").font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.accent).frame(width: 20)
                         if !isCollapsed {
                             #if os(macOS)
-                            Text("手机扫码连接").font(.system(size: 12.5, weight: .medium)).foregroundStyle(LunaColors.primaryText)
+                            Text("手机扫码连接").font(.caption.weight(.medium)).foregroundStyle(LunaColors.primaryText)
                             #else
-                            Text("扫码连接电脑").font(.system(size: 12.5, weight: .medium)).foregroundStyle(LunaColors.primaryText)
+                            Text("扫码连接电脑").font(.caption.weight(.medium)).foregroundStyle(LunaColors.primaryText)
                             #endif
                             Spacer()
                         }
@@ -450,16 +450,16 @@ private struct LunaAdaptiveSidebarView: View {
 
                 Button(action: onOpenSettings) {
                     HStack(spacing: 8) {
-                        Image(systemName: "gearshape").font(.system(size: 14, weight: .medium)).foregroundStyle(LunaColors.secondaryText).frame(width: 20)
-                        if !isCollapsed { Text("设置").font(.system(size: 12.5, weight: .medium)).foregroundStyle(LunaColors.secondaryText); Spacer(); Text("⌘,").font(.system(size: 10, weight: .medium, design: .rounded)).foregroundStyle(LunaColors.tertiaryText) }
+                        Image(systemName: "gearshape").font(.subheadline.weight(.medium)).foregroundStyle(LunaColors.secondaryText).frame(width: 20)
+                        if !isCollapsed { Text("设置").font(.caption.weight(.medium)).foregroundStyle(LunaColors.secondaryText); Spacer(); Text("⌘,").font(.system(.caption2, design: .rounded).weight(.medium)).foregroundStyle(LunaColors.tertiaryText) }
                     }.padding(.horizontal, 10).padding(.vertical, 7).contentShape(Rectangle())
                 }.buttonStyle(.plain)
             }.padding(.horizontal, 8).padding(.bottom, isCollapsed ? 14 : 6)
 
             if !isCollapsed {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("快捷键").font(.system(size: 10, weight: .semibold)).foregroundStyle(LunaColors.tertiaryText)
-                    Text("⌘1/2/3 切换 · ⌘4 通知 · ⌘, 设置").font(.system(size: 11)).foregroundStyle(LunaColors.secondaryText)
+                    Text("快捷键").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.tertiaryText)
+                    Text("⌘1/2/3 切换 · ⌘4 通知 · ⌘, 设置").font(.caption).foregroundStyle(LunaColors.secondaryText)
                 }.padding(.horizontal, 12).padding(.bottom, 14)
             }
         }
@@ -469,7 +469,7 @@ private struct LunaAdaptiveSidebarView: View {
 
     private var collapseToggleButton: some View {
         Button { LunaHaptics.selection(); withAnimation(LunaMotion.snappy) { isCollapsed.toggle() } } label: {
-            Image(systemName: isCollapsed ? "sidebar.left" : "chevron.left.to.line").font(.system(size: 12, weight: .semibold)).foregroundStyle(LunaColors.secondaryText)
+            Image(systemName: isCollapsed ? "sidebar.left" : "chevron.left.to.line").font(.caption.weight(.semibold)).foregroundStyle(LunaColors.secondaryText)
                 .frame(width: 26, height: 26).background(LunaColors.surfaceElevated.opacity(0.8), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         }.buttonStyle(.plain).accessibilityLabel(isCollapsed ? "展开侧边栏" : "收起侧边栏")
     }
@@ -492,14 +492,14 @@ private struct LunaFullWidthTabBar: View {
                                 else { Color.clear.frame(width: 24, height: 2) }
                             }.padding(.top, 2)
                             ZStack(alignment: .topTrailing) {
-                                Image(systemName: isSelected ? tab.selectedSystemImage : tab.systemImage).font(.system(size: 20, weight: isSelected ? .semibold : .regular))
+                                Image(systemName: isSelected ? tab.selectedSystemImage : tab.systemImage).font(.title3.weight(isSelected ? .semibold : .regular))
                                     .symbolRenderingMode(.hierarchical).foregroundStyle(isSelected ? LunaColors.accent : LunaColors.secondaryText).frame(height: 24)
                                 if badgeCount > 0 {
-                                    Text(badgeCount > 99 ? "99+" : "\(badgeCount)").font(.system(size: 10, weight: .bold).monospacedDigit()).foregroundStyle(.white)
+                                    Text(badgeCount > 99 ? "99+" : "\(badgeCount)").font(.caption2.weight(.bold).monospacedDigit()).foregroundStyle(.white)
                                         .padding(.horizontal, 5).padding(.vertical, 1.5).background(LunaColors.warning, in: Capsule()).offset(x: 13, y: -5)
                                 }
                             }
-                            Text(tab.title).font(.system(size: 11, weight: isSelected ? .semibold : .medium)).foregroundStyle(isSelected ? LunaColors.accent : LunaColors.secondaryText).lineLimit(1)
+                            Text(tab.title).font(.caption.weight(isSelected ? .semibold : .medium)).foregroundStyle(isSelected ? LunaColors.accent : LunaColors.secondaryText).lineLimit(1)
                         }.frame(maxWidth: .infinity).frame(height: 56).contentShape(Rectangle())
                     }.buttonStyle(LunaTactileButtonStyle(scale: 0.96)).accessibilityLabel(tab.title).accessibilityAddTraits(isSelected ? .isSelected : [])
                 }

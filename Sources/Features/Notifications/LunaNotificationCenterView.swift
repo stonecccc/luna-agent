@@ -297,7 +297,7 @@ public struct LunaNotificationCenterView: View {
         VStack(spacing: 12) {
             Spacer()
             Image(systemName: selectedFilter == .actionable ? "checkmark.seal.fill" : "bell.slash")
-                .font(.system(size: 38, weight: .light))
+                .font(.largeTitle.weight(.light))
                 .foregroundStyle(selectedFilter == .actionable ? LunaColors.success : LunaColors.tertiaryText)
             Text(emptyTitle)
                 .font(.headline)

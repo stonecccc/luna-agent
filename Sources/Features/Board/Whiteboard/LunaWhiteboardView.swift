@@ -43,7 +43,7 @@ struct LunaBoardModeSegmentedSwitch: View {
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: option.symbolName)
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.caption.weight(.semibold))
                         Text(option.label)
                             .font(.caption.weight(.semibold))
                             .lineLimit(1)
@@ -543,7 +543,7 @@ struct LunaWhiteboardView: View {
 
             if case .offlineLocal = whiteboard.syncState {
                 Text("本地已存")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(LunaColors.secondaryText)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
@@ -797,7 +797,7 @@ struct LunaWhiteboardView: View {
     private func capsuleButtonLabel(icon: String, title: String, isActive: Bool, isPrimary: Bool) -> some View {
         HStack(spacing: 5) {
             Image(systemName: icon)
-                .font(.system(size: 13, weight: .semibold))
+                .font(.footnote.weight(.semibold))
             Text(title)
                 .font(.caption.weight(.semibold))
         }

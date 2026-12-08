@@ -22,8 +22,6 @@ struct LunaVideoFrameFocusSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showPreviousVersion = false
     @State private var fixNote = ""
-    @State private var zoomScale: CGFloat = 1.0
-    @State private var lastZoomScale: CGFloat = 1.0
     @State private var pickedPhotoItem: PhotosPickerItem? = nil
     @State private var referenceImages: [LunaPendingChatImage] = []
 
@@ -33,29 +31,15 @@ struct LunaVideoFrameFocusSheet: View {
         NavigationStack {
             VStack(spacing: 12) {
                 let activeRef = (showPreviousVersion ? backupRef : nil) ?? assetRef
-                LunaVideoAssetImageView(
-                    projectId: projectId,
-                    assetRef: activeRef,
-                    aspectRatio: 9.0 / 16.0,
-                    cornerRadius: 16,
-                    highResolution: true
-                )
-                .id("\(projectId)|\(activeRef)")
-                .scaleEffect(zoomScale)
-                .gesture(
-                    MagnificationGesture()
-                        .onChanged { value in
-                            zoomScale = min(max(lastZoomScale * value, 1.0), 4.0)
-                        }
-                        .onEnded { _ in
-                            lastZoomScale = zoomScale
-                        }
-                )
-                .onTapGesture(count: 2) {
-                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
-                        zoomScale = zoomScale > 1.2 ? 1.0 : 2.2
-                        lastZoomScale = zoomScale
-                    }
+                LunaZoomableMediaContainer(minZoomScale: 1.0, maxZoomScale: 4.0, resetToken: "\(projectId)|\(activeRef)") {
+                    LunaVideoAssetImageView(
+                        projectId: projectId,
+                        assetRef: activeRef,
+                        aspectRatio: 9.0 / 16.0,
+                        cornerRadius: 16,
+                        highResolution: true
+                    )
+                    .id("\(projectId)|\(activeRef)")
                 }
                 .frame(maxHeight: 420)
                 .clipped()
@@ -122,7 +106,7 @@ struct LunaVideoFrameFocusSheet: View {
                     HStack(spacing: 8) {
                         PhotosPicker(selection: $pickedPhotoItem, matching: .images) {
                             Image(systemName: "photo.badge.plus")
-                                .font(.system(size: 16, weight: .semibold))
+                                .font(.body.weight(.semibold))
                                 .foregroundStyle(LunaColors.accent)
                                 .frame(width: 36, height: 36)
                                 .background(LunaColors.accentSoft, in: Circle())

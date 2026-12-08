@@ -47,10 +47,10 @@ struct CollabCompactCommandDock: View {
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "plus.circle.fill")
-                        .font(.system(size: 18, weight: .semibold))
+                        .font(.title3.weight(.semibold))
                         .foregroundStyle(LunaColors.accent)
                     Text("向团队补充要求或插话…")
-                        .font(.system(size: 14))
+                        .font(.subheadline)
                         .foregroundStyle(LunaColors.secondaryText)
                         .lineLimit(1)
                     Spacer(minLength: 4)
@@ -66,7 +66,7 @@ struct CollabCompactCommandDock: View {
                     onTapJumpToDecisions()
                 } label: {
                     Text("去拍板 (\(pendingDecisionCount))")
-                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                        .font(.caption.weight(.semibold).monospacedDigit())
                         .foregroundStyle(.white)
                         .padding(.horizontal, 11)
                         .frame(minHeight: 32)
@@ -82,7 +82,7 @@ struct CollabCompactCommandDock: View {
                     }
                 } label: {
                     Text("@点名")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(LunaColors.accent)
                         .padding(.horizontal, 11)
                         .frame(minHeight: 32)
@@ -112,10 +112,10 @@ struct CollabCompactCommandDock: View {
                 if let explicit = explicitTargetMember {
                     HStack(spacing: 5) {
                         Image(systemName: "arrow.turn.down.right")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(LunaColors.accent)
                         Text("单独发给 \(explicit.botName)")
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(LunaColors.primaryText)
                             .lineLimit(1)
                         Button {
@@ -125,14 +125,14 @@ struct CollabCompactCommandDock: View {
                             }
                         } label: {
                             Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 13))
+                                .font(.footnote)
                                 .foregroundStyle(LunaColors.tertiaryText)
                         }
                         .buttonStyle(.plain)
                     }
                 } else {
                     Text("默认发给\(store.orchestratorName)统一同步")
-                        .font(.system(size: 12))
+                        .font(.caption)
                         .foregroundStyle(LunaColors.secondaryText)
                         .lineLimit(1)
                 }
@@ -148,9 +148,9 @@ struct CollabCompactCommandDock: View {
                 } label: {
                     HStack(spacing: 3) {
                         Text("收起")
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.caption.weight(.medium))
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.caption2.weight(.semibold))
                     }
                     .foregroundStyle(LunaColors.secondaryText)
                     .padding(.horizontal, 8)
@@ -263,7 +263,7 @@ struct ComposerMentionPicker: View {
                                         .foregroundStyle(item.isOrchestrator ? .white : LunaColors.primaryText)
                                     if item.isOrchestrator {
                                         Text("默认总管")
-                                            .font(.system(size: 9, weight: .medium))
+                                            .font(.caption2.weight(.medium))
                                             .foregroundStyle(.white.opacity(0.85))
                                     }
                                 }

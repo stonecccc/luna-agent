@@ -152,7 +152,7 @@ struct LunaMarkdownTableView: View, Equatable {
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: isExpandedAllRows ? "chevron.up" : "chevron.down")
-                                .font(.system(size: 10, weight: .semibold))
+                                .font(.caption2.weight(.semibold))
                             Text(isExpandedAllRows ? "收起表格" : "展开其余 \(hiddenCount) 行")
                                 .font(.caption2.weight(.semibold))
                         }

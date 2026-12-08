@@ -94,7 +94,7 @@ struct LunaHTMLChartCardView: View {
                 .padding(.horizontal, 12).padding(.top, 10)
             }
             ScrollView([.horizontal, .vertical], showsIndicators: true) {
-                Text(html).font(.system(size: 12, design: .monospaced)).foregroundStyle(LunaColors.primaryText)
+                Text(html).font(.system(.caption, design: .monospaced)).foregroundStyle(LunaColors.primaryText)
                     .textSelection(.enabled).padding(12).frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(maxHeight: isFullScreen ? .infinity : 260)

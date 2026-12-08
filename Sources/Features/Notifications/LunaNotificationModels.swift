@@ -325,26 +325,39 @@ public struct LunaNotificationWatermarkState: Codable, Equatable, Sendable {
 }
 
 public enum LunaNotificationDateParser {
+    private static let lock = NSLock()
+    private static let isoFractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let isoPlain: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+    private static let fallbackFormatters: [DateFormatter] = [
+        "yyyy-MM-dd HH:mm:ss",
+        "yyyy-MM-dd'T'HH:mm:ss",
+        "yyyy-MM-dd HH:mm",
+        "yyyy/MM/dd HH:mm:ss",
+        "yyyy/MM/dd HH:mm"
+    ].map { fmt in
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = fmt
+        return df
+    }
+
     public static func parse(_ raw: String?) -> Date? {
         guard let raw else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = iso.date(from: trimmed) { return d }
-        iso.formatOptions = [.withInternetDateTime]
-        if let d = iso.date(from: trimmed) { return d }
-        let formats = [
-            "yyyy-MM-dd HH:mm:ss",
-            "yyyy-MM-dd'T'HH:mm:ss",
-            "yyyy-MM-dd HH:mm",
-            "yyyy/MM/dd HH:mm:ss",
-            "yyyy/MM/dd HH:mm"
-        ]
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "en_US_POSIX")
-        for fmt in formats {
-            df.dateFormat = fmt
+        lock.lock()
+        defer { lock.unlock() }
+        if let d = isoFractional.date(from: trimmed) { return d }
+        if let d = isoPlain.date(from: trimmed) { return d }
+        for df in fallbackFormatters {
             if let d = df.date(from: trimmed) { return d }
         }
         if let num = Double(trimmed), num > 1_000_000_000 {
@@ -375,10 +388,74 @@ public enum LunaNotificationCopySanitizer {
         return false
     }
 
+    /// 剥离主 Bot 派单/返工/追加模板前缀，避免锁屏通知被「老板原指令：」等模板壳子占满
+    public static func stripDispatchTemplateNoise(_ raw: String) -> String {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return "" }
+        // 剥离 [From @xxx ...] / Done when: / Brief from @xxx: 等系统派单元信息行
+        let templateLinePatterns = [
+            #"(?m)^\s*\[From\s+@[^\]]+\][^\n]*$"#,
+            #"(?m)^\s*Done\s+when\s*:\s*[^\n]*$"#,
+            #"(?m)^\s*Brief\s+from\s+@[^\n]*$"#,
+            #"(?m)^\s*(?:老板原指令|老板追加指令|主\s*Bot\s*派发指令|主\s*Bot\s*定向返工指令|主\s*Bot\s*追加指令)(?:[（(][^）)\n]{0,30}[）)])?\s*[：:]\s*$"#
+        ]
+        for p in templateLinePatterns {
+            text = replaceRegex(text, pattern: p, with: "")
+        }
+        // 剥离行首内联模板前缀
+        let inlinePrefixPatterns = [
+            #"(?m)^\s*(?:老板原指令|老板追加指令|主\s*Bot\s*派发指令|主\s*Bot\s*定向返工指令|主\s*Bot\s*追加指令)(?:[（(][^）)\n]{0,30}[）)])?\s*[：:]\s*"#,
+            #"(?m)^\s*【(?:派单|返工|追加|自动接力)】\s*"#
+        ]
+        for p in inlinePrefixPatterns {
+            text = replaceRegex(text, pattern: p, with: "")
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 清洗任务标题，剥离「老板原指令：全做，开干」等派单壳子，提炼简短可读主题
+    public static func sanitizeTaskTitle(_ raw: String?, fallback: String, maxLength: Int = 24) -> String {
+        guard let raw else { return truncate(fallback, maxLength: maxLength) }
+        let stripped = stripDispatchTemplateNoise(raw)
+        guard !stripped.isEmpty else { return truncate(fallback, maxLength: maxLength) }
+
+        // 若包含类似「全做，开干。保持原有的功能不变。（Luna Agent 全局重构 Batch 1 返工复审）」的括号主题，优先提炼括号内核心主题
+        let firstLine = stripped
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first(where: { !$0.isEmpty }) ?? stripped
+        let genericDirectives = ["全做，开干", "全做,开干", "按你推荐的来", "去干", "保持原有的功能不变"]
+        if genericDirectives.contains(where: { firstLine.contains($0) }) {
+            if let regex = try? NSRegularExpression(pattern: #"[（(]([^）)]{4,48})[）)]"#),
+               let match = regex.firstMatch(in: firstLine, range: NSRange(firstLine.startIndex..<firstLine.endIndex, in: firstLine)),
+               let range = Range(match.range(at: 1), in: firstLine) {
+                let extracted = String(firstLine[range]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !extracted.isEmpty {
+                    return truncate(extracted, maxLength: maxLength)
+                }
+            }
+        }
+        // 剥离前导 [标签] 外壳保留可读短名
+        let cleaned = firstLine
+            .replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "`", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, !isProcessNoise(cleaned) else {
+            return truncate(fallback, maxLength: maxLength)
+        }
+        return truncate(cleaned, maxLength: maxLength)
+    }
+
+    private static let verdictSignalKeywords = [
+        "已办成", "核心结论", "结论", "已发布", "已推送", "已上传", "已完成", "已修复", "已通过",
+        "PASS", "TestFlight", "Build", "需拍板", "请确认", "等你拍板", "等待确认", "失败", "阻断", "打回", "风险", "未验证"
+    ]
+
     /// 清洗任意助手回复、错误消息或公告摘要，输出 1–2 行人话结论（<= maxLength 字）
-    public static func sanitizeSummary(_ raw: String?, fallback: String, maxLength: Int = 44) -> String {
+    public static func sanitizeSummary(_ raw: String?, fallback: String, maxLength: Int = 80) -> String {
         guard let raw else { return truncate(fallback, maxLength: maxLength) }
         var text = LunaWorkNoiseFilter.stripEmbeddedThinkingBlocks(raw)
+        text = stripDispatchTemplateNoise(text)
         text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return truncate(fallback, maxLength: maxLength) }
 
@@ -412,12 +489,24 @@ public enum LunaNotificationCopySanitizer {
             .replacingOccurrences(of: "巡检接口", with: "后台巡检")
             .replacingOccurrences(of: "接口", with: "服务")
 
-        // 取首条有意义的行并压平空白
+        // 过滤空行、过程噪音与纯派单空话，优先选取含结论/拍板信号词的关键行
         let lines = text
             .components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty && !isProcessNoise($0) }
-        let joined = lines.prefix(2).joined(separator: " ")
+        let selectedLines: [String]
+        if let verdictLine = lines.first(where: { line in
+            verdictSignalKeywords.contains(where: { line.localizedCaseInsensitiveContains($0) })
+        }) {
+            if let idx = lines.firstIndex(of: verdictLine), idx + 1 < lines.count, verdictLine.count < 26 {
+                selectedLines = [verdictLine, lines[idx + 1]]
+            } else {
+                selectedLines = [verdictLine]
+            }
+        } else {
+            selectedLines = Array(lines.prefix(2))
+        }
+        let joined = selectedLines.joined(separator: " ")
         let collapsed = replaceRegex(joined, pattern: #"\s+"#, with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
 
         guard !collapsed.isEmpty, !isProcessNoise(collapsed) else {
@@ -434,8 +523,24 @@ public enum LunaNotificationCopySanitizer {
         return prefix + "…"
     }
 
+    private static let regexCache: NSCache<NSString, NSRegularExpression> = {
+        let c = NSCache<NSString, NSRegularExpression>()
+        c.countLimit = 64
+        #if canImport(LunaCore)
+        LunaCacheRegistry.shared.register(id: "notifications.copySanitizerRegex", cache: c)
+        #endif
+        return c
+    }()
+
     private static func replaceRegex(_ input: String, pattern: String, with template: String) -> String {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else { return input }
+        let regex: NSRegularExpression
+        if let cached = regexCache.object(forKey: pattern as NSString) {
+            regex = cached
+        } else {
+            guard let compiled = try? NSRegularExpression(pattern: pattern, options: []) else { return input }
+            regexCache.setObject(compiled, forKey: pattern as NSString)
+            regex = compiled
+        }
         let range = NSRange(input.startIndex..<input.endIndex, in: input)
         return regex.stringByReplacingMatches(in: input, options: [], range: range, withTemplate: template)
     }

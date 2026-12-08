@@ -127,7 +127,7 @@ struct LunaNotificationRowView: View {
             LunaMausBotAvatar(bot: bot, size: 28)
         } else {
             Image(systemName: item.sourceSymbol)
-                .font(.system(size: 13, weight: .semibold))
+                .font(.footnote.weight(.semibold))
                 .foregroundStyle(item.priority.tintColor)
                 .frame(width: 28, height: 28)
                 .background(item.priority.tintColor.opacity(0.14), in: Circle())

@@ -282,8 +282,6 @@
 		18D91C4C6D91C20C9C1326F2 /* Features/Settings/LunaSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F02DDFC35BF3D52E6D46DFB /* Features/Settings/LunaSettingsView.swift */; };
 		D7BE9613C9AE10B57F3F99F7 /* Features/Settings/LunaUnifiedNotificationsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64D70B553A1DB29A5E291C09 /* Features/Settings/LunaUnifiedNotificationsStore.swift */; };
 		5BDD5DFA16473727C96BB423 /* Features/Settings/LunaUnifiedNotificationsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64D70B553A1DB29A5E291C09 /* Features/Settings/LunaUnifiedNotificationsStore.swift */; };
-		5BE8D7CA05A2D790A1C36D17 /* Features/Settings/LunaUnifiedNotificationsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9EB2FC86C27C49AA3FBA12A2 /* Features/Settings/LunaUnifiedNotificationsView.swift */; };
-		B369FBFDE1FB94A54247AC7C /* Features/Settings/LunaUnifiedNotificationsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9EB2FC86C27C49AA3FBA12A2 /* Features/Settings/LunaUnifiedNotificationsView.swift */; };
 		E5ED60CF47F7537701A99121 /* Features/Settings/LunaWorkspaceAndPairViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CDF599D00BE5ED55680230B /* Features/Settings/LunaWorkspaceAndPairViews.swift */; };
 		EC04382186D6B162B20E4E03 /* Features/Settings/LunaWorkspaceAndPairViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CDF599D00BE5ED55680230B /* Features/Settings/LunaWorkspaceAndPairViews.swift */; };
 		3524C343655BE17418E8B99F /* Features/Settings/MausProviderViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 21C6D30920EF84AD04537CBA /* Features/Settings/MausProviderViews.swift */; };
@@ -542,7 +540,6 @@
 		6CE708020FB8A2918BC2A30E /* Features/Settings/LunaOnboardingAndReleaseViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Settings/LunaOnboardingAndReleaseViews.swift"; sourceTree = "<group>"; };
 		4F02DDFC35BF3D52E6D46DFB /* Features/Settings/LunaSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Settings/LunaSettingsView.swift"; sourceTree = "<group>"; };
 		64D70B553A1DB29A5E291C09 /* Features/Settings/LunaUnifiedNotificationsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Settings/LunaUnifiedNotificationsStore.swift"; sourceTree = "<group>"; };
-		9EB2FC86C27C49AA3FBA12A2 /* Features/Settings/LunaUnifiedNotificationsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Settings/LunaUnifiedNotificationsView.swift"; sourceTree = "<group>"; };
 		3CDF599D00BE5ED55680230B /* Features/Settings/LunaWorkspaceAndPairViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Settings/LunaWorkspaceAndPairViews.swift"; sourceTree = "<group>"; };
 		21C6D30920EF84AD04537CBA /* Features/Settings/MausProviderViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Settings/MausProviderViews.swift"; sourceTree = "<group>"; };
 		516256D1C5750F9C1A924574 /* Features/Settings/QRScanView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Settings/QRScanView.swift"; sourceTree = "<group>"; };
@@ -839,7 +836,6 @@
 				6CE708020FB8A2918BC2A30E /* Features/Settings/LunaOnboardingAndReleaseViews.swift */,
 				4F02DDFC35BF3D52E6D46DFB /* Features/Settings/LunaSettingsView.swift */,
 				64D70B553A1DB29A5E291C09 /* Features/Settings/LunaUnifiedNotificationsStore.swift */,
-				9EB2FC86C27C49AA3FBA12A2 /* Features/Settings/LunaUnifiedNotificationsView.swift */,
 				3CDF599D00BE5ED55680230B /* Features/Settings/LunaWorkspaceAndPairViews.swift */,
 				21C6D30920EF84AD04537CBA /* Features/Settings/MausProviderViews.swift */,
 				516256D1C5750F9C1A924574 /* Features/Settings/QRScanView.swift */,
@@ -1250,7 +1246,6 @@
 				0D7EE2C1903498427D98F515 /* Features/Settings/LunaOnboardingAndReleaseViews.swift in Sources */,
 				2C549B438EC77D60C18E2AC7 /* Features/Settings/LunaSettingsView.swift in Sources */,
 				D7BE9613C9AE10B57F3F99F7 /* Features/Settings/LunaUnifiedNotificationsStore.swift in Sources */,
-				5BE8D7CA05A2D790A1C36D17 /* Features/Settings/LunaUnifiedNotificationsView.swift in Sources */,
 				E5ED60CF47F7537701A99121 /* Features/Settings/LunaWorkspaceAndPairViews.swift in Sources */,
 				3524C343655BE17418E8B99F /* Features/Settings/MausProviderViews.swift in Sources */,
 				392C8388F887DE2488AB529E /* Features/Settings/QRScanView.swift in Sources */,
@@ -1433,7 +1428,6 @@
 				DF528ACDF0F98A2B9635744F /* Features/Settings/LunaOnboardingAndReleaseViews.swift in Sources */,
 				18D91C4C6D91C20C9C1326F2 /* Features/Settings/LunaSettingsView.swift in Sources */,
 				5BDD5DFA16473727C96BB423 /* Features/Settings/LunaUnifiedNotificationsStore.swift in Sources */,
-				B369FBFDE1FB94A54247AC7C /* Features/Settings/LunaUnifiedNotificationsView.swift in Sources */,
 				EC04382186D6B162B20E4E03 /* Features/Settings/LunaWorkspaceAndPairViews.swift in Sources */,
 				01852832E81ABE7A209DF7BA /* Features/Settings/MausProviderViews.swift in Sources */,
 				946530D22C5B80BB840C9389 /* Features/Settings/QRScanView.swift in Sources */,
@@ -1636,10 +1630,10 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_APPICON_NAME = LunaAppIcon;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2026120816;
+				CURRENT_PROJECT_VERSION = 2026120819;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -1658,10 +1652,10 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_APPICON_NAME = LunaAppIcon;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2026120816;
+				CURRENT_PROJECT_VERSION = 2026120819;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = NO;

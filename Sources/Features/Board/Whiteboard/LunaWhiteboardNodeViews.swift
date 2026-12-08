@@ -64,7 +64,7 @@ struct LunaWhiteboardNodeCardView: View {
             shape.strokeBorder(LunaColors.accent, lineWidth: 2.2)
                 .overlay(alignment: .topTrailing) {
                     Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 18, weight: .semibold))
+                        .font(.title3.weight(.semibold))
                         .foregroundStyle(.white, LunaColors.accent)
                         .offset(x: 6, y: -6)
                 }
@@ -106,7 +106,7 @@ struct LunaWhiteboardNodeCardView: View {
                             .frame(width: 5, height: 34)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(item.title)
-                                .font(.system(size: 16, weight: .bold))
+                                .font(.body.weight(.bold))
                                 .foregroundStyle(LunaColors.primaryText)
                                 .lineLimit(2)
                             Text(liveBot?.name ?? item.column.label)
@@ -238,7 +238,7 @@ struct LunaWhiteboardNodeCardView: View {
                                 .fill(m.isInterrupted ? LunaColors.danger : m.state.color)
                                 .frame(width: 6, height: 6)
                             Text(m.botName)
-                                .font(.system(size: 10, weight: .medium))
+                                .font(.caption2.weight(.medium))
                                 .foregroundStyle(LunaColors.primaryText)
                                 .lineLimit(1)
                         }
@@ -252,7 +252,7 @@ struct LunaWhiteboardNodeCardView: View {
                             onResumeGroup(group)
                         } label: {
                             Label("续跑", systemImage: "play.fill")
-                                .font(.system(size: 10, weight: .bold))
+                                .font(.caption2.weight(.bold))
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)

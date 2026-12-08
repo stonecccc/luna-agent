@@ -181,9 +181,9 @@ struct LunaMessageQuickCopyButton: View {
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: showCopied ? "checkmark" : "doc.on.doc")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.caption2.weight(.semibold))
                 Text(showCopied ? "已复制" : "复制")
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.caption.weight(.medium))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
             }
@@ -220,9 +220,9 @@ struct LunaMessageQuickQuoteButton: View {
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "arrowshape.turn.up.left")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.caption2.weight(.semibold))
                 Text(isQuoted ? "已引用" : "引用")
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.caption.weight(.medium))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
             }
@@ -261,13 +261,13 @@ struct LunaChatQuotePreviewBar: View {
             RoundedRectangle(cornerRadius: 1.5, style: .continuous).fill(LunaColors.accent).frame(width: 3).padding(.vertical, 2)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
-                    Image(systemName: "quote.opening").font(.system(size: 9, weight: .bold)).foregroundStyle(LunaColors.accent)
+                    Image(systemName: "quote.opening").font(.caption2.weight(.bold)).foregroundStyle(LunaColors.accent)
                     Text("引用 · \(quote.senderLabel)").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.accent).lineLimit(1)
                 }
                 Text(quote.previewText).font(.caption).foregroundStyle(LunaColors.secondaryText).lineLimit(2).multilineTextAlignment(.leading)
             }.frame(maxWidth: .infinity, alignment: .leading)
             Button { LunaHaptics.light(); onClear() } label: {
-                Image(systemName: "xmark.circle.fill").font(.system(size: 17)).foregroundStyle(LunaColors.tertiaryText).frame(width: 28, height: 28).contentShape(Rectangle())
+                Image(systemName: "xmark.circle.fill").font(.body).foregroundStyle(LunaColors.tertiaryText).frame(width: 28, height: 28).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityLabel("取消引用")
         }
         .padding(.horizontal, 12).padding(.vertical, 8)

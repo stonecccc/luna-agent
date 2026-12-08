@@ -544,7 +544,7 @@ struct LunaVideoStudioNativePlayerSheet: View {
                 } else if let err = errorMessage {
                     VStack(spacing: 12) {
                         Image(systemName: "video.slash")
-                            .font(.system(size: 32))
+                            .font(.largeTitle)
                             .foregroundStyle(.white.opacity(0.7))
                         Text(err)
                             .font(.subheadline)

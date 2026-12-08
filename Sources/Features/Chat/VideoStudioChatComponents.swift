@@ -92,8 +92,8 @@ struct LunaVideoExecutionModeToggle: View {
                     withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) { mode = item }
                 } label: {
                     HStack(spacing: 3) {
-                        Image(systemName: item.symbolName).font(.system(size: compact ? 9.5 : 11, weight: .semibold))
-                        Text(item.shortTitle).font(.system(size: compact ? 11 : 12, weight: active ? .semibold : .medium))
+                        Image(systemName: item.symbolName).font(compact ? .caption2.weight(.semibold) : .caption.weight(.semibold))
+                        Text(item.shortTitle).font((compact ? Font.caption2 : Font.caption).weight(active ? .semibold : .medium))
                     }
                     .foregroundStyle(active ? .white : LunaColors.secondaryText)
                     .padding(.horizontal, compact ? 8 : 11).padding(.vertical, compact ? 4.5 : 6)
@@ -159,7 +159,7 @@ struct LunaInlineVideoPlayerCard: View {
                             ZStack {
                                 Circle().fill(.ultraThinMaterial).frame(width: 52, height: 52)
                                 if isDownloading { ProgressView().tint(.white) }
-                                else { Image(systemName: "play.fill").font(.system(size: 20, weight: .semibold)).foregroundStyle(.white).offset(x: 2) }
+                                else { Image(systemName: "play.fill").font(.title3.weight(.semibold)).foregroundStyle(.white).offset(x: 2) }
                             }
                             if isDownloading {
                                 let label: String = {
@@ -174,11 +174,11 @@ struct LunaInlineVideoPlayerCard: View {
                         }
                         VStack {
                             HStack {
-                                Label(localDurationText ?? "视频", systemImage: "film.fill").font(.system(size: 10.5, weight: .semibold).monospacedDigit()).foregroundStyle(.white)
+                                Label(localDurationText ?? "视频", systemImage: "film.fill").font(.caption2.weight(.semibold).monospacedDigit()).foregroundStyle(.white)
                                     .padding(.horizontal, 8).padding(.vertical, 4).background(Color.black.opacity(0.58), in: Capsule())
                                 Spacer()
                                 if let size = file.sizeBytes, size > 0 {
-                                    Text(LunaAttachmentFormatters.byteSize(size)).font(.system(size: 10.5, weight: .medium).monospacedDigit()).foregroundStyle(.white)
+                                    Text(LunaAttachmentFormatters.byteSize(size)).font(.caption2.weight(.medium).monospacedDigit()).foregroundStyle(.white)
                                         .padding(.horizontal, 8).padding(.vertical, 4).background(Color.black.opacity(0.58), in: Capsule())
                                 }
                             }.padding(10)
@@ -193,17 +193,17 @@ struct LunaInlineVideoPlayerCard: View {
             HStack(spacing: 8) {
                 Button { Task { await saveVideoToLibrary() } } label: {
                     HStack(spacing: 4) {
-                        if isSaving { ProgressView().controlSize(.mini) } else { Image(systemName: "square.and.arrow.down").font(.system(size: 11.5, weight: .semibold)) }
+                        if isSaving { ProgressView().controlSize(.mini) } else { Image(systemName: "square.and.arrow.down").font(.caption.weight(.semibold)) }
                         #if os(iOS)
-                        Text("存相册").font(.system(size: 12, weight: .semibold))
+                        Text("存相册").font(.caption.weight(.semibold))
                         #else
-                        Text("保存视频").font(.system(size: 12, weight: .semibold))
+                        Text("保存视频").font(.caption.weight(.semibold))
                         #endif
                     }.foregroundStyle(LunaColors.accent).padding(.horizontal, 10).padding(.vertical, 6).background(LunaColors.accentSoft, in: Capsule())
                 }.buttonStyle(LunaTactileButtonStyle(scale: 0.95)).disabled(isSaving || isDownloading)
                 if let readyURL = localVideoURL {
                     ShareLink(item: readyURL) {
-                        Label("分享", systemImage: "square.and.arrow.up").font(.system(size: 12, weight: .medium))
+                        Label("分享", systemImage: "square.and.arrow.up").font(.caption.weight(.medium))
                             .foregroundStyle(LunaColors.primaryText).padding(.horizontal, 10).padding(.vertical, 6).background(LunaColors.surfaceElevated, in: Capsule())
                     }.buttonStyle(.plain)
                 }
@@ -219,10 +219,10 @@ struct LunaInlineVideoPlayerCard: View {
                     }
                 } label: {
                     #if os(iOS)
-                    Label("横屏全屏", systemImage: "rectangle.landscape.rotate").font(.system(size: 12, weight: .semibold))
+                    Label("横屏全屏", systemImage: "rectangle.landscape.rotate").font(.caption.weight(.semibold))
                         .foregroundStyle(LunaColors.primaryText).padding(.horizontal, 10).padding(.vertical, 6).background(LunaColors.surfaceElevated, in: Capsule())
                     #else
-                    Label("全屏", systemImage: "arrow.up.left.and.arrow.down.right").font(.system(size: 12, weight: .medium))
+                    Label("全屏", systemImage: "arrow.up.left.and.arrow.down.right").font(.caption.weight(.medium))
                         .foregroundStyle(LunaColors.primaryText).padding(.horizontal, 10).padding(.vertical, 6).background(LunaColors.surfaceElevated, in: Capsule())
                     #endif
                 }.buttonStyle(LunaTactileButtonStyle(scale: 0.95)).disabled(isDownloading)
@@ -543,7 +543,7 @@ private struct LunaInlineVideoPlaybackStage: View {
                             player.isMuted = isMuted
                         } label: {
                             Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(.caption.weight(.semibold))
                                 .foregroundStyle(.white)
                                 .frame(width: 28, height: 28)
                                 .background(Color.black.opacity(0.55), in: Circle())
@@ -559,7 +559,7 @@ private struct LunaInlineVideoPlaybackStage: View {
                         togglePlayPause()
                     } label: {
                         Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 19, weight: .semibold))
+                            .font(.title3.weight(.semibold))
                             .foregroundStyle(.white)
                             .offset(x: isPlaying ? 0 : 1.5)
                             .frame(width: 44, height: 44)
@@ -572,7 +572,7 @@ private struct LunaInlineVideoPlaybackStage: View {
 
                     HStack(spacing: 6) {
                         Text(LunaAttachmentFormatters.formatDuration(currentSeconds))
-                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                            .font(.caption2.weight(.semibold).monospacedDigit())
                             .foregroundStyle(.white)
                         Slider(
                             value: Binding(
@@ -589,14 +589,14 @@ private struct LunaInlineVideoPlaybackStage: View {
                         )
                         .tint(.white)
                         Text(LunaAttachmentFormatters.formatDuration(durationSeconds))
-                            .font(.system(size: 10, weight: .medium).monospacedDigit())
+                            .font(.caption2.weight(.medium).monospacedDigit())
                             .foregroundStyle(.white.opacity(0.85))
                         Button {
                             LunaHaptics.selection()
                             onTapFullScreen()
                         } label: {
                             Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.caption.weight(.semibold))
                                 .foregroundStyle(.white)
                                 .frame(width: 24, height: 24)
                         }

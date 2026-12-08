@@ -477,7 +477,7 @@ struct LunaWBTeamBotsMatrixView: View {
                                     HStack(spacing: 5) {
                                         Text(row.name).font(.subheadline.weight(.semibold))
                                         if maus.isPrimaryBot(b) {
-                                            Text("主控").font(.system(size: 9, weight: .bold)).foregroundStyle(LunaColors.accent)
+                                            Text("主控").font(.caption2.weight(.bold)).foregroundStyle(LunaColors.accent)
                                                 .padding(.horizontal, 5).padding(.vertical, 1.5).background(LunaColors.accent.opacity(0.12), in: Capsule())
                                         }
                                     }
@@ -706,7 +706,7 @@ struct LunaWBSkillsView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(sk.name).font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText)
                             if !sk.description.isEmpty { Text(sk.description).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
-                            if !sk.sourcePath.isEmpty { Text(sk.sourcePath).font(.system(size: 10.5, design: .monospaced)).foregroundStyle(LunaColors.secondaryText.opacity(0.85)).lineLimit(1).truncationMode(.middle) }
+                            if !sk.sourcePath.isEmpty { Text(sk.sourcePath).font(.system(.caption2, design: .monospaced)).foregroundStyle(LunaColors.secondaryText.opacity(0.85)).lineLimit(1).truncationMode(.middle) }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }.buttonStyle(.plain)
                     Toggle("", isOn: Binding(get: { sk.enabled }, set: { nextVal in
@@ -840,7 +840,7 @@ struct LunaWBConfigFilesView: View {
                         let tag = !cf.layer.isEmpty ? cf.layer : cf.category
                         if !tag.isEmpty { Text(tag).font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.accent).padding(.horizontal, 7).padding(.vertical, 2).background(LunaColors.accent.opacity(0.12), in: Capsule()) }
                     }
-                    if !cf.path.isEmpty { Text(cf.path).font(.system(size: 11, design: .monospaced)).foregroundStyle(LunaColors.secondaryText).lineLimit(2).truncationMode(.middle) }
+                    if !cf.path.isEmpty { Text(cf.path).font(.system(.caption, design: .monospaced)).foregroundStyle(LunaColors.secondaryText).lineLimit(2).truncationMode(.middle) }
                     if !cf.summary.isEmpty { Text(cf.summary).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
                 }.padding(.vertical, 2)
             }
@@ -912,9 +912,9 @@ struct LunaWBAutomationsView: View {
                             if !item.summary.isEmpty { Text(item.summary).font(.caption).foregroundStyle(LunaColors.secondaryText).fixedSize(horizontal: false, vertical: true) }
                             if !item.sourcePath.isEmpty || !item.lastRunAt.isEmpty {
                                 HStack(spacing: 8) {
-                                    if !item.sourcePath.isEmpty { Text(item.sourcePath).font(.system(size: 10, design: .monospaced)).foregroundStyle(LunaColors.tertiaryText).lineLimit(1).truncationMode(.middle) }
+                                    if !item.sourcePath.isEmpty { Text(item.sourcePath).font(.system(.caption2, design: .monospaced)).foregroundStyle(LunaColors.tertiaryText).lineLimit(1).truncationMode(.middle) }
                                     Spacer(minLength: 4)
-                                    if !item.lastRunAt.isEmpty { Text("最近：\(LunaTokenFormatter.localDateTimeDisplay(from: item.lastRunAt))").font(.system(size: 10)).foregroundStyle(LunaColors.tertiaryText).lineLimit(1) }
+                                    if !item.lastRunAt.isEmpty { Text("最近：\(LunaTokenFormatter.localDateTimeDisplay(from: item.lastRunAt))").font(.caption2).foregroundStyle(LunaColors.tertiaryText).lineLimit(1) }
                                 }
                             }
                         }.padding(.vertical, 3)

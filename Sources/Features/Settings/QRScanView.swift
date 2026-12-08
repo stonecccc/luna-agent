@@ -55,7 +55,7 @@ struct LunaEmbeddedQRScannerView: View {
                             .stroke(LunaColors.accent.opacity(pulseRing ? 0.15 : 0.45), lineWidth: 2)
                             .frame(width: pulseRing ? 92 : 68, height: pulseRing ? 92 : 68)
                         Image(systemName: "qrcode.viewfinder")
-                            .font(.system(size: 36, weight: .medium))
+                            .font(.largeTitle.weight(.medium))
                             .foregroundStyle(LunaColors.accent)
                     }
                     .onAppear {
@@ -92,7 +92,7 @@ struct LunaEmbeddedQRScannerView: View {
                 let err = LunaErrorCatalog.error(for: .cameraDenied)
                 VStack(spacing: 12) {
                     Image(systemName: "camera.fill")
-                        .font(.system(size: 30))
+                        .font(.title)
                         .foregroundStyle(LunaColors.warning)
                     Text(err.title)
                         .font(.subheadline.weight(.semibold))
@@ -123,7 +123,7 @@ struct LunaEmbeddedQRScannerView: View {
             case .unavailable:
                 VStack(spacing: 12) {
                     Image(systemName: "qrcode")
-                        .font(.system(size: 32))
+                        .font(.largeTitle)
                         .foregroundStyle(LunaColors.secondaryText)
                     Text("当前设备暂无法开启相机")
                         .font(.subheadline.weight(.semibold))
@@ -236,7 +236,7 @@ struct QRScanView: View {
                         .accessibilityLabel("二维码取景框").accessibilityIdentifier("pair.camera")
                     Button { isTorchOn.toggle() } label: {
                         Image(systemName: isTorchOn ? "flashlight.on.fill" : "flashlight.off.fill")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.body.weight(.semibold))
                             .foregroundStyle(.white)
                             .frame(width: 44, height: 44)
                             .background(.ultraThinMaterial, in: Circle())
@@ -301,7 +301,7 @@ struct QRScanView: View {
         #else
         VStack(spacing: 18) {
             Spacer()
-            Image(systemName: "qrcode").font(.system(size: 40)).foregroundStyle(.secondary)
+            Image(systemName: "qrcode").font(.largeTitle).foregroundStyle(.secondary)
             Text("电脑端可直接粘贴配对码或手动填写").font(.headline)
             Text("点击下方「高级连接」输入地址与口令即可完成连接。").foregroundStyle(.secondary)
             Spacer()

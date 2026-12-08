@@ -183,8 +183,8 @@ final class LunaContextManager: NSObject {
     func requestAllPermissionsAndRefresh() async {
         isRefreshing = true; lastStatusNote = nil; defer { isRefreshing = false }
         refreshPermissionFlags()
-        do { calendarAuthorized = try await requestEventKitAccess(for: .event) } catch { lastStatusNote = "日历授权未完成：\(error.localizedDescription)" }
-        do { remindersAuthorized = try await requestEventKitAccess(for: .reminder) } catch { if lastStatusNote == nil { lastStatusNote = "提醒事项授权未完成：\(error.localizedDescription)" } }
+        do { calendarAuthorized = try await requestEventKitAccess(for: .event) } catch { lastStatusNote = "日历权限未开启，可在系统设置中随时允许。" }
+        do { remindersAuthorized = try await requestEventKitAccess(for: .reminder) } catch { if lastStatusNote == nil { lastStatusNote = "提醒事项权限未开启，可在系统设置中随时允许。" } }
         refreshPermissionFlags()
         if locationManager.authorizationStatus == .notDetermined { locationManager.requestWhenInUseAuthorization() }
         await refreshAll()

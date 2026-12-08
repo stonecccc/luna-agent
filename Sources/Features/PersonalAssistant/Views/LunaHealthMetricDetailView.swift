@@ -133,7 +133,7 @@ struct LunaHealthMetricDetailView: View {
             if let b = selectedBucket {
                 Text(kind == .heartRate ? "选中时段心率范围" : (selectedRange == .day ? "选中时段" : "选中日期")).font(.caption.weight(.semibold)).foregroundStyle(kind.tint)
                 HStack(alignment: .lastTextBaseline, spacing: 5) {
-                    Text(selectedBucketValueText(b)).font(.system(size: 32, weight: .bold, design: .rounded).monospacedDigit()).foregroundStyle(LunaColors.primaryText)
+                    Text(selectedBucketValueText(b)).font(.system(.largeTitle, design: .rounded).weight(.bold).monospacedDigit()).foregroundStyle(LunaColors.primaryText)
                     if kind != .sleep { Text(kind.unitText).font(.subheadline.weight(.medium)).foregroundStyle(LunaColors.secondaryText) }
                 }
                 Text((selectedRange == .day ? Self.mdHmZh : Self.ymdWeekday).string(from: b.date)).font(.caption2.monospacedDigit()).foregroundStyle(LunaColors.secondaryText)
@@ -141,13 +141,13 @@ struct LunaHealthMetricDetailView: View {
                 Text(kind == .sleep ? (selectedRange == .day ? "最近睡眠时长" : "日均睡眠时长") : (kind == .heartRate ? "范围" : (kind.isCumulative ? (selectedRange == .day ? "今日总计" : "日均") : "平均")))
                     .font(.caption.weight(.semibold)).foregroundStyle(LunaColors.secondaryText)
                 HStack(alignment: .lastTextBaseline, spacing: 5) {
-                    Text(overviewMainValueText(for: s)).font(.system(size: 34, weight: .bold, design: .rounded).monospacedDigit()).foregroundStyle(LunaColors.primaryText).lineLimit(1).minimumScaleFactor(0.75)
+                    Text(overviewMainValueText(for: s)).font(.system(.largeTitle, design: .rounded).weight(.bold).monospacedDigit()).foregroundStyle(LunaColors.primaryText).lineLimit(1).minimumScaleFactor(0.75)
                     if kind != .sleep { Text(kind.unitText).font(.subheadline.weight(.medium)).foregroundStyle(LunaColors.secondaryText) }
                 }
                 Text(rangeDateSpanText(for: s)).font(.caption2.monospacedDigit()).foregroundStyle(LunaColors.secondaryText)
             } else {
                 Text(kind.title).font(.caption.weight(.semibold)).foregroundStyle(LunaColors.secondaryText)
-                Text("--").font(.system(size: 34, weight: .bold, design: .rounded).monospacedDigit()).foregroundStyle(LunaColors.secondaryText)
+                Text("--").font(.system(.largeTitle, design: .rounded).weight(.bold).monospacedDigit()).foregroundStyle(LunaColors.secondaryText)
                 Text(selectedRange.subtitle).font(.caption2).foregroundStyle(LunaColors.secondaryText)
             }
         }

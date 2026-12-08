@@ -75,7 +75,7 @@ struct LunaVideoAssetImageView: View {
                         .overlay {
                             VStack(spacing: 8) {
                                 Image(systemName: "photo.badge.exclamationmark")
-                                    .font(.system(size: 18))
+                                    .font(.title3)
                                     .foregroundStyle(LunaColors.secondaryText)
                                 Text("这张画面暂时没刷出来")
                                     .font(.caption2)
@@ -514,8 +514,8 @@ struct LunaVideoStudioCanvasView: View {
                         onBackToChat()
                     } label: {
                         HStack(spacing: 4) {
-                            Image(systemName: "chevron.left").font(.system(size: 13, weight: .semibold))
-                            Text("返回聊天").font(.system(size: 14, weight: .semibold))
+                            Image(systemName: "chevron.left").font(.footnote.weight(.semibold))
+                            Text("返回聊天").font(.subheadline.weight(.semibold))
                         }
                         .foregroundStyle(LunaColors.accent)
                         .padding(.horizontal, 10)
@@ -566,17 +566,17 @@ struct LunaVideoStudioCanvasView: View {
             } label: {
                 HStack(spacing: 4) {
                     Text(activeProject?.title ?? "视频工坊")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(LunaColors.primaryText)
                         .lineLimit(1)
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.caption2.weight(.semibold))
                         .foregroundStyle(LunaColors.secondaryText)
                 }
             }
         } else {
             Text(activeProject?.title ?? "视频工坊")
-                .font(.system(size: 15, weight: .semibold))
+                .font(.subheadline.weight(.semibold))
                 .foregroundStyle(LunaColors.primaryText)
                 .lineLimit(1)
         }
@@ -593,8 +593,8 @@ struct LunaVideoStudioCanvasView: View {
             } label: {
                 let nextMode: LunaVideoCanvasViewMode = (effectiveViewMode == .storyboardWall) ? .nodeCanvas : .storyboardWall
                 HStack(spacing: 4) {
-                    Image(systemName: nextMode.symbolName).font(.system(size: 11, weight: .semibold))
-                    Text(nextMode.rawValue).font(.system(size: 11.5, weight: .semibold)).lineLimit(1)
+                    Image(systemName: nextMode.symbolName).font(.caption.weight(.semibold))
+                    Text(nextMode.rawValue).font(.caption.weight(.semibold)).lineLimit(1)
                 }
                 .foregroundStyle(LunaColors.accent)
                 .padding(.horizontal, 9)
@@ -658,7 +658,7 @@ struct LunaVideoStudioCanvasView: View {
             }
         } label: {
             Image(systemName: "gearshape")
-                .font(.system(size: 14, weight: .medium))
+                .font(.subheadline.weight(.medium))
                 .foregroundStyle(LunaColors.secondaryText)
                 .frame(width: 32, height: 32)
                 .background(LunaColors.surfaceElevated, in: Circle())
@@ -676,7 +676,7 @@ struct LunaVideoStudioCanvasView: View {
                 if projectStore.isLoading {
                     ProgressView().controlSize(.mini)
                 } else {
-                    Image(systemName: "arrow.clockwise").font(.system(size: 13, weight: .semibold))
+                    Image(systemName: "arrow.clockwise").font(.footnote.weight(.semibold))
                 }
             }
             .foregroundStyle(LunaColors.secondaryText)
@@ -697,7 +697,7 @@ struct LunaVideoStudioCanvasView: View {
                     HStack(spacing: 4) {
                         if st.isDone {
                             Image(systemName: "checkmark.circle.fill")
-                                .font(.system(size: 11))
+                                .font(.caption)
                                 .foregroundStyle(LunaColors.success)
                         } else if st.isWaitingApproval {
                             Circle().fill(LunaColors.warning).frame(width: 7, height: 7)
@@ -714,7 +714,7 @@ struct LunaVideoStudioCanvasView: View {
                     if idx < min(project.stages.count, 4) - 1 {
                         Spacer(minLength: 2)
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 8.5, weight: .semibold))
+                            .font(.caption2.weight(.semibold))
                             .foregroundStyle(LunaColors.tertiaryText.opacity(0.7))
                         Spacer(minLength: 2)
                     }
@@ -841,7 +841,7 @@ struct LunaVideoStudioCanvasView: View {
                     } else if project.castOptions.isEmpty {
                         VStack(spacing: 10) {
                             Image(systemName: project.scripts.isEmpty ? "film.stack" : "sparkles.rectangle.stack")
-                                .font(.system(size: 28))
+                                .font(.title)
                                 .foregroundStyle(LunaColors.accent)
                             Text(project.scripts.isEmpty ? "正在准备文案与分镜" : "文案已就绪，等待进入定妆与分镜")
                                 .font(.subheadline.weight(.semibold))
@@ -887,7 +887,7 @@ struct LunaVideoStudioCanvasView: View {
 
         HStack(alignment: .center, spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 16, weight: .semibold))
+                .font(.body.weight(.semibold))
                 .foregroundStyle(LunaColors.warning)
             VStack(alignment: .leading, spacing: 2) {
                 Text("有 \(count) 个镜头文案已更新")
@@ -954,7 +954,7 @@ struct LunaVideoStudioCanvasView: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .center, spacing: 8) {
                     Image(systemName: "doc.text.fill")
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(LunaColors.accent)
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
@@ -1035,14 +1035,14 @@ struct LunaVideoStudioCanvasView: View {
                                             .frame(maxWidth: .infinity, alignment: .leading)
                                         if let badge = item.shot.effectiveStaleBadge {
                                             Text(badge)
-                                                .font(.system(size: 10, weight: .semibold))
+                                                .font(.caption2.weight(.semibold))
                                                 .foregroundStyle(LunaColors.warning)
                                                 .padding(.horizontal, 6)
                                                 .padding(.vertical, 2)
                                                 .background(LunaColors.warning.opacity(0.14), in: Capsule())
                                         }
                                         Image(systemName: "pencil")
-                                            .font(.system(size: 10, weight: .semibold))
+                                            .font(.caption2.weight(.semibold))
                                             .foregroundStyle(LunaColors.tertiaryText)
                                             .padding(.top, 2)
                                     }
@@ -1073,7 +1073,7 @@ struct LunaVideoStudioCanvasView: View {
                             Text(isScriptCardExpanded ? "收起文案" : "展开全文与台词")
                                 .font(.caption.weight(.semibold))
                             Image(systemName: isScriptCardExpanded ? "chevron.up" : "chevron.down")
-                                .font(.system(size: 10, weight: .semibold))
+                                .font(.caption2.weight(.semibold))
                         }
                         .foregroundStyle(LunaColors.accent)
                     }
@@ -1157,7 +1157,7 @@ struct LunaVideoStudioCanvasView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             if let badge = item.shot.effectiveStaleBadge {
                                 Text(badge)
-                                    .font(.system(size: 10, weight: .semibold))
+                                    .font(.caption2.weight(.semibold))
                                     .foregroundStyle(LunaColors.warning)
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 1.5)
@@ -1185,7 +1185,7 @@ struct LunaVideoStudioCanvasView: View {
         } else if isScriptStage {
             HStack(spacing: 10) {
                 Image(systemName: "doc.badge.clock")
-                    .font(.system(size: 18))
+                    .font(.title3)
                     .foregroundStyle(LunaColors.accent)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("01 文案 / 剧本 · 等待生成文案")
@@ -1278,7 +1278,7 @@ struct LunaVideoStudioCanvasView: View {
                                             .aspectRatio(3.0 / 4.0, contentMode: .fit)
                                             .overlay {
                                                 Image(systemName: "person.crop.rectangle")
-                                                    .font(.system(size: 24))
+                                                    .font(.title2)
                                                     .foregroundStyle(LunaColors.tertiaryText)
                                             }
                                             .allowsHitTesting(false)
@@ -1295,7 +1295,7 @@ struct LunaVideoStudioCanvasView: View {
                                     } else if option.selected {
                                         HStack(spacing: 3) {
                                             Image(systemName: "checkmark")
-                                                .font(.system(size: 9.5, weight: .bold))
+                                                .font(.caption2.weight(.bold))
                                             Text("已选")
                                                 .font(.caption2.weight(.semibold))
                                         }
@@ -1390,7 +1390,7 @@ struct LunaVideoStudioCanvasView: View {
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: "play.circle.fill")
-                            .font(.system(size: 24))
+                            .font(.title2)
                             .foregroundStyle(.white)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("播放本段成片（\(segment.displayName)）")
@@ -1568,7 +1568,7 @@ struct LunaVideoStudioCanvasView: View {
                                 if shot.canShowScriptDiff {
                                     HStack(spacing: 4) {
                                         Image(systemName: "arrow.left.arrow.right")
-                                            .font(.system(size: 9.5, weight: .semibold))
+                                            .font(.caption2.weight(.semibold))
                                         Text("已改版 · 点此看红绿对比或退回上一版")
                                             .font(.caption2.weight(.medium))
                                     }
@@ -1657,7 +1657,7 @@ struct LunaVideoStudioCanvasView: View {
         VStack(spacing: 14) {
             Spacer()
             Image(systemName: "film.stack.fill")
-                .font(.system(size: 36))
+                .font(.largeTitle)
                 .foregroundStyle(LunaColors.accent)
                 .padding(16)
                 .background(LunaColors.accentSoft, in: Circle())
@@ -1811,7 +1811,7 @@ struct LunaVideoStudioCanvasView: View {
                         if isSending {
                             ProgressView().controlSize(.mini).tint(.white)
                         } else {
-                            Image(systemName: "arrow.up").font(.system(size: 14, weight: .bold))
+                            Image(systemName: "arrow.up").font(.subheadline.weight(.bold))
                         }
                     }
                     .foregroundStyle(.white)

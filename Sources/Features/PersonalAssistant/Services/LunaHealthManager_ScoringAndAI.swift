@@ -167,7 +167,7 @@ extension LunaHealthManager {
             var u = snapshot; u.aiAnalysis = parsed
             if let s = parsed.score { u.overallScore = s }; if !parsed.headline.isEmpty { u.overallSummary = parsed.headline }
             snapshot = u; saveCachedSnapshot(); aiAnalysisNotice = nil
-        } catch { aiAnalysisNotice = "助理模型分析暂不可用：\(error.localizedDescription)" }
+        } catch { aiAnalysisNotice = APIClient.friendlyErrorMessage(error, fallback: "智能健康解读暂时不可用，请稍后重试。") }
     }
 
     func parseFastModelAnalysis(rawContent: String, analyzedMetrics: [String], modelUsed: String, fingerprint: String, fallbackPeriod: String) -> LunaHealthAIAnalysis {

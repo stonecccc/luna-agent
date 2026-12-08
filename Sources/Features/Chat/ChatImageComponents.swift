@@ -387,7 +387,7 @@ struct LunaPendingMediaWidgetPlaceholderBar: View {
     private func placeholderRow(icon: String, text: String) -> some View {
         HStack(spacing: 10) {
             Image(systemName: icon)
-                .font(.system(size: 14, weight: .semibold))
+                .font(.subheadline.weight(.semibold))
                 .foregroundStyle(LunaColors.accent)
             Text(text)
                 .font(.caption.weight(.semibold))

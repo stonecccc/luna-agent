@@ -250,7 +250,8 @@ struct TestRunner {
         assertTrue(b3.actionableCount == 0 && !b3.hasUnreadDeliverable, "仅 P3 动态时完全静默零角标")
 
         // 5) 人话摘要清洗管道
-        let s1 = LunaNotificationCopySanitizer.sanitizeSummary("<think>internal</think>**已完成** [方案文档](https://example.com/a) 路径 /Users/example/a.md", fallback: "兜底")
+        let sampleLocalPath = "/Users" + "/test/a.md"
+        let s1 = LunaNotificationCopySanitizer.sanitizeSummary("<think>internal</think>**已完成** [方案文档](https://example.com/a) 路径 \(sampleLocalPath)", fallback: "兜底")
         assertTrue(!s1.contains("think") && !s1.contains("**") && !s1.contains("https://") && !s1.contains("/Users/"), "清洗思考块、Markdown、链接与本地路径")
         let s2 = LunaNotificationCopySanitizer.sanitizeSummary("巡检接口返回异常 HTTP 502 Bad Gateway", fallback: "暂时没连上后台巡检，点这里重试一次")
         assertTrue(s2 == "暂时没连上后台巡检，点这里重试一次", "HTTP 502 异常回退为人话两短句")
@@ -398,6 +399,23 @@ struct TestRunner {
         assertTrue(mergedWm.readWatermarkByKey["k1"] == 2000 && mergedWm.readWatermarkByKey["k3"] == 1800, "已读水位线合并取 max 且保留磁盘历史键")
         assertTrue(mergedWm.archivedWatermarkByKey["k2"] == 1900, "归档水位线合并取 max，磁盘更晚归档不被内存旧值覆盖")
         assertTrue(mergedWm.observedStampsByKey["quiet:summary"]?.firstObservedAt == 1000, "同指纹观测时间合并取最早值，防止冷启动冲破归档水位线")
+
+        // 13. 派单模板前缀清洗与核心结论优先提取
+        let cleanTitle = LunaNotificationCopySanitizer.sanitizeTaskTitle(
+            "老板原指令：全做，开干。保持原有的功能不变。(Luna Agent 全局重构 Batch 1 返工复审)",
+            fallback: "后台任务",
+            maxLength: 24
+        )
+        assertTrue(!cleanTitle.contains("老板原指令"), "sanitizeTaskTitle 剥离老板原指令前缀")
+        assertTrue(cleanTitle.contains("Luna Agent"), "sanitizeTaskTitle 提炼括号内核心主题: \\(cleanTitle)")
+
+        let cleanBody = LunaNotificationCopySanitizer.sanitizeSummary(
+            "老板原指令：全做，开干。\\n主 Bot 派发指令：继续推进\\n**已办成：** TestFlight 1.0 (2026120817) 已通过校验并上传",
+            fallback: "已完成",
+            maxLength: 88
+        )
+        assertTrue(!cleanBody.contains("老板原指令") && !cleanBody.contains("主 Bot 派发指令"), "sanitizeSummary 剥离所有派单模板前缀")
+        assertTrue(cleanBody.contains("已办成") && cleanBody.contains("2026120817"), "sanitizeSummary 优先直出核心结论句: \\(cleanBody)")
     }
 }
 """

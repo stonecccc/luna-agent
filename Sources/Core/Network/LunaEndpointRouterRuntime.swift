@@ -94,10 +94,11 @@ public final class LunaEndpointRouter {
     @ObservationIgnored private var bonjourTimeoutTask: Task<Void, Never>? = nil
     @ObservationIgnored private var networkDebounceTask: Task<Void, Never>? = nil
     @ObservationIgnored private var directUpgradeTask: Task<Void, Never>? = nil
+    @ObservationIgnored private var cellularIPv6FollowUpTask: Task<Void, Never>? = nil
     @ObservationIgnored private var pendingRouteEvaluationAfterStream = false
     @ObservationIgnored private var lastRouteEvaluationAt: Date = .distantPast
     @ObservationIgnored private var serverPingPath: String = "/api/luna/ping"
-    @ObservationIgnored private var ipv6CircuitBreaker = LunaIPv6CircuitBreaker(failureThreshold: 2, cooldownSeconds: 600)
+    @ObservationIgnored private var ipv6CircuitBreaker = LunaIPv6CircuitBreaker(failureThreshold: 2, cooldownSeconds: 60, gracePeriodSeconds: 3.0)
     @ObservationIgnored private var lastBetterCandidateURL: String? = nil
     @ObservationIgnored private var consecutiveBetterCandidateCount: Int = 0
     @ObservationIgnored private var noNetworkGraceTimerTask: Task<Void, Never>? = nil
@@ -158,21 +159,25 @@ public final class LunaEndpointRouter {
                     self.stopBonjourDiscovery()
                 }
                 if changed {
-                    if !firstPath && (prevWiFi != wifi || prevCellular != cellular) {
-                        self.ipv6CircuitBreaker.reset()
+                    if !firstPath && (prevSatisfied != satisfied || prevWiFi != wifi || prevCellular != cellular) {
+                        self.ipv6CircuitBreaker.markNetworkTransition(networkSignature: self.currentNetworkSignature)
                         self.lastBetterCandidateURL = nil
                         self.consecutiveBetterCandidateCount = 0
                     }
                     if firstPath {
                         await self.evaluateBestEndpointIfNeeded(reason: "initial-network-path")
                     } else if satisfied && cellular && self.isCellularStuckOnLocalEndpoint {
-                        // 5G 切网且当前仍绑局域网地址：零等待立刻快切中转，不干等 1.5s 防抖
+                        // 5G 切网且当前仍绑局域网地址：零等待立刻快切中转，不干等 1.5s 防抖；并安排 1.8s 后补探 IPv6 直连
                         await self.evaluateBestEndpointIfNeeded(reason: "cellular-fast-switch", force: true)
+                        self.scheduleCellularIPv6FollowUpProbeIfNeeded()
                     } else {
                         if !prevSatisfied && satisfied {
                             LunaMausBotStore.shared.wakeSSEIfReconnectingOrStale()
                         }
                         self.scheduleDebouncedNetworkEvaluation(reason: "network-path-change")
+                        if satisfied && cellular {
+                            self.scheduleCellularIPv6FollowUpProbeIfNeeded()
+                        }
                     }
                 }
             }
@@ -191,12 +196,31 @@ public final class LunaEndpointRouter {
         }
     }
 
+    /// Wi-Fi 切蜂窝后 1.8 秒自动补一次 IPv6 探测（覆盖蜂窝 IPv6 晚 1–2 秒就绪场景，通则平滑切上直连）
+    private func scheduleCellularIPv6FollowUpProbeIfNeeded() {
+        cellularIPv6FollowUpTask?.cancel()
+        cellularIPv6FollowUpTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(1800))
+            guard let self, !Task.isCancelled else { return }
+            guard self.hasNetworkPath && self.isOnCellularOnly else { return }
+            guard self.activeEndpointKind != .ipv6Direct else { return }
+            guard !self.isStreamingConversationActive() else {
+                self.pendingRouteEvaluationAfterStream = true
+                return
+            }
+            self.ipv6CircuitBreaker.reset()
+            await self.evaluateBestEndpointIfNeeded(reason: "cellular-ipv6-followup", force: true)
+        }
+    }
+
     public func stopMonitoring() {
         stopBonjourDiscovery()
         networkDebounceTask?.cancel()
         networkDebounceTask = nil
         directUpgradeTask?.cancel()
         directUpgradeTask = nil
+        cellularIPv6FollowUpTask?.cancel()
+        cellularIPv6FollowUpTask = nil
         hasReceivedInitialPath = false
         guard monitorStarted else { return }
         monitor.cancel()
@@ -770,8 +794,13 @@ public final class LunaEndpointRouter {
             return
         }
 
-        // 手动重连或点击横幅重试时，解除 IPv6 熔断并允许立刻重探
-        if reason == "manualReconnect" || reason == "banner-retry" || reason == AppSyncTrigger.manualReconnect.rawValue {
+        // 手动重连、横幅重试、回前台或网络路径变化时，解除历史 IPv6 熔断并允许重新竞速
+        if reason == "manualReconnect"
+            || reason == "banner-retry"
+            || reason == AppSyncTrigger.manualReconnect.rawValue
+            || reason == AppSyncTrigger.foreground.rawValue
+            || reason == "network-path-change"
+            || reason == "cellular-ipv6-followup" {
             ipv6CircuitBreaker.reset()
         }
 

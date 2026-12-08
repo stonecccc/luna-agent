@@ -226,11 +226,11 @@ public struct LunaGeminiLiveCallView: View {
                                 .tint(orbTint)
                         } else if session.snapshot.phase == .sleeping {
                             Image(systemName: "moon.zzz.fill")
-                                .font(.system(size: 34, weight: .medium))
+                                .font(.largeTitle.weight(.medium))
                                 .foregroundStyle(LunaColors.secondaryText)
                         } else if case .failed = session.snapshot.phase {
                             Image(systemName: "wifi.exclamationmark")
-                                .font(.system(size: 34, weight: .medium))
+                                .font(.largeTitle.weight(.medium))
                                 .foregroundStyle(LunaColors.danger)
                         } else {
                             LunaLiveWaveformBars(
@@ -392,7 +392,7 @@ public struct LunaGeminiLiveCallView: View {
                             session.toggleMute()
                         } label: {
                             Image(systemName: session.isMuted ? "mic.slash.fill" : "mic.fill")
-                                .font(.system(size: 22, weight: .semibold))
+                                .font(.title2.weight(.semibold))
                                 .foregroundStyle(session.isMuted ? .white : LunaColors.primaryText)
                                 .frame(width: 64, height: 64)
                                 .background(
@@ -423,7 +423,7 @@ public struct LunaGeminiLiveCallView: View {
                                         .tint(.white)
                                 } else {
                                     Image(systemName: "phone.down.fill")
-                                        .font(.system(size: 22, weight: .semibold))
+                                        .font(.title2.weight(.semibold))
                                         .foregroundStyle(.white)
                                 }
                             }

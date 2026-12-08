@@ -164,13 +164,13 @@ struct LunaMeetingStatusHeaderBar: View {
             .overlay(alignment: .bottom) { Divider().overlay(Color.red.opacity(0.25)) }
         } else if !isCollapsed {
             HStack(spacing: 8) {
-                Image(systemName: "waveform.and.mic").font(.system(size: 12, weight: .semibold)).foregroundStyle(meetingTint)
+                Image(systemName: "waveform.and.mic").font(.caption.weight(.semibold)).foregroundStyle(meetingTint)
                 Text("下方点「一键录音」或「传音频」，自动拆出结论、决策与可勾选待办").font(.caption).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
                 Spacer(minLength: 4)
                 Button {
                     LunaHaptics.selection(); withAnimation(.easeInOut(duration: 0.18)) { isCollapsed = true }
                 } label: {
-                    Image(systemName: "chevron.up").font(.system(size: 11, weight: .semibold)).foregroundStyle(LunaColors.tertiaryText)
+                    Image(systemName: "chevron.up").font(.caption.weight(.semibold)).foregroundStyle(LunaColors.tertiaryText)
                         .frame(width: 24, height: 24).background(LunaColors.surfaceElevated, in: Circle())
                 }.buttonStyle(.plain).accessibilityLabel("收起提示条")
             }
@@ -204,7 +204,7 @@ struct LunaMeetingComposerAccessoryBar: View {
                     }
                     #endif
                     Button { recorder.errorMessage = nil } label: {
-                        Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundStyle(LunaColors.tertiaryText)
+                        Image(systemName: "xmark").font(.caption2.weight(.bold)).foregroundStyle(LunaColors.tertiaryText)
                     }.buttonStyle(.plain)
                 }
                 .padding(.horizontal, 12).padding(.vertical, 7)
@@ -247,7 +247,7 @@ struct LunaMeetingComposerAccessoryBar: View {
 
                     Button { LunaHaptics.light(); showAudioImporter = true } label: {
                         HStack(spacing: 6) {
-                            Image(systemName: "waveform.badge.plus").font(.system(size: 14, weight: .semibold)).foregroundStyle(meetingTint)
+                            Image(systemName: "waveform.badge.plus").font(.subheadline.weight(.semibold)).foregroundStyle(meetingTint)
                             Text("传音频").font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText)
                         }
                         .padding(.horizontal, 16).padding(.vertical, 11)
@@ -431,7 +431,7 @@ struct LunaMeetingStructuredCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
             HStack(spacing: 6) {
-                Image(systemName: "doc.text.fill").font(.system(size: 11, weight: .semibold)).foregroundStyle(meetingTint)
+                Image(systemName: "doc.text.fill").font(.caption.weight(.semibold)).foregroundStyle(meetingTint)
                 Text("结构化纪要卡片").font(.caption.weight(.semibold)).foregroundStyle(LunaColors.secondaryText)
                 Spacer()
                 if !data.todos.isEmpty {
@@ -447,7 +447,7 @@ struct LunaMeetingStructuredCard: View {
                         let checked = checkStore.isChecked(item)
                         Button { LunaHaptics.selection(); checkStore.toggle(item) } label: {
                             HStack(alignment: .top, spacing: 8) {
-                                Image(systemName: checked ? "checkmark.circle.fill" : "circle").font(.system(size: 15, weight: .medium))
+                                Image(systemName: checked ? "checkmark.circle.fill" : "circle").font(.subheadline.weight(.medium))
                                     .foregroundStyle(checked ? LunaColors.success : LunaColors.tertiaryText).padding(.top, 1)
                                 Text(item.text).font(.caption).foregroundStyle(checked ? LunaColors.primaryText : LunaColors.primaryText.opacity(0.92))
                                     .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)

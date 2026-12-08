@@ -247,7 +247,7 @@ private struct LunaZoomableImageSheet: View {
                             onDismiss()
                         } label: {
                             Image(systemName: "xmark")
-                                .font(.system(size: 15, weight: .semibold))
+                                .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.white)
                                 .frame(width: 36, height: 36)
                                 .background(Color.black.opacity(0.56), in: Circle())
@@ -262,7 +262,7 @@ private struct LunaZoomableImageSheet: View {
                                     if currentIndex > 0 { currentIndex -= 1; currentZoom = 1.0 }
                                 } label: {
                                     Image(systemName: "chevron.left")
-                                        .font(.system(size: 12, weight: .semibold))
+                                        .font(.caption.weight(.semibold))
                                         .foregroundStyle(.white.opacity(currentIndex > 0 ? 1 : 0.35))
                                         .frame(width: 24, height: 24)
                                 }
@@ -278,7 +278,7 @@ private struct LunaZoomableImageSheet: View {
                                     if currentIndex < images.count - 1 { currentIndex += 1; currentZoom = 1.0 }
                                 } label: {
                                     Image(systemName: "chevron.right")
-                                        .font(.system(size: 12, weight: .semibold))
+                                        .font(.caption.weight(.semibold))
                                         .foregroundStyle(.white.opacity(currentIndex < images.count - 1 ? 1 : 0.35))
                                         .frame(width: 24, height: 24)
                                 }
@@ -320,7 +320,7 @@ private struct LunaZoomableImageSheet: View {
                                 currentZoom = max(1.0, currentZoom / 1.35)
                             } label: {
                                 Image(systemName: "minus.magnifyingglass")
-                                    .font(.system(size: 14, weight: .semibold))
+                                    .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.white)
                                     .frame(width: 34, height: 34)
                                     .background(Color.black.opacity(0.56), in: Circle())
@@ -333,7 +333,7 @@ private struct LunaZoomableImageSheet: View {
                                 currentZoom = min(6.0, currentZoom * 1.35)
                             } label: {
                                 Image(systemName: "plus.magnifyingglass")
-                                    .font(.system(size: 14, weight: .semibold))
+                                    .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.white)
                                     .frame(width: 34, height: 34)
                                     .background(Color.black.opacity(0.56), in: Circle())
@@ -347,7 +347,7 @@ private struct LunaZoomableImageSheet: View {
                                 saveImageToDiskOrPhotos()
                             } label: {
                                 Image(systemName: "square.and.arrow.down")
-                                    .font(.system(size: 15, weight: .semibold))
+                                    .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.white)
                                     .frame(width: 36, height: 36)
                                     .background(Color.black.opacity(0.56), in: Circle())
@@ -359,7 +359,7 @@ private struct LunaZoomableImageSheet: View {
                                 let swiftImage = Image(uiImage: img)
                                 ShareLink(item: swiftImage, preview: SharePreview(currentImageName, image: swiftImage)) {
                                     Image(systemName: "square.and.arrow.up")
-                                        .font(.system(size: 15, weight: .semibold))
+                                        .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(.white)
                                         .frame(width: 36, height: 36)
                                         .background(Color.black.opacity(0.56), in: Circle())
@@ -480,9 +480,39 @@ private struct LunaIOSPagedZoomableImageCanvas: UIViewControllerRepresentable {
         }
     }
 
-    final class PageHostingController: UIHostingController<AnyView> {
+    struct PageContentView: View {
+        let image: UIImage?
+        let resetZoomToken: Int
+        let onZoomChanged: (CGFloat) -> Void
+        let onSingleTap: () -> Void
+        let onDismissDragChanged: (CGFloat) -> Void
+        let onDismiss: () -> Void
+
+        var body: some View {
+            if let img = image {
+                LunaIOSZoomableImageCanvas(
+                    image: img,
+                    resetZoomToken: resetZoomToken,
+                    onZoomChanged: onZoomChanged,
+                    onSingleTap: onSingleTap,
+                    onDismissDragChanged: onDismissDragChanged,
+                    onDismiss: onDismiss
+                )
+                .ignoresSafeArea()
+            } else {
+                ZStack {
+                    Color.clear
+                    ProgressView().tint(.white)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture { onSingleTap() }
+            }
+        }
+    }
+
+    final class PageHostingController: UIHostingController<PageContentView> {
         let index: Int
-        init(index: Int, rootView: AnyView) {
+        init(index: Int, rootView: PageContentView) {
             self.index = index
             super.init(rootView: rootView)
             view.backgroundColor = .clear
@@ -495,29 +525,15 @@ private struct LunaIOSPagedZoomableImageCanvas: UIViewControllerRepresentable {
         var parent: LunaIOSPagedZoomableImageCanvas
         init(parent: LunaIOSPagedZoomableImageCanvas) { self.parent = parent }
 
-        func pageView(for index: Int) -> AnyView {
-            guard parent.images.indices.contains(index) else { return AnyView(Color.clear) }
-            let item = parent.images[index]
-            if let img = parent.imageForItem(item) {
-                return AnyView(
-                    LunaIOSZoomableImageCanvas(
-                        image: img,
-                        resetZoomToken: parent.resetZoomToken,
-                        onZoomChanged: parent.onZoomChanged,
-                        onSingleTap: parent.onSingleTap,
-                        onDismissDragChanged: parent.onDismissDragChanged,
-                        onDismiss: parent.onDismiss
-                    )
-                    .ignoresSafeArea()
-                )
-            }
-            return AnyView(
-                ZStack {
-                    Color.clear
-                    ProgressView().tint(.white)
-                }
-                .contentShape(Rectangle())
-                .onTapGesture { self.parent.onSingleTap() }
+        func pageView(for index: Int) -> PageContentView {
+            let img: UIImage? = parent.images.indices.contains(index) ? parent.imageForItem(parent.images[index]) : nil
+            return PageContentView(
+                image: img,
+                resetZoomToken: parent.resetZoomToken,
+                onZoomChanged: parent.onZoomChanged,
+                onSingleTap: parent.onSingleTap,
+                onDismissDragChanged: parent.onDismissDragChanged,
+                onDismiss: parent.onDismiss
             )
         }
 

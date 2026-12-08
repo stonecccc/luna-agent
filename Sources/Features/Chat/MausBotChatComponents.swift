@@ -101,7 +101,7 @@ struct LunaChatScrollToBottomButton: View {
     var body: some View {
         Button { LunaHaptics.light(); action() } label: {
             ZStack(alignment: .topTrailing) {
-                Image(systemName: "arrow.down").font(.system(size: 14, weight: .semibold)).foregroundStyle(LunaColors.primaryText)
+                Image(systemName: "arrow.down").font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText)
                     .frame(width: 38, height: 38).background(.ultraThinMaterial, in: Circle())
                     .overlay(Circle().stroke(LunaColors.separator.opacity(0.65), lineWidth: 0.75))
                     .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
@@ -123,7 +123,7 @@ struct LunaChatFreshTopicPill: View {
         Button { LunaHaptics.selection(); showConfirm = true } label: {
             HStack(spacing: 3) {
                 if isResetting { ProgressView().controlSize(.mini) }
-                else { Image(systemName: "sparkles").font(.system(size: 9, weight: .semibold)) }
+                else { Image(systemName: "sparkles").font(.caption2.weight(.semibold)) }
                 Text(isResetting ? "重置中" : "新话题").font(.caption2.weight(.semibold)).lineLimit(1)
             }
             .foregroundStyle(LunaColors.accent).padding(.horizontal, 7).padding(.vertical, 2.5)
@@ -169,12 +169,12 @@ public struct LunaContextModeCardsView: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 6) {
-                            Image(systemName: mode.symbolName).font(.system(size: 13, weight: .semibold)).foregroundStyle(isSelected ? LunaColors.accent : LunaColors.secondaryText)
-                            Text(mode.title).font(.system(size: 14, weight: .semibold)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
+                            Image(systemName: mode.symbolName).font(.footnote.weight(.semibold)).foregroundStyle(isSelected ? LunaColors.accent : LunaColors.secondaryText)
+                            Text(mode.title).font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
                             Spacer(minLength: 2)
-                            if isSelected { Image(systemName: "checkmark.circle.fill").font(.system(size: 14, weight: .semibold)).foregroundStyle(LunaColors.accent) }
+                            if isSelected { Image(systemName: "checkmark.circle.fill").font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.accent) }
                         }
-                        Text(mode.subtitle).font(.system(size: 11.5)).foregroundStyle(LunaColors.secondaryText).lineLimit(2).fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
+                        Text(mode.subtitle).font(.caption).foregroundStyle(LunaColors.secondaryText).lineLimit(2).fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
                     }
                     .padding(12).frame(maxWidth: .infinity, alignment: .leading)
                     .background(isSelected ? LunaColors.accent.opacity(0.11) : LunaColors.surfaceSecondary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -216,9 +216,9 @@ public struct LunaContextActionMenu: View {
             } else {
                 Button { LunaHaptics.selection(); showControlSheet = true } label: {
                     HStack(spacing: 3) {
-                        if isFreshlyCompacted { Image(systemName: "checkmark.circle.fill").font(.system(size: 9, weight: .semibold)).foregroundStyle(LunaColors.success) }
+                        if isFreshlyCompacted { Image(systemName: "checkmark.circle.fill").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.success) }
                         Text(chipTitleText).font(.caption2.weight(.medium)).lineLimit(1)
-                        Image(systemName: "chevron.down").font(.system(size: 7.5, weight: .bold))
+                        Image(systemName: "chevron.down").font(.caption2.weight(.bold))
                     }.foregroundStyle(isFreshlyCompacted ? LunaColors.primaryText : LunaColors.secondaryText)
                 }.buttonStyle(.plain)
             }
@@ -304,13 +304,13 @@ private struct LunaContextControlSheet: View {
                 HStack(spacing: 10) {
                     Button { LunaHaptics.light(); onCompactNow() } label: {
                         Label(isFreshlyCompacted ? "重新压缩" : "立即压缩", systemImage: "arrow.down.right.and.arrow.up.left")
-                            .font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
                             .frame(maxWidth: .infinity).padding(.vertical, 12).background(LunaColors.accent, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }.buttonStyle(LunaTactileButtonStyle(scale: 0.97)).disabled(isRunning)
 
                     Button(role: .destructive) { LunaHaptics.light(); onStartFresh() } label: {
                         Label("清空重开", systemImage: "arrow.counterclockwise")
-                            .font(.system(size: 14, weight: .medium)).foregroundStyle(LunaColors.danger)
+                            .font(.subheadline.weight(.medium)).foregroundStyle(LunaColors.danger)
                             .frame(maxWidth: .infinity).padding(.vertical, 12)
                             .background(LunaColors.danger.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(LunaColors.danger.opacity(0.28), lineWidth: 0.6))
@@ -369,9 +369,9 @@ public struct LunaCompactionDividerRow: View {
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: isFresh ? "arrow.counterclockwise" : "arrow.down.right.and.arrow.up.left")
-                            .font(.system(size: 9.5, weight: .semibold)).foregroundStyle(isFresh ? LunaColors.secondaryText : LunaColors.success)
-                        Text(titleText).font(.system(size: 11, weight: .medium)).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
-                        if !summaryText.isEmpty { Image(systemName: isExpanded ? "chevron.up" : "chevron.down").font(.system(size: 8.5, weight: .semibold)).foregroundStyle(LunaColors.tertiaryText) }
+                            .font(.caption2.weight(.semibold)).foregroundStyle(isFresh ? LunaColors.secondaryText : LunaColors.success)
+                        Text(titleText).font(.caption.weight(.medium)).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
+                        if !summaryText.isEmpty { Image(systemName: isExpanded ? "chevron.up" : "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.tertiaryText) }
                     }
                     .padding(.horizontal, 10).padding(.vertical, 5).background(LunaColors.surfaceSecondary.opacity(0.9), in: Capsule())
                     .overlay(Capsule().strokeBorder(isFresh ? LunaColors.separator : LunaColors.success.opacity(0.32), lineWidth: 0.6))
@@ -418,7 +418,7 @@ public struct LunaSessionIdCopyChip: View {
                 HStack(spacing: 4) {
                     Text("ID: \(shortCode)").font(.caption2.monospaced().weight(.medium))
                         .foregroundStyle(justCopied ? LunaColors.success : LunaColors.secondaryText).lineLimit(1)
-                    Image(systemName: justCopied ? "checkmark" : "doc.on.doc").font(.system(size: 9.5, weight: .semibold))
+                    Image(systemName: justCopied ? "checkmark" : "doc.on.doc").font(.caption2.weight(.semibold))
                         .foregroundStyle(justCopied ? LunaColors.success : LunaColors.accent)
                 }
                 .padding(.horizontal, 8.5).padding(.vertical, 4.5)
@@ -641,7 +641,7 @@ struct LunaChatThreadSwitcherSheet: View {
             }.buttonStyle(.plain)
 
             Button { copyThreadId(task.threadId) } label: {
-                Image(systemName: isCopied ? "checkmark" : "doc.on.doc").font(.system(size: 11, weight: .semibold))
+                Image(systemName: isCopied ? "checkmark" : "doc.on.doc").font(.caption.weight(.semibold))
                     .foregroundStyle(isCopied ? LunaColors.success : LunaColors.accent).frame(width: 28, height: 26)
                     .background((isCopied ? LunaColors.success : LunaColors.accent).opacity(0.1), in: Capsule())
             }.buttonStyle(.borderless).accessibilityLabel("复制会话 ID \(LunaSessionIdCopyChip.shortId(for: task.threadId))")
