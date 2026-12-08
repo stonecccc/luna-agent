@@ -63,8 +63,10 @@ public enum LunaMarkdownBlockHeightEstimator {
             return 34 + CGFloat(lineCount) * 18 + 24
         case .chart:
             return 250
-        case .htmlView, .mermaid:
+        case .htmlView:
             return 76
+        case .mermaid:
+            return 260
         }
     }
 }

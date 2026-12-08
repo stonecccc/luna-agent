@@ -640,9 +640,9 @@ public extension LunaMausBotStore {
         if let createdThreadId, !createdThreadId.isEmpty { body["threadId"] = createdThreadId }
         do {
             let (_, http) = try await APIClient.shared.send(baseURL: baseURL, token: resolvedToken, path: "/api/board/cards", method: "POST", jsonBody: body, timeout: 15)
-            guard (200...299).contains(http.statusCode) else { return (false, "创建看板卡片失败（HTTP \(http.statusCode)）", createdThreadId) }
+            guard (200...299).contains(http.statusCode) else { return (false, "没能创建任务，请检查网络后重试", createdThreadId) }
             await refreshBoard()
-            return (true, dispatchNow ? "已创建并派给 Bot 执行" : "已添加到看板", createdThreadId)
+            return (true, dispatchNow ? "已创建并派给助手开始处理" : "已添加到看板", createdThreadId)
         } catch {
             return (false, APIClient.friendlyErrorMessage(error, fallback: "创建失败，请检查网络后重试。"), createdThreadId)
         }
@@ -668,7 +668,7 @@ public extension LunaMausBotStore {
     @discardableResult
     func createBot(name rawName: String, title rawTitle: String, description rawDesc: String, cwd rawCwd: String, instanceId: String?, model: String?, effort: String?) async -> (ok: Bool, message: String) {
         let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return (false, "请输入 Bot 名称") }
+        guard !name.isEmpty else { return (false, "请输入助手名称") }
         guard isConfigured else { return (false, "Luna Agent 电脑端未连接") }
         var body: [String: Any] = ["name": name]
         for (k, v) in [("title", rawTitle), ("description", rawDesc), ("cwd", rawCwd)] {
@@ -682,9 +682,9 @@ public extension LunaMausBotStore {
         }
         do {
             let (_, http) = try await APIClient.shared.send(baseURL: baseURL, token: resolvedToken, path: "/api/bots", method: "POST", jsonBody: body, timeout: 20)
-            guard (200...299).contains(http.statusCode) else { return (false, "创建 Bot 失败（HTTP \(http.statusCode)）") }
+            guard (200...299).contains(http.statusCode) else { return (false, "没能创建助手，请检查网络后重试") }
             await refreshBots()
-            return (true, "已创建 Bot「\(name)」")
+            return (true, "已创建助手「\(name)」")
         } catch {
             return (false, APIClient.friendlyErrorMessage(error, fallback: "创建失败，请检查网络后重试。"))
         }
