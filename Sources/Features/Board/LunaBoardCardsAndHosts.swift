@@ -34,8 +34,8 @@ struct LunaBoardTaskCard: View {
             HStack(spacing: 7) {
                 Button(action: onOpen) {
                     HStack(spacing: 7) {
-                        if let bot = liveBot { LunaMausBotAvatar(bot: bot, size: 24); Text(bot.name).font(.caption.weight(.semibold)).foregroundStyle(LunaColors.primaryText).lineLimit(1) }
-                        else { Image(systemName: "checklist").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.accent).frame(width: 24, height: 24).background(LunaColors.accent.opacity(0.12), in: Circle()); Text("未指派").font(.caption.weight(.semibold)).foregroundStyle(LunaColors.secondaryText).lineLimit(1) }
+                        if let bot = liveBot { LunaMausBotAvatar(bot: bot, size: 24); Text(bot.name).font(LunaTypography.metaSemibold).foregroundStyle(LunaColors.primaryText).lineLimit(1) }
+                        else { Image(systemName: "checklist").font(LunaTypography.microSemibold).foregroundStyle(LunaColors.accent).frame(width: 24, height: 24).background(LunaColors.accent.opacity(0.12), in: Circle()); Text("未指派").font(LunaTypography.metaSemibold).foregroundStyle(LunaColors.secondaryText).lineLimit(1) }
                         Spacer(minLength: 4); LunaSessionActivityPill(state: snapshot.state)
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain)
@@ -56,46 +56,47 @@ struct LunaBoardTaskCard: View {
 
             Button(action: onOpen) {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(item.title).font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText).lineLimit(2).multilineTextAlignment(.leading)
+                    Text(item.title).font(LunaTypography.sectionTitle).foregroundStyle(LunaColors.primaryText).lineLimit(2).multilineTextAlignment(.leading)
                     if isAlertState {
                         let tint = snapshot.state.color
                         HStack(alignment: .top, spacing: 6) {
-                            Image(systemName: snapshot.state.stoppedIcon).font(.caption.weight(.semibold)).foregroundStyle(tint)
-                            Text(displayFocusText).font(.caption.weight(.medium)).foregroundStyle(tint).lineLimit(2).multilineTextAlignment(.leading)
+                            Image(systemName: snapshot.state.stoppedIcon).font(LunaTypography.metaSemibold).foregroundStyle(tint)
+                            Text(displayFocusText).font(LunaTypography.cardBody).foregroundStyle(tint).lineLimit(2).multilineTextAlignment(.leading)
                         }.padding(.horizontal, 9).padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading).background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     } else if snapshot.totalSteps > 0 {
                         let tint = (snapshot.doneSteps == snapshot.totalSteps) ? LunaColors.success : snapshot.state.color
                         HStack(spacing: 6) {
-                            Text("\(snapshot.doneSteps)/\(snapshot.totalSteps) 完成 · \(snapshot.percentInt)%").font(.caption2.weight(.semibold).monospacedDigit()).foregroundStyle(tint)
+                            Text("\(snapshot.doneSteps)/\(snapshot.totalSteps) 完成 · \(snapshot.percentInt)%").font(LunaTypography.microSemibold.monospacedDigit()).foregroundStyle(tint)
                                 .padding(.horizontal, 6).padding(.vertical, 2).background(tint.opacity(0.11), in: Capsule()).fixedSize(horizontal: true, vertical: false)
-                            Text(displayFocusText).font(.caption).foregroundStyle(LunaColors.secondaryText).lineLimit(1); Spacer(minLength: 0)
+                            Text(displayFocusText).font(LunaTypography.cardBody).foregroundStyle(LunaColors.secondaryText).lineLimit(1); Spacer(minLength: 0)
                         }
                     } else {
                         HStack(spacing: 6) {
-                            Text(snapshot.currentPhaseLabel).font(.caption2.weight(.semibold)).foregroundStyle(snapshot.state.color)
+                            Text(snapshot.currentPhaseLabel).font(LunaTypography.microSemibold).foregroundStyle(snapshot.state.color)
                                 .padding(.horizontal, 6).padding(.vertical, 2).background(snapshot.state.color.opacity(0.11), in: Capsule()).fixedSize(horizontal: true, vertical: false)
-                            Text(displayFocusText).font(.caption).foregroundStyle(LunaColors.secondaryText).lineLimit(1); Spacer(minLength: 0)
+                            Text(displayFocusText).font(LunaTypography.cardBody).foregroundStyle(LunaColors.secondaryText).lineLimit(1); Spacer(minLength: 0)
                             if snapshot.state.isWorking, let startedAt = snapshot.startedAt {
                                 TimelineView(.periodic(from: startedAt, by: 1.0)) { ctx in
                                     let e = max(0, Int(ctx.date.timeIntervalSince(startedAt)))
-                                    Text(e < 60 ? "\(e)秒" : "\(e / 60)分\(String(format: "%02d", e % 60))秒").font(.caption2.weight(.semibold).monospacedDigit()).foregroundStyle(snapshot.state.color)
+                                    Text(e < 60 ? "\(e)秒" : "\(e / 60)分\(String(format: "%02d", e % 60))秒").font(LunaTypography.microSemibold.monospacedDigit()).foregroundStyle(snapshot.state.color)
                                 }
                             }
                         }
                     }
                     LunaSessionProgressBar(progress: snapshot.progressRatio, state: snapshot.state)
                     HStack(spacing: 6) {
-                        Text(item.priority.label).font(.caption2.weight(.semibold)).foregroundStyle(item.priority.tint).padding(.horizontal, 6).padding(.vertical, 2).background(item.priority.tint.opacity(0.12), in: Capsule())
+                        Text(item.priority.label).font(LunaTypography.microSemibold).foregroundStyle(item.priority.tint).padding(.horizontal, 6).padding(.vertical, 2).background(item.priority.tint.opacity(0.12), in: Capsule())
                         if snapshot.toolCallCount > 0 {
-                            HStack(spacing: 2) { Image(systemName: "wrench.and.screwdriver").font(.caption2.weight(.semibold)); Text("\(snapshot.toolCallCount)").font(.caption2.weight(.medium).monospacedDigit()) }.foregroundStyle(LunaColors.secondaryText)
+                            HStack(spacing: 2) { Image(systemName: "wrench.and.screwdriver").font(LunaTypography.microSemibold); Text("\(snapshot.toolCallCount)").font(LunaTypography.microMedium.monospacedDigit()) }.foregroundStyle(LunaColors.secondaryText)
                         }
-                        Text(footerHintText).font(.caption2).foregroundStyle(isAlertState ? snapshot.state.color : LunaColors.secondaryText).lineLimit(1); Spacer(minLength: 4)
-                        Text("进入 ›").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.accent)
+                        Text(footerHintText).font(LunaTypography.meta).foregroundStyle(isAlertState ? snapshot.state.color : LunaColors.secondaryText).lineLimit(1); Spacer(minLength: 4)
+                        Text("进入 ›").font(LunaTypography.metaSemibold).foregroundStyle(LunaColors.accent)
                     }
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain)
         }
         .padding(13).lunaCardSurface(cornerRadius: 15, accentTint: isSelectedInSplit ? LunaColors.accent : (isAlertState || snapshot.state.isWorking ? snapshot.state.color : nil))
+        .lunaMacHover(cornerRadius: 12)
         .contextMenu {
             if let onSendToWhiteboard {
                 Button { onSendToWhiteboard() } label: { Label("放到白板", systemImage: "rectangle.on.rectangle.angled") }
@@ -135,19 +136,19 @@ struct LunaBoardCollabGroupCard: View {
 
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(group.title)
-                                    .font(.subheadline.weight(.bold))
+                                    .font(LunaTypography.sectionTitle)
                                     .foregroundStyle(LunaColors.primaryText)
                                     .lineLimit(2)
                                     .multilineTextAlignment(.leading)
                                 HStack(spacing: 5) {
                                     Text("\(group.distinctSpecialistCount) 人协作")
-                                        .font(.caption2.weight(.semibold))
+                                        .font(LunaTypography.microSemibold)
                                         .foregroundStyle(LunaColors.accent)
                                         .padding(.horizontal, 5.5)
                                         .padding(.vertical, 1)
                                         .background(LunaColors.accent.opacity(0.10), in: Capsule())
                                     Text(group.summaryLine)
-                                        .font(.caption2)
+                                        .font(LunaTypography.meta)
                                         .foregroundStyle(tone == .interrupted ? tone.color : LunaColors.secondaryText)
                                         .lineLimit(1)
                                         .truncationMode(.tail)

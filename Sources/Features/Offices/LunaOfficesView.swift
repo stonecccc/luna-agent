@@ -88,6 +88,9 @@ private struct OfficeFormSheet: View {
 struct LunaWorkbenchDevicesSection: View {
     @Environment(LunaStore.self) private var store
     @Environment(\.lunaLayoutClass) private var layoutClass
+    #if os(macOS)
+    @Environment(\.openSettings) private var openSettings
+    #endif
     private var maus = LunaMausBotStore.shared
     private var groupBoard = LunaGroupBoardStore.shared
     @State private var showAddOffice = false
@@ -184,12 +187,20 @@ struct LunaWorkbenchDevicesSection: View {
                 officeId: officeId,
                 fallbackOffice: displayOffices.first { $0.id == officeId },
                 onEditOffice: { editingOffice = $0 },
-                onOpenSettings: { showSettings = true }
+                onOpenSettings: {
+                    #if os(macOS)
+                    openSettings()
+                    #else
+                    showSettings = true
+                    #endif
+                }
             )
         }
         .sheet(isPresented: $showAddOffice) { LunaAddOfficeSheet() }
         .sheet(item: $editingOffice) { LunaEditOfficeSheet(office: $0) }
+        #if !os(macOS)
         .sheet(isPresented: $showSettings) { LunaSettingsView() }
+        #endif
     }
 
     private func matchedBoardDevice(for office: LunaOffice) -> GroupBoardDevice? {

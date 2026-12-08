@@ -340,7 +340,9 @@ public struct LunaMausBotChatView: View {
         )
         VStack(spacing: 0) {
             VStack(spacing: 0) {
+                #if !os(macOS)
                 compactHeaderBar
+                #endif
                 workspaceTopSlot
 
                 LunaGlobalInFlightTaskBarSlot(
@@ -366,7 +368,9 @@ public struct LunaMausBotChatView: View {
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
 
+                #if !os(macOS)
                 Rectangle().fill(LunaColors.separator).frame(height: 0.5)
+                #endif
 
                 if !pendingTargets.isEmpty, hiddenPendingBannerSignature != pendingBannerSignature {
                     LunaPinnedWidgetOverlayBar(
@@ -393,7 +397,12 @@ public struct LunaMausBotChatView: View {
                 ScrollViewReader { proxy in
                     ZStack(alignment: .bottomTrailing) {
                         ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 14) {
+                            #if os(macOS)
+                            let chatRowSpacing: CGFloat = 18
+                            #else
+                            let chatRowSpacing: CGFloat = 14
+                            #endif
+                            LazyVStack(alignment: .leading, spacing: chatRowSpacing) {
                                 if showNoModelGuideBanner {
                                     noModelGuideCard.padding(.horizontal, 16)
                                 } else if let sendErr = sendErrorNotice, !sendErr.isEmpty, effectiveLiveActivity?.isFailed != true {
@@ -509,6 +518,16 @@ public struct LunaMausBotChatView: View {
                                     .padding(.horizontal, 16).id("maus-live-activity-bubble")
                                 }
 
+                                #if os(macOS)
+                                if contextDisplayState.shouldSuggestFreshTopic {
+                                    HStack {
+                                        LunaChatFreshTopicPill(botId: bot.id, threadId: currentThreadId, onFeedback: showContextToast)
+                                        Spacer()
+                                    }
+                                    .padding(.horizontal, 24)
+                                }
+                                #endif
+
                                 Color.clear.frame(height: 16).id("maus-chat-bottom")
                                     .onAppear {
                                         isNearBottom = true
@@ -522,11 +541,12 @@ public struct LunaMausBotChatView: View {
                                     }
                             }
                             #if os(macOS)
-                            .lunaReadableWidth(780)
+                            .lunaReadableWidth(840)
+                            .padding(.vertical, 20)
                             #else
                             .lunaReadableWidth(860)
-                            #endif
                             .padding(.vertical, 14)
+                            #endif
                         }
                         .defaultScrollAnchor(.bottom)
                         .scrollDismissesKeyboard(.interactively)
@@ -703,7 +723,7 @@ public struct LunaMausBotChatView: View {
 
             VStack(spacing: 0) {
                 #if os(macOS)
-                workspaceComposerAccessorySlot.lunaReadableWidth(780)
+                workspaceComposerAccessorySlot.lunaReadableWidth(840)
                 #else
                 workspaceComposerAccessorySlot.lunaReadableWidth(860)
                 #endif
@@ -745,7 +765,7 @@ public struct LunaMausBotChatView: View {
                     }
                 )
                 #if os(macOS)
-                .lunaReadableWidth(780)
+                .lunaReadableWidth(840)
                 #else
                 .lunaReadableWidth(860)
                 #endif
@@ -759,7 +779,11 @@ public struct LunaMausBotChatView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(LunaColors.background).lunaHideRootTabBar(!embedded)
         .navigationTitle(embedded ? "" : botDisplayName).navigationBarTitleDisplayMode(.inline)
+        #if os(macOS)
+        .toolbar { macUnifiedToolbarContent }
+        #endif
         .sheet(isPresented: $showHiddenProcessSheet) { LunaChatHiddenProcessSheet(items: hiddenProcessMessages) { showHiddenProcessSheet = false } }
+        #if !os(macOS)
         .sheet(isPresented: $showQuickModelPicker) {
             LunaQuickModelPickerSheet(
                 bot: bot,
@@ -768,6 +792,7 @@ public struct LunaMausBotChatView: View {
                 onOpenFullEditor: { showModelEditor = true }
             )
         }
+        #endif
         .sheet(isPresented: $showModelSourcesSheet) {
             NavigationStack {
                 LunaModelSourcesView()
@@ -780,6 +805,7 @@ public struct LunaMausBotChatView: View {
                 showContextToast(.init(message: msg, isError: false))
             }
         }
+        #if !os(macOS)
         .sheet(isPresented: $showThreadSwitcherSheet) {
             LunaChatThreadSwitcherSheet(
                 bot: bot, botDisplayName: botDisplayName, currentThreadId: currentThreadId,
@@ -791,6 +817,7 @@ public struct LunaMausBotChatView: View {
                 onDismiss: { showThreadSwitcherSheet = false }
             )
         }
+        #endif
         .sheet(isPresented: $showNewTaskSheet) {
             LunaChatNewTaskSheet(botId: bot.id, botDisplayName: botDisplayName, onCreated: { selectedThreadId = $0; showNewTaskSheet = false }, onCancel: { showNewTaskSheet = false })
         }

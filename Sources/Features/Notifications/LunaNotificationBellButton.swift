@@ -5,27 +5,44 @@ import SwiftUI
 public struct LunaNotificationBellButton: View {
     private var center = LunaNotificationCenterStore.shared
     public var onTap: (() -> Void)?
+    public var bindGlobalPopover: Bool = false
+    #if os(macOS)
+    @State private var showLocalPopover = false
+    #endif
 
-    public init(onTap: (() -> Void)? = nil) {
+    public init(onTap: (() -> Void)? = nil, bindGlobalPopover: Bool = false) {
         self.onTap = onTap
+        self.bindGlobalPopover = bindGlobalPopover
     }
 
     public var body: some View {
         let badge = center.badgeSummary
         let hasBadge = badge.actionableCount > 0 || badge.hasUnreadDeliverable
-        Button {
+        let button = Button {
             LunaHaptics.selection()
             if let onTap {
                 onTap()
             } else {
+                #if os(macOS)
+                if bindGlobalPopover {
+                    AppRouter.shared.toggleNotificationCenter()
+                } else {
+                    showLocalPopover.toggle()
+                }
+                #else
                 AppRouter.shared.openNotificationCenter()
+                #endif
             }
         } label: {
             ZStack(alignment: .topTrailing) {
                 Image(systemName: hasBadge ? "bell.badge" : "bell")
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(badge.actionableCount > 0 ? LunaColors.primaryText : LunaColors.secondaryText)
+                    #if os(macOS)
+                    .frame(width: 26, height: 26)
+                    #else
                     .frame(width: 30, height: 30)
+                    #endif
                     .background(LunaColors.surfaceElevated, in: Circle())
                     .overlay(Circle().strokeBorder(LunaColors.separator, lineWidth: 0.5))
 
@@ -46,12 +63,29 @@ public struct LunaNotificationBellButton: View {
                         .offset(x: 1, y: -1)
                 }
             }
+            #if os(macOS)
+            .frame(minWidth: 28, minHeight: 28)
+            #else
             .frame(minWidth: 34, minHeight: 44)
+            #endif
             .contentShape(Rectangle())
         }
         .buttonStyle(LunaTactileButtonStyle(scale: 0.94))
         .accessibilityLabel(accessibilityText(badge: badge))
         .accessibilityIdentifier("topbar.notificationsBell")
+
+        #if os(macOS)
+        let popoverBinding = bindGlobalPopover
+            ? Binding(get: { AppRouter.shared.showNotificationCenter }, set: { AppRouter.shared.showNotificationCenter = $0 })
+            : $showLocalPopover
+        button
+            .popover(isPresented: popoverBinding, arrowEdge: .bottom) {
+                LunaNotificationCenterView(initialFilter: AppRouter.shared.notificationInitialFilter)
+                    .frame(width: 380, height: 520)
+            }
+        #else
+        button
+        #endif
     }
 
     private func accessibilityText(badge: (actionableCount: Int, hasAlert: Bool, hasUnreadDeliverable: Bool)) -> String {

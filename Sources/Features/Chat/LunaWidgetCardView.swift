@@ -187,11 +187,11 @@ public struct LunaWidgetCardView: View {
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "checkmark.circle.fill")
-                    .font(.caption.weight(.semibold))
+                    .font(LunaTypography.metaSemibold)
                     .foregroundStyle(isImplicitlySuperseded ? LunaColors.secondaryText : LunaColors.success)
 
                 Text(isImplicitlySuperseded ? "已处理" : "已选：\(settledDisplayLabel)")
-                    .font(.caption.weight(.medium))
+                    .font(LunaTypography.metaMedium)
                     .foregroundStyle(isImplicitlySuperseded ? LunaColors.secondaryText : LunaColors.primaryText)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -199,13 +199,13 @@ public struct LunaWidgetCardView: View {
                 if isImplicitlySuperseded {
                     let cardTitle = rootNode?.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     Text(cardTitle.isEmpty ? "· 后续已继续对话" : "· \(cardTitle)")
-                        .font(.caption2)
+                        .font(LunaTypography.meta)
                         .foregroundStyle(LunaColors.tertiaryText)
                         .lineLimit(1)
                         .truncationMode(.tail)
                 } else if !inlineDetail.isEmpty {
                     Text("· \(inlineDetail)")
-                        .font(.caption2)
+                        .font(LunaTypography.meta)
                         .foregroundStyle(LunaColors.secondaryText)
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -305,19 +305,19 @@ public struct LunaWidgetCardView: View {
             VStack(alignment: .leading, spacing: 1) {
                 if let title = root.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
                     Text(title)
-                        .font(.caption.weight(.semibold))
+                        .font(LunaTypography.sectionTitle)
                         .foregroundStyle(LunaColors.primaryText)
                         .lineLimit(1)
                         .truncationMode(.tail)
                 } else if let statusText = root.status?.text?.trimmingCharacters(in: .whitespacesAndNewlines), !statusText.isEmpty {
                     HStack(spacing: 4) {
-                        if let icon = root.status?.icon { Image(systemName: Self.sfSymbol(for: icon)).font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.accent) }
-                        Text(statusText).font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
+                        if let icon = root.status?.icon { Image(systemName: Self.sfSymbol(for: icon)).font(LunaTypography.metaSemibold).foregroundStyle(LunaColors.accent) }
+                        Text(statusText).font(LunaTypography.metaSemibold).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
                     }
                 }
                 if let caption = root.caption?.trimmingCharacters(in: .whitespacesAndNewlines), !caption.isEmpty {
                     Text(caption)
-                        .font(.caption2)
+                        .font(LunaTypography.meta)
                         .foregroundStyle(LunaColors.secondaryText)
                         .lineLimit(1)
                         .truncationMode(.tail)

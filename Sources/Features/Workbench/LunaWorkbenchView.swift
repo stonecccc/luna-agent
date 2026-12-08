@@ -22,8 +22,13 @@ private struct WorkbenchSearchHit: Identifiable {
 
 private extension View {
     func wbSectionCard() -> some View {
+        #if os(macOS)
+        padding(16).background(LunaColors.elevatedCard, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(LunaColors.cardBorder, lineWidth: 0.75))
+        #else
         padding(14).background(LunaColors.elevatedCard, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(LunaColors.cardBorder, lineWidth: 1))
+        #endif
     }
 }
 
@@ -90,7 +95,17 @@ struct LunaResultsView: View {
         let liveState = BotAvatarSkinStore.shared.resolveLiveState(maus: maus)
         NavigationStack {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
+                #if os(macOS)
+                let stackSpacing: CGFloat = 16
+                #else
+                let stackSpacing: CGFloat = 14
+                #endif
+                LazyVStack(alignment: .leading, spacing: stackSpacing) {
+                    #if os(macOS)
+                    Text(headerSubtitle(m))
+                        .font(LunaTypography.cardBody)
+                        .foregroundStyle(LunaColors.secondaryText)
+                    #else
                     HStack(alignment: .center, spacing: 12) {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("工作台").font(.largeTitle.bold()).foregroundStyle(LunaColors.primaryText)
@@ -114,6 +129,7 @@ struct LunaResultsView: View {
                         .contextMenu { Button { showAvatarSkinPicker = true } label: { Label("切换主助手形象", systemImage: "sparkles") } }
                         .accessibilityLabel("前往智能助理，长按可切换主助手形象")
                     }
+                    #endif
 
                     if let notice = store.actionNotice, !notice.isEmpty {
                         LunaStatusBanner(icon: "checkmark.circle.fill", text: notice, tint: LunaColors.success, actionTitle: "去智能助理", onAction: { store.actionNotice = nil; store.selectedTab = .inbox }, onDismiss: { store.actionNotice = nil })
@@ -153,9 +169,40 @@ struct LunaResultsView: View {
                     if caps.supportsDevices {
                         LunaWorkbenchDevicesSection()
                     }
-                }.lunaReadableWidth(1080).padding(16)
+                }
+                #if os(macOS)
+                .lunaReadableWidth(1040).padding(24)
+                #else
+                .lunaReadableWidth(1080).padding(16)
+                #endif
             }
             .background(LunaColors.groupedBackground.ignoresSafeArea()).navigationBarTitleDisplayMode(.inline)
+            #if os(macOS)
+            .toolbar {
+                ToolbarItem(placement: .navigation) {
+                    Text("工作台")
+                        .font(LunaTypography.pageTitle)
+                        .foregroundStyle(LunaColors.primaryText)
+                }
+                ToolbarItemGroup(placement: .primaryAction) {
+                    LunaNotificationBellButton(bindGlobalPopover: AppRouter.shared.selectedTab == .results)
+                    Button { store.selectedTab = .inbox } label: {
+                        HStack(spacing: 6) {
+                            LunaLivePrimaryBotAvatar(size: 22)
+                            Text(maus.primaryBot?.name ?? "主助手")
+                                .font(LunaTypography.metaSemibold)
+                                .foregroundStyle(LunaColors.primaryText)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(LunaColors.surfaceElevated, in: Capsule())
+                        .overlay(Capsule().strokeBorder(LunaColors.separator, lineWidth: 0.5))
+                    }
+                    .buttonStyle(.plain)
+                    .help("回到智能助理")
+                }
+            }
+            #endif
             .refreshable { await AppSyncCoordinator.shared.syncAll(trigger: .pullToRefresh, store: store) }
             .sheet(isPresented: $showAvatarSkinPicker) { LunaAvatarSkinPickerSheet() }
         }

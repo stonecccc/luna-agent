@@ -4,6 +4,9 @@ struct LunaBoardView: View {
     @Environment(\.lunaLayoutClass) private var layoutClass
     @Environment(\.scenePhase) private var scenePhase
     @Environment(LunaStore.self) private var appStore
+    #if os(macOS)
+    @Environment(\.openSettings) private var openSettings
+    #endif
     private var maus = LunaMausBotStore.shared
     @State private var router = AppRouter.shared
 
@@ -209,6 +212,28 @@ struct LunaBoardView: View {
                     .navigationDestination(item: $activeCollabGroup) { LunaCollabGroupChatView(group: $0) }
                 }
             } else if layoutClass.isRegular && maus.isConfigured {
+                #if os(macOS)
+                HSplitView {
+                    NavigationStack {
+                        boardListScroll(botScopedItems: botScopedItems, entriesByColumn: entriesByColumn, isSplitMaster: true)
+                    }
+                    .frame(minWidth: 340, idealWidth: 400, maxWidth: 520)
+
+                    NavigationStack {
+                        if let group = activeCollabGroup {
+                            LunaCollabGroupChatView(group: group).id(group.id)
+                        } else if let detail = activeTaskDetail ?? botScopedItems.first {
+                            LunaMausBoardTaskDetailView(item: detail).id(detail.id)
+                        } else {
+                            VStack(spacing: 10) {
+                                Image(systemName: "rectangle.3.group").font(.largeTitle.weight(.light)).foregroundStyle(LunaColors.tertiaryText)
+                                Text("从左侧选择任务查看详情").font(LunaTypography.cardBody).foregroundStyle(LunaColors.secondaryText)
+                            }.frame(maxWidth: .infinity, maxHeight: .infinity).background(LunaColors.background)
+                        }
+                    }
+                    .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
+                }
+                #else
                 HStack(spacing: 0) {
                     NavigationStack { boardListScroll(botScopedItems: botScopedItems, entriesByColumn: entriesByColumn, isSplitMaster: true).lunaHideNavigationBar() }
                         .frame(minWidth: 340, idealWidth: 400, maxWidth: 460)
@@ -226,6 +251,7 @@ struct LunaBoardView: View {
                         }
                     }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
+                #endif
             } else {
                 NavigationStack {
                     boardListScroll(botScopedItems: botScopedItems, entriesByColumn: entriesByColumn, isSplitMaster: false)
@@ -267,7 +293,30 @@ struct LunaBoardView: View {
                 defaultDispatchNow: createDefaultDispatchNow
             )
         }
+        #if os(macOS)
+        .toolbar {
+            ToolbarItem(placement: .navigation) {
+                HStack(spacing: 8) {
+                    Text("任务看板")
+                        .font(LunaTypography.pageTitle)
+                        .foregroundStyle(LunaColors.primaryText)
+                    LunaBoardModeSegmentedSwitch(mode: $displayMode)
+                }
+            }
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    createDefaultColumn = selectedColumnFilter ?? .todo
+                    showCreateCard = true
+                } label: {
+                    Label("新建任务", systemImage: "plus")
+                }
+                .help("新建看板任务 (⌘N)")
+                LunaNotificationBellButton(bindGlobalPopover: AppRouter.shared.selectedTab == .board)
+            }
+        }
+        #else
         .sheet(isPresented: $showSettings) { LunaSettingsView() }
+        #endif
         .confirmationDialog(
             "取消这项排队任务？",
             isPresented: Binding(
@@ -617,11 +666,19 @@ struct LunaBoardView: View {
     private func headerBar(totalCount: Int, queuedCount: Int = 0) -> some View {
         let queueSuffix = queuedCount > 0 ? " · \(queuedCount) 项排队中" : ""
         return VStack(alignment: .leading, spacing: 10) {
+            #if os(macOS)
+            HStack(spacing: 8) {
+                Text("\(maus.primaryBot?.name ?? "主助手") 的团队工作进度 · 共 \(totalCount) 项\(queueSuffix)")
+                    .font(LunaTypography.meta)
+                    .foregroundStyle(LunaColors.secondaryText)
+                Spacer()
+            }
+            #else
             HStack(spacing: 10) {
                 LunaBrandMark(size: 30)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("子 Bot 看板").font(.title2.bold()).foregroundStyle(LunaColors.primaryText)
-                    Text("\(maus.primaryBot?.name ?? "主 Bot") 派出的子 Bot 工作进度 · 共 \(totalCount) 项\(queueSuffix)").font(.caption2).foregroundStyle(LunaColors.secondaryText)
+                    Text("任务看板").font(.title2.bold()).foregroundStyle(LunaColors.primaryText)
+                    Text("\(maus.primaryBot?.name ?? "主助手") 的团队工作进度 · 共 \(totalCount) 项\(queueSuffix)").font(.caption2).foregroundStyle(LunaColors.secondaryText)
                 }
                 Spacer()
                 Button { createDefaultColumn = selectedColumnFilter ?? .todo; showCreateCard = true } label: {
@@ -638,6 +695,7 @@ struct LunaBoardView: View {
                 LunaBoardModeSegmentedSwitch(mode: $displayMode)
                 Spacer()
             }
+            #endif
         }
     }
 
@@ -664,7 +722,7 @@ struct LunaBoardView: View {
     private var botFilterStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                chip(title: "全部子 Bot", selected: selectedBotId.isEmpty) { selectedBotId = "" }
+                chip(title: "全部助手", selected: selectedBotId.isEmpty) { selectedBotId = "" }
                 ForEach(filterableBots) { bot in
                     chip(title: bot.isWorking ? "\(bot.name) · 执行中" : bot.name, selected: selectedBotId == bot.id) { selectedBotId = (selectedBotId == bot.id) ? "" : bot.id }
                 }

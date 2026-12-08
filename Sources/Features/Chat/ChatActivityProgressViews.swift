@@ -43,7 +43,7 @@ public struct LunaGlobalInFlightTaskBar: View {
                     HStack(spacing: 7) {
                         Circle().fill(accent).frame(width: 6, height: 6)
                         Text(primarySnapshot.focusDetailText.isEmpty ? "\(primaryBotName) 处理中" : primarySnapshot.focusDetailText)
-                            .font(.footnote.weight(.medium)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
+                            .font(LunaTypography.cardBody.weight(.medium)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
                         Spacer(minLength: 6)
                         if let startedAt = primarySnapshot.startedAt {
                             TimelineView(.periodic(from: startedAt, by: 1.0)) { ctx in
@@ -57,18 +57,18 @@ public struct LunaGlobalInFlightTaskBar: View {
                         HStack(spacing: 8) {
                             if primarySnapshot.totalSteps > 0 {
                                 Text("计划进度 \(primarySnapshot.doneSteps)/\(primarySnapshot.totalSteps) · \(primarySnapshot.percentInt)%")
-                                    .font(.system(.caption, design: .monospaced).weight(.medium)).foregroundStyle(LunaColors.secondaryText)
+                                    .font(LunaTypography.metaMedium.monospacedDigit()).foregroundStyle(LunaColors.secondaryText)
                             } else {
-                                Text(primarySnapshot.currentPhaseLabel).font(.caption2).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
+                                Text(primarySnapshot.currentPhaseLabel).font(LunaTypography.meta).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
                             }
                             Spacer(minLength: 4)
-                            if !subBotTasks.isEmpty { Text("含 \(subBotTasks.count) 位同事协同").font(.caption2.weight(.medium)).foregroundStyle(LunaColors.accent) }
+                            if !subBotTasks.isEmpty { Text("含 \(subBotTasks.count) 位同事协同").font(LunaTypography.metaMedium).foregroundStyle(LunaColors.accent) }
                         }
                     }
                 } else if let lead = subBotTasks.first {
                     HStack(spacing: 8) {
                         Circle().fill(LunaColors.accent).frame(width: 6, height: 6)
-                        Text("后台处理中 · \(lead.bot.name) · \(lead.title)").font(.caption.weight(.medium)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
+                        Text("后台处理中 · \(lead.bot.name) · \(lead.title)").font(LunaTypography.cardBody.weight(.medium)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
                         Spacer(minLength: 4)
                         inFlightCapsuleButton(accent: LunaColors.accent)
                     }
@@ -168,10 +168,10 @@ public struct LunaLiveActivityBubble: View {
             VStack(alignment: .leading, spacing: 8) {
                 if case .failed(let reason) = activity.phase {
                     HStack(spacing: 6) {
-                        Image(systemName: "exclamationmark.circle.fill").font(.subheadline).foregroundStyle(LunaColors.danger)
-                        Text("\(botName) · 发送未成功").font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText)
+                        Image(systemName: "exclamationmark.circle.fill").font(LunaTypography.sectionTitle).foregroundStyle(LunaColors.danger)
+                        Text("\(botName) · 发送未成功").font(LunaTypography.sectionTitle).foregroundStyle(LunaColors.primaryText)
                     }
-                    Text(reason).font(.caption).foregroundStyle(LunaColors.secondaryText).fixedSize(horizontal: false, vertical: true)
+                    Text(reason).font(LunaTypography.cardBody).foregroundStyle(LunaColors.secondaryText).fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 10) {
                         if let onRetry {
                             Button(action: onRetry) {
@@ -187,11 +187,11 @@ public struct LunaLiveActivityBubble: View {
                     HStack(spacing: 7) {
                         Circle().fill(LunaColors.accent).frame(width: 7, height: 7).opacity(pulseOpaque ? 1 : 0.3)
                             .animation(.easeInOut(duration: 0.95).repeatForever(autoreverses: true), value: pulseOpaque)
-                        Text("\(botName) · \(activity.currentStatusText)").font(.subheadline.weight(.medium)).foregroundStyle(LunaColors.primaryText).lineLimit(2)
+                        Text("\(botName) · \(activity.currentStatusText)").font(LunaTypography.sectionTitle).foregroundStyle(LunaColors.primaryText).lineLimit(2)
                         Spacer(minLength: 6)
                         TimelineView(.periodic(from: activity.startedAt, by: 1.0)) { ctx in
                             Text(LunaSessionActivityState.formatElapsed(max(0, Int(ctx.date.timeIntervalSince(activity.startedAt)))))
-                                .font(.caption2.weight(.medium).monospacedDigit()).foregroundStyle(LunaColors.secondaryText)
+                                .font(LunaTypography.microMedium.monospacedDigit()).foregroundStyle(LunaColors.secondaryText)
                         }
                     }
                     let recent = Array(activity.steps.suffix(4))
@@ -206,7 +206,7 @@ public struct LunaLiveActivityBubble: View {
                                     } else {
                                         ProgressView().controlSize(.mini).tint(LunaColors.accent).scaleEffect(0.75).frame(width: 13, height: 13)
                                     }
-                                    Text(step.displayLine).font(.caption).fontWeight(step.isDone ? .regular : .medium)
+                                    Text(step.displayLine).font(LunaTypography.cardBody).fontWeight(step.isDone ? .regular : .medium)
                                         .foregroundStyle(step.isFailed ? LunaColors.danger : (step.isDone ? LunaColors.secondaryText : LunaColors.primaryText))
                                         .lineLimit(1).truncationMode(.tail)
                                 }
@@ -234,9 +234,9 @@ public struct LunaCompletedProcessStrip: View {
         VStack(alignment: .leading, spacing: 6) {
             Button(action: onToggle) {
                 HStack(spacing: 5) {
-                    Image(systemName: "checkmark.circle.fill").font(.caption.weight(.semibold)).foregroundStyle(LunaColors.success)
-                    Text(record.summaryLabel).font(.caption2.weight(.medium)).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
-                    Image(systemName: isExpanded ? "chevron.up" : "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.secondaryText.opacity(0.8))
+                    Image(systemName: "checkmark.circle.fill").font(LunaTypography.metaSemibold).foregroundStyle(LunaColors.success)
+                    Text(record.summaryLabel).font(LunaTypography.metaMedium).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.right").font(LunaTypography.microSemibold).foregroundStyle(LunaColors.secondaryText.opacity(0.8))
                 }
                 .padding(.horizontal, 9).padding(.vertical, 4).background(LunaColors.secondaryBackground.opacity(0.85), in: Capsule())
             }.buttonStyle(.plain)
@@ -247,7 +247,7 @@ public struct LunaCompletedProcessStrip: View {
                         HStack(alignment: .center, spacing: 6) {
                             Image(systemName: step.isFailed ? "exclamationmark.triangle.fill" : "checkmark").font(.caption2.weight(.bold))
                                 .foregroundStyle(step.isFailed ? LunaColors.danger : LunaColors.success).frame(width: 12)
-                            Text(step.displayLine).font(.caption2).foregroundStyle(step.isFailed ? LunaColors.danger : LunaColors.primaryText).lineLimit(2)
+                            Text(step.displayLine).font(LunaTypography.cardBody).foregroundStyle(step.isFailed ? LunaColors.danger : LunaColors.primaryText).lineLimit(2)
                         }
                     }
                     if !record.changedFiles.isEmpty {

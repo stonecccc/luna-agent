@@ -35,7 +35,12 @@ public struct LunaMarkdownView: View, Equatable {
     public var body: some View {
         let resolvedBlocks = blocks
         let lastBlockId = resolvedBlocks.last?.id
-        VStack(alignment: .leading, spacing: 9) {
+        #if os(macOS)
+        let blockSpacing: CGFloat = 11
+        #else
+        let blockSpacing: CGFloat = 9
+        #endif
+        VStack(alignment: .leading, spacing: blockSpacing) {
             ForEach(resolvedBlocks) { block in
                 LunaMarkdownBlockRow(
                     block: block,
@@ -420,18 +425,18 @@ struct LunaMarkdownBlockRow: View, Equatable {
             applyReaderSelection(calloutView(kind: kind, title: title, content: content), copyableText: content)
         case .bullet(_, let level, let marker, let content):
             let row = HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(marker).font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.accent)
+                Text(marker).font(LunaTypography.chatBodySemibold).foregroundStyle(LunaColors.accent)
                     .frame(minWidth: marker.count > 1 ? 22 : 11, alignment: .leading)
-                inlineText(content).font(.subheadline).lineSpacing(3.5).foregroundStyle(LunaColors.primaryText).fixedSize(horizontal: false, vertical: true)
+                inlineText(content).font(LunaTypography.chatBody).lineSpacing(LunaTypography.chatLineSpacing).foregroundStyle(LunaColors.primaryText).fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.leading, CGFloat(min(level, 4)) * 14)
             applyReaderSelection(row, copyableText: content)
         case .checklist(_, let level, let checked, let content):
             let row = HStack(alignment: .firstTextBaseline, spacing: 7) {
-                Image(systemName: checked ? "checkmark.circle.fill" : "circle").font(.subheadline)
+                Image(systemName: checked ? "checkmark.circle.fill" : "circle").font(LunaTypography.chatBody)
                     .foregroundStyle(checked ? LunaColors.success : LunaColors.secondaryText)
-                inlineText(content).font(.subheadline).strikethrough(checked, color: LunaColors.secondaryText)
+                inlineText(content).font(LunaTypography.chatBody).lineSpacing(LunaTypography.chatLineSpacing).strikethrough(checked, color: LunaColors.secondaryText)
                     .foregroundStyle(checked ? LunaColors.secondaryText : LunaColors.primaryText).fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -455,8 +460,8 @@ struct LunaMarkdownBlockRow: View, Equatable {
             codeBlockView(id: id, lang: lang, code: code, hint: nil)
         case .paragraph(_, let content):
             let p = inlineText(content)
-                .font(.subheadline)
-                .lineSpacing(4)
+                .font(LunaTypography.chatBody)
+                .lineSpacing(LunaTypography.chatLineSpacing)
                 .foregroundStyle(LunaColors.primaryText)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
@@ -483,13 +488,20 @@ struct LunaMarkdownBlockRow: View, Equatable {
     }
 
     private func headingView(level: Int, content: String) -> some View {
-        let font: Font = level == 1 ? .title3.weight(.bold) : (level == 2 ? .headline.weight(.bold) : (level == 3 ? .subheadline.weight(.bold) : .footnote.weight(.bold)))
+        let font = LunaTypography.mdHeading(level)
+        #if os(macOS)
+        let topPad: CGFloat = level == 1 ? 14 : (level == 2 ? 12 : (level == 3 ? 8 : 6))
+        let bottomPad: CGFloat = level == 1 ? 4 : (level == 2 ? 3 : 2)
+        #else
+        let topPad: CGFloat = level == 1 ? 8 : (level == 2 ? 6 : 4)
+        let bottomPad: CGFloat = level <= 2 ? 2 : 1
+        #endif
         return VStack(alignment: .leading, spacing: 4) {
             inlineText(content).font(font).foregroundStyle(LunaColors.primaryText).fixedSize(horizontal: false, vertical: true)
             if level <= 2 && !isUser { Rectangle().fill(LunaColors.separator).frame(height: 0.5) }
         }
-        .padding(.top, level == 1 ? 8 : (level == 2 ? 6 : 4))
-        .padding(.bottom, level <= 2 ? 2 : 1)
+        .padding(.top, topPad)
+        .padding(.bottom, bottomPad)
     }
 
     private func quoteCardView(id: Int, content: String) -> some View {
@@ -506,10 +518,10 @@ struct LunaMarkdownBlockRow: View, Equatable {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 4) {
                     Image(systemName: "quote.opening")
-                        .font(.caption2.weight(.bold))
+                        .font(LunaTypography.microSemibold)
                         .foregroundStyle(LunaColors.accent.opacity(0.85))
                     Text("引用")
-                        .font(.caption2.weight(.semibold))
+                        .font(LunaTypography.metaSemibold)
                         .foregroundStyle(LunaColors.accent.opacity(0.85))
                     Spacer(minLength: 4)
                     if isLong {
@@ -520,7 +532,7 @@ struct LunaMarkdownBlockRow: View, Equatable {
                             }
                         } label: {
                             Text(isQuoteExpanded ? "收起" : "展开全文")
-                                .font(.caption2.weight(.semibold))
+                                .font(LunaTypography.metaSemibold)
                                 .foregroundStyle(LunaColors.accent)
                         }
                         .buttonStyle(.plain)
@@ -528,8 +540,8 @@ struct LunaMarkdownBlockRow: View, Equatable {
                 }
 
                 inlineText(content)
-                    .font(.footnote)
-                    .lineSpacing(3)
+                    .font(LunaTypography.quoteBody)
+                    .lineSpacing(LunaTypography.quoteLineSpacing)
                     .foregroundStyle(LunaColors.secondaryText)
                     .lineLimit((isLong && !isQuoteExpanded) ? 4 : nil)
                     .fixedSize(horizontal: false, vertical: true)
@@ -550,10 +562,10 @@ struct LunaMarkdownBlockRow: View, Equatable {
             RoundedRectangle(cornerRadius: 2, style: .continuous).fill(kind.tint).frame(width: 3.5)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 5) {
-                    Image(systemName: kind.icon).font(.caption.weight(.semibold)).foregroundStyle(kind.tint)
-                    Text(title?.isEmpty == false ? title! : kind.label).font(.caption.weight(.bold)).foregroundStyle(kind.tint)
+                    Image(systemName: kind.icon).font(LunaTypography.metaSemibold).foregroundStyle(kind.tint)
+                    Text(title?.isEmpty == false ? title! : kind.label).font(LunaTypography.metaSemibold).foregroundStyle(kind.tint)
                 }
-                inlineText(content).font(.subheadline).foregroundStyle(LunaColors.primaryText).fixedSize(horizontal: false, vertical: true)
+                inlineText(content).font(LunaTypography.chatBody).lineSpacing(LunaTypography.chatLineSpacing).foregroundStyle(LunaColors.primaryText).fixedSize(horizontal: false, vertical: true)
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 10).padding(.vertical, 9)
@@ -569,11 +581,11 @@ struct LunaMarkdownBlockRow: View, Equatable {
 
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
-                Text(lang.isEmpty ? "代码" : lang).font(.system(.caption, design: .monospaced).weight(.medium)).foregroundStyle(LunaColors.secondaryText)
+                Text(lang.isEmpty ? "代码" : lang).font(LunaTypography.metaMedium).foregroundStyle(LunaColors.secondaryText)
                 if isVeryLong {
-                    Text("· \(lines.count) 行").font(.caption2).foregroundStyle(LunaColors.tertiaryText)
+                    Text("· \(lines.count) 行").font(LunaTypography.micro).foregroundStyle(LunaColors.tertiaryText)
                 }
-                if let hint { Text("· \(hint)").font(.caption2).foregroundStyle(LunaColors.warning).lineLimit(1) }
+                if let hint { Text("· \(hint)").font(LunaTypography.micro).foregroundStyle(LunaColors.warning).lineLimit(1) }
                 Spacer()
                 Button {
                     LunaClipboard.copy(code); copiedCodeId = id
@@ -583,7 +595,7 @@ struct LunaMarkdownBlockRow: View, Equatable {
                     }
                 } label: {
                     Label(copiedCodeId == id ? "已复制" : "复制", systemImage: copiedCodeId == id ? "checkmark" : "doc.on.doc")
-                        .font(.caption.weight(.medium)).foregroundStyle(copiedCodeId == id ? LunaColors.success : LunaColors.secondaryText)
+                        .font(LunaTypography.metaMedium).foregroundStyle(copiedCodeId == id ? LunaColors.success : LunaColors.secondaryText)
                 }.buttonStyle(.plain)
             }
             .padding(.horizontal, 12).padding(.vertical, 7).background(LunaColors.surfacePrimary)
@@ -598,7 +610,8 @@ struct LunaMarkdownBlockRow: View, Equatable {
                         Text(code)
                     }
                 }
-                .font(.system(.caption, design: .monospaced))
+                .font(LunaTypography.codeBody)
+                .lineSpacing(LunaTypography.codeLineSpacing)
                 .foregroundStyle(LunaColors.primaryText)
                 .textSelection(.enabled)
                 .padding(12)
