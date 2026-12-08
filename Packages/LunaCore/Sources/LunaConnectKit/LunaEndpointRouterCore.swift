@@ -2325,3 +2325,82 @@ public struct LunaRequestBackoffGate: Sendable {
     }
 }
 
+// MARK: - Mac 主控机签发连接密钥时的本机伴生网关发现与端点可达性过滤纯函数核心
+
+public enum LunaMacPairingEndpointResolver {
+    /// 当主控机以回环地址（如 `http://127.0.0.1:8799`）运行时，返回应探测的本机伴生网关 `/api/capabilities` 地址列表。
+    /// 若当前已连非回环远程地址，则不越界探测本机其他端口。
+    public static func localCompanionCapabilityProbeURLs(
+        for localBaseURL: String,
+        companionPorts: [Int] = [3010, 3009]
+    ) -> [String] {
+        let trimmed = localBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let parsed = URL(string: trimmed),
+              let host = parsed.host,
+              LunaPairPayloadParser.isLoopbackHost(host) else {
+            return []
+        }
+        let currentPort = parsed.port
+        var out: [String] = []
+        var seen: Set<String> = []
+        for port in companionPorts where port > 0 && port != currentPort {
+            let url = "http://127.0.0.1:\(port)/api/capabilities"
+            if seen.insert(url).inserted {
+                out.append(url)
+            }
+        }
+        return out
+    }
+
+    /// 过滤并合并可写入二维码 / `LUNA-KEY-3` 连接密钥的对外端点：
+    /// - 权威端点（伴生网关下发的三路端点、已配置的远程/中转地址、`overrideRemoteURL`）直接保留（仍过滤回环并规范化）；
+    /// - 启发式猜测的本机明文局域网 HTTP 端点（如 `http://<lan-ip>:8799`、`http://<host>.local:8799`）**必须经过真实探测确认可达**才允许入码，
+    ///   防止 OpenMausBot 默认仅监听 `127.0.0.1:8799` 时将拒绝连接的死地址打进密钥，导致另一台 Mac / 手机 / iPad 粘贴后 100% 连不上。
+    public static func resolvePublishableEndpoints(
+        authoritative: [LunaPairEndpointSpec],
+        guessedLocalHTTP: [LunaPairEndpointSpec],
+        reachableGuessedURLs: Set<String>
+    ) -> [LunaPairEndpointSpec] {
+        let normalizedReachable = Set(
+            reachableGuessedURLs.map {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                    .lowercased()
+            }
+        )
+        var out: [LunaPairEndpointSpec] = []
+        var seen: Set<String> = []
+
+        func appendIfValid(_ spec: LunaPairEndpointSpec) {
+            let res = LunaPairPayloadParser.sanitizeEndpoint(
+                url: spec.url,
+                explicitKind: spec.kind.rawValue,
+                priority: spec.priority,
+                certFingerprint: spec.certFingerprint
+            )
+            guard let clean = res.spec, seen.insert(clean.url.lowercased()).inserted else { return }
+            out.append(clean)
+        }
+
+        for spec in authoritative {
+            appendIfValid(spec)
+        }
+
+        for spec in guessedLocalHTTP {
+            let key = spec.url
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                .lowercased()
+            guard normalizedReachable.contains(key) else { continue }
+            appendIfValid(spec)
+        }
+
+        return out.sorted {
+            if $0.priority != $1.priority { return $0.priority < $1.priority }
+            return $0.url < $1.url
+        }
+    }
+}
+
+

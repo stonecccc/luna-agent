@@ -539,6 +539,9 @@ struct LunaPairQRCodeSheet: View {
             v3Ticket = ticket
             remainingSeconds = max(1, Int(ticket.expiresAt.timeIntervalSinceNow))
             repairHint = nil
+        } else {
+            v3Ticket = nil
+            repairHint = LunaEndpointRouter.shared.lastPairingMintFailureHint
         }
     }
 
@@ -553,7 +556,8 @@ struct LunaPairQRCodeSheet: View {
             LunaMausBotStore.shared.applyConfig(baseURL: found.baseURL, token: nil, clearToken: true)
             await refreshPairingTicket()
             if v3Ticket == nil {
-                repairHint = "已找到本机助手，但当前未连上局域网 Wi-Fi。连上 Wi-Fi 后再点一次即可。"
+                repairHint = LunaEndpointRouter.shared.lastPairingMintFailureHint
+                    ?? "已找到本机助手，但当前未检测到可供其他设备访问的局域网或远程入口。"
             }
         } else {
             repairHint = "本机助手尚未启动，请先在终端运行一键安装命令或启动电脑端。"

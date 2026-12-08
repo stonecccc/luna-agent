@@ -377,12 +377,13 @@ private struct LunaMacGeneralSettingsTab: View {
         // 严禁静默降级复制含永久凭据的 v2 静态载荷，默认仅放行 5 分钟一次性 v3 票据（LUNA-KEY-3）
         guard let ticket = await endpointRouter.mintLocalV3PairingTicket(localBaseURL: base, overrideRemoteURL: nil, includeExtra: true),
               let key = LunaPairPayloadParser.makeConnectionKey(from: ticket.qrURL) else {
-            refreshFeedback = "暂时没生成 5 分钟一次性安全密钥，请点「显示二维码与连接密钥」刷新或一键修复直连。"
+            refreshFeedback = endpointRouter.lastPairingMintFailureHint
+                ?? "暂时没生成 5 分钟一次性安全密钥，请点「显示二维码与连接密钥」刷新或一键修复直连。"
             return
         }
         LunaClipboard.copy(key)
         copyKeyFeedback = "已复制安全密钥"
-        refreshFeedback = "已复制 5 分钟一次性连接密钥，发到手机后在设置里点「粘贴连接密钥」即可直连。"
+        refreshFeedback = "已复制 5 分钟一次性连接密钥，在另一台 Mac、手机或 iPad 的设置里点「粘贴连接密钥」即可直连。"
         Task {
             try? await Task.sleep(for: .seconds(2.5))
             copyKeyFeedback = nil
@@ -942,6 +943,28 @@ struct LunaMacQuickSwitcherSheet: View {
         router.openPrimarySession(threadId: nil, store: store)
         router.pendingComposerFocusNonce &+= 1
         dismiss()
+    }
+}
+
+private struct LunaMacHoverModifier: ViewModifier {
+    let cornerRadius: CGFloat
+    @State private var isHovered = false
+
+    func body(content: Content) -> some View {
+        content
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(isHovered ? LunaColors.accent.opacity(0.10) : Color.clear)
+            )
+            .onHover { hovering in
+                isHovered = hovering
+            }
+    }
+}
+
+private extension View {
+    func lunaMacHover(cornerRadius: CGFloat = 7) -> some View {
+        modifier(LunaMacHoverModifier(cornerRadius: cornerRadius))
     }
 }
 #endif
