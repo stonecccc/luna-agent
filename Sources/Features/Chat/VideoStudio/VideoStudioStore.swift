@@ -130,6 +130,8 @@ public final class LunaVideoProjectStore {
         if cached.waitingApproval != summary.waitingApproval { return true }
         if cached.statusLine != summary.statusLine { return true }
         if !summary.castOptions.isEmpty && cached.castOptions != summary.castOptions { return true }
+        if !summary.sceneOptions.isEmpty && cached.sceneOptions != summary.sceneOptions { return true }
+        if summary.lookbook != nil && cached.lookbook != summary.lookbook { return true }
         return false
     }
 
@@ -142,6 +144,19 @@ public final class LunaVideoProjectStore {
         }
         if let idx = projects.firstIndex(where: { $0.projectId == projectId }) {
             projects[idx] = projects[idx].applyingSelectedCast(castId: castId)
+        }
+        return previous
+    }
+
+    /// 乐观更新某项目的场景动态背景参考选中态（返回旧快照以便发送失败时回滚）
+    @discardableResult
+    public func applyOptimisticSceneSelection(projectId: String, sceneId: String) -> LunaVideoProjectSnapshot? {
+        let previous = detailsById[projectId] ?? projects.first(where: { $0.projectId == projectId })
+        if let existingDetail = detailsById[projectId] {
+            detailsById[projectId] = existingDetail.applyingSelectedScene(sceneId: sceneId)
+        }
+        if let idx = projects.firstIndex(where: { $0.projectId == projectId }) {
+            projects[idx] = projects[idx].applyingSelectedScene(sceneId: sceneId)
         }
         return previous
     }

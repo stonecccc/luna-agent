@@ -86,8 +86,14 @@ def scan_repo(root: str) -> list[str]:
     findings: list[str] = []
 
     for cur_root, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        rel_dir = os.path.relpath(cur_root, root).replace(os.sep, "/")
+        dirs[:] = [
+            d for d in dirs
+            if d not in SKIP_DIRS and not (rel_dir == "Build" and d == "out")
+        ]
         for name in sorted(files):
+            if name == ".git":
+                continue
             full_path = os.path.join(cur_root, name)
             rel_path = os.path.relpath(full_path, root).replace(os.sep, "/")
             low_name = name.lower()

@@ -11,10 +11,24 @@ import AppKit
 // MARK: - 5. 方案 B：双层差异化全屏画布视频工坊（iPhone 原生分镜墙 + 大屏/可选 xyflow 节点画布）
 
 enum LunaVideoCanvasViewMode: String, CaseIterable, Identifiable {
+    case lookbook = "定妆"
     case storyboardWall = "分镜墙"
     case nodeCanvas = "节点画布"
     var id: String { rawValue }
-    var symbolName: String { self == .storyboardWall ? "rectangle.grid.1x2.fill" : "point.3.connected.trianglepath.dotted" }
+    var shortTitle: String {
+        switch self {
+        case .lookbook: return "定妆"
+        case .storyboardWall: return "分镜"
+        case .nodeCanvas: return "画布"
+        }
+    }
+    var symbolName: String {
+        switch self {
+        case .lookbook: return "person.2.crop.square.stack"
+        case .storyboardWall: return "rectangle.grid.1x2.fill"
+        case .nodeCanvas: return "point.3.connected.trianglepath.dotted"
+        }
+    }
 }
 
 enum LunaVideoStudioComposerPolicy {
@@ -68,12 +82,21 @@ struct LunaVideoStudioCanvasView: View {
     @State private var focusedFrameTarget: FocusedFrameTarget? = nil
     @State private var focusedScriptTarget: FocusedScriptTarget? = nil
     @State private var focusedShotScriptTarget: FocusedShotScriptTarget? = nil
+    @State private var focusedLookbookTarget: FocusedLookbookTarget? = nil
     @State private var isScriptCardExpanded = false
     @State private var activeVideoPlayTarget: VideoPlayTarget? = nil
     @State private var pendingHighCostAction: PendingHighCostAction? = nil
     @State private var highCostCountdownTask: Task<Void, Never>? = nil
     @State private var selectingCastId: String? = nil
+    @State private var selectingSceneId: String? = nil
     @State private var mediaRefreshNonce = 0
+
+    private struct FocusedLookbookTarget: Identifiable {
+        let id = UUID()
+        let projectId: String
+        let item: LunaVideoLookbookInspectItem
+        let focusRedraw: Bool
+    }
 
     private var canDirectEditShotScript: Bool {
         capabilitiesStore.supportsVideoStudioScriptEdit
@@ -110,7 +133,9 @@ struct LunaVideoStudioCanvasView: View {
     }
 
     private var effectiveViewMode: LunaVideoCanvasViewMode {
-        viewMode ?? (isLargeScreen ? .nodeCanvas : .storyboardWall)
+        if let viewMode { return viewMode }
+        if activeProject?.isCastingStage == true { return .lookbook }
+        return isLargeScreen ? .nodeCanvas : .storyboardWall
     }
 
     private struct FocusedFrameTarget: Identifiable {
@@ -328,6 +353,38 @@ struct LunaVideoStudioCanvasView: View {
             .presentationDragIndicator(.visible)
             #endif
         }
+        .sheet(item: $focusedLookbookTarget) { target in
+            LunaVideoLookbookInspectSheet(
+                projectId: target.projectId,
+                item: target.item,
+                focusRedrawOnAppear: target.focusRedraw,
+                onConfirm: {
+                    guard let proj = activeProject, proj.projectId == target.projectId else { return }
+                    switch target.item {
+                    case .character(let cast):
+                        selectCastOption(
+                            project: proj,
+                            castId: cast.id,
+                            label: cast.label,
+                            assetPath: cast.effectiveMediaRef,
+                            role: cast.effectiveRole
+                        )
+                    case .scene(let scene, _):
+                        selectSceneOption(project: proj, scene: scene)
+                    }
+                },
+                onRedraw: { note, refImages in
+                    guard let proj = activeProject, proj.projectId == target.projectId else { return }
+                    redrawLookbookItem(project: proj, item: target.item, note: note, referenceImages: refImages)
+                }
+            )
+            #if os(iOS)
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
+            #else
+            .frame(minWidth: 620, minHeight: 540)
+            #endif
+        }
         #if os(iOS)
         .fullScreenCover(item: $activeVideoPlayTarget) { target in
             LunaVideoStudioNativePlayerSheet(projectId: target.projectId, mediaRef: target.mediaRef, title: target.title)
@@ -424,24 +481,41 @@ struct LunaVideoStudioCanvasView: View {
     @ViewBuilder
     private var canvasModeToggleButton: some View {
         if activeProject != nil {
-            Button {
-                LunaHaptics.selection()
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    viewMode = (effectiveViewMode == .storyboardWall) ? .nodeCanvas : .storyboardWall
+            let current = effectiveViewMode
+            HStack(spacing: 3) {
+                ForEach(LunaVideoCanvasViewMode.allCases) { mode in
+                    let active = current == mode
+                    Button {
+                        LunaHaptics.selection()
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            viewMode = mode
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: mode.symbolName)
+                                .font(.caption2.weight(.semibold))
+                            Text(mode.shortTitle)
+                                .font(.caption.weight(active ? .semibold : .medium))
+                                .lineLimit(1)
+                            if mode == .lookbook, activeProject?.isCastingStage == true, !active {
+                                Circle()
+                                    .fill(LunaColors.warning)
+                                    .frame(width: 5, height: 5)
+                            }
+                        }
+                        .foregroundStyle(active ? .white : LunaColors.secondaryText)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(active ? LunaColors.accent : .clear, in: Capsule())
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("切换到\(mode.rawValue)")
                 }
-            } label: {
-                let nextMode: LunaVideoCanvasViewMode = (effectiveViewMode == .storyboardWall) ? .nodeCanvas : .storyboardWall
-                HStack(spacing: 4) {
-                    Image(systemName: nextMode.symbolName).font(.caption.weight(.semibold))
-                    Text(nextMode.rawValue).font(.caption.weight(.semibold)).lineLimit(1)
-                }
-                .foregroundStyle(LunaColors.accent)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 6)
-                .background(LunaColors.accentSoft, in: Capsule())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("切换分镜墙与节点画布")
+            .padding(2)
+            .background(LunaColors.surfaceElevated, in: Capsule())
+            .overlay(Capsule().strokeBorder(LunaColors.separator, lineWidth: 0.6))
         }
     }
 
@@ -576,7 +650,47 @@ struct LunaVideoStudioCanvasView: View {
     @ViewBuilder
     private var canvasStageViewport: some View {
         if let project = activeProject {
-            if effectiveViewMode == .nodeCanvas {
+            if effectiveViewMode == .lookbook {
+                LunaVideoLookbookModuleView(
+                    project: project,
+                    isLargeScreen: isLargeScreen,
+                    mediaRefreshNonce: mediaRefreshNonce,
+                    selectingCastId: selectingCastId,
+                    selectingSceneId: selectingSceneId,
+                    onSelectCharacter: { option in
+                        selectCastOption(
+                            project: project,
+                            castId: option.id,
+                            label: option.label,
+                            assetPath: option.effectiveMediaRef,
+                            role: option.effectiveRole
+                        )
+                    },
+                    onSelectScene: { scene in
+                        selectSceneOption(project: project, scene: scene)
+                    },
+                    onInspectItem: { inspectItem, focusRedraw in
+                        focusedLookbookTarget = FocusedLookbookTarget(
+                            projectId: project.projectId,
+                            item: inspectItem,
+                            focusRedraw: focusRedraw
+                        )
+                    },
+                    onRequestGenerateCharacters: {
+                        composerText = "帮我生成主角和配角的人物定妆照："
+                        isComposerFocused = true
+                        showToast("已填入底部指令条，直接发送或补充要求即可")
+                    },
+                    onRequestGenerateScenes: {
+                        composerText = "帮我补充主要场景的多角度动态背景参考（不要做成固定底图）："
+                        isComposerFocused = true
+                        showToast("已填入底部指令条，直接发送或补充要求即可")
+                    },
+                    onRefresh: {
+                        await refreshProjectAndMedia(force: true)
+                    }
+                )
+            } else if effectiveViewMode == .nodeCanvas {
                 LunaVideoXYFlowCanvasContainer(
                     project: project,
                     showMiniMap: isLargeScreen,
@@ -1082,6 +1196,25 @@ struct LunaVideoStudioCanvasView: View {
                         .background(LunaColors.warning.opacity(0.14), in: Capsule())
                 }
                 Spacer(minLength: 4)
+                Button {
+                    LunaHaptics.selection()
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        viewMode = .lookbook
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Text("进入定妆")
+                            .font(.caption2.weight(.semibold))
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.bold))
+                    }
+                    .foregroundStyle(LunaColors.accent)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(LunaColors.accentSoft, in: Capsule())
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
             }
             .padding(.horizontal, 14)
 
@@ -1186,17 +1319,21 @@ struct LunaVideoStudioCanvasView: View {
         project: LunaVideoProjectSnapshot,
         castId: String,
         label: String,
-        assetPath: String?
+        assetPath: String?,
+        role: LunaVideoLookbookRole = .unspecified
     ) {
         guard selectingCastId == nil else { return }
         LunaHaptics.selection()
         selectingCastId = castId
         let previousSnapshot = projectStore.applyOptimisticCastSelection(projectId: project.projectId, castId: castId)
+        let roleRaw: String? = (role == .unspecified) ? nil : role.rawValue
         let action = LunaVideoActionPayload(
             projectId: project.projectId,
             action: .selectCast,
             assetPath: assetPath,
-            castOptionId: castId
+            castOptionId: castId,
+            lookbookKind: "character",
+            characterRole: roleRaw
         )
         let ctx = LunaVideoClientContextBuilder.build(
             preferences: creativeParams,
@@ -1205,16 +1342,106 @@ struct LunaVideoStudioCanvasView: View {
         )
         Task { @MainActor in
             defer { selectingCastId = nil }
-            let ok = await onSendCommand("就用「\(label)」这套人物造型，继续出首尾帧", [], ctx)
+            let roleText = role == .supporting ? "配角" : (role == .lead ? "主角" : "人物")
+            let ok = await onSendCommand("确认\(roleText)定妆「\(label)」，保持该造型一致", [], ctx)
             if ok {
                 LunaHaptics.success()
-                showToast("已锁定造型「\(label)」")
+                showToast("已确认造型「\(label)」")
                 await projectStore.refresh(threadId: threadId, force: true)
             } else {
                 if let previousSnapshot {
                     projectStore.restoreProjectSnapshot(previousSnapshot)
                 }
                 showToast("切换造型没发出去，请再点一次重试")
+            }
+        }
+    }
+
+    private func selectSceneOption(
+        project: LunaVideoProjectSnapshot,
+        scene: LunaVideoSceneLookbookItem
+    ) {
+        guard selectingSceneId == nil else { return }
+        LunaHaptics.selection()
+        selectingSceneId = scene.id
+        let previousSnapshot = projectStore.applyOptimisticSceneSelection(projectId: project.projectId, sceneId: scene.id)
+        let action = LunaVideoActionPayload(
+            projectId: project.projectId,
+            action: .selectScene,
+            assetPath: scene.effectiveMediaRef,
+            sceneId: scene.id,
+            lookbookKind: "scene"
+        )
+        let ctx = LunaVideoClientContextBuilder.build(
+            preferences: creativeParams,
+            executionMode: executionMode,
+            action: action
+        )
+        Task { @MainActor in
+            defer { selectingSceneId = nil }
+            let ok = await onSendCommand("确认场景参考「\(scene.label)」，按这套多角度动态光影保持背景连贯", [], ctx)
+            if ok {
+                LunaHaptics.success()
+                showToast("已确认场景「\(scene.label)」")
+                await projectStore.refresh(threadId: threadId, force: true)
+            } else {
+                if let previousSnapshot {
+                    projectStore.restoreProjectSnapshot(previousSnapshot)
+                }
+                showToast("确认场景没发出去，请再点一次重试")
+            }
+        }
+    }
+
+    private func redrawLookbookItem(
+        project: LunaVideoProjectSnapshot,
+        item: LunaVideoLookbookInspectItem,
+        note: String,
+        referenceImages: [LunaPendingChatImage]
+    ) {
+        let clean = LunaVideoStudioComposerPolicy.trimmedDraft(note)
+        guard !clean.isEmpty || !referenceImages.isEmpty else { return }
+        switch item {
+        case .character(let cast):
+            let roleRaw: String? = (cast.effectiveRole == .unspecified) ? nil : cast.effectiveRole.rawValue
+            let action = LunaVideoActionPayload(
+                projectId: project.projectId,
+                action: .redrawCast,
+                assetPath: cast.effectiveMediaRef,
+                castOptionId: cast.id,
+                lookbookKind: "character",
+                characterRole: roleRaw,
+                preserveOthers: true
+            )
+            let ctx = LunaVideoClientContextBuilder.build(
+                preferences: creativeParams,
+                executionMode: executionMode,
+                action: action
+            )
+            let roleText = cast.effectiveRole == .supporting ? "配角" : (cast.effectiveRole == .lead ? "主角" : "人物")
+            let msg = "只重画\(roleText)定妆「\(cast.label)」：\(clean)，其他人物与场景保持不变"
+            Task { @MainActor in
+                let ok = await onSendCommand(msg, referenceImages, ctx)
+                showToast(ok ? "已通知重画「\(cast.label)」" : "发送没成功，请稍后重试")
+            }
+        case .scene(let scene, _):
+            let action = LunaVideoActionPayload(
+                projectId: project.projectId,
+                action: .redrawScene,
+                assetPath: scene.effectiveMediaRef,
+                sceneId: scene.id,
+                lookbookKind: "scene",
+                preserveOthers: true
+            )
+            let ctx = LunaVideoClientContextBuilder.build(
+                preferences: creativeParams,
+                executionMode: executionMode,
+                action: action
+            )
+            let msg = "只重画场景「\(scene.label)」的多角度动态背景参考：\(clean)，不要做成固定底图，其他定妆保持不变"
+            Task { @MainActor in
+                let ok = await onSendCommand(msg, referenceImages, ctx)
+                showToast(ok ? "已通知重画场景「\(scene.label)」" : "发送没成功，请稍后重试")
             }
         }
     }
