@@ -1030,6 +1030,33 @@ public enum LunaSPKIFingerprintVerifier {
         return diff == 0
     }
 
+    /// ECDSA P-384 SubjectPublicKeyInfo ASN.1 DER 固定前缀（23 字节）
+    private static let ecP384SPKIHeader: [UInt8] = [
+        0x30, 0x76, 0x30, 0x10, 0x06, 0x07, 0x2a, 0x86,
+        0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x05, 0x2b,
+        0x81, 0x04, 0x00, 0x22, 0x03, 0x62, 0x00
+    ]
+
+    /// RSA AlgorithmIdentifier (rsaEncryption + NULL) ASN.1 DER（15 字节）
+    private static let rsaAlgorithmIdentifier: [UInt8] = [
+        0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86,
+        0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00
+    ]
+
+    private static func derLengthBytes(_ length: Int) -> [UInt8] {
+        if length < 0x80 {
+            return [UInt8(length)]
+        }
+        var bytes: [UInt8] = []
+        var remaining = length
+        while remaining > 0 {
+            bytes.insert(UInt8(remaining & 0xff), at: 0)
+            remaining >>= 8
+        }
+        bytes.insert(UInt8(0x80 | bytes.count), at: 0)
+        return bytes
+    }
+
     /// 从 65 字节未压缩 ECDSA P-256 公钥（0x04 || X || Y）计算 `sha256:<64位小写hex>`
     public static func computeECP256SPKIFingerprint(rawPublicKeyData: Data) -> String? {
         guard rawPublicKeyData.count == 65, rawPublicKeyData.first == 0x04 else { return nil }
@@ -1041,31 +1068,78 @@ public enum LunaSPKIFingerprintVerifier {
         return "sha256:\(hex)"
     }
 
-    /// 从 SecTrust 提取叶证书 ECDSA P-256 公钥并计算 SPKI SHA-256 指纹
-    public static func extractLeafECP256SPKIFingerprint(from serverTrust: SecTrust) -> String? {
+    /// 从 97 字节未压缩 ECDSA P-384 公钥（0x04 || X || Y）计算 `sha256:<64位小写hex>`
+    public static func computeECP384SPKIFingerprint(rawPublicKeyData: Data) -> String? {
+        guard rawPublicKeyData.count == 97, rawPublicKeyData.first == 0x04 else { return nil }
+        var spki = Data(capacity: ecP384SPKIHeader.count + rawPublicKeyData.count)
+        spki.append(contentsOf: ecP384SPKIHeader)
+        spki.append(rawPublicKeyData)
+        let digest = SHA256.hash(data: spki)
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        return "sha256:\(hex)"
+    }
+
+    /// 从 PKCS#1 RSAPublicKey DER 计算标准 SubjectPublicKeyInfo SHA-256 指纹（支持 RSA-2048/3072/4096）
+    public static func computeRSASPKIFingerprint(pkcs1PublicKeyData: Data) -> String? {
+        guard !pkcs1PublicKeyData.isEmpty, pkcs1PublicKeyData.first == 0x30 else { return nil }
+        // BIT STRING: 0x03 || len(1 + pkcs1.count) || 0x00 || pkcs1
+        var bitString = Data()
+        bitString.append(0x03)
+        bitString.append(contentsOf: derLengthBytes(1 + pkcs1PublicKeyData.count))
+        bitString.append(0x00)
+        bitString.append(pkcs1PublicKeyData)
+
+        let bodyLen = rsaAlgorithmIdentifier.count + bitString.count
+        var spki = Data(capacity: 4 + bodyLen)
+        spki.append(0x30)
+        spki.append(contentsOf: derLengthBytes(bodyLen))
+        spki.append(contentsOf: rsaAlgorithmIdentifier)
+        spki.append(bitString)
+        let digest = SHA256.hash(data: spki)
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        return "sha256:\(hex)"
+    }
+
+    /// 从 SecTrust 提取叶证书公钥并计算 SPKI SHA-256 指纹（支持 ECDSA P-256 / ECDSA P-384 / RSA-2048+）
+    public static func extractLeafSPKIFingerprint(from serverTrust: SecTrust) -> String? {
         guard let certChain = SecTrustCopyCertificateChain(serverTrust) as? [SecCertificate],
               let leafCert = certChain.first,
               let pubKey = SecCertificateCopyKey(leafCert) else {
             return nil
         }
-        if let attrs = SecKeyCopyAttributes(pubKey) as? [CFString: Any] {
-            if let keyType = attrs[kSecAttrKeyType] as? String,
-               keyType != (kSecAttrKeyTypeECSECPrimeRandom as String) {
-                return nil
-            }
-            if let keyBits = attrs[kSecAttrKeySizeInBits] as? Int, keyBits != 256 {
-                return nil
-            }
-        }
         var error: Unmanaged<CFError>?
         guard let rawKeyData = SecKeyCopyExternalRepresentation(pubKey, &error) as Data? else {
             return nil
         }
+        if let attrs = SecKeyCopyAttributes(pubKey) as? [CFString: Any],
+           let keyType = attrs[kSecAttrKeyType] as? String {
+            let keyBits = attrs[kSecAttrKeySizeInBits] as? Int
+            if keyType == (kSecAttrKeyTypeECSECPrimeRandom as String) {
+                if keyBits == 384 || rawKeyData.count == 97 {
+                    return computeECP384SPKIFingerprint(rawPublicKeyData: rawKeyData)
+                }
+                if keyBits == 256 || rawKeyData.count == 65 {
+                    return computeECP256SPKIFingerprint(rawPublicKeyData: rawKeyData)
+                }
+                return nil
+            }
+            if keyType == (kSecAttrKeyTypeRSA as String) {
+                return computeRSASPKIFingerprint(pkcs1PublicKeyData: rawKeyData)
+            }
+            return nil
+        }
         return computeECP256SPKIFingerprint(rawPublicKeyData: rawKeyData)
+            ?? computeECP384SPKIFingerprint(rawPublicKeyData: rawKeyData)
+            ?? computeRSASPKIFingerprint(pkcs1PublicKeyData: rawKeyData)
+    }
+
+    /// 兼容旧名：提取叶证书 SPKI SHA-256 指纹（优先 ECDSA P-256，现已兼容 P-384 与 RSA）
+    public static func extractLeafECP256SPKIFingerprint(from serverTrust: SecTrust) -> String? {
+        extractLeafSPKIFingerprint(from: serverTrust)
     }
 }
 
-/// 线程安全的直连自签证书指纹绑定表（仅绑定带 certFingerprint 的直连端点；relay 正规域名绝不入表）
+/// 线程安全的直连自签证书指纹绑定表（严格按 `(host, port)` 精确隔离，仅绑定带 certFingerprint 的直连端点；relay 正规域名绝不入表）
 /// 启动即从磁盘轻量快照同步自举预载，彻底消除冷启动首包 -1202 竞态
 public final class LunaDirectTLSPinningStore: @unchecked Sendable {
     public static let shared = LunaDirectTLSPinningStore(userDefaults: .standard)
@@ -1073,14 +1147,13 @@ public final class LunaDirectTLSPinningStore: @unchecked Sendable {
 
     private struct PersistedSnapshot: Codable {
         let hostPort: [String: String]
-        let host: [String: String]
+        let host: [String: String]?
     }
 
     private let lock = NSLock()
     private let userDefaults: UserDefaults?
     private let storageKey: String
     private var pinsByHostPort: [String: String] = [:]
-    private var pinsByHost: [String: String] = [:]
 
     public init(userDefaults: UserDefaults? = nil, storageKey: String = "luna.tls.pinnedDirectSnapshot.v1") {
         self.userDefaults = userDefaults
@@ -1089,14 +1162,12 @@ public final class LunaDirectTLSPinningStore: @unchecked Sendable {
            let data = ud.data(forKey: storageKey),
            let snap = try? JSONDecoder().decode(PersistedSnapshot.self, from: data) {
             self.pinsByHostPort = snap.hostPort
-            self.pinsByHost = snap.host
         }
     }
 
     /// 根据最新直连端点列表全量刷新指纹绑定表并持久化轻量快照
     public func replacePins(from specs: [LunaPairEndpointSpec]) {
         var nextHostPort: [String: String] = [:]
-        var nextHost: [String: String] = [:]
         for spec in specs {
             guard LunaPairPayloadParser.requiresDirectTLSPinning(urlString: spec.url, kind: spec.kind),
                   let validFP = LunaSPKIFingerprintVerifier.normalizedValidFingerprint(spec.certFingerprint),
@@ -1108,17 +1179,15 @@ public final class LunaDirectTLSPinningStore: @unchecked Sendable {
             let normHost = LunaSPKIFingerprintVerifier.normalizeHost(rawHost)
             let port = url.port ?? 443
             nextHostPort["\(normHost):\(port)"] = validFP
-            nextHost[normHost] = validFP
         }
         lock.lock()
         pinsByHostPort = nextHostPort
-        pinsByHost = nextHost
-        let snap = PersistedSnapshot(hostPort: nextHostPort, host: nextHost)
+        let snap = PersistedSnapshot(hostPort: nextHostPort, host: nil)
         lock.unlock()
         persistSnapshot(snap)
     }
 
-    /// 增量注册单条直连端点指纹（仅允许局域网 IP / `.local` / 裸 IPv6 字面量，严禁误绑正规域名）
+    /// 增量注册单条直连端点指纹（仅允许局域网 IP / `.local` / 裸 IPv6 字面量，严禁误绑正规域名；严格按 host:port 隔离）
     public func registerPin(urlString: String, fingerprint: String?) {
         guard let validFP = LunaSPKIFingerprintVerifier.normalizedValidFingerprint(fingerprint),
               let url = URL(string: urlString),
@@ -1131,35 +1200,30 @@ public final class LunaDirectTLSPinningStore: @unchecked Sendable {
         let port = url.port ?? 443
         lock.lock()
         pinsByHostPort["\(normHost):\(port)"] = validFP
-        pinsByHost[normHost] = validFP
-        let snap = PersistedSnapshot(hostPort: pinsByHostPort, host: pinsByHost)
+        let snap = PersistedSnapshot(hostPort: pinsByHostPort, host: nil)
         lock.unlock()
         persistSnapshot(snap)
     }
 
-    /// 查询某 (host, port) 是否绑定了自签直连指纹；返回 nil 表示应走系统公共 CA 默认校验
+    /// 查询某 `(host, port)` 是否绑定了自签直连指纹（严格精确匹配 host:port，绝不跨端口误伤同主机其他服务）
     public func expectedFingerprint(host: String, port: Int) -> String? {
         let normHost = LunaSPKIFingerprintVerifier.normalizeHost(host)
         guard !normHost.isEmpty else { return nil }
         lock.lock()
         defer { lock.unlock() }
-        if let exact = pinsByHostPort["\(normHost):\(port)"] {
-            return exact
-        }
-        return pinsByHost[normHost]
+        return pinsByHostPort["\(normHost):\(port)"]
     }
 
     public func clearAll() {
         lock.lock()
         pinsByHostPort.removeAll()
-        pinsByHost.removeAll()
         lock.unlock()
         userDefaults?.removeObject(forKey: storageKey)
     }
 
     private func persistSnapshot(_ snap: PersistedSnapshot) {
         guard let ud = userDefaults else { return }
-        if snap.hostPort.isEmpty && snap.host.isEmpty {
+        if snap.hostPort.isEmpty {
             ud.removeObject(forKey: storageKey)
             return
         }
@@ -1169,9 +1233,10 @@ public final class LunaDirectTLSPinningStore: @unchecked Sendable {
     }
 }
 
-/// 统一 TLS 公钥指纹校验 URLSessionDelegate：
-/// - 命中已绑定自签直连端点（lan_direct / ipv6_direct）：强校验 ECDSA P-256 SPKI SHA-256 指纹，不匹配立即 .cancelAuthenticationChallenge；
-/// - 未命中（如 relay 域名）：必须调用 .performDefaultHandling 走系统默认公共 CA 校验。
+/// 统一 TLS 公钥指纹校验 + 重定向安全守卫 URLSessionDelegate：
+/// - 命中已绑定自签直连端点（lan_direct / ipv6_direct）：强校验 SPKI SHA-256 指纹（EC P-256 / P-384 / RSA），不匹配立即 `.cancelAuthenticationChallenge`；
+/// - 未命中（如 relay 域名）：调用 `.performDefaultHandling` 走系统默认公共 CA 校验；
+/// - 重定向守卫：自签 SPKI 端点默认禁止重定向；HTTPS→HTTP 降级一律拒绝；跨源重定向强制剥离 `Authorization` / `Cookie` / `Proxy-Authorization` 头。
 public final class LunaDirectTLSURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate, @unchecked Sendable {
     public static let shared = LunaDirectTLSURLSessionDelegate(pinStore: .shared)
 
@@ -1199,6 +1264,52 @@ public final class LunaDirectTLSURLSessionDelegate: NSObject, URLSessionDelegate
         handleChallenge(challenge, completionHandler: completionHandler)
     }
 
+    public func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        let decision = Self.resolveRedirectDecision(
+            originalURL: task.originalRequest?.url ?? response.url,
+            newRequest: request,
+            pinStore: pinStore
+        )
+        completionHandler(decision)
+    }
+
+    /// 重定向同源与防降级守卫纯函数：
+    /// 1. 原端点命中自签 SPKI 钉扎 -> 默认拒绝重定向（返回 `nil`）；
+    /// 2. 发生 HTTPS -> HTTP 协议降级 -> 拒绝重定向（返回 `nil`）；
+    /// 3. 发生跨源（scheme / host / port 任一变化）-> 剥离 `Authorization`、`Cookie`、`Proxy-Authorization` 后再放行；
+    /// 4. 严格同源 -> 原样放行。
+    public static func resolveRedirectDecision(
+        originalURL: URL?,
+        newRequest: URLRequest,
+        pinStore: LunaDirectTLSPinningStore = .shared
+    ) -> URLRequest? {
+        guard let originalURL, let nextURL = newRequest.url else {
+            return nil
+        }
+        if let origHost = originalURL.host,
+           let origPort = LunaSecureURLPolicy.effectivePort(for: originalURL),
+           pinStore.expectedFingerprint(host: origHost, port: origPort) != nil {
+            return nil
+        }
+        if LunaSecureURLPolicy.isHTTPSDowngrade(from: originalURL, to: nextURL) {
+            return nil
+        }
+        if LunaSecureURLPolicy.isSameOrigin(originalURL, nextURL) {
+            return newRequest
+        }
+        var sanitized = newRequest
+        sanitized.setValue(nil, forHTTPHeaderField: "Authorization")
+        sanitized.setValue(nil, forHTTPHeaderField: "Cookie")
+        sanitized.setValue(nil, forHTTPHeaderField: "Proxy-Authorization")
+        return sanitized
+    }
+
     private func handleChallenge(
         _ challenge: URLAuthenticationChallenge,
         completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
@@ -1217,7 +1328,7 @@ public final class LunaDirectTLSURLSessionDelegate: NSObject, URLSessionDelegate
             return
         }
 
-        guard let actualFP = LunaSPKIFingerprintVerifier.extractLeafECP256SPKIFingerprint(from: serverTrust),
+        guard let actualFP = LunaSPKIFingerprintVerifier.extractLeafSPKIFingerprint(from: serverTrust),
               LunaSPKIFingerprintVerifier.constantTimeFingerprintEquals(actualFP, expectedFP) else {
             // 指纹不匹配或证书异常：立即拒绝，绝不降级、绝不发送 Token
             completionHandler(.cancelAuthenticationChallenge, nil)
@@ -1316,8 +1427,10 @@ public enum LunaEndpointRaceSelector {
 
 public enum LunaHappyEyeballsRacer {
     public static let defaultLeadWindowMs: Int = 250
-    /// 直连（局域网 / IPv6）优先等待窗口：即使公网中转先返回，也最多等待在途直连 1500ms，只要直连可用即优先走直连
-    public static let directPreferenceWindowMs: Int = 1500
+    /// 在家 LAN 保护窗：当 IPv6 先返回但 LAN 仍在途时，最多再给 LAN 220ms 机会，避免路由器 IPv6 回环抢跑赢过局域网直连
+    public static let defaultLANProtectionWindowMs: Int = 220
+    /// 直连（局域网 / IPv6）相对竞速起点的总优先等待上限（≤ 1.0s）：中转先返回时不再额外干等完整 1.5s，兼顾直连优先与黑洞秒落中转
+    public static let directPreferenceWindowMs: Int = 1000
     public static let defaultTier1DelayMs: Int = 0
     public static let defaultTier2DelayMs: Int = 200
     public static let defaultTier3DelayMs: Int = 500
@@ -1338,6 +1451,7 @@ public enum LunaHappyEyeballsRacer {
     private enum RaceEvent: Sendable {
         case probe(LunaEndpointProbeOutcome)
         case leadWindowElapsed
+        case lanProtectionElapsed
         case wakeTier(Int)
     }
 
@@ -1515,7 +1629,7 @@ public enum LunaHappyEyeballsRacer {
                         return winner
                     }
 
-                case .wakeTier:
+                case .wakeTier, .lanProtectionElapsed:
                     break
 
                 case .probe(let outcome):
@@ -1578,6 +1692,8 @@ public enum LunaHappyEyeballsRacer {
         tier1DelayMs: Int = defaultTier1DelayMs,
         tier2DelayMs: Int = defaultTier2DelayMs,
         tier3DelayMs: Int = defaultTier3DelayMs,
+        lanProtectionWindowMs: Int = defaultLANProtectionWindowMs,
+        directPreferenceDeadlineMs: Int = directPreferenceWindowMs,
         timeoutSeconds: TimeInterval? = nil,
         onProbeCompleted: (@Sendable (LunaEndpointProbeOutcome) -> Void)? = nil,
         probe: @escaping @Sendable (LunaPairEndpointSpec, TimeInterval) async -> LunaEndpointProbeOutcome
@@ -1595,6 +1711,7 @@ public enum LunaHappyEyeballsRacer {
             tier2DelayMs: tier2DelayMs,
             tier3DelayMs: tier3DelayMs
         )
+        let raceStart = Date()
 
         return await withTaskGroup(of: RaceEvent.self, returning: LunaEndpointProbeOutcome?.self) { group in
             var startedTier2 = false
@@ -1602,7 +1719,9 @@ public enum LunaHappyEyeballsRacer {
             var pendingTier1 = tier1Specs.count
             var pendingTier2 = tier2Specs.count
             var remainingTotal = active.count
+            var pendingIPv6Fallback: LunaEndpointProbeOutcome? = nil
             var pendingRelayFallback: LunaEndpointProbeOutcome? = nil
+            var lanProtectionTimerStarted = false
             var directPreferenceTimerStarted = false
 
             func launchTier(_ specs: [LunaPairEndpointSpec]) {
@@ -1651,7 +1770,17 @@ public enum LunaHappyEyeballsRacer {
 
             while let event = await group.next() {
                 switch event {
+                case .lanProtectionElapsed:
+                    if let ipv6Fallback = pendingIPv6Fallback {
+                        group.cancelAll()
+                        return ipv6Fallback
+                    }
+
                 case .leadWindowElapsed:
+                    if let ipv6Fallback = pendingIPv6Fallback {
+                        group.cancelAll()
+                        return ipv6Fallback
+                    }
                     if let fallback = pendingRelayFallback {
                         group.cancelAll()
                         return fallback
@@ -1676,19 +1805,38 @@ public enum LunaHappyEyeballsRacer {
                     }
 
                     if isOutcomeAuthorized(outcome, expectedEnvId: expectedEnvId, expectedServerId: expectedServerId) {
-                        if outcome.endpoint.kind.isDirectChannel {
-                            // 直连（LAN / IPv6）一旦连通立刻胜出，取消中转与低优先级探测
+                        if outcome.endpoint.kind.raceTier == 1 {
+                            // Tier 1（局域网 LAN）一旦连通立刻胜出，取消其余探测
                             group.cancelAll()
                             return outcome
                         }
-                        // 公网中转先返回时：若仍有直连（LAN / IPv6）在途，暂存中转兜底并最多等待 directPreferenceWindowMs（1500ms），绝不抢跑扼杀 IPv6 握手
+                        if outcome.endpoint.kind.raceTier == 2 {
+                            // Tier 2（IPv6 直连）：若无 LAN 在途则立刻胜出；若 LAN 仍在途则保留 220ms LAN 保护窗防抢跑
+                            if pendingIPv6Fallback == nil || outcome.latencyMs < (pendingIPv6Fallback?.latencyMs ?? Int.max) {
+                                pendingIPv6Fallback = outcome
+                            }
+                            if pendingTier1 == 0 || lanProtectionWindowMs <= 0 {
+                                group.cancelAll()
+                                return pendingIPv6Fallback
+                            }
+                            if !lanProtectionTimerStarted {
+                                lanProtectionTimerStarted = true
+                                let waitMs = max(1, lanProtectionWindowMs)
+                                group.addTask {
+                                    try? await Task.sleep(nanoseconds: UInt64(waitMs) * 1_000_000)
+                                    return .lanProtectionElapsed
+                                }
+                            }
+                            continue
+                        }
+                        // 公网中转先返回时：若仍有直连（LAN / IPv6）在途，仅等待至相对竞速起点 T0 的总截止窗（≤ 1.0s）
                         if pendingRelayFallback == nil || outcome.latencyMs < (pendingRelayFallback?.latencyMs ?? Int.max) {
                             pendingRelayFallback = outcome
                         }
                         let hasDirectPending = pendingTier1 > 0 || pendingTier2 > 0
                         if !hasDirectPending {
                             group.cancelAll()
-                            return pendingRelayFallback
+                            return pendingIPv6Fallback ?? pendingRelayFallback
                         }
                         if !startedTier2 && pendingTier1 == 0 && !tier2Specs.isEmpty {
                             startedTier2 = true
@@ -1696,13 +1844,24 @@ public enum LunaHappyEyeballsRacer {
                         }
                         if !directPreferenceTimerStarted {
                             directPreferenceTimerStarted = true
-                            let waitMs = directPreferenceWindowMs
+                            let elapsedMs = Int(Date().timeIntervalSince(raceStart) * 1000)
+                            let remainingWaitMs = max(0, directPreferenceDeadlineMs - elapsedMs)
+                            if remainingWaitMs == 0 {
+                                group.cancelAll()
+                                return pendingIPv6Fallback ?? pendingRelayFallback
+                            }
                             group.addTask {
-                                try? await Task.sleep(nanoseconds: UInt64(waitMs) * 1_000_000)
+                                try? await Task.sleep(nanoseconds: UInt64(remainingWaitMs) * 1_000_000)
                                 return .leadWindowElapsed
                             }
                         }
                         continue
+                    }
+
+                    // LAN 全部结束时，若已有已连通的 IPv6 直连兜底则立即返回（零干等保护窗）
+                    if let ipv6Fallback = pendingIPv6Fallback, pendingTier1 == 0 {
+                        group.cancelAll()
+                        return ipv6Fallback
                     }
 
                     // 直连全部结束且无一可用时，若有已连通的中转兜底则立即返回（零干等）
@@ -1722,11 +1881,11 @@ public enum LunaHappyEyeballsRacer {
 
                     if remainingTotal <= 0 {
                         group.cancelAll()
-                        return pendingRelayFallback
+                        return pendingIPv6Fallback ?? pendingRelayFallback
                     }
                 }
             }
-            return pendingRelayFallback
+            return pendingIPv6Fallback ?? pendingRelayFallback
         }
     }
 }
@@ -2108,128 +2267,7 @@ public enum LunaEndpointListMerger {
     }
 }
 
-// MARK: - 3.5 新用户首次对话开场卡、未配模型拦截与休眠/5G 断连横幅纯函数
-
-public struct LunaStarterPromptItem: Identifiable, Equatable, Sendable {
-    public let id: String
-    public let icon: String
-    public let title: String
-    public let subtitle: String
-    public let prompt: String
-
-    public init(id: String, icon: String, title: String, subtitle: String, prompt: String) {
-        self.id = id
-        self.icon = icon
-        self.title = title
-        self.subtitle = subtitle
-        self.prompt = prompt
-    }
-}
-
-public enum LunaNewUserChatGuidance {
-    public static let defaultStarterPrompts: [LunaStarterPromptItem] = [
-        LunaStarterPromptItem(
-            id: "plan-today",
-            icon: "calendar.badge.clock",
-            title: "帮我规划今天的工作",
-            subtitle: "按轻重缓急排个清单",
-            prompt: "帮我规划今天的工作，按轻重缓急给我一份清晰待办清单。"
-        ),
-        LunaStarterPromptItem(
-            id: "summarize-text",
-            icon: "doc.text.magnifyingglass",
-            title: "总结一段文字",
-            subtitle: "提炼 3 条核心要点",
-            prompt: "我等下发一段文字给你，帮我用大白话提炼成 3 条核心要点。"
-        ),
-        LunaStarterPromptItem(
-            id: "check-mac-status",
-            icon: "desktopcomputer",
-            title: "看看电脑当前状态",
-            subtitle: "确认助手和服务都正常",
-            prompt: "帮我看看电脑当前状态，确认各项服务是不是都在正常运行。"
-        ),
-        LunaStarterPromptItem(
-            id: "draft-reply",
-            icon: "envelope.badge",
-            title: "写一封礼貌的回复",
-            subtitle: "快速起草简洁得体文案",
-            prompt: "帮我起草一封礼貌简洁的工作回复，先问我需要交代哪几个要点。"
-        )
-    ]
-
-    /// 判断发送消息报错是否属于「电脑端尚未配置/激活 AI 模型」
-    public static func isUnconfiguredModelError(_ rawError: String) -> Bool {
-        let low = rawError.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !low.isEmpty else { return false }
-        let needles = [
-            "no model", "model not configured", "no provider", "provider not configured",
-            "no engine", "no available instance", "no instance", "missing api key",
-            "api key required", "invalid_api_key", "not signed in", "no credentials",
-            "unconfigured model", "未配置模型", "没有可用模型", "尚未配置模型",
-            "无可用引擎", "未登录模型账号", "请先配置模型"
-        ]
-        return needles.contains { low.contains($0) }
-    }
-
-    public static func noModelFriendlyGuide() -> (title: String, detail: String, primaryTitle: String) {
-        (
-            title: "电脑端还没激活 AI 模型",
-            detail: "只需选一个已登录的 AI 账号或填好接口，就能马上开始对话。",
-            primaryTitle: "去一键激活模型"
-        )
-    }
-
-    /// 电脑休眠 / 5G 切流 / 断连顶部大白话状态条文案（内置 2.5s 静默宽限期、无网 1.0s 防抖与「电脑繁忙」区分）
-    public static func connectionBannerCopy(
-        isConfigured: Bool,
-        isConnected: Bool,
-        isReconnecting: Bool,
-        isSwitchingRoute: Bool,
-        isOnCellularOnly: Bool,
-        hasNetworkPath: Bool,
-        activeNetworkHint: String?,
-        isWithinGracePeriod: Bool = false,
-        isAuthExpired: Bool = false,
-        noNetworkDuration: TimeInterval = 2.0,
-        isServerBusy: Bool = false
-    ) -> (text: String, isError: Bool)? {
-        guard isConfigured else { return nil }
-        if isAuthExpired {
-            return ("连接口令已失效，扫一下电脑新二维码就能立刻恢复", true)
-        }
-        if !hasNetworkPath {
-            guard LunaConnectionGracePolicy.shouldShowNoNetworkBanner(offlineFor: noNetworkDuration) else {
-                return nil
-            }
-            return ("手机现在没有连上网，连上网后会自动恢复", true)
-        }
-        if isWithinGracePeriod {
-            return nil
-        }
-        if isServerBusy && isConnected {
-            return ("电脑正在忙，稍候自动刷新", false)
-        }
-        if isSwitchingRoute {
-            return ("正在为你切换更稳定的连接，请稍候…", false)
-        }
-        if let hint = activeNetworkHint?.trimmingCharacters(in: .whitespacesAndNewlines), !hint.isEmpty {
-            return (hint, false)
-        }
-        if isReconnecting {
-            return ("电脑可能休眠了，正在为你重新连接…", false)
-        }
-        if !isConnected {
-            if isOnCellularOnly {
-                return ("暂时联系不上你的电脑，点击重试即可恢复", true)
-            }
-            return ("暂时联系不上你的电脑，请确认电脑在线后点击重试", true)
-        }
-        return nil
-    }
-}
-
-// MARK: - 3.6 P1-5 客户端防重试风暴与指数退避门控（轮询收敛 + Retry-After + 同路径冷却）
+// MARK: - 3.6 P1-5 客户端防重试风暴与指数退避门控（轮询收敛 + Retry-After + 同路径冷却 + 容量封顶）
 
 public struct LunaPathBackoffState: Equatable, Sendable {
     public var consecutiveFailures: Int
@@ -2244,11 +2282,13 @@ public struct LunaPathBackoffState: Equatable, Sendable {
 public struct LunaRequestBackoffGate: Sendable {
     public let baseDelaySeconds: TimeInterval
     public let maxDelaySeconds: TimeInterval
+    public let maxKeys: Int
     private var statesByKey: [String: LunaPathBackoffState] = [:]
 
-    public init(baseDelaySeconds: TimeInterval = 1.0, maxDelaySeconds: TimeInterval = 30.0) {
+    public init(baseDelaySeconds: TimeInterval = 1.0, maxDelaySeconds: TimeInterval = 30.0, maxKeys: Int = 128) {
         self.baseDelaySeconds = max(0.2, baseDelaySeconds)
         self.maxDelaySeconds = max(baseDelaySeconds, maxDelaySeconds)
+        self.maxKeys = max(16, maxKeys)
     }
 
     /// 归一化路径键（去除查询串噪声或保留核心路径，统一小写）
@@ -2311,6 +2351,16 @@ public struct LunaRequestBackoffGate: Sendable {
         )
         st.nextAllowedAt = now.addingTimeInterval(delay)
         statesByKey[key] = st
+        if statesByKey.count > maxKeys {
+            let expiredKeys = statesByKey.filter { $0.value.nextAllowedAt <= now }.map(\.key)
+            for k in expiredKeys {
+                statesByKey.removeValue(forKey: k)
+            }
+            if statesByKey.count > maxKeys,
+               let oldest = statesByKey.min(by: { $0.value.nextAllowedAt < $1.value.nextAllowedAt })?.key {
+                statesByKey.removeValue(forKey: oldest)
+            }
+        }
         return delay
     }
 
