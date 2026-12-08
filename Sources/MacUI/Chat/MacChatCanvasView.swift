@@ -433,15 +433,22 @@ struct MacChatCanvasView: View {
                         .padding(.bottom, 10)
                     }
 
-                    let rowItems = buildMacRowItems(from: Array(displayedMessages))
+                    let layoutSnapshot = threadState.resolvedChatLayoutSnapshot(windowSize: visibleWindowSize)
+                    let streamPartition = LunaInlineWidgetLayout.partitionForActiveStream(
+                        rows: layoutSnapshot.displayRows,
+                        activeStreamTurnId: threadState.activeStreamBubble.turnId,
+                        activeStreamStartedAtMs: threadState.activeStreamBubble.atMs,
+                        isActiveStreamVisible: threadState.activeStreamBubble.isActive && threadState.activeStreamBubble.hasVisibleStreamingText
+                    )
+                    let rowItems = buildMacRowItems(from: streamPartition.rows)
                     let supersededIds = supersededWidgetIds
-                    let allowEnglishMap = allowEnglishByMessageId
+                    let allowEnglishMap = layoutSnapshot.allowEnglishByMessageId
 
                     ForEach(rowItems) { item in
                         messageItemView(
-                            msg: item.message,
-                            allowPureEnglish: allowEnglishMap[item.message.id] ?? false,
-                            isSuperseded: supersededIds.contains(item.message.id)
+                            row: item.row,
+                            allowPureEnglish: allowEnglishMap[item.row.message.id] ?? false,
+                            supersededIds: supersededIds
                         )
                         .id(item.id)
                         .padding(.top, item.topSpacing)
@@ -466,6 +473,19 @@ struct MacChatCanvasView: View {
                             }
                             .id("mac-stream-bubble")
                             .padding(.top, 16)
+                        }
+                    }
+
+                    // 属于当前流式回合的纯交互卡片固定锚定在活跃流式正文正下方，杜绝流式→落盘上下跳动
+                    if !streamPartition.trailingWidgets.isEmpty {
+                        ForEach(streamPartition.trailingWidgets) { widgetMsg in
+                            messageItemView(
+                                row: LunaInlineWidgetRow(message: widgetMsg),
+                                allowPureEnglish: layoutSnapshot.lastUserWasPureEnglish,
+                                supersededIds: supersededIds
+                            )
+                            .id(widgetMsg.id)
+                            .padding(.top, 10)
                         }
                     }
 
@@ -577,31 +597,46 @@ struct MacChatCanvasView: View {
         }
     }
 
-    private func buildMacRowItems(from slice: [LunaMausMessage]) -> [MacChatRowItem] {
+    private func buildMacRowItems(from rows: [LunaInlineWidgetRow]) -> [MacChatRowItem] {
         var result: [MacChatRowItem] = []
-        result.reserveCapacity(slice.count)
-        for index in slice.indices {
-            let msg = slice[index]
-            let prev = index > 0 ? slice[index - 1] : nil
-            let topSpacing: CGFloat = (prev == nil) ? 20 : ((prev!.isUser && !msg.isUser) ? 16 : 26)
-            result.append(MacChatRowItem(message: msg, topSpacing: topSpacing))
+        result.reserveCapacity(rows.count)
+        for index in rows.indices {
+            let row = rows[index]
+            let prev = index > 0 ? rows[index - 1].message : nil
+            let topSpacing: CGFloat = (prev == nil) ? 20 : ((prev!.isUser && !row.message.isUser) ? 16 : 26)
+            result.append(MacChatRowItem(row: row, topSpacing: topSpacing))
         }
         return result
     }
 
     private func messageItemView(
-        msg: LunaMausMessage,
+        row: LunaInlineWidgetRow,
         allowPureEnglish: Bool,
-        isSuperseded: Bool
+        supersededIds: Set<String>
     ) -> some View {
-        MacMessageRowView(
+        let msg = row.message
+        let activeHighlight: String? = {
+            guard let hid = highlightedWidgetId else { return nil }
+            if hid == msg.id || row.attachedWidgets.contains(where: { $0.id == hid }) { return hid }
+            return nil
+        }()
+        let rowSuperseded: Set<String> = {
+            guard !supersededIds.isEmpty else { return [] }
+            var ids = Set<String>()
+            if supersededIds.contains(msg.id) { ids.insert(msg.id) }
+            for w in row.attachedWidgets where supersededIds.contains(w.id) { ids.insert(w.id) }
+            return ids
+        }()
+        return MacMessageRowView(
             message: msg,
+            attachedWidgets: row.attachedWidgets,
+            attachedMediaMessages: row.attachedMediaMessages,
             bot: bot,
             botDisplayName: botDisplayName,
             threadId: currentThreadId,
             allowPureEnglish: allowPureEnglish,
-            isHighlightedWidget: highlightedWidgetId == msg.id,
-            isSupersededWidget: isSuperseded,
+            highlightedWidgetId: activeHighlight,
+            supersededWidgetIds: rowSuperseded,
             isCopied: copiedMessageId == msg.id,
             fontScale: router.macFontScale,
             onCopy: {
@@ -955,8 +990,20 @@ struct MacChatCanvasView: View {
                 try? await Task.sleep(for: .milliseconds(80))
                 guard !Task.isCancelled else { return }
             }
+            let layoutSnapshot = threadState.resolvedChatLayoutSnapshot(windowSize: visibleWindowSize)
+            let streamPart = LunaInlineWidgetLayout.partitionForActiveStream(
+                rows: layoutSnapshot.displayRows,
+                activeStreamTurnId: threadState.activeStreamBubble.turnId,
+                activeStreamStartedAtMs: threadState.activeStreamBubble.atMs,
+                isActiveStreamVisible: threadState.activeStreamBubble.isActive && threadState.activeStreamBubble.hasVisibleStreamingText
+            )
+            let hostId = LunaInlineWidgetLayout.hostMessageId(
+                forWidgetId: messageId,
+                in: streamPart.rows,
+                trailingWidgets: streamPart.trailingWidgets
+            ) ?? messageId
             pendingScrollCommand = MacChatScrollCommand(
-                target: .message(id: messageId, anchor: .center, animated: true)
+                target: .message(id: hostId, anchor: .center, animated: true)
             )
             try? await Task.sleep(for: .milliseconds(1200))
             guard !Task.isCancelled else { return }
@@ -982,9 +1029,9 @@ struct MacChatCanvasView: View {
 }
 
 private struct MacChatRowItem: Identifiable {
-    let message: LunaMausMessage
+    let row: LunaInlineWidgetRow
     let topSpacing: CGFloat
-    var id: String { message.id }
+    var id: String { row.id }
 }
 
 private struct MacChatScrollCommand: Equatable {

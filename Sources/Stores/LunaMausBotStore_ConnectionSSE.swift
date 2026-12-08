@@ -480,7 +480,14 @@ extension LunaMausBotStore {
             if let tid = threadId, !tid.isEmpty {
                 let hadActiveStreamBubble = threadStates[tid]?.activeStreamBubble.isActive == true
                 flushPendingDeltasImmediately(for: tid)
-                sealActiveStreamBubbles(for: tid)
+                if LunaStreamBubbleCoordinator.shouldSealActiveStreamBubbleForSSE(
+                    rawType: ev.rawType,
+                    kind: ev.rawType,
+                    isWidgetTool: ev.isWidgetTool,
+                    isAttachTool: ev.isAttachTool
+                ) {
+                    sealActiveStreamBubbles(for: tid)
+                }
                 let shouldFetchNow = (tid == activeThreadIdForSSE) || (_messagesByThread[tid] != nil)
                 let expectMediaOrWidget = ev.isAttachTool || ev.isWidgetTool || ev.isMarkdownDocTool
                 if shouldFetchNow {
