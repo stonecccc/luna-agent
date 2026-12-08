@@ -12,7 +12,24 @@ public struct LunaRedeemedPairResult: Sendable {
     public let endpointKind: LunaEndpointKind
     public let token: String
     public let envId: String?
+    public let serverId: String?
     public let hostName: String?
+
+    public init(
+        endpointURL: String,
+        endpointKind: LunaEndpointKind,
+        token: String,
+        envId: String?,
+        serverId: String? = nil,
+        hostName: String?
+    ) {
+        self.endpointURL = endpointURL
+        self.endpointKind = endpointKind
+        self.token = token
+        self.envId = envId
+        self.serverId = serverId
+        self.hostName = hostName
+    }
 }
 
 public struct LunaLocalPairingTicket: Equatable, Sendable {
@@ -99,15 +116,16 @@ public final class LunaEndpointRouter {
         return LunaPairPayloadParser.inferEndpointKind(from: currentURL).isLocalNetwork
     }
 
-    /// 当前生效通道类型（若尚未触发竞速，按当前已连 baseURL 推断；Mac 连本机回环归为 .lan，供零黑话状态徽章即时展示）
+    /// 当前生效通道类型（优先以当前真实请求的 baseURL 为真值推断，杜绝路由切换外源更新导致 UI 与真实通道脱节；Mac 本机回环归为 .lan）
     public var resolvedActiveEndpointKind: LunaEndpointKind {
-        if let active = activeEndpointKind { return active }
         let currentURL = APIClient.trimBaseURL(LunaMausBotStore.shared.baseURL)
         if !currentURL.isEmpty {
             let inferred = LunaPairPayloadParser.resolveDisplayEndpointKind(from: currentURL)
-            return LunaEndpointKind(rawValue: inferred.rawValue) ?? .publicEndpoint
+            if let inferredKind = LunaEndpointKind(rawValue: inferred.rawValue) {
+                return inferredKind
+            }
         }
-        return .publicEndpoint
+        return activeEndpointKind ?? .publicEndpoint
     }
 
     /// 零黑话通道状态徽章文案（家里极速直连 / 外出直连中 / 安全云端通道）
@@ -486,7 +504,9 @@ public final class LunaEndpointRouter {
         let fallbackFP = LunaSPKIFingerprintVerifier.normalizedValidFingerprint(api.directConnectCertFingerprint)
         let persistedSpecs: [LunaPairEndpointSpec] = api.mausBotEndpoints.compactMap { cand in
             guard let k = LunaPairEndpointKind(rawValue: cand.kind.rawValue) else { return nil }
-            let fp: String? = k.isDirectChannel ? (cand.certFingerprint ?? fallbackFP) : nil
+            let fp: String? = LunaPairPayloadParser.requiresDirectTLSPinning(urlString: cand.url, kind: k)
+                ? (cand.certFingerprint ?? fallbackFP)
+                : nil
             return LunaPairEndpointSpec(kind: k, url: cand.url, priority: cand.priority, certFingerprint: fp)
         }
         let baselineURLs = [api.mausBotURL, LunaMausBotStore.shared.baseURL]
@@ -514,7 +534,7 @@ public final class LunaEndpointRouter {
         let incomingSpecs: [LunaPairEndpointSpec] = incoming.compactMap { cand in
             guard let k = LunaPairEndpointKind(rawValue: cand.kind.rawValue) else { return nil }
             let resolvedFP: String?
-            if k.isDirectChannel {
+            if LunaPairPayloadParser.requiresDirectTLSPinning(urlString: cand.url, kind: k) {
                 resolvedFP = LunaSPKIFingerprintVerifier.normalizedValidFingerprint(cand.certFingerprint)
                     ?? (nextCertFP.isEmpty ? nil : nextCertFP)
             } else {
@@ -611,7 +631,7 @@ public final class LunaEndpointRouter {
         bypassIPv6CircuitBreaker: Bool = false
     ) async -> LunaEndpointProbeOutcome? {
         guard !candidates.isEmpty else { return nil }
-        for cand in candidates where cand.kind.isDirectChannel {
+        for cand in candidates where LunaPairPayloadParser.requiresDirectTLSPinning(urlString: cand.url, kind: cand.kind) {
             if let fp = cand.certFingerprint {
                 LunaDirectTLSPinningStore.shared.registerPin(urlString: cand.url, fingerprint: fp)
             }
@@ -784,7 +804,7 @@ public final class LunaEndpointRouter {
                 var hostName: String?
                 if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                     envId = (obj["id"] as? String) ?? (obj["envId"] as? String) ?? (obj["environmentId"] as? String)
-                    hostName = (obj["name"] as? String) ?? (obj["host"] as? String)
+                    hostName = (obj["name"] as? String) ?? (obj["label"] as? String) ?? (obj["host"] as? String)
                 }
                 return LunaEndpointProbeOutcome(endpoint: endpoint, reachable: true, latencyMs: ms, returnedEnvId: envId, hostName: hostName)
             }
@@ -832,18 +852,37 @@ public final class LunaEndpointRouter {
         }
 
         let expectedEnv = payload.envId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let expectedSrv = payload.serverId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let fallbackDirectFP = LunaSPKIFingerprintVerifier.normalizedValidFingerprint(payload.directConnectCertFingerprint)
+        let raceSpecs: [LunaPairEndpointSpec] = payload.endpoints.map { ep in
+            if LunaPairPayloadParser.requiresDirectTLSPinning(urlString: ep.url, kind: ep.kind),
+               ep.certFingerprint == nil,
+               let fallbackDirectFP {
+                return LunaPairEndpointSpec(kind: ep.kind, url: ep.url, priority: ep.priority, certFingerprint: fallbackDirectFP)
+            }
+            return ep
+        }
+        // 使用分级超时（L1 LAN 1.0s / L2 IPv6 1.5s / L3 公网中转 4.5s）并绕过历史 IPv6 熔断，杜绝 1.2s 硬超时误杀公网中转与首次握手
         guard let winner = await raceEndpoints(
-            payload.endpoints,
+            raceSpecs,
             expectedEnvId: expectedEnv.isEmpty ? nil : expectedEnv,
-            timeoutSeconds: 1.2
+            expectedServerId: expectedSrv.isEmpty ? nil : expectedSrv,
+            timeoutSeconds: nil,
+            bypassIPv6CircuitBreaker: true
         ) else {
             return .failure(LunaErrorCatalog.map(hasOnlyLocalEndpoints: hasOnlyLocal, isOnCellularOnly: isOnCellularOnly))
         }
-        if !expectedEnv.isEmpty {
-            let actualEnv = winner.returnedEnvId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard !actualEnv.isEmpty, actualEnv == expectedEnv else {
-                return .failure(LunaErrorCatalog.map(hasOnlyLocalEndpoints: hasOnlyLocal, isOnCellularOnly: isOnCellularOnly))
-            }
+        guard LunaHappyEyeballsRacer.isOutcomeAuthorized(
+            winner,
+            expectedEnvId: expectedEnv.isEmpty ? nil : expectedEnv,
+            expectedServerId: expectedSrv.isEmpty ? nil : expectedSrv
+        ) else {
+            return .failure(LunaErrorCatalog.map(hasOnlyLocalEndpoints: hasOnlyLocal, isOnCellularOnly: isOnCellularOnly))
+        }
+
+        if LunaPairPayloadParser.requiresDirectTLSPinning(urlString: winner.endpoint.url, kind: winner.endpoint.kind),
+           let fp = winner.endpoint.certFingerprint ?? fallbackDirectFP {
+            LunaDirectTLSPinningStore.shared.registerPin(urlString: winner.endpoint.url, fingerprint: fp)
         }
 
         let base = APIClient.trimBaseURL(winner.endpoint.url)
@@ -852,7 +891,7 @@ public final class LunaEndpointRouter {
         }
         do {
             let bodyData = try JSONSerialization.data(withJSONObject: ["code": pairCode, "label": deviceLabel])
-            var req = URLRequest(url: pairURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 1.8)
+            var req = URLRequest(url: pairURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 5.0)
             req.httpMethod = "POST"
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -881,7 +920,8 @@ public final class LunaEndpointRouter {
                 return .failure(LunaErrorCatalog.error(for: .expiredQR))
             }
             let envId = (redeemedEnvId?.isEmpty == false ? redeemedEnvId : nil) ?? winner.returnedEnvId ?? payload.envId
-            let hostName = (envDict?["name"] as? String) ?? winner.hostName ?? payload.hostName
+            let serverId = winner.returnedServerId ?? payload.serverId
+            let hostName = (envDict?["name"] as? String) ?? (envDict?["label"] as? String) ?? winner.hostName ?? payload.hostName
             let resolvedKind = LunaEndpointKind(rawValue: winner.endpoint.kind.rawValue) ?? .publicEndpoint
             activeEndpointKind = resolvedKind
             activeNetworkHint = nil
@@ -890,6 +930,7 @@ public final class LunaEndpointRouter {
                 endpointKind: resolvedKind,
                 token: token,
                 envId: envId,
+                serverId: serverId,
                 hostName: hostName
             ))
         } catch {
@@ -1249,8 +1290,8 @@ public final class LunaEndpointRouter {
                    let envHttp = envResp as? HTTPURLResponse,
                    (200...299).contains(envHttp.statusCode),
                    let obj = try? JSONSerialization.jsonObject(with: envData) as? [String: Any] {
-                    envId = (obj["id"] as? String) ?? (obj["envId"] as? String)
-                    hostName = (obj["name"] as? String) ?? (obj["host"] as? String)
+                    envId = (obj["id"] as? String) ?? (obj["envId"] as? String) ?? (obj["environmentId"] as? String)
+                    hostName = (obj["name"] as? String) ?? (obj["label"] as? String) ?? (obj["host"] as? String)
                 }
                 return (base, envId, hostName)
             }
@@ -1258,52 +1299,42 @@ public final class LunaEndpointRouter {
         return nil
     }
 
-    /// 枚举本机活跃非回环局域网 IPv4 + `.local` + 已配置远程 HTTPS 端点（严禁返回 127.0.0.1）
-    public func detectReachableMacEndpoints(port: Int = 8799, overrideRemoteURL: String? = nil) -> [LunaEndpointCandidate] {
+    /// 枚举本机活跃非回环局域网 IPv4 + `.local` + 已配置远程 HTTPS / 直连自签证书端点（严禁返回 127.0.0.1，完整保留直连 certFingerprint）
+    public func detectReachableMacEndpoints(
+        port: Int = 8799,
+        localScheme: String = "http",
+        overrideRemoteURL: String? = nil
+    ) -> [LunaEndpointCandidate] {
         var out: [LunaEndpointCandidate] = []
         var seen: Set<String> = []
+        let api = AppConfigStore.shared.config.api
+        let fallbackDirectFP = LunaSPKIFingerprintVerifier.normalizedValidFingerprint(api.directConnectCertFingerprint)
 
-        func appendCandidate(kind: LunaEndpointKind, rawURL: String, priority: Int? = nil) {
+        func appendCandidate(kind: LunaEndpointKind, rawURL: String, priority: Int? = nil, certFingerprint: String? = nil) {
             let clean = APIClient.trimBaseURL(rawURL)
             guard LunaAPIConfig.isAllowedEndpointURL(clean, kind: kind),
                   seen.insert(clean.lowercased()).inserted else { return }
-            out.append(LunaEndpointCandidate(kind: kind, url: clean, priority: priority ?? kind.defaultPriority))
-        }
-
-        // 1. 通过 getifaddrs 获取活跃 Wi-Fi / 以太网 IPv4 地址
-        var ifaddrPtr: UnsafeMutablePointer<ifaddrs>?
-        if getifaddrs(&ifaddrPtr) == 0, let first = ifaddrPtr {
-            defer { freeifaddrs(ifaddrPtr) }
-            var cursor: UnsafeMutablePointer<ifaddrs>? = first
-            while let ptr = cursor {
-                let flags = Int32(ptr.pointee.ifa_flags)
-                let isUp = (flags & IFF_UP) != 0 && (flags & IFF_RUNNING) != 0 && (flags & IFF_LOOPBACK) == 0
-                if isUp, let addr = ptr.pointee.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET) {
-                    let iface = String(cString: ptr.pointee.ifa_name)
-                    if iface.hasPrefix("en") {
-                        var hostBuf = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-                        if getnameinfo(addr, socklen_t(addr.pointee.sa_len), &hostBuf, socklen_t(hostBuf.count), nil, 0, NI_NUMERICHOST) == 0 {
-                            let ip = String(cString: hostBuf)
-                            if LunaAPIConfig.isLocalNetworkHost(ip) {
-                                appendCandidate(kind: .lan, rawURL: "http://\(ip):\(port)", priority: 10)
-                            }
-                        }
-                    }
-                }
-                cursor = ptr.pointee.ifa_next
+            let resolvedFP: String?
+            let pairKind = LunaPairEndpointKind(rawValue: kind.rawValue) ?? .publicEndpoint
+            if LunaPairPayloadParser.requiresDirectTLSPinning(urlString: clean, kind: pairKind) {
+                resolvedFP = LunaSPKIFingerprintVerifier.normalizedValidFingerprint(certFingerprint) ?? fallbackDirectFP
+            } else {
+                resolvedFP = nil
             }
+            out.append(LunaEndpointCandidate(kind: kind, url: clean, priority: priority ?? kind.defaultPriority, certFingerprint: resolvedFP))
         }
 
-        // 2. Bonjour .local 兜底
-        #if os(macOS)
-        let localHost = ProcessInfo.processInfo.hostName.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !localHost.isEmpty {
-            let bonjourHost = localHost.lowercased().hasSuffix(".local") ? localHost : "\(localHost).local"
-            appendCandidate(kind: .bonjour, rawURL: "http://\(bonjourHost):\(port)", priority: 20)
+        // 1. 优先合入服务端权威下发的三级端点（含 Caddy 46619 LAN/IPv6 自签 HTTPS 指纹与公网中转 HTTPS）
+        for existing in api.mausBotEndpoints {
+            appendCandidate(
+                kind: existing.kind,
+                rawURL: existing.url,
+                priority: existing.priority,
+                certFingerprint: existing.certFingerprint
+            )
         }
-        #endif
 
-        // 3. 合并已配置的远程 HTTPS 通道（Tailscale / Tunnel / Public）
+        // 2. 合并已配置的远程/自定义 HTTPS 通道（Tailscale / Tunnel / Public / 直连 HTTPS）
         let remotePool = [overrideRemoteURL, AppConfigStore.shared.mausBotURL, LunaMausBotStore.shared.baseURL]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty && !LunaAPIConfig.isLoopbackURL($0) }
@@ -1311,25 +1342,67 @@ public final class LunaEndpointRouter {
             let clean = LunaAPIConfig.normalizedHTTPURL(raw)
             let inferred = LunaPairPayloadParser.inferEndpointKind(from: clean)
             let kind = LunaEndpointKind(rawValue: inferred.rawValue) ?? .publicEndpoint
-            appendCandidate(kind: kind, rawURL: clean)
+            let fp = LunaPairPayloadParser.requiresDirectTLSPinning(urlString: clean, kind: inferred) ? fallbackDirectFP : nil
+            appendCandidate(kind: kind, rawURL: clean, certFingerprint: fp)
         }
-        for existing in AppConfigStore.shared.config.api.mausBotEndpoints {
-            appendCandidate(kind: existing.kind, rawURL: existing.url, priority: existing.priority)
+
+        // 3. 仅当本机入口为 HTTP 协议时，才枚举活跃 Wi-Fi / 以太网 IPv4 与 Bonjour .local（严禁把 HTTPS 端口如 46619/443 误拼成 http://）
+        if localScheme.lowercased() == "http" {
+            let hasHTTPSLanDirect = out.contains { $0.kind == .lan && $0.url.lowercased().hasPrefix("https://") }
+            let lanPriority = hasHTTPSLanDirect ? 18 : 10
+            let bonjourPriority = hasHTTPSLanDirect ? 22 : 20
+
+            var ifaddrPtr: UnsafeMutablePointer<ifaddrs>?
+            if getifaddrs(&ifaddrPtr) == 0, let first = ifaddrPtr {
+                defer { freeifaddrs(ifaddrPtr) }
+                var cursor: UnsafeMutablePointer<ifaddrs>? = first
+                while let ptr = cursor {
+                    let flags = Int32(ptr.pointee.ifa_flags)
+                    let isUp = (flags & IFF_UP) != 0 && (flags & IFF_RUNNING) != 0 && (flags & IFF_LOOPBACK) == 0
+                    if isUp, let addr = ptr.pointee.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET) {
+                        let iface = String(cString: ptr.pointee.ifa_name)
+                        if iface.hasPrefix("en") {
+                            var hostBuf = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                            if getnameinfo(addr, socklen_t(addr.pointee.sa_len), &hostBuf, socklen_t(hostBuf.count), nil, 0, NI_NUMERICHOST) == 0 {
+                                let ip = String(cString: hostBuf)
+                                if LunaAPIConfig.isLocalNetworkHost(ip) {
+                                    appendCandidate(kind: .lan, rawURL: "http://\(ip):\(port)", priority: lanPriority)
+                                }
+                            }
+                        }
+                    }
+                    cursor = ptr.pointee.ifa_next
+                }
+            }
+
+            #if os(macOS)
+            let localHost = ProcessInfo.processInfo.hostName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !localHost.isEmpty {
+                let bonjourHost = localHost.lowercased().hasSuffix(".local") ? localHost : "\(localHost).local"
+                appendCandidate(kind: .bonjour, rawURL: "http://\(bonjourHost):\(port)", priority: bonjourPriority)
+            }
+            #endif
         }
 
         return out.sorted { $0.priority < $1.priority }
     }
 
-    /// 电脑端调用本机 `/api/auth/pairing` 铸造 5 分钟一次性 v3 配对二维码（零长期主 Token 上码）
+    /// 电脑端调用本机 `/api/auth/pairing` 铸造 5 分钟一次性 v3 配对二维码（零长期主 Token 上码，完整携带三级端点与直连自签指纹）
     public func mintLocalV3PairingTicket(
         localBaseURL: String = "http://127.0.0.1:8799",
         overrideRemoteURL: String? = nil,
         includeExtra: Bool = true
     ) async -> LunaLocalPairingTicket? {
+        // 若尚未拉取到服务端权威三路端点（如刚启动 Mac 端或刚切回本机），先静默补拉一次 capabilities
+        if AppConfigStore.shared.config.api.mausBotEndpoints.isEmpty && LunaMausBotStore.shared.isConfigured {
+            await ServerCapabilitiesStore.shared.refreshIfNeeded(force: false)
+        }
         let base = APIClient.trimBaseURL(localBaseURL)
         guard let pairingURL = URL(string: base + "/api/auth/pairing") else { return nil }
-        let port = URL(string: base)?.port ?? 8799
-        let endpoints = detectReachableMacEndpoints(port: port, overrideRemoteURL: overrideRemoteURL)
+        let parsedBase = URL(string: base)
+        let localScheme = parsedBase?.scheme?.lowercased() ?? "http"
+        let port = parsedBase?.port ?? (localScheme == "https" ? 443 : 8799)
+        let endpoints = detectReachableMacEndpoints(port: port, localScheme: localScheme, overrideRemoteURL: overrideRemoteURL)
         guard !endpoints.isEmpty else { return nil }
 
         let token = LunaMausBotStore.shared.resolvedToken
@@ -1358,7 +1431,10 @@ public final class LunaEndpointRouter {
                 expiresAt = Date().addingTimeInterval(300)
             }
 
-            var envId: String? = AppConfigStore.shared.config.api.serverEnvironmentId.isEmpty ? nil : AppConfigStore.shared.config.api.serverEnvironmentId
+            let apiCfg = AppConfigStore.shared.config.api
+            var envId: String? = apiCfg.serverEnvironmentId.isEmpty ? nil : apiCfg.serverEnvironmentId
+            let serverId: String? = apiCfg.directConnectServerId.isEmpty ? nil : apiCfg.directConnectServerId
+            let directCertFP = LunaSPKIFingerprintVerifier.normalizedValidFingerprint(apiCfg.directConnectCertFingerprint)
             var hostName = "My Mac"
             #if os(macOS)
             if let localized = Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines), !localized.isEmpty {
@@ -1369,20 +1445,25 @@ public final class LunaEndpointRouter {
                let (envData, envResp) = try? await probeSession.data(from: envURL),
                let envHttp = envResp as? HTTPURLResponse, (200...299).contains(envHttp.statusCode),
                let envObj = try? JSONSerialization.jsonObject(with: envData) as? [String: Any] {
-                if let id = (envObj["id"] as? String) ?? (envObj["envId"] as? String), !id.isEmpty { envId = id }
-                if let name = (envObj["name"] as? String), !name.isEmpty { hostName = name }
+                if let id = (envObj["id"] as? String) ?? (envObj["envId"] as? String) ?? (envObj["environmentId"] as? String), !id.isEmpty { envId = id }
+                if let name = (envObj["name"] as? String) ?? (envObj["label"] as? String), !name.isEmpty { hostName = name }
             }
 
             let e2ee = LunaE2EEIdentityStore.shared
             let cfg = AppConfigStore.shared
             let specs = endpoints.compactMap { ep -> LunaPairEndpointSpec? in
                 guard let k = LunaPairEndpointKind(rawValue: ep.kind.rawValue) else { return nil }
-                return LunaPairEndpointSpec(kind: k, url: ep.url, priority: ep.priority)
+                let fp = (k.isDirectChannel && ep.url.lowercased().hasPrefix("https://"))
+                    ? (ep.certFingerprint ?? directCertFP)
+                    : nil
+                return LunaPairEndpointSpec(kind: k, url: ep.url, priority: ep.priority, certFingerprint: fp)
             }
             guard let qrURL = LunaPairPayloadParser.buildV3PairURL(
                 pairCode: credential,
                 expiresAtEpochSeconds: expiresAt.timeIntervalSince1970,
                 envId: envId,
+                serverId: serverId,
+                directConnectCertFingerprint: directCertFP,
                 hostName: hostName,
                 endpoints: specs,
                 e2eePubKey: e2ee.localPublicKeyBase64,

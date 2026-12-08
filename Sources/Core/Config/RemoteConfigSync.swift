@@ -85,6 +85,22 @@ final class LunaRemoteConfigSyncService {
             if merged.api.relayAPIKey.isEmpty { merged.api.relayAPIKey = api.relayAPIKey }
             if merged.api.mausBotURL.isEmpty { merged.api.mausBotURL = api.mausBotURL }
             if merged.api.mausBotToken.isEmpty { merged.api.mausBotToken = api.mausBotToken }
+            if merged.api.mausBotEndpoints.isEmpty && !api.mausBotEndpoints.isEmpty {
+                merged.api.mausBotEndpoints = api.mausBotEndpoints
+            }
+            if merged.api.directConnectServerId.isEmpty { merged.api.directConnectServerId = api.directConnectServerId }
+            if merged.api.directConnectCertFingerprint.isEmpty { merged.api.directConnectCertFingerprint = api.directConnectCertFingerprint }
+            if !api.mausBotURL.isEmpty,
+               LunaPairPayloadParser.inferEndpointKind(from: api.mausBotURL).isDirectChannel,
+               !merged.api.mausBotURL.isEmpty,
+               !LunaPairPayloadParser.inferEndpointKind(from: merged.api.mausBotURL).isDirectChannel {
+                let remoteFallback = merged.api.mausBotURL
+                let fallbackKind = LunaEndpointKind(rawValue: LunaPairPayloadParser.inferEndpointKind(from: remoteFallback).rawValue) ?? .publicEndpoint
+                if !merged.api.mausBotEndpoints.contains(where: { $0.url.caseInsensitiveCompare(remoteFallback) == .orderedSame }) {
+                    merged.api.mausBotEndpoints.append(LunaEndpointCandidate(kind: fallbackKind, url: remoteFallback))
+                }
+                merged.api.mausBotURL = api.mausBotURL
+            }
             if merged.api.remoteConfigURL.isEmpty { merged.api.remoteConfigURL = api.remoteConfigURL }
             if merged.api.remoteConfigToken.isEmpty { merged.api.remoteConfigToken = api.remoteConfigToken }
             if merged.api.announcementURL.isEmpty { merged.api.announcementURL = api.announcementURL }
@@ -193,7 +209,7 @@ private struct LunaAnnouncementsResponse: Codable {
 final class LunaAnnouncementCenter {
     static let shared = LunaAnnouncementCenter()
     private static let lastSeenVersionKey = "luna.announcement.lastSeenVersion.v1"
-    private static let seenIdsKey = "luna.announcement.seenIds.v1"
+    private static let seenIdsKey = "luna.announcement.seenIds.v1" // gitleaks:allow
     private static let etagKey = "luna.announcement.etag.v1"
 
     static let builtInReleases: [LunaAnnouncement] = [
