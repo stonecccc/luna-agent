@@ -80,6 +80,220 @@ enum LunaTypography {
     static let caption: Font = .caption
     static let caption2: Font = .caption2
 
+    #if os(macOS)
+    @MainActor
+    static var macScale: CGFloat { CGFloat(AppRouter.shared.macFontScale) }
+    #endif
+
+    // MARK: - 跨平台语义字号标尺（iOS 保持原生 Dynamic Type，macOS 采用桌面 60cm 视距标尺）
+
+    @MainActor
+    static var pageTitle: Font {
+        #if os(macOS)
+        return .system(size: 15 * macScale, weight: .semibold)
+        #else
+        return .body.weight(.semibold)
+        #endif
+    }
+
+    @MainActor
+    static var sectionTitle: Font {
+        #if os(macOS)
+        return .system(size: 14 * macScale, weight: .semibold)
+        #else
+        return .subheadline.weight(.semibold)
+        #endif
+    }
+
+    @MainActor
+    static var chatBody: Font {
+        #if os(macOS)
+        return .system(size: 14.5 * macScale, weight: .regular)
+        #else
+        return .subheadline
+        #endif
+    }
+
+    @MainActor
+    static var chatBodySemibold: Font {
+        #if os(macOS)
+        return .system(size: 14.5 * macScale, weight: .semibold)
+        #else
+        return .subheadline.weight(.semibold)
+        #endif
+    }
+
+    static var chatLineSpacing: CGFloat {
+        #if os(macOS)
+        return 5.5
+        #else
+        return 4.0
+        #endif
+    }
+
+    @MainActor
+    static func mdHeading(_ level: Int) -> Font {
+        #if os(macOS)
+        let s = macScale
+        switch level {
+        case 1: return .system(size: 20 * s, weight: .bold)
+        case 2: return .system(size: 17 * s, weight: .bold)
+        case 3: return .system(size: 15 * s, weight: .semibold)
+        default: return .system(size: 14.5 * s, weight: .semibold)
+        }
+        #else
+        switch level {
+        case 1: return .title3.weight(.bold)
+        case 2: return .headline.weight(.bold)
+        case 3: return .subheadline.weight(.bold)
+        default: return .footnote.weight(.bold)
+        }
+        #endif
+    }
+
+    @MainActor
+    static var quoteBody: Font {
+        #if os(macOS)
+        return .system(size: 13.5 * macScale, weight: .regular)
+        #else
+        return .footnote
+        #endif
+    }
+
+    static var quoteLineSpacing: CGFloat {
+        #if os(macOS)
+        return 4.5
+        #else
+        return 3.0
+        #endif
+    }
+
+    @MainActor
+    static var codeBody: Font {
+        #if os(macOS)
+        return .system(size: 13 * macScale, weight: .regular, design: .monospaced)
+        #else
+        return .system(.caption, design: .monospaced)
+        #endif
+    }
+
+    static var codeLineSpacing: CGFloat {
+        #if os(macOS)
+        return 4.0
+        #else
+        return 2.0
+        #endif
+    }
+
+    @MainActor
+    static var tableHeader: Font {
+        #if os(macOS)
+        return .system(size: 13 * macScale, weight: .semibold)
+        #else
+        return .caption.weight(.bold)
+        #endif
+    }
+
+    @MainActor
+    static var tableCell: Font {
+        #if os(macOS)
+        return .system(size: 13 * macScale, weight: .regular)
+        #else
+        return .caption
+        #endif
+    }
+
+    @MainActor
+    static func sidebarNav(isSelected: Bool) -> Font {
+        #if os(macOS)
+        return .system(size: 14, weight: isSelected ? .semibold : .medium)
+        #else
+        return .footnote.weight(isSelected ? .semibold : .medium)
+        #endif
+    }
+
+    @MainActor
+    static func sidebarItem(isSelected: Bool) -> Font {
+        #if os(macOS)
+        return .system(size: 13.5, weight: isSelected ? .semibold : .medium)
+        #else
+        return .caption.weight(isSelected ? .semibold : .medium)
+        #endif
+    }
+
+    static var sidebarSection: Font {
+        #if os(macOS)
+        return .system(size: 11.5, weight: .semibold)
+        #else
+        return .caption.weight(.semibold)
+        #endif
+    }
+
+    @MainActor
+    static var cardBody: Font {
+        #if os(macOS)
+        return .system(size: 13 * macScale, weight: .regular)
+        #else
+        return .caption
+        #endif
+    }
+
+    static var meta: Font {
+        #if os(macOS)
+        return .system(size: 12, weight: .regular)
+        #else
+        return .caption
+        #endif
+    }
+
+    static var metaMedium: Font {
+        #if os(macOS)
+        return .system(size: 12, weight: .medium)
+        #else
+        return .caption.weight(.medium)
+        #endif
+    }
+
+    static var metaSemibold: Font {
+        #if os(macOS)
+        return .system(size: 12, weight: .semibold)
+        #else
+        return .caption.weight(.semibold)
+        #endif
+    }
+
+    static var micro: Font {
+        #if os(macOS)
+        return .system(size: 11, weight: .regular)
+        #else
+        return .caption2
+        #endif
+    }
+
+    static var microMedium: Font {
+        #if os(macOS)
+        return .system(size: 11, weight: .medium)
+        #else
+        return .caption2.weight(.medium)
+        #endif
+    }
+
+    static var microSemibold: Font {
+        #if os(macOS)
+        return .system(size: 11, weight: .semibold)
+        #else
+        return .caption2.weight(.semibold)
+        #endif
+    }
+
+    static var microMono: Font {
+        #if os(macOS)
+        return .system(size: 11, weight: .regular, design: .monospaced)
+        #else
+        return .system(.caption2, design: .monospaced)
+        #endif
+    }
+
     static func dynamic(
         _ style: Font.TextStyle,
         weight: Font.Weight? = nil,
@@ -120,19 +334,57 @@ enum LunaMotion {
 struct LunaTactileButtonStyle: ButtonStyle {
     var scale: CGFloat = 0.97
     func makeBody(configuration: Configuration) -> some View {
+        #if os(macOS)
+        configuration.label
+            .opacity(configuration.isPressed ? 0.88 : 1.0)
+            .animation(.easeOut(duration: 0.10), value: configuration.isPressed)
+        #else
         configuration.label.scaleEffect(configuration.isPressed ? scale : 1.0).opacity(configuration.isPressed ? 0.92 : 1.0).animation(LunaMotion.snappy, value: configuration.isPressed)
+        #endif
     }
 }
+
+#if os(macOS)
+struct LunaMacHoverModifier: ViewModifier {
+    let cornerRadius: CGFloat
+    var fillOpacity: Double = 0.08
+    @State private var isHovered = false
+
+    func body(content: Content) -> some View {
+        content
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(isHovered ? LunaColors.accent.opacity(fillOpacity) : Color.clear)
+            )
+            .onHover { hovering in
+                withAnimation(.easeOut(duration: 0.10)) {
+                    isHovered = hovering
+                }
+            }
+    }
+}
+#endif
 
 struct LunaCardSurfaceModifier: ViewModifier {
     var cornerRadius: CGFloat = 22, isElevated = true, accentTint: Color? = nil
     @Environment(\.colorScheme) private var colorScheme
+    private var resolvedCornerRadius: CGFloat {
+        #if os(macOS)
+        return cornerRadius >= 16 ? 12 : cornerRadius
+        #else
+        return cornerRadius
+        #endif
+    }
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: resolvedCornerRadius, style: .continuous)
         content
             .background(isElevated ? LunaColors.surfacePrimary : LunaColors.surfaceSecondary, in: shape)
             .overlay(shape.strokeBorder(accentTint?.opacity(0.30) ?? LunaColors.rimTop, lineWidth: 0.5))
+            #if os(macOS)
+            .shadow(color: Color.black.opacity(colorScheme == .dark ? (isElevated ? 0.16 : 0.08) : (isElevated ? 0.04 : 0.02)), radius: isElevated ? 6 : 2, x: 0, y: isElevated ? 2 : 1)
+            #else
             .shadow(color: Color.black.opacity(colorScheme == .dark ? (isElevated ? 0.28 : 0.14) : (isElevated ? 0.05 : 0.025)), radius: isElevated ? 10 : 4, x: 0, y: isElevated ? 4 : 1.5)
+            #endif
     }
 }
 
@@ -151,6 +403,14 @@ extension View {
     }
     func lunaGlassCapsule(isActive: Bool = false, tint: Color = LunaColors.accent) -> some View {
         modifier(LunaGlassCapsuleModifier(isActive: isActive, tint: tint))
+    }
+    @ViewBuilder
+    func lunaMacHover(cornerRadius: CGFloat = 8, fillOpacity: Double = 0.08) -> some View {
+        #if os(macOS)
+        modifier(LunaMacHoverModifier(cornerRadius: cornerRadius, fillOpacity: fillOpacity))
+        #else
+        self
+        #endif
     }
 }
 
@@ -190,7 +450,7 @@ struct LunaStatusBadge: View {
     var body: some View {
         HStack(spacing: 5) {
             if showDot || tone == .success || tone == .warning || tone == .danger { Circle().fill(tone.foreground).frame(width: 6, height: 6) }
-            Text(text).font(.caption.weight(.medium)).foregroundStyle(tone.foreground).lineLimit(1)
+            Text(text).font(LunaTypography.metaMedium).foregroundStyle(tone.foreground).lineLimit(1)
         }
         .padding(.horizontal, 9).padding(.vertical, 4)
         .background(tone.background, in: Capsule()).overlay(Capsule().strokeBorder(tone.border, lineWidth: 0.5))
@@ -203,18 +463,18 @@ struct LunaNoticeBanner: View {
     init(text: String, tone: LunaTone = .neutral) { self.title = nil; self.message = text; self.tone = tone }
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if let title, !title.isEmpty { Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(tone == .neutral ? LunaColors.primaryText : tone.foreground) }
-            Text(message).font(.footnote).foregroundStyle(LunaColors.secondaryText).fixedSize(horizontal: false, vertical: true)
+            if let title, !title.isEmpty { Text(title).font(LunaTypography.sectionTitle).foregroundStyle(tone == .neutral ? LunaColors.primaryText : tone.foreground) }
+            Text(message).font(LunaTypography.cardBody).foregroundStyle(LunaColors.secondaryText).fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(14)
-        .background(tone == .neutral ? LunaColors.secondaryBackground : tone.background, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(tone.border, lineWidth: 0.5))
+        .background(tone == .neutral ? LunaColors.secondaryBackground : tone.background, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(tone.border, lineWidth: 0.5))
     }
 }
 
 struct LunaFooterCaption: View {
     let text: String
-    var body: some View { Text(text).font(.caption2).foregroundStyle(LunaColors.secondaryText).frame(maxWidth: .infinity).padding(.vertical, 12) }
+    var body: some View { Text(text).font(LunaTypography.micro).foregroundStyle(LunaColors.secondaryText).frame(maxWidth: .infinity).padding(.vertical, 12) }
 }
 
 struct LunaStatusBanner: View {
@@ -223,10 +483,10 @@ struct LunaStatusBanner: View {
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: icon).foregroundStyle(tint)
-            Text(text).font(.caption.weight(.medium)).foregroundStyle(LunaColors.primaryText).lineLimit(3)
+            Text(text).font(LunaTypography.metaMedium).foregroundStyle(LunaColors.primaryText).lineLimit(3)
             Spacer(minLength: 4)
-            if let actionTitle, let onAction { Button(actionTitle, action: onAction).font(.caption.weight(.semibold)).foregroundStyle(tint).buttonStyle(.plain) }
-            if let onDismiss { Button(action: onDismiss) { Image(systemName: "xmark").font(.caption2.weight(.bold)).foregroundStyle(LunaColors.secondaryText) }.buttonStyle(.plain) }
+            if let actionTitle, let onAction { Button(actionTitle, action: onAction).font(LunaTypography.metaSemibold).foregroundStyle(tint).buttonStyle(.plain) }
+            if let onDismiss { Button(action: onDismiss) { Image(systemName: "xmark").font(LunaTypography.microSemibold).foregroundStyle(LunaColors.secondaryText) }.buttonStyle(.plain) }
         }
         .padding(.horizontal, 12).padding(.vertical, 9)
         .background(tint.opacity(0.11), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -239,16 +499,16 @@ struct LunaEmptyStateCard: View {
     var body: some View {
         VStack(spacing: 10) {
             Image(systemName: icon).font(.title.weight(.semibold)).foregroundStyle(tint)
-            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText)
-            if let subtitle, !subtitle.isEmpty { Text(subtitle).font(.caption).foregroundStyle(LunaColors.secondaryText).multilineTextAlignment(.center) }
+            Text(title).font(LunaTypography.sectionTitle).foregroundStyle(LunaColors.primaryText)
+            if let subtitle, !subtitle.isEmpty { Text(subtitle).font(LunaTypography.cardBody).foregroundStyle(LunaColors.secondaryText).multilineTextAlignment(.center) }
             if let actionTitle, let onAction {
-                Button(action: onAction) { Text(actionTitle).font(.subheadline.weight(.semibold)).foregroundStyle(.white).padding(.horizontal, 18).padding(.vertical, 9).background(tint, in: Capsule()) }
+                Button(action: onAction) { Text(actionTitle).font(LunaTypography.sectionTitle).foregroundStyle(.white).padding(.horizontal, 18).padding(.vertical, 9).background(tint, in: Capsule()) }
                     .buttonStyle(LunaTactileButtonStyle(scale: 0.97)).padding(.top, 2)
             }
         }
         .frame(maxWidth: .infinity).padding(.vertical, 28).padding(.horizontal, 18)
-        .background(LunaColors.elevatedCard, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(LunaColors.cardBorder, lineWidth: 1))
+        .background(LunaColors.elevatedCard, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(LunaColors.cardBorder, lineWidth: 1))
     }
 }
 

@@ -25,9 +25,15 @@ public struct LunaPrecomputedTableLayout: Equatable, Sendable {
                 if c > maxLens[idx] { maxLens[idx] = c }
             }
         }
+        #if os(macOS)
+        let charFactor: CGFloat = isFullScreen ? 12.0 : 11.5
+        let minWidth: CGFloat = isFullScreen ? 108 : 96
+        let maxWidth: CGFloat = isFullScreen ? 320 : 260
+        #else
         let charFactor: CGFloat = isFullScreen ? 10.5 : 9.5
         let minWidth: CGFloat = isFullScreen ? 96 : 82
         let maxWidth: CGFloat = isFullScreen ? 280 : 210
+        #endif
         return maxLens.map { len in
             min(max(CGFloat(len) * charFactor + 24, minWidth), maxWidth)
         }
@@ -100,8 +106,8 @@ struct LunaMarkdownTableView: View, Equatable {
         VStack(alignment: .leading, spacing: 0) {
             if !isFullScreen && !isUser {
                 HStack(spacing: 6) {
-                    Image(systemName: "tablecells").font(.caption.weight(.semibold)).foregroundStyle(LunaColors.accent)
-                    Text("数据表格 · \(rows.count)行×\(headers.count)列").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.secondaryText)
+                    Image(systemName: "tablecells").font(LunaTypography.metaSemibold).foregroundStyle(LunaColors.accent)
+                    Text("数据表格 · \(rows.count)行×\(headers.count)列").font(LunaTypography.metaMedium).foregroundStyle(LunaColors.secondaryText)
                     Spacer()
                     LunaFullScreenPillButton(accessibilityLabel: "全屏查看表格") {
                         LunaVisualFullScreenPresenter.shared.present(
@@ -152,9 +158,9 @@ struct LunaMarkdownTableView: View, Equatable {
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: isExpandedAllRows ? "chevron.up" : "chevron.down")
-                                .font(.caption2.weight(.semibold))
+                                .font(LunaTypography.microSemibold)
                             Text(isExpandedAllRows ? "收起表格" : "展开其余 \(hiddenCount) 行")
-                                .font(.caption2.weight(.semibold))
+                                .font(LunaTypography.metaSemibold)
                         }
                         .foregroundStyle(LunaColors.accent)
                         .padding(.horizontal, 10)
@@ -173,7 +179,7 @@ struct LunaMarkdownTableView: View, Equatable {
                             )
                         } label: {
                             Text("全屏看完整表格")
-                                .font(.caption2.weight(.medium))
+                                .font(LunaTypography.metaMedium)
                                 .foregroundStyle(LunaColors.secondaryText)
                         }
                         .buttonStyle(.plain)
@@ -198,8 +204,13 @@ struct LunaMarkdownTableView: View, Equatable {
                 cellText(idx < cells.count ? cells[idx] : "", precomputed: preAttr, isHeader: isHeader)
                     .multilineTextAlignment(align.textAlignment)
                     .frame(width: width, alignment: align.frameAlignment)
+                    #if os(macOS)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, isHeader ? 9 : 9)
+                    #else
                     .padding(.horizontal, isFullScreen ? 12 : 10)
                     .padding(.vertical, isFullScreen ? (isHeader ? 10 : 9) : (isHeader ? 8 : 7))
+                    #endif
             }
         }
     }
@@ -215,7 +226,7 @@ struct LunaMarkdownTableView: View, Equatable {
                 else { Text(InlineMarkdownCache.stripResidualMarkers(cleaned)) }
             }
         }
-        .font(isHeader ? .caption.weight(.bold) : .caption)
+        .font(isHeader ? LunaTypography.tableHeader : LunaTypography.tableCell)
         .foregroundStyle(isUser ? Color.white : LunaColors.primaryText)
         .fixedSize(horizontal: false, vertical: true)
     }

@@ -33,6 +33,38 @@ final class AppRouter {
         }
     }
 
+    private static let macFontScaleKey = "luna.mac.fontScale.v1"
+    static let macFontScaleMin: Double = 0.90
+    static let macFontScaleMax: Double = 1.25
+    static let macFontScaleStep: Double = 0.08
+
+    var macFontScale: Double = {
+        let saved = UserDefaults.standard.double(forKey: "luna.mac.fontScale.v1")
+        guard saved > 0 else { return 1.0 }
+        return min(max(saved, 0.90), 1.25)
+    }() {
+        didSet {
+            let clamped = min(max(macFontScale, Self.macFontScaleMin), Self.macFontScaleMax)
+            if abs(clamped - macFontScale) > 0.0001 {
+                macFontScale = clamped
+                return
+            }
+            UserDefaults.standard.set(clamped, forKey: Self.macFontScaleKey)
+        }
+    }
+
+    func zoomInMacFont() {
+        macFontScale = min(Self.macFontScaleMax, (macFontScale + Self.macFontScaleStep).rounded(toPlaces: 2))
+    }
+
+    func zoomOutMacFont() {
+        macFontScale = max(Self.macFontScaleMin, (macFontScale - Self.macFontScaleStep).rounded(toPlaces: 2))
+    }
+
+    func resetMacFontScale() {
+        macFontScale = 1.0
+    }
+
     func openNewConversationOrTask(store: LunaStore? = nil) {
         let targetStore = store ?? boundStore
         if selectedTab == .board {
@@ -316,6 +348,13 @@ public struct LunaBotJumpTarget: Identifiable, Hashable {
     }
 
     public var primaryReturnLabel: String { "返回主会话 · \(bot.name)" }
+}
+
+private extension Double {
+    func rounded(toPlaces places: Int) -> Double {
+        let divisor = pow(10.0, Double(places))
+        return (self * divisor).rounded() / divisor
+    }
 }
 
 @MainActor

@@ -141,7 +141,7 @@ private struct LunaMacGeneralSettingsTab: View {
                         Button {
                             showPairQRCode = true
                         } label: {
-                            Label("显示二维码与连接密钥", systemImage: "qrcode")
+                            Label("手机 / iPad 扫码配对", systemImage: "qrcode")
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(LunaColors.accent)
@@ -154,9 +154,10 @@ private struct LunaMacGeneralSettingsTab: View {
                                 if isCopyingKey {
                                     ProgressView().controlSize(.mini)
                                 } else {
-                                    Image(systemName: copyKeyFeedback != nil ? "checkmark" : "key.horizontal")
+                                    Image(systemName: copyKeyFeedback != nil ? "checkmark.circle.fill" : "key.horizontal")
+                                        .foregroundStyle(copyKeyFeedback != nil ? LunaColors.success : Color.primary)
                                 }
-                                Text(copyKeyFeedback ?? "一键复制密钥")
+                                Text(copyKeyFeedback ?? "一键复制连接密钥")
                             }
                         }
                         .buttonStyle(.bordered)
@@ -197,6 +198,10 @@ private struct LunaMacGeneralSettingsTab: View {
 
                     Spacer()
                 }
+
+                Text("让手机、iPad 或另一台电脑连上这台 Mac，随时扫码或复制连接密钥即可配对。")
+                    .font(LunaTypography.meta)
+                    .foregroundStyle(LunaColors.secondaryText)
 
                 if hostRelation == .localHost {
                     Button {
@@ -257,6 +262,31 @@ private struct LunaMacGeneralSettingsTab: View {
                     Text("⌘Return 发送 / Return 换行").tag(false)
                 }
                 .pickerStyle(.menu)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("阅读字号大小")
+                        Spacer()
+                        Picker("", selection: Binding(
+                            get: {
+                                if router.macFontScale <= 0.95 { return 0.92 }
+                                if router.macFontScale >= 1.07 { return 1.12 }
+                                return 1.0
+                            },
+                            set: { router.macFontScale = $0 }
+                        )) {
+                            Text("紧凑").tag(0.92)
+                            Text("标准").tag(1.0)
+                            Text("舒适").tag(1.12)
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(width: 210)
+                    }
+                    Text("当前缩放 \(Int((router.macFontScale * 100).rounded()))%，随时可用 ⌘+ 放大、⌘- 缩小、⌘0 还原。")
+                        .font(LunaTypography.meta)
+                        .foregroundStyle(LunaColors.secondaryText)
+                }
 
                 if isUnifiedPaired && directConnectSettings.isSupported {
                     VStack(alignment: .leading, spacing: 6) {
@@ -853,9 +883,11 @@ struct LunaMacQuickSwitcherSheet: View {
                             store.selectedTab = .results
                             dismiss()
                         }
-                        quickActionRow(title: "手机 / iPad 扫码连接", subtitle: "打开高清配对二维码", icon: "qrcode", shortcut: "⇧⌘P") {
-                            dismiss()
-                            router.showMacPairQRSheet = true
+                        if matchesPairKeyword {
+                            quickActionRow(title: "手机 / iPad 扫码配对", subtitle: "打开高清配对二维码与连接密钥", icon: "qrcode", shortcut: "⇧⌘P") {
+                                dismiss()
+                                router.showMacPairQRSheet = true
+                            }
                         }
                     }
 
@@ -930,6 +962,13 @@ struct LunaMacQuickSwitcherSheet: View {
         .buttonStyle(.plain)
     }
 
+    private var matchesPairKeyword: Bool {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return false }
+        let keywords = ["扫码", "配对", "二维码", "密钥", "qr", "pair"]
+        return keywords.contains { q.contains($0) }
+    }
+
     private func handleSubmit() {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -943,28 +982,6 @@ struct LunaMacQuickSwitcherSheet: View {
         router.openPrimarySession(threadId: nil, store: store)
         router.pendingComposerFocusNonce &+= 1
         dismiss()
-    }
-}
-
-private struct LunaMacHoverModifier: ViewModifier {
-    let cornerRadius: CGFloat
-    @State private var isHovered = false
-
-    func body(content: Content) -> some View {
-        content
-            .background(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(isHovered ? LunaColors.accent.opacity(0.10) : Color.clear)
-            )
-            .onHover { hovering in
-                isHovered = hovering
-            }
-    }
-}
-
-private extension View {
-    func lunaMacHover(cornerRadius: CGFloat = 7) -> some View {
-        modifier(LunaMacHoverModifier(cornerRadius: cornerRadius))
     }
 }
 #endif

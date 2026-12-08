@@ -327,7 +327,7 @@ struct LunaPairQRCodeSheet: View {
                                 .font(.title3.weight(.bold))
                                 .foregroundStyle(LunaColors.primaryText)
                             Text("现在手机 / iPad 和电脑已经建立端到端加密直连。")
-                                .font(.subheadline)
+                                .font(LunaTypography.cardBody)
                                 .foregroundStyle(LunaColors.secondaryText)
                         }
                         .padding(32)
@@ -336,7 +336,7 @@ struct LunaPairQRCodeSheet: View {
                     } else if isLoadingTicket && v3Ticket == nil {
                         VStack(spacing: 12) {
                             ProgressView()
-                            Text("正在生成 5 分钟一次性安全二维码与连接密钥…").font(.subheadline).foregroundStyle(LunaColors.secondaryText)
+                            Text("正在生成 5 分钟一次性安全二维码与连接密钥…").font(LunaTypography.cardBody).foregroundStyle(LunaColors.secondaryText)
                         }
                         .padding(36)
                     } else if let qrString = activeQRString, let cgImage = LunaPairQRCodeGenerator.renderCGImage(from: qrString, dimension: 560) {
@@ -408,21 +408,21 @@ struct LunaPairQRCodeSheet: View {
         VStack(spacing: 12) {
             if knowledgeCount > 0 || projectCount > 0 {
                 Label("会自动带上 \(knowledgeCount) 个知识库、\(projectCount) 个项目文件夹", systemImage: "folder.fill")
-                    .font(.caption).foregroundStyle(LunaColors.accent)
+                    .font(LunaTypography.meta).foregroundStyle(LunaColors.accent)
             }
             Image(decorative: cgImage, scale: 1.0).interpolation(.none).resizable().scaledToFit()
                 .frame(width: 210, height: 210).padding(16)
                 .background(Color.white, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(LunaColors.separator, lineWidth: 0.5))
             Text("打开手机或 iPad 上的 Luna Agent 扫一扫，3 秒建立加密直连。")
-                .font(.caption).foregroundStyle(LunaColors.primaryText).multilineTextAlignment(.center)
+                .font(LunaTypography.cardBody).foregroundStyle(LunaColors.primaryText).multilineTextAlignment(.center)
             HStack(spacing: 6) {
                 Circle().fill(LunaColors.success).frame(width: 7, height: 7)
                 Text(v3Ticket != nil ? "等待连接…（\(max(1, remainingSeconds)) 秒后自动换新）" : "等待手机 / iPad 连接…")
-                    .font(.caption2).foregroundStyle(LunaColors.secondaryText)
+                    .font(LunaTypography.meta).foregroundStyle(LunaColors.secondaryText)
             }
             Label("端到端加密 · 安全码 \(activeFingerprint)", systemImage: "lock.shield.fill")
-                .font(.caption2.monospaced()).foregroundStyle(LunaColors.success)
+                .font(LunaTypography.metaMedium.monospaced()).foregroundStyle(LunaColors.success)
         }
         .padding(16).frame(maxWidth: .infinity)
         .background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -434,21 +434,21 @@ struct LunaPairQRCodeSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 6) {
                 Image(systemName: "key.horizontal.fill")
-                    .font(.subheadline.weight(.semibold))
+                    .font(LunaTypography.sectionTitle)
                     .foregroundStyle(connectionKey != nil ? LunaColors.accent : LunaColors.warning)
                 Text("连接密钥（一次性配对口令）")
-                    .font(.subheadline.weight(.semibold))
+                    .font(LunaTypography.sectionTitle)
                     .foregroundStyle(LunaColors.primaryText)
             }
 
             if let connectionKey {
                 Text("5 分钟内有效，不方便扫码时复制到手机「设置 → 粘贴连接密钥」即可安全直连。")
-                    .font(.caption)
+                    .font(LunaTypography.cardBody)
                     .foregroundStyle(LunaColors.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
 
                 Text(connectionKey)
-                    .font(.system(.caption2, design: .monospaced))
+                    .font(LunaTypography.meta.monospaced())
                     .foregroundStyle(LunaColors.primaryText)
                     .lineLimit(4)
                     .truncationMode(.middle)

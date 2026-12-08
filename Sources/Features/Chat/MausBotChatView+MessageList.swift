@@ -1,6 +1,181 @@
 import SwiftUI
 
 extension LunaMausBotChatView {
+    #if os(macOS)
+    // MARK: - macOS 单行原生融合工具栏（52pt，与系统交通灯同行，主控严格 ≤3 组）
+
+    @ToolbarContentBuilder
+    var macUnifiedToolbarContent: some ToolbarContent {
+        ToolbarItemGroup(placement: .navigation) {
+            HStack(spacing: 8) {
+                if isPrimaryBotChat {
+                    Button {
+                        showAvatarSkinPicker = true
+                    } label: {
+                        LunaLivePrimaryBotAvatar(
+                            bot: bot,
+                            threadId: currentThreadId,
+                            progressSnapshot: progressSnapshot,
+                            isSending: threadState.isSending,
+                            size: 24
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help("切换主助手形象")
+                    .accessibilityLabel("切换主助手形象")
+                } else {
+                    LunaMausBotAvatar(bot: bot, size: 24)
+                }
+
+                Button {
+                    showThreadSwitcherSheet.toggle()
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(currentThreadTitle)
+                            .font(LunaTypography.pageTitle)
+                            .foregroundStyle(LunaColors.primaryText)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(LunaTypography.microSemibold)
+                            .foregroundStyle(LunaColors.secondaryText)
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                    .lunaMacHover(cornerRadius: 6)
+                }
+                .buttonStyle(.plain)
+                .help("切换或新建会话")
+                .accessibilityLabel("切换或新建会话")
+                .popover(isPresented: $showThreadSwitcherSheet, arrowEdge: .bottom) {
+                    LunaChatThreadSwitcherSheet(
+                        bot: bot, botDisplayName: botDisplayName, currentThreadId: currentThreadId,
+                        activeTasks: visibleThreadTasks, closedTasks: closedThreadTasks, hiddenProcessCount: hiddenProcessMessages.count,
+                        onSelectThread: { switchThread(to: $0); showThreadSwitcherSheet = false },
+                        onCloseTask: handleCloseThread, onReopenTask: handleReopenThread,
+                        onCreateNew: { showThreadSwitcherSheet = false; showNewTaskSheet = true },
+                        onInspectHiddenProcess: hiddenProcessMessages.isEmpty ? nil : { showThreadSwitcherSheet = false; showHiddenProcessSheet = true },
+                        onDismiss: { showThreadSwitcherSheet = false }
+                    )
+                    .frame(width: 340, height: 460)
+                }
+
+                Menu {
+                    Section("当前会话状态") {
+                        Text("上下文：\(contextDisplayState.summaryText)")
+                        Button {
+                            Task {
+                                let res = await maus.compactContext(botId: bot.id, threadId: currentThreadId)
+                                showContextToast(.init(message: res.message, isError: !res.ok))
+                            }
+                        } label: {
+                            Label("整理压缩上下文", systemImage: "arrow.down.right.and.arrow.up.left")
+                        }
+                        if !currentThreadId.isEmpty {
+                            Button {
+                                LunaClipboard.copy(currentThreadId)
+                                showContextToast(.init(message: "已复制会话编号", isError: false))
+                            } label: {
+                                Label("复制会话编号", systemImage: "doc.on.doc")
+                            }
+                        }
+                    }
+
+                    if workspaceMode != .standard || !isWorkspaceModeAuto {
+                        Section("专属界面") {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    workspaceModeStore.setSessionOverride(nil, for: currentThreadId, previousMode: workspaceMode)
+                                }
+                            } label: {
+                                Label("自动跟随场景（推荐）", systemImage: isWorkspaceModeAuto ? "checkmark" : "sparkles")
+                            }
+                            if workspaceMode != .standard {
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.2)) {
+                                        workspaceModeStore.setSessionOverride(.standard, for: currentThreadId, previousMode: workspaceMode)
+                                    }
+                                } label: {
+                                    Label("暂时收起专属界面", systemImage: !isWorkspaceModeAuto && workspaceMode == .standard ? "checkmark" : "bubble.left.and.bubble.right")
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(LunaColors.secondaryText)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                        .lunaMacHover(cornerRadius: 6)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .help("会话详情与操作")
+            }
+        }
+
+        ToolbarItemGroup(placement: .primaryAction) {
+            // 1. 模型快切胶囊（原地轻浮层）
+            Button {
+                showQuickModelPicker.toggle()
+            } label: {
+                HStack(spacing: 5) {
+                    Circle().fill(LunaColors.accent).frame(width: 5, height: 5)
+                    Text(bot.modelDisplayText)
+                        .font(LunaTypography.metaMedium.monospaced())
+                        .foregroundStyle(LunaColors.primaryText)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(LunaColors.surfaceElevated, in: Capsule())
+                .overlay(Capsule().strokeBorder(LunaColors.separator, lineWidth: 0.5))
+                .frame(maxWidth: 140)
+            }
+            .buttonStyle(.plain)
+            .help("快速切换模型")
+            .accessibilityLabel("快速切换模型")
+            .popover(isPresented: $showQuickModelPicker, arrowEdge: .bottom) {
+                LunaQuickModelPickerSheet(
+                    bot: bot,
+                    threadId: currentThreadId,
+                    onModelChanged: { msg in showNoModelGuideBanner = false; showContextToast(.init(message: msg, isError: false)) },
+                    onOpenFullEditor: { showQuickModelPicker = false; showModelEditor = true }
+                )
+                .frame(width: 320, height: 420)
+            }
+
+            // 2. 紧凑网络红绿灯
+            if embedded {
+                LunaNetworkTrafficLightButton()
+            }
+
+            // 3. 通知铃铛 + 右侧双栏开关
+            if embedded {
+                LunaNotificationBellButton(bindGlobalPopover: AppRouter.shared.selectedTab == .inbox)
+            }
+
+            Button {
+                withAnimation(LunaMotion.snappy) {
+                    AppRouter.shared.showChatInspector.toggle()
+                }
+            } label: {
+                Image(systemName: "sidebar.right")
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(AppRouter.shared.showChatInspector ? LunaColors.accent : LunaColors.secondaryText)
+                    .frame(width: 26, height: 26)
+                    .background(AppRouter.shared.showChatInspector ? LunaColors.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .contentShape(Rectangle())
+                    .lunaMacHover(cornerRadius: 6)
+            }
+            .buttonStyle(.plain)
+            .help("展开 / 收起右侧双栏 (⌘\\)")
+            .accessibilityLabel("右侧双栏详情")
+        }
+    }
+    #endif
+
     // MARK: - 顶部紧凑悬浮信息舱
 
     var compactHeaderBar: some View {
@@ -680,6 +855,10 @@ struct LunaChatMessageRowView: View, Equatable {
     let onDismissFallbackConfirm: (String) -> Void
     let onFocusComposer: () -> Void
 
+    #if os(macOS)
+    @State private var isHovered = false
+    #endif
+
     static func == (lhs: LunaChatMessageRowView, rhs: LunaChatMessageRowView) -> Bool {
         lhs.msg == rhs.msg
             && lhs.attachedWidgets == rhs.attachedWidgets
@@ -768,14 +947,16 @@ struct LunaChatMessageRowView: View, Equatable {
             } else if hasVisible {
                 #if os(iOS)
                 let visualPad: CGFloat = 4
+                let rowHPad: CGFloat = 16
                 #else
-                let visualPad: CGFloat = 12
+                let visualPad: CGFloat = 18
+                let rowHPad: CGFloat = 24
                 #endif
 
                 VStack(alignment: msg.isUser ? .trailing : .leading, spacing: 6) {
                     if !msg.isUser, !isStreamingMsg, let record = processRecord {
                         LunaCompletedProcessStrip(record: record, isExpanded: isDigestExpanded, onToggle: onToggleDigest)
-                            .padding(.horizontal, 16)
+                            .padding(.horizontal, rowHPad)
                     }
 
                     if !cached.images.isEmpty {
@@ -790,7 +971,7 @@ struct LunaChatMessageRowView: View, Equatable {
                                         }
                                     }
                             }
-                        }.padding(.horizontal, 16)
+                        }.padding(.horizontal, rowHPad)
                     }
 
                     if !cached.otherFiles.isEmpty {
@@ -803,11 +984,11 @@ struct LunaChatMessageRowView: View, Equatable {
                                         contextMenuContent(id: msg.id, senderLabel: msg.isUser ? "我" : botDisplayName, text: quoteFallbackText)
                                     }
                                 }
-                        }.padding(.horizontal, 16)
+                        }.padding(.horizontal, rowHPad)
                     }
 
                     if !msg.isUser, !isStreamingMsg, activeWorkspaceMode == .businessFinance, let fs = LunaFinanceReplyParser.parse(text: renderedText) {
-                        LunaFinanceHighlightCard(summary: fs).padding(.horizontal, 16)
+                        LunaFinanceHighlightCard(summary: fs).padding(.horizontal, rowHPad)
                     }
 
                     ForEach(cached.segments) { segment in
@@ -815,6 +996,17 @@ struct LunaChatMessageRowView: View, Equatable {
                         case .text(_, let textBlocks):
                             if msg.isUser {
                                 HStack(alignment: .top, spacing: 8) {
+                                    #if os(macOS)
+                                    Spacer(minLength: 100)
+                                    let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    LunaMarkdownView(blocks: textBlocks, isUser: true, isStreaming: isStreamingMsg)
+                                        .equatable()
+                                        .padding(.horizontal, 14).padding(.vertical, 10)
+                                        .background(LunaColors.surfaceSecondary, in: shape)
+                                        .overlay(shape.strokeBorder(LunaColors.rimTop, lineWidth: 0.5))
+                                        .frame(maxWidth: 560, alignment: .trailing)
+                                        .contextMenu { contextMenuContent(id: msg.id, senderLabel: "我", text: renderedText) }
+                                    #else
                                     Spacer(minLength: 40)
                                     let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
                                     LunaMarkdownView(blocks: textBlocks, isUser: true, isStreaming: isStreamingMsg)
@@ -823,10 +1015,18 @@ struct LunaChatMessageRowView: View, Equatable {
                                         .background(LunaColors.surfaceSecondary, in: shape)
                                         .overlay(shape.strokeBorder(LunaColors.rimTop, lineWidth: 0.5))
                                         .contextMenu { contextMenuContent(id: msg.id, senderLabel: "我", text: renderedText) }
-                                }.padding(.horizontal, 16)
+                                    #endif
+                                }.padding(.horizontal, rowHPad)
                             } else {
                                 let isFirstTextSegment = cached.segments.first?.id == segment.id
-                                HStack(alignment: .top, spacing: isPrimaryBotChat ? 9 : 12) {
+                                #if os(macOS)
+                                let avatarSize: CGFloat = 28
+                                let avatarSpacing: CGFloat = 12
+                                #else
+                                let avatarSize: CGFloat = 26
+                                let avatarSpacing: CGFloat = isPrimaryBotChat ? 9 : 12
+                                #endif
+                                HStack(alignment: .top, spacing: avatarSpacing) {
                                     if isPrimaryBotChat {
                                         if isFirstTextSegment {
                                             LunaLivePrimaryBotAvatar(
@@ -835,13 +1035,13 @@ struct LunaChatMessageRowView: View, Equatable {
                                                 progressSnapshot: isStreamingMsg ? progressSnapshot : nil,
                                                 isSending: false,
                                                 overrideState: (isStreamingMsg || (isLatestAssistant && primaryAvatarLiveState == .done)) ? primaryAvatarLiveState : .idle,
-                                                size: 26,
+                                                size: avatarSize,
                                                 animated: isStreamingMsg || isLatestAssistant,
                                                 showStatusRing: isStreamingMsg || isLatestAssistant
                                             )
                                             .padding(.top, 1)
                                         } else {
-                                            Color.clear.frame(width: 26, height: 1)
+                                            Color.clear.frame(width: avatarSize, height: 1)
                                         }
                                     } else {
                                         RoundedRectangle(cornerRadius: 1, style: .continuous).fill(LunaColors.accent).frame(width: 2).padding(.vertical, 2)
@@ -850,7 +1050,7 @@ struct LunaChatMessageRowView: View, Equatable {
                                         .equatable()
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                 }
-                                .padding(.horizontal, 16).padding(.vertical, 2)
+                                .padding(.horizontal, rowHPad).padding(.vertical, 2)
                                 .contextMenu { contextMenuContent(id: msg.id, senderLabel: botDisplayName, text: renderedText) }
                             }
                         case .visual(_, let visualBlock):
@@ -863,7 +1063,7 @@ struct LunaChatMessageRowView: View, Equatable {
                     if !cached.markdownDocs.isEmpty {
                         LunaInlineMarkdownPreviewStrip(documents: cached.markdownDocs, isStreamingParent: isStreamingMsg)
                             .equatable()
-                            .padding(.horizontal, 16)
+                            .padding(.horizontal, rowHPad)
                             .padding(.top, 2)
                     }
 
@@ -872,7 +1072,7 @@ struct LunaChatMessageRowView: View, Equatable {
                         LunaMeetingStructuredCard(data: minutes, isBusy: isComposerLocked) { items in
                             let numbered = items.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
                             onSendWorkspaceQuickCommand("请帮我把以下勾选的会议待办同步到任务中心，并确认每一项的负责人与截止时间：\n\(numbered)")
-                        }.padding(.horizontal, 16)
+                        }.padding(.horizontal, rowHPad)
                     }
 
                     if !nonPureAttachedWidgets.isEmpty {
@@ -888,7 +1088,7 @@ struct LunaChatMessageRowView: View, Equatable {
                                 .id(LunaInlineWidgetLayout.widgetAnchorId(for: widgetMsg.id))
                             }
                         }
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, rowHPad - 4)
                         .padding(.top, 2)
                     }
 
@@ -913,37 +1113,62 @@ struct LunaChatMessageRowView: View, Equatable {
                                 onSendWorkspaceQuickCommand(reply)
                             }
                         )
-                        .padding(.horizontal, 16)
+                        .padding(.horizontal, rowHPad)
+                        #if os(macOS)
+                        .padding(.leading, isPrimaryBotChat ? 40 : 14)
+                        #else
                         .padding(.leading, isPrimaryBotChat ? 35 : 14)
+                        #endif
                         .padding(.top, 2)
                     }
 
                     let canQuickQuote = !isStreamingMsg && !quoteFallbackText.isEmpty
+                    #if os(macOS)
+                    let showMacHoverActions = isHovered || isQuoted || isCopied
+                    #endif
                     HStack(alignment: .center, spacing: 8) {
                         if msg.isUser { Spacer(minLength: 12) }
                         Text(msg.createdDate.formatted(date: .omitted, time: .shortened))
-                            .font(.system(.caption, design: .monospaced))
+                            .font(LunaTypography.microMono)
                             .foregroundStyle(LunaColors.tertiaryText)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
                         if canQuickQuote {
-                            LunaMessageQuickQuoteButton(isQuoted: isQuoted) {
-                                onQuickQuote(msg.id, msg.isUser ? "我" : botDisplayName, quoteFallbackText)
+                            HStack(spacing: 6) {
+                                LunaMessageQuickQuoteButton(isQuoted: isQuoted) {
+                                    onQuickQuote(msg.id, msg.isUser ? "我" : botDisplayName, quoteFallbackText)
+                                }
+                                LunaMessageQuickCopyButton(textToCopy: quoteFallbackText)
                             }
-                            LunaMessageQuickCopyButton(textToCopy: quoteFallbackText)
+                            #if os(macOS)
+                            .opacity(showMacHoverActions ? 1 : 0)
+                            .allowsHitTesting(showMacHoverActions)
+                            .animation(.easeOut(duration: 0.12), value: showMacHoverActions)
+                            #endif
                         }
                         if isCopied {
                             Text("已复制")
-                                .font(.caption2)
+                                .font(LunaTypography.micro)
                                 .foregroundStyle(LunaColors.accent)
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: msg.isUser ? .trailing : .leading)
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, rowHPad)
+                    #if os(macOS)
+                    .padding(.leading, msg.isUser ? 0 : (isPrimaryBotChat ? 40 : 14))
+                    #else
                     .padding(.leading, msg.isUser ? 0 : (isPrimaryBotChat ? 35 : 14))
+                    #endif
                 }
+                #if os(macOS)
+                .onHover { hovering in
+                    withAnimation(.easeOut(duration: 0.12)) {
+                        isHovered = hovering
+                    }
+                }
+                #endif
             }
         }
     }

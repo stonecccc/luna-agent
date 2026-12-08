@@ -184,6 +184,49 @@ struct LunaChatComposerBar: View {
     }
     private var canSend: Bool { hasDraftContent && !isUploading && !isSending }
 
+    @ViewBuilder
+    private var composerTextField: some View {
+        #if os(macOS)
+        TextField(placeholder, text: $draftText, axis: .vertical)
+            .lineLimit(1...6)
+            .textFieldStyle(.plain)
+            .font(LunaTypography.chatBody)
+            .foregroundStyle(LunaColors.primaryText)
+            .frame(minHeight: 38)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 5)
+            .focused($composerFocused)
+            .onKeyPress(keys: [.return]) { press in
+                guard !isIMEMarkedTextActive else { return .ignored }
+                if router.macReturnSendsMessage {
+                    if press.modifiers.contains(.shift) {
+                        return .ignored
+                    }
+                    if press.modifiers.isEmpty || press.modifiers.contains(.command) {
+                        guard canSend else { return .handled }
+                        sendNow()
+                        return .handled
+                    }
+                } else if press.modifiers.contains(.command) {
+                    guard canSend else { return .handled }
+                    sendNow()
+                    return .handled
+                }
+                return .ignored
+            }
+        #else
+        TextField(placeholder, text: $draftText, axis: .vertical)
+            .lineLimit(1...5)
+            .textFieldStyle(.plain)
+            .font(.subheadline)
+            .foregroundStyle(LunaColors.primaryText)
+            .frame(minHeight: 34)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 5)
+            .focused($composerFocused)
+        #endif
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             if let quote = pendingQuote {
@@ -215,7 +258,9 @@ struct LunaChatComposerBar: View {
             HStack(alignment: .bottom, spacing: 8) {
                 Menu {
                     Button { showPhotoPicker = true } label: { Label("从相册选照片或视频", systemImage: "photo.on.rectangle.angled") }
+                    #if !os(macOS)
                     Button { showCameraPicker = true } label: { Label("拍照发送", systemImage: "camera") }
+                    #endif
                     Button { showFileImporter = true } label: { Label("选择文件或视频", systemImage: "paperclip") }
                 } label: {
                     Image(systemName: "plus").font(.body.weight(.medium)).foregroundStyle(LunaColors.secondaryText)
@@ -237,31 +282,17 @@ struct LunaChatComposerBar: View {
                     .accessibilityLabel("点名指定某位同事")
                 }
 
-                TextField(placeholder, text: $draftText, axis: .vertical)
-                    .lineLimit(1...5).textFieldStyle(.plain)
-                    .font(.subheadline).foregroundStyle(LunaColors.primaryText)
-                    .frame(minHeight: 34)
-                    .padding(.horizontal, 4).padding(.vertical, 5).focused($composerFocused)
-                    #if os(macOS)
-                    .onKeyPress(keys: [.return]) { press in
-                        guard !isIMEMarkedTextActive else { return .ignored }
-                        if router.macReturnSendsMessage {
-                            if press.modifiers.contains(.shift) {
-                                return .ignored
-                            }
-                            if press.modifiers.isEmpty || press.modifiers.contains(.command) {
-                                guard canSend else { return .handled }
-                                sendNow()
-                                return .handled
-                            }
-                        } else if press.modifiers.contains(.command) {
-                            guard canSend else { return .handled }
-                            sendNow()
-                            return .handled
-                        }
-                        return .ignored
-                    }
-                    #endif
+                composerTextField
+
+                #if os(macOS)
+                if !isBusy {
+                    Text(router.macReturnSendsMessage ? "↩ 发送 · ⇧↩ 换行" : "⌘↩ 发送")
+                        .font(LunaTypography.micro)
+                        .foregroundStyle(LunaColors.tertiaryText)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.trailing, 2)
+                }
+                #endif
 
                 if isBusy && !hasDraftContent {
                     Button(action: onInterrupt) {
@@ -297,6 +328,24 @@ struct LunaChatComposerBar: View {
                     #endif
                 }
             }
+            #if os(macOS)
+            .padding(.horizontal, 12).padding(.vertical, 9)
+            .background(LunaColors.surfacePrimary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(
+                        isDropTargeted ? LunaColors.accent : (composerFocused ? LunaColors.accent.opacity(0.55) : LunaColors.rimTop),
+                        lineWidth: isDropTargeted ? 1.8 : 0.5
+                    )
+                    .animation(LunaMotion.snappy, value: composerFocused)
+                    .animation(LunaMotion.snappy, value: isDropTargeted)
+            )
+            .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+                handleMacDroppedProviders(providers)
+            }
+            .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
+            .padding(.horizontal, 24).padding(.top, 8).padding(.bottom, 14)
+            #else
             .padding(.horizontal, 10).padding(.vertical, 7)
             .background(LunaColors.glassSurface, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
@@ -309,13 +358,9 @@ struct LunaChatComposerBar: View {
                     .animation(LunaMotion.snappy, value: composerFocused)
                     .animation(LunaMotion.snappy, value: isDropTargeted)
             )
-            #if os(macOS)
-            .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
-                handleMacDroppedProviders(providers)
-            }
-            #endif
             .shadow(color: .black.opacity(0.28), radius: 14, y: 6)
             .padding(.horizontal, 14).padding(.top, 6).padding(.bottom, 10)
+            #endif
         }
         .frame(maxWidth: .infinity)
         .fixedSize(horizontal: false, vertical: true)
