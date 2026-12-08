@@ -30,8 +30,16 @@ struct MacChatCanvasView: View {
     @State private var sendErrorNotice: String? = nil
     @State private var toastNotice: (text: String, isError: Bool)? = nil
     @State private var toastDismissTask: Task<Void, Never>? = nil
-    @State private var isNearBottom = true
+    @State private var focusState: LunaChatScrollFocusState = .followingBottom
+    @State private var isUserScrolling = false
+    @State private var lastDistanceFromBottom: CGFloat = 0
+    @State private var unreadBelowCount = 0
+    @State private var knownMessageIds: [String] = []
+    @State private var lastStreamAutoScrollAt: Date = .distantPast
+    @State private var programmaticScrollUntil: Date = .distantPast
+    @State private var pendingScrollCommand: MacChatScrollCommand? = nil
     @State private var highlightedWidgetId: String? = nil
+    @State private var widgetHighlightTask: Task<Void, Never>? = nil
     @State private var workingStartedAt: Date? = nil
     @State private var dismissedInterruptedSignature: String? = nil
 
@@ -203,7 +211,7 @@ struct MacChatCanvasView: View {
 
             // 底部 36pt 羽化渐隐遮罩 + 居中悬浮光学输入舱
             VStack(spacing: 0) {
-                if !isNearBottom && !messages.isEmpty {
+                if focusState != .followingBottom && !messages.isEmpty {
                     scrollToBottomButton
                         .padding(.bottom, 10)
                         .transition(.opacity.combined(with: .scale(scale: 0.92)))
@@ -243,6 +251,10 @@ struct MacChatCanvasView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: "\(bot.id)|\(currentThreadId)") {
+            focusState = .followingBottom
+            unreadBelowCount = 0
+            visibleWindowSize = LunaChatPaginationPolicy.defaultPageSize
+            knownMessageIds = messages.map(\.id)
             await maus.loadMessages(threadId: currentThreadId, limit: visibleWindowSize)
             maus.startEventStreamIfNeeded()
         }
@@ -404,7 +416,15 @@ struct MacChatCanvasView: View {
                         HStack {
                             Spacer()
                             Button("加载更早的 \(min(earlierHiddenCount, 30)) 条消息") {
+                                let anchorId = displayedMessages.first?.id
+                                focusState = .readingHistory
                                 visibleWindowSize += 30
+                                if let anchorId {
+                                    DispatchQueue.main.async {
+                                        programmaticScrollUntil = Date().addingTimeInterval(0.2)
+                                        proxy.scrollTo(anchorId, anchor: .top)
+                                    }
+                                }
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
@@ -414,21 +434,18 @@ struct MacChatCanvasView: View {
                         .padding(.bottom, 10)
                     }
 
-                    let slice = Array(displayedMessages)
+                    let rowItems = buildMacRowItems(from: Array(displayedMessages))
                     let supersededIds = supersededWidgetIds
                     let allowEnglishMap = allowEnglishByMessageId
 
-                    ForEach(slice.indices, id: \.self) { index in
-                        let msg = slice[index]
-                        let prev = index > 0 ? slice[index - 1] : nil
-                        let topSpacing: CGFloat = (prev == nil) ? 20 : ((prev!.isUser && !msg.isUser) ? 16 : 26)
+                    ForEach(rowItems) { item in
                         messageItemView(
-                            msg: msg,
-                            allowPureEnglish: allowEnglishMap[msg.id] ?? false,
-                            isSuperseded: supersededIds.contains(msg.id)
+                            msg: item.message,
+                            allowPureEnglish: allowEnglishMap[item.message.id] ?? false,
+                            isSuperseded: supersededIds.contains(item.message.id)
                         )
-                        .id(msg.id)
-                        .padding(.top, topSpacing)
+                        .id(item.id)
+                        .padding(.top, item.topSpacing)
                     }
 
                     if threadState.activeStreamBubble.hasVisibleStreamingText {
@@ -466,35 +483,111 @@ struct MacChatCanvasView: View {
                     Color.clear
                         .frame(height: 1)
                         .id("mac-chat-bottom-anchor")
-                        .onAppear { isNearBottom = true }
-                        .onDisappear { isNearBottom = false }
                 }
                 .frame(maxWidth: MacTypography.readingColumnMaxWidth)
                 .padding(.horizontal, MacTypography.readingHorizontalPadding)
                 .frame(maxWidth: .infinity)
             }
             .contentMargins(.bottom, 132, for: .scrollContent)
-            .onChange(of: messages.count) { _, _ in
-                if isNearBottom {
+            .modifier(
+                MacScrollFocusObserverModifier(
+                    focusState: $focusState,
+                    isUserScrolling: $isUserScrolling,
+                    lastDistanceFromBottom: $lastDistanceFromBottom,
+                    programmaticScrollUntil: programmaticScrollUntil,
+                    onReattachedToBottom: {
+                        unreadBelowCount = 0
+                        if visibleWindowSize > LunaChatPaginationPolicy.defaultPageSize {
+                            visibleWindowSize = LunaChatPaginationPolicy.defaultPageSize
+                        }
+                    }
+                )
+            )
+            .onChange(of: messages.map(\.id)) { _, newIds in
+                let delta = LunaChatCollectionAnchorPolicy.appendedTailMessageCount(
+                    oldMessageIds: knownMessageIds,
+                    newMessageIds: newIds
+                )
+                let oldTotal = knownMessageIds.count
+                knownMessageIds = newIds
+
+                guard delta > 0 else { return }
+                if focusState != .followingBottom {
+                    // 阅读历史 / 定位卡片态：同步扩容滑窗不裁头、累加未读计数，绝对不抢跳！
+                    visibleWindowSize = LunaChatCollectionAnchorPolicy.reconcileVisibleWindow(
+                        currentWindow: visibleWindowSize,
+                        defaultPageSize: LunaChatPaginationPolicy.defaultPageSize,
+                        oldTotal: oldTotal,
+                        newTotal: newIds.count,
+                        focusState: focusState
+                    )
+                    unreadBelowCount += delta
+                } else if LunaChatCollectionAnchorPolicy.shouldAutoFollowOnTailEvent(
+                    focusState: focusState,
+                    isUserInteracting: isUserScrolling
+                ) {
+                    programmaticScrollUntil = Date().addingTimeInterval(0.28)
                     withAnimation(.easeOut(duration: 0.16)) {
                         proxy.scrollTo("mac-chat-bottom-anchor", anchor: .bottom)
                     }
                 }
             }
             .onChange(of: threadState.activeStreamBubble.displayedCharCount) { _, _ in
-                if isNearBottom {
+                guard LunaChatCollectionAnchorPolicy.shouldAutoFollowOnTailEvent(
+                    focusState: focusState,
+                    isUserInteracting: isUserScrolling
+                ) else { return }
+                let now = Date()
+                guard now.timeIntervalSince(lastStreamAutoScrollAt) >= 0.12 else { return }
+                lastStreamAutoScrollAt = now
+                programmaticScrollUntil = now.addingTimeInterval(0.14)
+                proxy.scrollTo("mac-chat-bottom-anchor", anchor: .bottom)
+            }
+            .onAppear {
+                knownMessageIds = messages.map(\.id)
+                if focusState == .followingBottom {
+                    programmaticScrollUntil = Date().addingTimeInterval(0.25)
                     proxy.scrollTo("mac-chat-bottom-anchor", anchor: .bottom)
                 }
             }
-            .onAppear {
-                proxy.scrollTo("mac-chat-bottom-anchor", anchor: .bottom)
-            }
-            .onReceive(NotificationCenter.default.publisher(for: .macChatScrollToBottom)) { _ in
-                withAnimation(.easeOut(duration: 0.2)) {
-                    proxy.scrollTo("mac-chat-bottom-anchor", anchor: .bottom)
+            .onChange(of: pendingScrollCommand) { _, cmd in
+                guard let cmd else { return }
+                switch cmd.target {
+                case .bottom(let animated):
+                    focusState = LunaChatCollectionAnchorPolicy.nextFocusStateOnUserSendOrJumpBottom()
+                    unreadBelowCount = 0
+                    programmaticScrollUntil = Date().addingTimeInterval(animated ? 0.35 : 0.18)
+                    if animated {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            proxy.scrollTo("mac-chat-bottom-anchor", anchor: .bottom)
+                        }
+                    } else {
+                        proxy.scrollTo("mac-chat-bottom-anchor", anchor: .bottom)
+                    }
+                case .message(let targetId, let anchor, let animated):
+                    programmaticScrollUntil = Date().addingTimeInterval(animated ? 0.35 : 0.18)
+                    if animated {
+                        withAnimation(.easeInOut(duration: 0.24)) {
+                            proxy.scrollTo(targetId, anchor: anchor)
+                        }
+                    } else {
+                        proxy.scrollTo(targetId, anchor: anchor)
+                    }
                 }
             }
         }
+    }
+
+    private func buildMacRowItems(from slice: [LunaMausMessage]) -> [MacChatRowItem] {
+        var result: [MacChatRowItem] = []
+        result.reserveCapacity(slice.count)
+        for index in slice.indices {
+            let msg = slice[index]
+            let prev = index > 0 ? slice[index - 1] : nil
+            let topSpacing: CGFloat = (prev == nil) ? 20 : ((prev!.isUser && !msg.isUser) ? 16 : 26)
+            result.append(MacChatRowItem(message: msg, topSpacing: topSpacing))
+        }
+        return result
     }
 
     private func messageItemView(
@@ -555,8 +648,7 @@ struct MacChatCanvasView: View {
 
         if let target = pendingWidgets.last {
             Button {
-                highlightedWidgetId = target.message.id
-                NotificationCenter.default.post(name: .macChatScrollToBottom, object: nil)
+                locatePendingWidget(messageId: target.message.id)
             } label: {
                 HStack(spacing: 6) {
                     Circle().fill(MacNativeColors.systemOrange).frame(width: 6, height: 6)
@@ -642,17 +734,45 @@ struct MacChatCanvasView: View {
     }
 
     private var scrollToBottomButton: some View {
-        Button {
-            NotificationCenter.default.post(name: .macChatScrollToBottom, object: nil)
+        let isStreamingOrBusy = isThreadBusy || threadState.activeStreamBubble.hasVisibleStreamingText
+        let pillText = LunaChatCollectionAnchorPolicy.scrollToBottomPillText(
+            unreadCount: unreadBelowCount,
+            isStreamingOrWorking: isStreamingOrBusy
+        )
+        return Button {
+            pendingScrollCommand = MacChatScrollCommand(target: .bottom(animated: true))
         } label: {
-            Image(systemName: "chevron.down")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(MacNativeColors.label)
-                .frame(width: 30, height: 30)
-                .macFloatingControlSurface(in: Circle())
+            if let pillText {
+                HStack(spacing: 6) {
+                    if unreadBelowCount > 0 {
+                        Circle()
+                            .fill(Color.accentColor)
+                            .frame(width: 6, height: 6)
+                    } else if isStreamingOrBusy {
+                        Circle()
+                            .fill(MacNativeColors.systemBlue)
+                            .frame(width: 6, height: 6)
+                    }
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(MacNativeColors.label)
+                    Text(pillText)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(MacNativeColors.label)
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 32)
+                .macFloatingControlSurface(in: Capsule())
+            } else {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(MacNativeColors.label)
+                    .frame(width: 32, height: 32)
+                    .macFloatingControlSurface(in: Circle())
+            }
         }
         .buttonStyle(.plain)
-        .help("回到底部")
+        .help(pillText ?? "回到底部")
     }
 
     // MARK: - 纯原生 Unified Toolbar（严格 ≤3 组，零灰圆盘，零越界高度）
@@ -815,8 +935,36 @@ struct MacChatCanvasView: View {
             sendErrorNotice = err
             return err
         }
-        NotificationCenter.default.post(name: .macChatScrollToBottom, object: nil)
+        pendingScrollCommand = MacChatScrollCommand(target: .bottom(animated: true))
         return nil
+    }
+
+    private func locatePendingWidget(messageId: String) {
+        focusState = LunaChatCollectionAnchorPolicy.nextFocusStateOnLocateAnchor()
+        var needsWindowExpand = false
+        if let idx = messages.firstIndex(where: { $0.id == messageId }) {
+            let needed = messages.count - idx + 20
+            if needed > visibleWindowSize {
+                visibleWindowSize = needed
+                needsWindowExpand = true
+            }
+        }
+        highlightedWidgetId = messageId
+        widgetHighlightTask?.cancel()
+        widgetHighlightTask = Task { @MainActor in
+            if needsWindowExpand {
+                try? await Task.sleep(for: .milliseconds(80))
+                guard !Task.isCancelled else { return }
+            }
+            pendingScrollCommand = MacChatScrollCommand(
+                target: .message(id: messageId, anchor: .center, animated: true)
+            )
+            try? await Task.sleep(for: .milliseconds(1200))
+            guard !Task.isCancelled else { return }
+            if highlightedWidgetId == messageId {
+                highlightedWidgetId = nil
+            }
+        }
     }
 
     private func showToast(_ text: String, isError: Bool) {
@@ -834,7 +982,91 @@ struct MacChatCanvasView: View {
     }
 }
 
-private extension Notification.Name {
-    static let macChatScrollToBottom = Notification.Name("luna.mac.chat.scrollToBottom")
+private struct MacChatRowItem: Identifiable {
+    let message: LunaMausMessage
+    let topSpacing: CGFloat
+    var id: String { message.id }
+}
+
+private struct MacChatScrollCommand: Equatable {
+    enum Target: Equatable {
+        case bottom(animated: Bool)
+        case message(id: String, anchor: UnitPoint, animated: Bool)
+    }
+    let id = UUID()
+    let target: Target
+}
+
+private struct MacScrollMetrics: Equatable {
+    let offsetY: CGFloat
+    let distanceFromBottom: CGFloat
+}
+
+private struct MacScrollFocusObserverModifier: ViewModifier {
+    @Binding var focusState: LunaChatScrollFocusState
+    @Binding var isUserScrolling: Bool
+    @Binding var lastDistanceFromBottom: CGFloat
+    let programmaticScrollUntil: Date
+    let onReattachedToBottom: () -> Void
+
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, *) {
+            content
+                .defaultScrollAnchor(.bottom, for: .initialOffset)
+                .onScrollPhaseChange { _, newPhase in
+                    let active = (newPhase == .tracking || newPhase == .interacting || newPhase == .decelerating)
+                    isUserScrolling = active
+                    if newPhase == .idle, Date() >= programmaticScrollUntil {
+                        let next = LunaChatCollectionAnchorPolicy.nextFocusStateOnUserScroll(
+                            current: focusState,
+                            distanceFromBottom: lastDistanceFromBottom,
+                            upwardDelta: 0,
+                            isUserInteracting: false,
+                            isSettled: true
+                        )
+                        if next != focusState {
+                            focusState = next
+                            if next == .followingBottom {
+                                onReattachedToBottom()
+                            }
+                        }
+                    }
+                }
+                .onScrollGeometryChange(for: MacScrollMetrics.self) { geo in
+                    let distance = LunaChatCollectionAnchorPolicy.distanceFromBottom(
+                        contentHeight: geo.contentSize.height,
+                        contentOffsetY: geo.contentOffset.y,
+                        viewportHeight: geo.containerSize.height,
+                        bottomInset: geo.contentInsets.bottom
+                    )
+                    return MacScrollMetrics(
+                        offsetY: geo.contentOffset.y,
+                        distanceFromBottom: distance
+                    )
+                } action: { old, new in
+                    lastDistanceFromBottom = new.distanceFromBottom
+                    guard Date() >= programmaticScrollUntil else { return }
+                    let upwardDelta = max(0, old.offsetY - new.offsetY)
+                    // 涵盖触控板拖拽与离散鼠标滚轮上滚
+                    let effectiveUserScrolling = isUserScrolling || upwardDelta > LunaChatCollectionAnchorPolicy.leaveBottomUpwardDelta
+                    let next = LunaChatCollectionAnchorPolicy.nextFocusStateOnUserScroll(
+                        current: focusState,
+                        distanceFromBottom: new.distanceFromBottom,
+                        upwardDelta: upwardDelta,
+                        isUserInteracting: effectiveUserScrolling,
+                        isSettled: !effectiveUserScrolling
+                    )
+                    if next != focusState {
+                        focusState = next
+                        if next == .followingBottom {
+                            onReattachedToBottom()
+                        }
+                    }
+                }
+        } else {
+            content
+                .defaultScrollAnchor(.bottom)
+        }
+    }
 }
 #endif

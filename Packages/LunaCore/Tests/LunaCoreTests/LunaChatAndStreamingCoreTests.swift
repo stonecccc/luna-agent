@@ -184,4 +184,108 @@ struct LunaChatAndStreamingCoreTests {
         #expect(LunaWidgetSettledPolicyCore.isCancelled(serverStatus: "canceled") == true)
         #expect(LunaWidgetSettledPolicyCore.isCancelled(serverStatus: "submitted") == false)
     }
+
+    @Test("三态滚动状态机：主动上滑 >16pt 瞬间脱锁，且 24~60pt 滞回带不磁吸回拉")
+    func scrollFocusStateUpwardEscapeAndHysteresis() {
+        // 1. 轻滑 20pt（即使离底仅 20pt，远小于 60pt），因为上滑 >16pt 立刻脱锁进入 readingHistory
+        let escaped = LunaChatCollectionAnchorPolicy.nextFocusStateOnUserScroll(
+            current: .followingBottom,
+            distanceFromBottom: 20,
+            upwardDelta: 20,
+            isUserInteracting: true,
+            isSettled: false
+        )
+        #expect(escaped == .readingHistory)
+
+        // 2. 停留在 40pt 处松手静止：因为 >24pt（reattachBottomDistance），绝不被磁吸拉回 followingBottom
+        let stayedReading = LunaChatCollectionAnchorPolicy.nextFocusStateOnUserScroll(
+            current: .readingHistory,
+            distanceFromBottom: 40,
+            upwardDelta: 0,
+            isUserInteracting: false,
+            isSettled: true
+        )
+        #expect(stayedReading == .readingHistory)
+
+        // 3. 主动向下滑回到离底 18pt（<=24pt）并静止：重新贴底跟随
+        let reattached = LunaChatCollectionAnchorPolicy.nextFocusStateOnUserScroll(
+            current: .readingHistory,
+            distanceFromBottom: 18,
+            upwardDelta: -22,
+            isUserInteracting: false,
+            isSettled: true
+        )
+        #expect(reattached == .followingBottom)
+    }
+
+    @Test("三态滚动状态机：点状态栏回顶、待确认定位、发消息与尾事件跟底门禁")
+    func scrollFocusStateTransitionsAndTailGuards() {
+        // 点状态栏回顶 -> 锁死阅读态，流式吐字与新消息不准跟底
+        let topState = LunaChatCollectionAnchorPolicy.nextFocusStateOnStatusBarScrollToTop()
+        #expect(topState == .readingHistory)
+        #expect(LunaChatCollectionAnchorPolicy.shouldAutoFollowOnTailEvent(focusState: topState, isUserInteracting: false) == false)
+        #expect(LunaChatCollectionAnchorPolicy.shouldFollowAfterThreadHydration(focusState: topState, hasUserScrolledUp: true) == false)
+
+        // 点顶部待确认定位 -> inspectingAnchor，同样不跟底
+        let anchorState = LunaChatCollectionAnchorPolicy.nextFocusStateOnLocateAnchor()
+        #expect(anchorState == .inspectingAnchor)
+        #expect(LunaChatCollectionAnchorPolicy.shouldAutoFollowOnTailEvent(focusState: anchorState, isUserInteracting: false) == false)
+
+        // 用户正在拖拽时即使处于 followingBottom 也不准跟底
+        #expect(LunaChatCollectionAnchorPolicy.shouldAutoFollowOnTailEvent(focusState: .followingBottom, isUserInteracting: true) == false)
+
+        // 用户主动发消息或点胶囊回底 -> followingBottom 且静止时允许跟底
+        let bottomState = LunaChatCollectionAnchorPolicy.nextFocusStateOnUserSendOrJumpBottom()
+        #expect(bottomState == .followingBottom)
+        #expect(LunaChatCollectionAnchorPolicy.shouldAutoFollowOnTailEvent(focusState: bottomState, isUserInteracting: false) == true)
+    }
+
+    @Test("长会话（>40 条）滑窗冻结：读前面时来新消息同步扩容不裁头")
+    func scrollFocusFreezesVisibleWindowWhenReadingHistory() {
+        // 读历史态下从 45 条涨到 48 条：窗口从 40 同步扩到 43，头部 1 条都不裁
+        let expanded = LunaChatCollectionAnchorPolicy.reconcileVisibleWindow(
+            currentWindow: 40,
+            defaultPageSize: 40,
+            oldTotal: 45,
+            newTotal: 48,
+            focusState: .readingHistory
+        )
+        #expect(expanded == 43)
+
+        // 锚定卡片态下同样同步扩容不裁头
+        let expandedAnchor = LunaChatCollectionAnchorPolicy.reconcileVisibleWindow(
+            currentWindow: 52,
+            defaultPageSize: 40,
+            oldTotal: 60,
+            newTotal: 62,
+            focusState: .inspectingAnchor
+        )
+        #expect(expandedAnchor == 54)
+
+        // 正常贴底态不额外膨胀
+        let following = LunaChatCollectionAnchorPolicy.reconcileVisibleWindow(
+            currentWindow: 40,
+            defaultPageSize: 40,
+            oldTotal: 45,
+            newTotal: 48,
+            focusState: .followingBottom
+        )
+        #expect(following == 40)
+    }
+
+    @Test("未读计数精准增量与右下角胶囊零黑话文案")
+    func unreadDeltaAndPillCopy() {
+        // 首屏加载不算未读
+        #expect(LunaChatCollectionAnchorPolicy.appendedTailMessageCount(oldMessageIds: [], newMessageIds: ["m1", "m2"]) == 0)
+        // 尾部新增 3 条
+        #expect(LunaChatCollectionAnchorPolicy.appendedTailMessageCount(oldMessageIds: ["m1", "m2"], newMessageIds: ["m1", "m2", "m3", "m4", "m5"]) == 3)
+        // 顶部加载更早消息不算尾部未读
+        #expect(LunaChatCollectionAnchorPolicy.appendedTailMessageCount(oldMessageIds: ["m3", "m4"], newMessageIds: ["m1", "m2", "m3", "m4"]) == 0)
+
+        // 胶囊文案优先级：未读计数 > 正在回复 > 纯箭头(nil)
+        #expect(LunaChatCollectionAnchorPolicy.scrollToBottomPillText(unreadCount: 3, isStreamingOrWorking: true) == "3 条新消息")
+        #expect(LunaChatCollectionAnchorPolicy.scrollToBottomPillText(unreadCount: 120, isStreamingOrWorking: false) == "99+ 条新消息")
+        #expect(LunaChatCollectionAnchorPolicy.scrollToBottomPillText(unreadCount: 0, isStreamingOrWorking: true) == "正在回复…")
+        #expect(LunaChatCollectionAnchorPolicy.scrollToBottomPillText(unreadCount: 0, isStreamingOrWorking: false) == nil)
+    }
 }

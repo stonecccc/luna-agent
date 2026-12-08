@@ -97,20 +97,67 @@ public struct LunaMausBotAvatar: View {
 // MARK: - 悬浮「回到底部」与「新话题」快捷胶囊
 
 struct LunaChatScrollToBottomButton: View {
-    let hasUnreadBelow: Bool, action: () -> Void
+    let hasUnreadBelow: Bool
+    let unreadCount: Int
+    let isStreamingOrWorking: Bool
+    let customLabel: String?
+    let action: () -> Void
+
+    init(
+        hasUnreadBelow: Bool,
+        unreadCount: Int = 0,
+        isStreamingOrWorking: Bool = false,
+        customLabel: String? = nil,
+        action: @escaping () -> Void
+    ) {
+        self.hasUnreadBelow = hasUnreadBelow
+        self.unreadCount = unreadCount
+        self.isStreamingOrWorking = isStreamingOrWorking
+        self.customLabel = customLabel
+        self.action = action
+    }
+
+    private var pillLabel: String? {
+        if let customLabel, !customLabel.isEmpty { return customLabel }
+        let effectiveUnread = unreadCount > 0 ? unreadCount : (hasUnreadBelow ? 1 : 0)
+        return LunaChatCollectionAnchorPolicy.scrollToBottomPillText(
+            unreadCount: effectiveUnread,
+            isStreamingOrWorking: isStreamingOrWorking
+        )
+    }
+
     var body: some View {
         Button { LunaHaptics.light(); action() } label: {
-            ZStack(alignment: .topTrailing) {
-                Image(systemName: "arrow.down").font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText)
-                    .frame(width: 38, height: 38).background(.ultraThinMaterial, in: Circle())
+            if let label = pillLabel {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill((unreadCount > 0 || hasUnreadBelow) ? LunaColors.accent : Color.blue)
+                        .frame(width: 7, height: 7)
+                    Image(systemName: "arrow.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(LunaColors.primaryText)
+                    Text(label)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(LunaColors.primaryText)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 36)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().stroke(LunaColors.separator.opacity(0.65), lineWidth: 0.75))
+                .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+            } else {
+                Image(systemName: "arrow.down")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(LunaColors.primaryText)
+                    .frame(width: 38, height: 38)
+                    .background(.ultraThinMaterial, in: Circle())
                     .overlay(Circle().stroke(LunaColors.separator.opacity(0.65), lineWidth: 0.75))
                     .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
-                if hasUnreadBelow {
-                    Circle().fill(LunaColors.accent).frame(width: 10, height: 10)
-                        .overlay(Circle().stroke(LunaColors.background, lineWidth: 1.5)).offset(x: 1, y: -1)
-                }
             }
-        }.buttonStyle(.plain).accessibilityLabel(hasUnreadBelow ? "有新消息，回到底部" : "回到底部")
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(pillLabel.map { "\($0)，回到底部" } ?? "回到底部")
     }
 }
 
