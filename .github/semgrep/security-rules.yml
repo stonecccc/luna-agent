@@ -20,6 +20,7 @@ rules:
         - "Sources/Core/Config/LunaConfigModels.swift"
         - "Sources/Features/PersonalAssistant/Services/LunaWatchDiaryManager.swift"
         - "Sources/Features/Board/Collab/CollabDeliverablesSection.swift" # Legacy baseline; migrate to APIClient.makeBearerRequest with same-origin check
+        - "Packages/LunaCore/Sources/LunaConnectKit/LunaSecureURLPolicy.swift" # Audited secure bearer request builder with HTTPS/LAN-only enforcement
     pattern-either:
       - pattern: '$REQ.setValue("Bearer \($TOKEN)", forHTTPHeaderField: "Authorization")'
       - pattern: '$REQ.addValue("Bearer \($TOKEN)", forHTTPHeaderField: "Authorization")'
