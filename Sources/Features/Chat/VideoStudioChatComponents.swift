@@ -359,7 +359,7 @@ struct LunaInlineVideoPlayerCard: View {
             return nil
         } catch {
             downloadProgress = nil
-            errorMessage = "视频下载中断，已保留进度，点重新下载继续"
+            errorMessage = LunaAttachmentErrorFormatter.userFacingMessage(for: error, isVideo: true)
             return nil
         }
     }

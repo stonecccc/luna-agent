@@ -894,7 +894,11 @@ public struct LunaMarkdownDocumentReaderSheet: View {
             } catch is CancellationError {
                 return
             } catch {
-                loadState = .failed(message: "网络不太稳定，暂时没能拉取到文档内容，请重试。", fallbackWebURL: remoteURL)
+                let isAuthErr = LunaAttachmentErrorFormatter.isAuthFailure(error)
+                loadState = .failed(
+                    message: LunaAttachmentErrorFormatter.userFacingMessage(for: error, isVideo: false),
+                    fallbackWebURL: isAuthErr ? nil : remoteURL
+                )
             }
         }
     }

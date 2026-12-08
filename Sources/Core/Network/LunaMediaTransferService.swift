@@ -493,6 +493,9 @@ public actor LunaMediaCacheService {
                 next.lastRevalidatedAt = now; writeMeta(next, to: metaFile); return (cached, thumbURL)
             }
             if (200...299).contains(http.statusCode), !data.isEmpty {
+                if Self.isUnexpectedHTMLResponse(contentType: http.value(forHTTPHeaderField: "Content-Type"), filename: filename, url: url) {
+                    throw APIClient.ClientError.httpStatus(401, "unexpected html response")
+                }
                 try? data.write(to: thumbURL, options: .atomic)
                 writeMeta(CacheMeta(etag: http.value(forHTTPHeaderField: "ETag"), contentType: http.value(forHTTPHeaderField: "Content-Type"), totalBytes: Int64(data.count), updatedAt: now, lastRevalidatedAt: now), to: metaFile)
                 return (data, thumbURL)
@@ -503,6 +506,10 @@ public actor LunaMediaCacheService {
             }
             throw APIClient.ClientError.httpStatus(http.statusCode, String(data: data.prefix(160), encoding: .utf8) ?? "")
         } catch {
+            // 401/403 鉴权失败严禁降级展示旧缓存
+            if LunaAttachmentErrorFormatter.isAuthFailure(error) {
+                throw error
+            }
             if let cached = try? Data(contentsOf: thumbURL), !cached.isEmpty { return (cached, thumbURL) }
             throw error
         }
@@ -525,13 +532,13 @@ public actor LunaMediaCacheService {
         let task = Task<(localURL: URL, totalBytes: Int64), Error> {
             if preferDirectBulkDownload {
                 return try await self.performDirectBulkDownload(
-                    url: url, isGatewayURL: resolved.isGatewayURL, token: token,
+                    url: url, filename: filename, isGatewayURL: resolved.isGatewayURL, token: token,
                     finalURL: finalURL, metaFileURL: Self.metaURL(for: finalURL),
                     onProgress: onProgress
                 )
             }
             return try await self.performRangeDownload(
-                url: url, isGatewayURL: resolved.isGatewayURL, token: token,
+                url: url, filename: filename, isGatewayURL: resolved.isGatewayURL, token: token,
                 finalURL: finalURL, partURL: partURL, metaFileURL: Self.metaURL(for: finalURL),
                 allowRetryOn416: true, onProgress: onProgress
             )
@@ -555,8 +562,21 @@ public actor LunaMediaCacheService {
         return directBulkDownloadExtensions.contains(urlExt)
     }
 
+    private static let htmlExtensions: Set<String> = ["html", "htm", "xhtml"]
+
+    /// 当目标文件不是 HTML，但服务端返回了 text/html（例如登录页或反代错误页）时拦截，避免污染本地附件缓存。
+    public nonisolated static func isUnexpectedHTMLResponse(contentType: String?, filename: String, url: URL) -> Bool {
+        guard let ct = contentType?.lowercased(), ct.contains("text/html") else { return false }
+        let nameExt = ((filename as NSString).pathExtension).lowercased()
+        if htmlExtensions.contains(nameExt) { return false }
+        let urlExt = url.pathExtension.lowercased()
+        if htmlExtensions.contains(urlExt) { return false }
+        return !nameExt.isEmpty || !urlExt.isEmpty
+    }
+
     private func performDirectBulkDownload(
         url: URL,
+        filename: String,
         isGatewayURL: Bool,
         token: String,
         finalURL: URL,
@@ -571,6 +591,12 @@ public actor LunaMediaCacheService {
         guard (200...299).contains(http.statusCode) else {
             throw APIClient.ClientError.httpStatus(http.statusCode, String(data: data.prefix(160), encoding: .utf8) ?? "")
         }
+        if Self.isUnexpectedHTMLResponse(contentType: http.value(forHTTPHeaderField: "Content-Type"), filename: filename, url: url) {
+            throw APIClient.ClientError.httpStatus(401, "unexpected html response")
+        }
+        if data.isEmpty && http.expectedContentLength > 0 {
+            throw URLError(.networkConnectionLost)
+        }
         try data.write(to: finalURL, options: .atomic)
         let total = Int64(data.count)
         let now = Date().timeIntervalSince1970
@@ -584,49 +610,99 @@ public actor LunaMediaCacheService {
         return (attrs[.size] as? NSNumber)?.int64Value
     }
 
-    private func performRangeDownload(url: URL, isGatewayURL: Bool, token: String, finalURL: URL, partURL: URL, metaFileURL: URL, allowRetryOn416: Bool, onProgress: (@Sendable (LunaMediaDownloadProgress) -> Void)?) async throws -> (localURL: URL, totalBytes: Int64) {
-        var existingBytes = max(0, fileSize(at: partURL) ?? 0)
-        let req = APIClient.makeBearerRequest(url: url, method: "GET", token: isGatewayURL ? token : "", timeout: 60, headers: existingBytes > 0 ? ["Range": "bytes=\(existingBytes)-"] : [:])
-        let (asyncBytes, resp) = try await session.bytes(for: req)
-        guard let http = resp as? HTTPURLResponse else { throw APIClient.ClientError.invalidResponse }
-        if http.statusCode == 416, allowRetryOn416 {
-            try? FileManager.default.removeItem(at: partURL)
-            return try await performRangeDownload(url: url, isGatewayURL: isGatewayURL, token: token, finalURL: finalURL, partURL: partURL, metaFileURL: metaFileURL, allowRetryOn416: false, onProgress: onProgress)
-        }
-        guard http.statusCode == 206 || (200...299).contains(http.statusCode) else { throw APIClient.ClientError.httpStatus(http.statusCode, "") }
-        let isPartial = http.statusCode == 206 && existingBytes > 0
-        if !isPartial || !FileManager.default.fileExists(atPath: partURL.path) {
-            existingBytes = 0; try? FileManager.default.removeItem(at: partURL); FileManager.default.createFile(atPath: partURL.path, contents: nil)
-        }
-        let expectedTotal: Int64 = {
-            if isPartial, let cr = http.value(forHTTPHeaderField: "Content-Range"), let slash = cr.lastIndex(of: "/"),
-               let total = Int64(cr[cr.index(after: slash)...].trimmingCharacters(in: .whitespaces)), total > 0 { return total }
-            return http.expectedContentLength > 0 ? existingBytes + http.expectedContentLength : 0
-        }()
+    private func performRangeDownload(
+        url: URL,
+        filename: String,
+        isGatewayURL: Bool,
+        token: String,
+        finalURL: URL,
+        partURL: URL,
+        metaFileURL: URL,
+        allowRetryOn416: Bool,
+        onProgress: (@Sendable (LunaMediaDownloadProgress) -> Void)?
+    ) async throws -> (localURL: URL, totalBytes: Int64) {
+        let existingBytes = max(0, fileSize(at: partURL) ?? 0)
+        let req = APIClient.makeBearerRequest(
+            url: url,
+            method: "GET",
+            token: isGatewayURL ? token : "",
+            timeout: 180,
+            headers: existingBytes > 0 ? ["Range": "bytes=\(existingBytes)-"] : [:]
+        )
 
-        let fh = try FileHandle(forWritingTo: partURL)
-        var handleClosed = false
-        defer { if !handleClosed { try? fh.close(); handleClosed = true } }
-        if isPartial { try fh.seekToEnd() }
-        var received = existingBytes, lastReported = received, buffer = Data(); buffer.reserveCapacity(131_072)
-        if received > 0 { onProgress?(LunaMediaDownloadProgress(receivedBytes: received, totalBytes: expectedTotal, isResumed: isPartial)) }
-        for try await byte in asyncBytes {
-            try Task.checkCancellation(); buffer.append(byte)
-            if buffer.count >= 131_072 {
-                try fh.write(contentsOf: buffer); received += Int64(buffer.count); buffer.removeAll(keepingCapacity: true)
-                if received - lastReported >= 131_072 { lastReported = received; onProgress?(LunaMediaDownloadProgress(receivedBytes: received, totalBytes: expectedTotal, isResumed: isPartial)) }
-            }
+        let outcome: LunaRangeChunkStreamDelegate.Outcome
+        do {
+            outcome = try await streamChunkDownload(
+                request: req,
+                filename: filename,
+                partURL: partURL,
+                existingBytes: existingBytes,
+                onProgress: onProgress
+            )
+        } catch LunaRangeChunkStreamDelegate.StreamError.rangeNotSatisfiable where allowRetryOn416 {
+            try? FileManager.default.removeItem(at: partURL)
+            return try await performRangeDownload(
+                url: url,
+                filename: filename,
+                isGatewayURL: isGatewayURL,
+                token: token,
+                finalURL: finalURL,
+                partURL: partURL,
+                metaFileURL: metaFileURL,
+                allowRetryOn416: false,
+                onProgress: onProgress
+            )
         }
-        if !buffer.isEmpty { try fh.write(contentsOf: buffer); received += Int64(buffer.count) }
-        try fh.synchronize()
-        try fh.close()
-        handleClosed = true
+
         if FileManager.default.fileExists(atPath: finalURL.path) { try? FileManager.default.removeItem(at: finalURL) }
         try FileManager.default.moveItem(at: partURL, to: finalURL)
         let now = Date().timeIntervalSince1970
-        writeMeta(CacheMeta(etag: http.value(forHTTPHeaderField: "ETag"), contentType: http.value(forHTTPHeaderField: "Content-Type"), totalBytes: received, updatedAt: now, lastRevalidatedAt: now), to: metaFileURL)
-        onProgress?(LunaMediaDownloadProgress(receivedBytes: received, totalBytes: max(expectedTotal, received), isResumed: isPartial))
-        return (finalURL, received)
+        writeMeta(
+            CacheMeta(
+                etag: outcome.etag,
+                contentType: outcome.contentType,
+                totalBytes: outcome.receivedBytes,
+                updatedAt: now,
+                lastRevalidatedAt: now
+            ),
+            to: metaFileURL
+        )
+        onProgress?(LunaMediaDownloadProgress(
+            receivedBytes: outcome.receivedBytes,
+            totalBytes: max(outcome.expectedTotal, outcome.receivedBytes),
+            isResumed: outcome.isResumed
+        ))
+        return (finalURL, outcome.receivedBytes)
+    }
+
+    /// 基于 URLSessionDataDelegate 的内核大块直写流式下载：
+    /// 彻底规避逐字节 AsyncBytes 调度开销（33MB 视频从 3500 万次迭代降至数百次块写入），
+    /// 同时完整保留 HTTP Range 206 断点续传、TLS SPKI 钉扎与截断/HTML 脏缓存防护。
+    private func streamChunkDownload(
+        request: URLRequest,
+        filename: String,
+        partURL: URL,
+        existingBytes: Int64,
+        onProgress: (@Sendable (LunaMediaDownloadProgress) -> Void)?
+    ) async throws -> LunaRangeChunkStreamDelegate.Outcome {
+        let task = session.dataTask(with: request)
+        let delegate = LunaRangeChunkStreamDelegate(
+            filename: filename,
+            requestURL: request.url,
+            partURL: partURL,
+            initialExistingBytes: existingBytes,
+            onProgress: onProgress
+        )
+        task.delegate = delegate
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                delegate.attach(continuation: continuation)
+                task.resume()
+            }
+        } onCancel: {
+            task.cancel()
+        }
     }
 
     public func seedThumbnailCache(urlOrPath: String, data: Data, width: Int = 480) {
@@ -672,4 +748,287 @@ public actor LunaMediaCacheService {
 
     private func readMeta(at url: URL) -> CacheMeta? { (try? Data(contentsOf: url)).flatMap { try? APIClient.decoder.decode(CacheMeta.self, from: $0) } }
     private func writeMeta(_ meta: CacheMeta, to url: URL) { if let data = try? Self.encoder.encode(meta) { try? data.write(to: url, options: .atomic) } }
+}
+
+// MARK: - 4. 内核大块流式 Range 下载代理（零逐字节调度 + 截断/HTML 脏缓存防护）
+
+final class LunaRangeChunkStreamDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    struct Outcome: Sendable {
+        let receivedBytes: Int64
+        let expectedTotal: Int64
+        let isResumed: Bool
+        let etag: String?
+        let contentType: String?
+    }
+
+    enum StreamError: Error {
+        case rangeNotSatisfiable
+        case truncated(received: Int64, expected: Int64)
+    }
+
+    private let filename: String
+    private let requestURL: URL?
+    private let partURL: URL
+    private let initialExistingBytes: Int64
+    private let onProgress: (@Sendable (LunaMediaDownloadProgress) -> Void)?
+
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Outcome, Error>?
+    private var fileHandle: FileHandle?
+    private var receivedBytes: Int64 = 0
+    private var lastReportedBytes: Int64 = 0
+    private var expectedTotal: Int64 = 0
+    private var isResumed = false
+    private var etag: String?
+    private var contentType: String?
+    private var pendingError: Error?
+    private var finished = false
+
+    init(
+        filename: String,
+        requestURL: URL?,
+        partURL: URL,
+        initialExistingBytes: Int64,
+        onProgress: (@Sendable (LunaMediaDownloadProgress) -> Void)?
+    ) {
+        self.filename = filename
+        self.requestURL = requestURL
+        self.partURL = partURL
+        self.initialExistingBytes = initialExistingBytes
+        self.onProgress = onProgress
+        super.init()
+    }
+
+    func attach(continuation: CheckedContinuation<Outcome, Error>) {
+        lock.lock()
+        self.continuation = continuation
+        lock.unlock()
+    }
+
+    private func closeHandleLocked() {
+        if let fh = fileHandle {
+            try? fh.synchronize()
+            try? fh.close()
+            fileHandle = nil
+        }
+    }
+
+    private func completeOnce(result: Result<Outcome, Error>) {
+        lock.lock()
+        guard !finished else {
+            lock.unlock()
+            return
+        }
+        finished = true
+        closeHandleLocked()
+        let cont = continuation
+        continuation = nil
+        lock.unlock()
+        switch result {
+        case .success(let outcome):
+            cont?.resume(returning: outcome)
+        case .failure(let err):
+            cont?.resume(throwing: err)
+        }
+    }
+
+    // 将 TLS SPKI 钉扎与防跨源重定向完整转发给全局直连安全代理
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        LunaDirectTLSURLSessionDelegate.shared.urlSession(
+            session,
+            task: task,
+            didReceive: challenge,
+            completionHandler: completionHandler
+        )
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        LunaDirectTLSURLSessionDelegate.shared.urlSession(
+            session,
+            task: task,
+            willPerformHTTPRedirection: response,
+            newRequest: request,
+            completionHandler: completionHandler
+        )
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let http = response as? HTTPURLResponse else {
+            lock.lock(); pendingError = APIClient.ClientError.invalidResponse; lock.unlock()
+            completionHandler(.cancel)
+            return
+        }
+        if http.statusCode == 416 {
+            lock.lock(); pendingError = StreamError.rangeNotSatisfiable; lock.unlock()
+            completionHandler(.cancel)
+            return
+        }
+        guard http.statusCode == 206 || (200...299).contains(http.statusCode) else {
+            lock.lock(); pendingError = APIClient.ClientError.httpStatus(http.statusCode, ""); lock.unlock()
+            completionHandler(.cancel)
+            return
+        }
+        let respCT = http.value(forHTTPHeaderField: "Content-Type")
+        if let targetURL = http.url ?? requestURL,
+           LunaMediaCacheService.isUnexpectedHTMLResponse(contentType: respCT, filename: filename, url: targetURL) {
+            lock.lock(); pendingError = APIClient.ClientError.httpStatus(401, "unexpected html response"); lock.unlock()
+            completionHandler(.cancel)
+            return
+        }
+
+        let partial = http.statusCode == 206 && initialExistingBytes > 0
+        var baseOffset = partial ? initialExistingBytes : 0
+        if !partial || !FileManager.default.fileExists(atPath: partURL.path) {
+            baseOffset = 0
+            try? FileManager.default.removeItem(at: partURL)
+            FileManager.default.createFile(atPath: partURL.path, contents: nil)
+        }
+
+        let total: Int64 = {
+            if partial, let cr = http.value(forHTTPHeaderField: "Content-Range"),
+               let slash = cr.lastIndex(of: "/"),
+               let parsed = Int64(cr[cr.index(after: slash)...].trimmingCharacters(in: .whitespaces)),
+               parsed > 0 {
+                return parsed
+            }
+            return http.expectedContentLength > 0 ? baseOffset + http.expectedContentLength : 0
+        }()
+
+        do {
+            let fh = try FileHandle(forWritingTo: partURL)
+            if partial { try fh.seekToEnd() }
+            lock.lock()
+            self.fileHandle = fh
+            self.receivedBytes = baseOffset
+            self.lastReportedBytes = baseOffset
+            self.expectedTotal = total
+            self.isResumed = partial
+            self.etag = http.value(forHTTPHeaderField: "ETag")
+            self.contentType = respCT
+            lock.unlock()
+            if baseOffset > 0 {
+                onProgress?(LunaMediaDownloadProgress(receivedBytes: baseOffset, totalBytes: total, isResumed: partial))
+            }
+            completionHandler(.allow)
+        } catch {
+            lock.lock(); pendingError = error; lock.unlock()
+            completionHandler(.cancel)
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard !data.isEmpty else { return }
+        var progressToEmit: LunaMediaDownloadProgress?
+        lock.lock()
+        guard !finished, let fh = fileHandle else {
+            lock.unlock()
+            return
+        }
+        do {
+            try fh.write(contentsOf: data)
+            receivedBytes += Int64(data.count)
+            if receivedBytes - lastReportedBytes >= 131_072 {
+                lastReportedBytes = receivedBytes
+                progressToEmit = LunaMediaDownloadProgress(
+                    receivedBytes: receivedBytes,
+                    totalBytes: expectedTotal,
+                    isResumed: isResumed
+                )
+            }
+            lock.unlock()
+        } catch {
+            pendingError = error
+            lock.unlock()
+            dataTask.cancel()
+            return
+        }
+        if let progressToEmit {
+            onProgress?(progressToEmit)
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        let presetErr = pendingError
+        let finalReceived = receivedBytes
+        let finalExpected = expectedTotal
+        let resumed = isResumed
+        let finalEtag = etag
+        let finalCT = contentType
+        lock.unlock()
+
+        if let presetErr {
+            completeOnce(result: .failure(presetErr))
+            return
+        }
+        if let error {
+            completeOnce(result: .failure(error))
+            return
+        }
+        if finalExpected > 0 && finalReceived < finalExpected {
+            completeOnce(result: .failure(StreamError.truncated(received: finalReceived, expected: finalExpected)))
+            return
+        }
+        completeOnce(result: .success(Outcome(
+            receivedBytes: finalReceived,
+            expectedTotal: finalExpected,
+            isResumed: resumed,
+            etag: finalEtag,
+            contentType: finalCT
+        )))
+    }
+}
+
+// MARK: - 5. 附件下载统一大白话错误提示（严格区分 401/403 鉴权失效、404 与网络中断）
+
+public enum LunaAttachmentErrorFormatter {
+    public static func isAuthFailure(_ error: Error) -> Bool {
+        if case let APIClient.ClientError.httpStatus(code, _) = error {
+            return code == 401 || code == 403
+        }
+        return false
+    }
+
+    public static func userFacingMessage(for error: Error, isVideo: Bool) -> String {
+        if case let APIClient.ClientError.httpStatus(code, _) = error {
+            switch code {
+            case 401, 403:
+                return "登录状态已失效，请重新配对或登录后再打开"
+            case 404:
+                return isVideo
+                    ? "视频文件暂时无法获取，可能还在同步或已被清理，请稍后重试"
+                    : "文件暂时无法获取，可能还在同步或已被清理，请稍后重试"
+            case 502, 503, 504:
+                return "服务暂时繁忙，请稍后重试"
+            default:
+                return isVideo
+                    ? "视频暂时无法下载，请稍后重试"
+                    : "文件暂时无法下载，请稍后重试"
+            }
+        }
+        if case LunaRangeChunkStreamDelegate.StreamError.truncated = error {
+            return isVideo
+                ? "视频传输未完整，已保留进度，点重新下载继续"
+                : "文件传输未完整，已保留进度，请点击重试"
+        }
+        return isVideo
+            ? "视频下载中断，已保留进度，点重新下载继续"
+            : "网络中断，请点击重试"
+    }
 }

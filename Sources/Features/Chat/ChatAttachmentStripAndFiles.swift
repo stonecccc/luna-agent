@@ -133,7 +133,10 @@ struct LunaChatBubbleFilesView: View, Equatable {
             } else {
                 previewURL = res.localURL
             }
-        } catch { downloadErrorById[file.id] = "网络中断，已保存下载进度" }
+        } catch {
+            downloadProgressById[file.id] = nil
+            downloadErrorById[file.id] = LunaAttachmentErrorFormatter.userFacingMessage(for: error, isVideo: false)
+        }
     }
 }
 
