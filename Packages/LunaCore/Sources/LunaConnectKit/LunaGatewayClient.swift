@@ -394,6 +394,7 @@ public actor LunaGatewayClient {
     private var requestBackoffGate = LunaRequestBackoffGate(baseDelaySeconds: 1.0, maxDelaySeconds: 30.0)
     private var cellularIPv6FollowUpTask: Task<Void, Never>?
     private var relayDirectRecoveryTask: Task<Void, Never>?
+    private var relayDirectRecoveryToken: UInt64 = 0
     private var backgroundReprobeTask: Task<Void, Never>?
     private var lastDegradedRefreshAt: Date = .distantPast
 
@@ -531,6 +532,11 @@ public actor LunaGatewayClient {
         activeEndpoint?.tier
     }
 
+    /// 供同模块单测验证中转周期轻探任务句柄是否存活。
+    internal var hasActiveRelayDirectRecoveryTask: Bool {
+        relayDirectRecoveryTask != nil
+    }
+
     public var currentNetworkSignature: String {
         LunaNetworkPathClassifier.networkSignature(
             isSatisfied: isNetworkSatisfied,
@@ -629,8 +635,7 @@ public actor LunaGatewayClient {
             ipv6CircuitBreaker.markNetworkTransition(networkSignature: sig, now: now)
             requestBackoffGate.resetAll()
             invalidateActiveRoute()
-            relayDirectRecoveryTask?.cancel()
-            relayDirectRecoveryTask = nil
+            cancelRelayDirectRecoveryTask()
             if usesSharedTransport {
                 if let nodeId {
                     LunaNetworkTransport.shared.resetNodePoolForRouteSwitch(nodeId: nodeId)
@@ -683,8 +688,7 @@ public actor LunaGatewayClient {
     /// 进入后台时暂停中转态后台周期轻探，避免无谓耗电。
     public func notifyAppDidEnterBackground() {
         isAppActive = false
-        relayDirectRecoveryTask?.cancel()
-        relayDirectRecoveryTask = nil
+        cancelRelayDirectRecoveryTask()
         backgroundReprobeTask?.cancel()
         backgroundReprobeTask = nil
     }
@@ -714,31 +718,45 @@ public actor LunaGatewayClient {
         }
     }
 
+    private func cancelRelayDirectRecoveryTask() {
+        relayDirectRecoveryToken &+= 1
+        relayDirectRecoveryTask?.cancel()
+        relayDirectRecoveryTask = nil
+    }
+
+    private func clearRelayDirectRecoveryTaskIfMatching(token: UInt64) {
+        if relayDirectRecoveryToken == token {
+            relayDirectRecoveryTask = nil
+        }
+    }
+
     /// 中转态活跃期间定期（默认 60 秒）后台轻量探测直连/IPv6 健康口，一旦恢复且延迟更优，自动无缝切回直连。
     private func scheduleRelayDirectRecoveryIfNeeded() {
         guard isAppActive,
               directRecoveryProbeIntervalSeconds > 0,
               activeEndpoint?.tier == .relay,
               hasDirectCandidateForCurrentNetwork else {
-            relayDirectRecoveryTask?.cancel()
-            relayDirectRecoveryTask = nil
+            cancelRelayDirectRecoveryTask()
             return
         }
         guard relayDirectRecoveryTask == nil else { return }
         let interval = directRecoveryProbeIntervalSeconds
+        relayDirectRecoveryToken &+= 1
+        let token = relayDirectRecoveryToken
         relayDirectRecoveryTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(interval))
-                guard !Task.isCancelled, let self else { return }
+                guard !Task.isCancelled, let self else { break }
                 let switched = await self.probeDirectRecoveryNow()
                 if switched != nil {
-                    return
+                    break
                 }
                 let stillRelay = await self.isCurrentlyOnRelay()
                 if !stillRelay {
-                    return
+                    break
                 }
             }
+            await self?.clearRelayDirectRecoveryTaskIfMatching(token: token)
         }
     }
 
@@ -767,8 +785,8 @@ public actor LunaGatewayClient {
         guard !directCandidates.isEmpty else { return nil }
 
         let probeSig = currentNetworkSignature
-        // 主动恢复探测绕过历史冷却，直接探测直连健康口
-        ipv6CircuitBreaker.reset()
+        // 主动恢复探测通过 skipIPv6Direct: false 直接探测直连健康口；
+        // 不提前 reset 熔断器，仅在探通并切回直连后由 applyProbeOutcome(succeeded: true) 清零，避免无 IPv6 环境每分钟洗白阶梯退避。
 
         let specs = directCandidates.map { $0.toPairEndpointSpec() }
         let endpointByURL: [String: LunaDirectRouteEndpoint] = Dictionary(
@@ -844,8 +862,7 @@ public actor LunaGatewayClient {
         activeEndpoint = matched
         lastVerifiedAt = now
         lastActiveLatencyMs = winnerOutcome.latencyMs
-        relayDirectRecoveryTask?.cancel()
-        relayDirectRecoveryTask = nil
+        cancelRelayDirectRecoveryTask()
         onRouteSelected?(matched.tier)
         return matched
     }
