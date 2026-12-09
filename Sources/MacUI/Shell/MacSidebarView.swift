@@ -9,6 +9,44 @@ enum MacSidebarDestination: Hashable {
     case workbench
 }
 
+/// 侧边栏三态状态灯（参考 Codex：等你拍板橙点 > 干活中转圈 > 刚干完未读蓝点 > 空闲）
+enum MacSidebarStatusLight: Equatable {
+    case awaitingApproval
+    case working
+    case unread
+    case idle
+
+    static func resolve(
+        isAwaitingApproval: Bool,
+        isWorking: Bool,
+        hasUnread: Bool
+    ) -> MacSidebarStatusLight {
+        if isAwaitingApproval { return .awaitingApproval }
+        if isWorking { return .working }
+        if hasUnread { return .unread }
+        return .idle
+    }
+}
+
+/// 侧边栏多话题排序（置顶优先，其余按最近活跃时间倒序）
+enum MacSidebarThreadOrder {
+    static let pinnedStorageKey = "luna.mac.pinnedThreadIds"
+
+    static func sortActiveTasks(_ tasks: [LunaMausTask], pinnedIds: Set<String>) -> [LunaMausTask] {
+        tasks
+            .filter { !$0.isArchivedOrClosed }
+            .sorted { lhs, rhs in
+                let lp = pinnedIds.contains(lhs.threadId)
+                let rp = pinnedIds.contains(rhs.threadId)
+                if lp != rp { return lp }
+                let lt = lhs.updatedAt ?? lhs.createdAt ?? 0
+                let rt = rhs.updatedAt ?? rhs.createdAt ?? 0
+                if lt != rt { return lt > rt }
+                return lhs.threadId < rhs.threadId
+            }
+    }
+}
+
 // MARK: - 纯原生通透侧边栏（List(selection:) + .listStyle(.sidebar)，零手绘选中条，零发光绿点）
 
 struct MacSidebarView: View {
@@ -17,14 +55,20 @@ struct MacSidebarView: View {
     let onQuickSwitchModel: (LunaMausBot) -> Void
     let onEditBot: (LunaMausBot) -> Void
     let onCreateNewThread: (LunaMausBot) -> Void
+    var onSelectBotThread: ((LunaMausBot, String) -> Void)? = nil
 
     @Environment(\.openSettings) private var openSettings
     @Environment(LunaStore.self) private var store
     private var maus = LunaMausBotStore.shared
     private var mesh = LunaICloudMeshCoordinator.shared
+    private var router = AppRouter.shared
 
     @State private var showAllBots = false
     @State private var showConnectionPopover = false
+    @State private var expandedBotIds: Set<String> = []
+    @State private var pinnedThreadIds: Set<String> = Set(
+        UserDefaults.standard.stringArray(forKey: MacSidebarThreadOrder.pinnedStorageKey) ?? []
+    )
 
     private var primaryBotId: String? { maus.primaryBot?.id }
 
@@ -39,9 +83,47 @@ struct MacSidebarView: View {
             let lPrimary = lhs.id == primaryId
             let rPrimary = rhs.id == primaryId
             if lPrimary != rPrimary { return lPrimary }
+            let lNeeds = botAwaitingApproval(lhs)
+            let rNeeds = botAwaitingApproval(rhs)
+            if lNeeds != rNeeds { return lNeeds }
             if lhs.isWorking != rhs.isWorking { return lhs.isWorking }
             return false
         }
+    }
+
+    private func hasActivePendingWidget(threadId: String) -> Bool {
+        let raw = maus.pendingWidgets(for: threadId)
+        guard !raw.isEmpty else { return false }
+        return !LunaLatestRoundInteractionResolver.activePendingWidgets(
+            in: raw,
+            receiptStore: LunaWidgetLocalReceiptStore.shared
+        ).isEmpty
+    }
+
+    private func taskAwaitingApproval(_ task: LunaMausTask) -> Bool {
+        if task.isArchivedOrClosed { return false }
+        return task.isAwaitingUserConfirmation || hasActivePendingWidget(threadId: task.threadId)
+    }
+
+    private func botAwaitingApproval(_ bot: LunaMausBot) -> Bool {
+        let act = (bot.activity ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if LunaMausTask.awaitingUserStates.contains(act) { return true }
+        let activeTasks = (bot.tasks ?? []).filter { !$0.isArchivedOrClosed }
+        if activeTasks.contains(where: { taskAwaitingApproval($0) }) { return true }
+        return hasActivePendingWidget(threadId: bot.activeThreadId)
+    }
+
+    private func activeTasks(for bot: LunaMausBot) -> [LunaMausTask] {
+        MacSidebarThreadOrder.sortActiveTasks(bot.tasks ?? [], pinnedIds: pinnedThreadIds)
+    }
+
+    private func togglePinnedThread(_ threadId: String) {
+        if pinnedThreadIds.contains(threadId) {
+            pinnedThreadIds.remove(threadId)
+        } else {
+            pinnedThreadIds.insert(threadId)
+        }
+        UserDefaults.standard.set(Array(pinnedThreadIds), forKey: MacSidebarThreadOrder.pinnedStorageKey)
     }
 
     private var trafficLightState: LunaNetworkTrafficLightPresentation {
@@ -127,8 +209,18 @@ struct MacSidebarView: View {
             if !allBots.isEmpty {
                 Section {
                     ForEach(visibleBots) { bot in
-                        botRow(bot)
+                        let tasks = activeTasks(for: bot)
+                        let hasMultipleTopics = tasks.count >= 2
+                        let isExpanded = hasMultipleTopics && expandedBotIds.contains(bot.id)
+
+                        botRow(bot, topicCount: tasks.count, isExpanded: isExpanded)
                             .tag(MacSidebarDestination.bot(bot.id))
+
+                        if isExpanded {
+                            ForEach(tasks) { task in
+                                subThreadRow(task, bot: bot)
+                            }
+                        }
                     }
 
                     if allBots.count > 8 {
@@ -185,11 +277,16 @@ struct MacSidebarView: View {
     }
 
     @ViewBuilder
-    private func botRow(_ bot: LunaMausBot) -> some View {
+    private func botRow(_ bot: LunaMausBot, topicCount: Int, isExpanded: Bool) -> some View {
         let isPrimary = (bot.id == primaryBotId)
-        let hasUnread = (bot.tasks ?? []).contains { $0.unread == true }
+        let hasUnread = (bot.tasks ?? []).contains { $0.unread == true && !$0.isArchivedOrClosed }
+        let light = MacSidebarStatusLight.resolve(
+            isAwaitingApproval: botAwaitingApproval(bot),
+            isWorking: bot.isWorking,
+            hasUnread: hasUnread
+        )
 
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             MacCleanBotAvatar(bot: bot, size: 24)
 
             Text(bot.name)
@@ -199,19 +296,34 @@ struct MacSidebarView: View {
 
             Spacer(minLength: 4)
 
-            if bot.isWorking {
-                ProgressView()
-                    .controlSize(.small)
-                    .scaleEffect(0.75)
-            } else if hasUnread {
-                Circle()
-                    .fill(Color.accentColor)
-                    .frame(width: 7, height: 7)
-            } else if isPrimary {
-                Image(systemName: "star.fill")
-                    .font(.system(size: 12))
-                    .foregroundStyle(MacNativeColors.tertiaryLabel)
+            if topicCount >= 2 {
+                Button {
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        if expandedBotIds.contains(bot.id) {
+                            expandedBotIds.remove(bot.id)
+                        } else {
+                            expandedBotIds.insert(bot.id)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 2) {
+                        Text("\(topicCount)")
+                            .font(MacTypography.badge)
+                            .foregroundStyle(MacNativeColors.tertiaryLabel)
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(MacNativeColors.tertiaryLabel)
+                    }
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .contentShape(Rectangle())
+                    .macNativeHover(cornerRadius: 5)
+                }
+                .buttonStyle(.plain)
+                .help(isExpanded ? "收起子话题" : "展开 \(topicCount) 个活跃话题")
             }
+
+            statusLightView(light, isPrimary: isPrimary)
         }
         .padding(.vertical, 3)
         .help(bot.roleSummary.isEmpty ? bot.name : "\(bot.name) · \(bot.roleSummary)")
@@ -224,6 +336,115 @@ struct MacSidebarView: View {
             }
             Button { onCreateNewThread(bot) } label: {
                 Label("新建独立话题", systemImage: "square.and.pencil")
+            }
+            if topicCount >= 2 {
+                Divider()
+                Button {
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        if expandedBotIds.contains(bot.id) {
+                            expandedBotIds.remove(bot.id)
+                        } else {
+                            expandedBotIds.insert(bot.id)
+                        }
+                    }
+                } label: {
+                    Label(isExpanded ? "收起活跃话题" : "展开活跃话题（\(topicCount)）", systemImage: isExpanded ? "chevron.up" : "chevron.down")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func subThreadRow(_ task: LunaMausTask, bot: LunaMausBot) -> some View {
+        let isPinned = pinnedThreadIds.contains(task.threadId)
+        let isCurrentThread = (selection == .bot(bot.id))
+            && (router.lastRememberedMacThread(for: bot.id) == task.threadId)
+        let light = MacSidebarStatusLight.resolve(
+            isAwaitingApproval: taskAwaitingApproval(task),
+            isWorking: task.isTaskWorking,
+            hasUnread: task.unread == true
+        )
+
+        Button {
+            onSelectBotThread?(bot, task.threadId)
+        } label: {
+            HStack(spacing: 6) {
+                if isPinned {
+                    Image(systemName: "pin.fill")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(MacNativeColors.tertiaryLabel)
+                }
+
+                Text(task.displayTitle)
+                    .font(MacTypography.metadata)
+                    .foregroundStyle(isCurrentThread ? MacNativeColors.label : MacNativeColors.secondaryLabel)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Spacer(minLength: 4)
+
+                statusLightView(light, isPrimary: false)
+            }
+            .padding(.leading, 26)
+            .padding(.trailing, 4)
+            .padding(.vertical, 3)
+            .background(
+                isCurrentThread ? Color.primary.opacity(0.06) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+            )
+            .contentShape(Rectangle())
+            .macNativeHover(cornerRadius: 6)
+        }
+        .buttonStyle(.plain)
+        .help(task.displayTitle)
+        .contextMenu {
+            Button {
+                togglePinnedThread(task.threadId)
+            } label: {
+                Label(isPinned ? "取消置顶" : "置顶话题", systemImage: isPinned ? "pin.slash" : "pin")
+            }
+            Divider()
+            Button(role: .destructive) {
+                Task {
+                    let res = await maus.closeThread(botId: bot.id, threadId: task.threadId)
+                    if res.ok {
+                        pinnedThreadIds.remove(task.threadId)
+                        UserDefaults.standard.set(Array(pinnedThreadIds), forKey: MacSidebarThreadOrder.pinnedStorageKey)
+                    }
+                    store.actionNotice = res.message
+                }
+            } label: {
+                Label("归档此话题", systemImage: "archivebox")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func statusLightView(_ light: MacSidebarStatusLight, isPrimary: Bool) -> some View {
+        switch light {
+        case .awaitingApproval:
+            Circle()
+                .fill(MacNativeColors.systemOrange)
+                .frame(width: 7, height: 7)
+                .help("有事项等你拍板")
+                .accessibilityLabel("等你拍板")
+        case .working:
+            ProgressView()
+                .controlSize(.small)
+                .scaleEffect(0.75)
+                .help("正在处理中")
+                .accessibilityLabel("正在处理中")
+        case .unread:
+            Circle()
+                .fill(Color.accentColor)
+                .frame(width: 7, height: 7)
+                .help("有新回复未读")
+                .accessibilityLabel("有新回复未读")
+        case .idle:
+            if isPrimary {
+                Image(systemName: "star.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(MacNativeColors.tertiaryLabel)
             }
         }
     }

@@ -51,7 +51,11 @@ struct MacRootWindowView: View {
                     onCreateBot: { showCreateBotSheet = true },
                     onQuickSwitchModel: { quickModelBot = $0 },
                     onEditBot: { editingBot = $0 },
-                    onCreateNewThread: { newTaskBot = $0 }
+                    onCreateNewThread: { newTaskBot = $0 },
+                    onSelectBotThread: { bot, tid in
+                        router.openMacBotSession(botId: bot.id, threadId: tid, store: store)
+                        sidebarSelection = .bot(bot.id)
+                    }
                 )
                 .navigationSplitViewColumnWidth(min: 224, ideal: 252, max: 300)
             } detail: {

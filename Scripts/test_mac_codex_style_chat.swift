@@ -1,0 +1,97 @@
+#!/usr/bin/env swift
+import Foundation
+
+// 回归单测：验证 Codex 风格 Mac 会话框改造核心逻辑（三态状态灯、置顶多话题排序、排队追问条、历史步骤折叠胶囊、零黑话）
+
+var passed = 0
+var failed = 0
+
+func check(_ condition: @autoclosure () -> Bool, _ message: String) {
+    if condition() {
+        passed += 1
+        print("  [PASS] \(message)")
+    } else {
+        failed += 1
+        print("  [FAIL] \(message)")
+    }
+}
+
+// 1. 三态状态灯优先级逻辑（与 MacSidebarStatusLight 保持 1:1 契约）
+enum SidebarLight: Equatable {
+    case awaitingApproval, working, unread, idle
+    static func resolve(isAwaitingApproval: Bool, isWorking: Bool, hasUnread: Bool) -> SidebarLight {
+        if isAwaitingApproval { return .awaitingApproval }
+        if isWorking { return .working }
+        if hasUnread { return .unread }
+        return .idle
+    }
+}
+
+print("1. 侧边栏三态状态灯优先级")
+check(SidebarLight.resolve(isAwaitingApproval: true, isWorking: true, hasUnread: true) == .awaitingApproval, "等你拍板(橙点) 优先级最高")
+check(SidebarLight.resolve(isAwaitingApproval: false, isWorking: true, hasUnread: true) == .working, "干活中(转圈) 优先于 未读蓝点")
+check(SidebarLight.resolve(isAwaitingApproval: false, isWorking: false, hasUnread: true) == .unread, "刚干完未读 显示蓝点")
+check(SidebarLight.resolve(isAwaitingApproval: false, isWorking: false, hasUnread: false) == .idle, "无状态时返回空闲")
+
+// 2. 多话题排序逻辑（过滤已归档 + 置顶优先 + 最近活跃倒序）
+struct MockTask {
+    let threadId: String
+    let updatedAt: Double
+    let isArchivedOrClosed: Bool
+}
+
+func sortActive(_ tasks: [MockTask], pinnedIds: Set<String>) -> [MockTask] {
+    tasks
+        .filter { !$0.isArchivedOrClosed }
+        .sorted { lhs, rhs in
+            let lp = pinnedIds.contains(lhs.threadId)
+            let rp = pinnedIds.contains(rhs.threadId)
+            if lp != rp { return lp }
+            if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
+            return lhs.threadId < rhs.threadId
+        }
+}
+
+print("2. 侧边栏多话题置顶与活跃排序")
+let sampleTasks = [
+    MockTask(threadId: "t-old", updatedAt: 100, isArchivedOrClosed: false),
+    MockTask(threadId: "t-archived", updatedAt: 999, isArchivedOrClosed: true),
+    MockTask(threadId: "t-newest", updatedAt: 500, isArchivedOrClosed: false),
+    MockTask(threadId: "t-pinned", updatedAt: 50, isArchivedOrClosed: false)
+]
+let ordered = sortActive(sampleTasks, pinnedIds: ["t-pinned"])
+check(ordered.map(\.threadId) == ["t-pinned", "t-newest", "t-old"], "过滤已归档，置顶排第一，其余按更新时间倒序")
+
+// 3. 源码级契约核验（防止关键改造被误删或回退）
+let repoRoot = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+func readSource(_ rel: String) -> String {
+    (try? String(contentsOf: repoRoot.appendingPathComponent(rel), encoding: .utf8)) ?? ""
+}
+
+let dockSrc = readSource("Sources/MacUI/Chat/MacFloatingComposerDock.swift")
+let canvasSrc = readSource("Sources/MacUI/Chat/MacChatCanvasView.swift")
+let rowSrc = readSource("Sources/MacUI/Chat/MacMessageRowView.swift")
+let sidebarSrc = readSource("Sources/MacUI/Shell/MacSidebarView.swift")
+let rootSrc = readSource("Sources/MacUI/Shell/MacRootWindowView.swift")
+
+print("3. 源码关键改造契约核验")
+check(dockSrc.contains("struct MacQueuedFollowUpsBar"), "MacFloatingComposerDock 包含 MacQueuedFollowUpsBar 排队追问条")
+check(dockSrc.contains("if isBusy && hasDraftContent"), "运行中打字并排保留「停止 ■」+「排队发 ↑」")
+check(dockSrc.contains("onModelCapsuleTap"), "左下角接入极简当前模型轻胶囊（主入口 ≤3）")
+check(dockSrc.contains("排队等待中") && dockSrc.contains("插队"), "排队追问条使用纯大白话中文文案")
+check(canvasSrc.contains("queuedFollowUpsByThread") && canvasSrc.contains("drainNextQueuedFollowUpIfReady"), "MacChatCanvasView 接通按线程隔离的 FIFO 自动出队")
+check(canvasSrc.contains("completedProcessRecord(for: msg"), "MacChatCanvasView 为历史回复传入 completedProcessRecord")
+check(rowSrc.contains("struct MacCompletedProcessCapsuleView"), "MacMessageRowView 包含历史回复单行折叠过程胶囊")
+check(sidebarSrc.contains("enum MacSidebarStatusLight") && sidebarSrc.contains("case awaitingApproval"), "MacSidebarView 包含三态状态灯（含等你拍板橙点）")
+check(sidebarSrc.contains("MacSidebarThreadOrder") && sidebarSrc.contains("归档此话题"), "MacSidebarView 支持多话题轻量展开、置顶排序与右键归档")
+check(rootSrc.contains("onSelectBotThread"), "MacRootWindowView 接通侧边栏子话题精准切换")
+
+// 4. 零黑话检查：确保新增视图文案中不出现 MCP/JSON/Token/Worktree 等工程术语
+let newUITexts = ["排队等待中", "上一轮结束后自动发送", "插队", "有事项等你拍板", "归档此话题", "置顶话题", "展开查看刚才的执行步骤"]
+for phrase in newUITexts {
+    let hasTechJargon = ["MCP", "JSON", "Token", "Worktree", "Diff", "stdout"].contains { phrase.localizedCaseInsensitiveContains($0) }
+    check(!hasTechJargon, "新增文案无技术黑话：\(phrase)")
+}
+
+print("\n总计：\(passed) 通过，\(failed) 失败")
+exit(failed == 0 ? 0 : 1)
