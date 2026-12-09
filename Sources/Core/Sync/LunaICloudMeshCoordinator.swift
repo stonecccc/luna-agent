@@ -16,6 +16,9 @@ public struct LunaICloudMeshNodeRecord: Codable, Hashable, Identifiable, Sendabl
     public var relayNodePath: String?
     public var updatedAt: TimeInterval
     public var isPrimary: Bool
+    public var isController: Bool?
+    public var isControlled: Bool?
+    public var onlineBotCount: Int?
 
     public init(
         nodeId: String,
@@ -26,7 +29,10 @@ public struct LunaICloudMeshNodeRecord: Codable, Hashable, Identifiable, Sendabl
         endpoints: [LunaMeshNodeEndpoint] = [],
         relayNodePath: String? = nil,
         updatedAt: TimeInterval = Date().timeIntervalSince1970,
-        isPrimary: Bool = false
+        isPrimary: Bool = false,
+        isController: Bool? = nil,
+        isControlled: Bool? = nil,
+        onlineBotCount: Int? = nil
     ) {
         self.nodeId = nodeId
         self.displayName = displayName
@@ -37,10 +43,14 @@ public struct LunaICloudMeshNodeRecord: Codable, Hashable, Identifiable, Sendabl
         self.relayNodePath = relayNodePath
         self.updatedAt = updatedAt
         self.isPrimary = isPrimary
+        self.isController = isController
+        self.isControlled = isControlled
+        self.onlineBotCount = onlineBotCount
     }
 
     enum CodingKeys: String, CodingKey {
         case nodeId, displayName, platform, serverEnvironmentId, certFingerprint, endpoints, relayNodePath, updatedAt, isPrimary
+        case isController, isControlled, onlineBotCount
     }
 
     public init(from decoder: Decoder) throws {
@@ -54,6 +64,9 @@ public struct LunaICloudMeshNodeRecord: Codable, Hashable, Identifiable, Sendabl
         self.relayNodePath = try? c.decodeIfPresent(String.self, forKey: .relayNodePath)
         self.updatedAt = (try? c.decodeIfPresent(TimeInterval.self, forKey: .updatedAt)) ?? 0
         self.isPrimary = (try? c.decodeIfPresent(Bool.self, forKey: .isPrimary)) ?? false
+        self.isController = try? c.decodeIfPresent(Bool.self, forKey: .isController)
+        self.isControlled = try? c.decodeIfPresent(Bool.self, forKey: .isControlled)
+        self.onlineBotCount = try? c.decodeIfPresent(Int.self, forKey: .onlineBotCount)
     }
 
     public var dynamicIPv6Endpoints: [LunaMeshNodeEndpoint] {
@@ -361,7 +374,10 @@ public final class LunaICloudMeshCoordinator {
             endpoints: endpoints,
             relayNodePath: nil,
             updatedAt: Date().timeIntervalSince1970,
-            isPrimary: true
+            isPrimary: true,
+            isController: platform == "macos",
+            isControlled: true,
+            onlineBotCount: maus.isConnected ? maus.bots.count : nil
         )
 
         upsertNodeLocally(record)
@@ -451,7 +467,10 @@ public final class LunaICloudMeshCoordinator {
             endpoints: meshEndpoints.sorted { $0.priority < $1.priority },
             relayNodePath: nil,
             updatedAt: Date().timeIntervalSince1970,
-            isPrimary: syncedNodes.isEmpty
+            isPrimary: syncedNodes.isEmpty,
+            isController: inferredPlatform == "macos",
+            isControlled: true,
+            onlineBotCount: LunaMausBotStore.shared.isConnected ? LunaMausBotStore.shared.bots.count : nil
         )
 
         upsertNodeLocally(record)

@@ -212,12 +212,24 @@ struct LunaWorkbenchDevicesSection: View {
     private func officeCard(_ office: LunaOffice) -> some View {
         let isPrimary = office.id == displayOffices.first?.id, dev = matchedBoardDevice(for: office)
         let isOnline = (maus.isConnected && isPrimary) || dev?.online == true || office.sourceTag == "在线"
+        let meshNode = LunaICloudMeshCoordinator.shared.syncedNodes.first {
+            $0.displayName.localizedCaseInsensitiveCompare(office.name) == .orderedSame || office.id.contains($0.nodeId)
+        }
+        let rolePresentation = LunaDeviceRolePresentation.resolve(
+            name: office.name,
+            subtitle: dev?.subtitle ?? office.deviceLabel,
+            explicitController: dev?.isController ?? meshNode?.isController,
+            explicitControlled: dev?.isControlled ?? meshNode?.isControlled,
+            rawRoles: dev?.roles ?? [],
+            explicitBotCount: dev?.onlineBotCount ?? meshNode?.onlineBotCount,
+            isCurrentPrimaryHost: isPrimary || (meshNode?.nodeId == LunaICloudMeshCoordinator.shared.activeNodeId),
+            currentHostOnlineBots: (isPrimary && maus.isConnected) ? maus.bots.count : nil
+        )
         let statusLabel: String = {
-            if maus.isConfigured && isPrimary {
-                let base = "\(maus.isConnected ? "在线" : "已配置") · \(maus.bots.count) 位助手"
-                return (dev?.openTasks ?? 0) > 0 ? "\(base) · \(dev!.openTasks) 任务" : base
+            if isOnline {
+                return (dev?.openTasks ?? 0) > 0 ? "在线 · \(dev!.openTasks) 任务" : "在线"
             }
-            if let dev { return dev.openTasks > 0 ? "\(dev.onlineLabel) · \(dev.openTasks) 项任务" : dev.onlineLabel }
+            if let dev { return dev.onlineLabel }
             return office.isBound ? office.lastSyncLabel : "未绑定 · 待配置"
         }()
 
@@ -239,12 +251,12 @@ struct LunaWorkbenchDevicesSection: View {
                 } else { LunaOfficeIllustration(appearance: office.appearance) }
                 Spacer()
             }.padding(.vertical, 2)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(office.name).font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
-                Text(dev?.statusText.isEmpty == false ? dev!.statusText : office.deviceLabel).font(.caption).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
+                LunaDeviceRoleBadgesView(presentation: rolePresentation, compact: true)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 152, alignment: .topLeading).padding(14)
+        .frame(maxWidth: .infinity, minHeight: 158, alignment: .topLeading).padding(14)
         .background(LunaColors.elevatedCard, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(LunaColors.cardBorder, lineWidth: 1))
     }

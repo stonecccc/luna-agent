@@ -36,10 +36,11 @@ struct MacWorkbenchView: View {
     }
 
     private var onlineDevicesText: String {
-        let total = max(groupBoard.devices.count, store.workbench.devices.count)
-        let online = groupBoard.devices.filter(\.online).count
+        let meshCount = LunaICloudMeshCoordinator.shared.syncedNodes.count
+        let total = max(groupBoard.devices.count, store.workbench.devices.count, meshCount)
+        let online = max(groupBoard.devices.filter(\.online).count, maus.isConnected ? max(1, meshCount) : 0)
         if total == 0 { return maus.isConnected ? "1 / 1 台" : "未连接" }
-        return "\(online) / \(total) 台"
+        return "\(min(online, total)) / \(total) 台"
     }
 
     private var teamSummaryText: String {
@@ -184,8 +185,8 @@ struct MacWorkbenchView: View {
                                 workbenchTile(
                                     icon: "desktopcomputer",
                                     title: "在线设备与集群",
-                                    subtitle: "多台电脑在线状态与跨设备调度",
-                                    footer: onlineDevicesText
+                                    subtitle: "查看每台设备主控/被控角色与在线机器人数",
+                                    footer: "\(onlineDevicesText) · \(maus.bots.count) 个机器人在线"
                                 )
                             }
                             .buttonStyle(.plain)
