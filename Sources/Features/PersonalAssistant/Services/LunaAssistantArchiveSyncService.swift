@@ -138,10 +138,16 @@ final class LunaAssistantArchiveSyncService {
         let voiceNotes = LunaWatchDiaryManager.shared.dailyArchivePayloads()
             .sorted { $0.dayKey > $1.dayKey }
             .prefix(5)
-            .flatMap { $0.notes.map(\.title) }
+            .flatMap { payload in
+                payload.notes.map { note in
+                    let firstLine = note.content.split(separator: "\n").first.map(String.init)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    return firstLine.isEmpty ? note.promptName : "\(note.promptName)：\(String(firstLine.prefix(60)))"
+                }
+            }
             .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let resolvedCity = ctx.currentLocation?.city ?? ctx.homeCity
         let summary = PersonalContextCrossDeviceSummary(
-            city: ctx.city,
+            city: resolvedCity,
             isAwayFromHome: ctx.isAwayFromHome,
             recentVoiceHeadlines: Array(voiceNotes.prefix(8)),
             updatedAt: Date()
