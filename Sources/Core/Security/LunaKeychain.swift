@@ -158,7 +158,9 @@ enum LunaKeychain {
 
     static func saveNodeE2EEPeerPublicKey(_ base64: String, nodeId: String) {
         guard let nid = normalizedNodeKey(nodeId) else { return }
-        saveSecret(base64, account: meshAccountName(nodeId: nid, field: "e2ee-peer-pub"))
+        let account = meshAccountName(nodeId: nid, field: "e2ee-peer-pub")
+        saveSecret(base64, account: account)
+        saveSyncableSecret(base64, account: account)
     }
 
     static func loadNodeE2EEPeerPublicKey(nodeId: String, fallbackToLegacy: Bool = false) -> String? {
@@ -166,7 +168,14 @@ enum LunaKeychain {
             nodeId: nodeId,
             field: "e2ee-peer-pub",
             fallbackToLegacy: fallbackToLegacy,
-            loadIsolated: { loadSecret(account: $0) },
+            loadIsolated: { account in
+                if let local = loadSecret(account: account), !local.isEmpty { return local }
+                if let synced = loadSyncableSecret(account: account), !synced.isEmpty {
+                    saveSecret(synced, account: account)
+                    return synced
+                }
+                return nil
+            },
             loadLegacy: { loadE2EEPeerPublicKeyBase64() }
         )
     }

@@ -224,9 +224,14 @@ public final class LunaICloudMeshCoordinator {
     @ObservationIgnored private var didStart = false
     @ObservationIgnored private var pathMonitor: NWPathMonitor? = nil
     @ObservationIgnored private var ipv6DebounceTask: Task<Void, Never>? = nil
+    @ObservationIgnored private weak var boundStore: LunaStore? = nil
 
     private init() {
         self.activeNodeId = AppConfigStore.shared.config.mesh.activeNodeId
+    }
+
+    func bindStore(_ store: LunaStore?) {
+        if let store { boundStore = store }
     }
 
     public var isICloudReady: Bool {
@@ -239,6 +244,7 @@ public final class LunaICloudMeshCoordinator {
 
         pullFromICloud()
         registerCurrentNodeIfConfigured(publishToCloud: true)
+        autoBootstrapFromICloudIfUnconfigured()
 
         #if os(macOS)
         startNetworkPathMonitor()
@@ -280,10 +286,15 @@ public final class LunaICloudMeshCoordinator {
 
         let parsedURL = URL(string: rawBase)
         let nodeId: String = {
-            if !api.serverEnvironmentId.isEmpty { return api.serverEnvironmentId }
-            if !api.directConnectServerId.isEmpty { return api.directConnectServerId }
+            if !api.serverEnvironmentId.isEmpty || !api.directConnectServerId.isEmpty {
+                return Self.stableNodeId(
+                    serverEnvironmentId: api.serverEnvironmentId,
+                    directConnectServerId: api.directConnectServerId,
+                    primaryURL: rawBase
+                )
+            }
             if let existing = configStore.config.mesh.activeNodeId, !existing.isEmpty { return existing }
-            return "node-\(abs(rawBase.lowercased().hashValue))"
+            return Self.stableNodeId(serverEnvironmentId: "", directConnectServerId: "", primaryURL: rawBase)
         }()
 
         let defaultDisplayName: String = {
@@ -357,6 +368,156 @@ public final class LunaICloudMeshCoordinator {
         activeNodeId = nodeId
         if publishToCloud {
             pushToICloud()
+        }
+    }
+
+    /// 任意扫码配对入口（Luna Agent 节点码 / OpenMausBot 配对码 / 粘贴密钥）成功后统一入账到当前 Apple ID 的 iCloud 私有库 + iCloud 钥匙串
+    /// 确保同 Apple ID 下所有 Mac / iPhone / iPad 自动同步可见并可一键直连，无需逐台重复扫码。
+    @discardableResult
+    public func registerPairedNode(
+        displayName rawName: String?,
+        serverEnvironmentId: String,
+        directConnectServerId: String,
+        certFingerprint: String,
+        endpoints rawEndpoints: [LunaEndpointCandidate],
+        primaryURL: String,
+        token: String,
+        e2eePublicKey: String? = nil
+    ) -> LunaICloudMeshNodeRecord? {
+        let cleanPrimary = APIClient.trimBaseURL(primaryURL)
+        let cleanToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanPrimary.isEmpty else { return nil }
+
+        let nodeId = Self.stableNodeId(
+            serverEnvironmentId: serverEnvironmentId,
+            directConnectServerId: directConnectServerId,
+            primaryURL: cleanPrimary
+        )
+
+        let cleanName: String = {
+            let trimmed = rawName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !trimmed.isEmpty { return trimmed }
+            if let host = URL(string: cleanPrimary)?.host, !host.isEmpty { return host }
+            return "已配对主机"
+        }()
+
+        let inferredPlatform: String = {
+            let low = cleanName.lowercased()
+            if low.contains("mac") || low.contains("imac") || low.contains("studio") {
+                return "macos"
+            }
+            return "server"
+        }()
+
+        var meshEndpoints: [LunaMeshNodeEndpoint] = rawEndpoints.compactMap { ep in
+            let clean = APIClient.trimBaseURL(ep.url)
+            guard !clean.isEmpty, !LunaAPIConfig.isLoopbackURL(clean) else { return nil }
+            return LunaMeshNodeEndpoint(
+                kindRaw: ep.kind.rawValue,
+                url: clean,
+                priority: ep.priority,
+                certFingerprint: ep.certFingerprint ?? (certFingerprint.isEmpty ? nil : certFingerprint)
+            )
+        }
+        if !LunaAPIConfig.isLoopbackURL(cleanPrimary),
+           !meshEndpoints.contains(where: { $0.url.caseInsensitiveCompare(cleanPrimary) == .orderedSame }) {
+            let inferredKind = LunaPairPayloadParser.inferEndpointKind(from: cleanPrimary).rawValue
+            meshEndpoints.append(
+                LunaMeshNodeEndpoint(
+                    kindRaw: inferredKind,
+                    url: cleanPrimary,
+                    priority: 40,
+                    certFingerprint: certFingerprint.isEmpty ? nil : certFingerprint
+                )
+            )
+        }
+
+        if !cleanToken.isEmpty {
+            LunaKeychain.saveNodeToken(cleanToken, nodeId: nodeId)
+        }
+        if let pub = e2eePublicKey?.trimmingCharacters(in: .whitespacesAndNewlines), !pub.isEmpty {
+            LunaKeychain.saveNodeE2EEPeerPublicKey(pub, nodeId: nodeId)
+        }
+
+        // 先拉取一次云端最新列表，避免覆盖同 Apple ID 下其他设备刚登记的主机
+        pullFromICloud()
+
+        let record = LunaICloudMeshNodeRecord(
+            nodeId: nodeId,
+            displayName: cleanName,
+            platform: inferredPlatform,
+            serverEnvironmentId: serverEnvironmentId.trimmingCharacters(in: .whitespacesAndNewlines),
+            certFingerprint: certFingerprint.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            endpoints: meshEndpoints.sorted { $0.priority < $1.priority },
+            relayNodePath: nil,
+            updatedAt: Date().timeIntervalSince1970,
+            isPrimary: syncedNodes.isEmpty
+        )
+
+        upsertNodeLocally(record)
+        activeNodeId = nodeId
+        pushToICloud()
+        statusNote = isICloudReady
+            ? "已将「\(cleanName)」加入你的 Apple 账号体系，其他苹果设备将自动同步"
+            : "已在本机登记「\(cleanName)」"
+        return record
+    }
+
+    public static func stableNodeId(serverEnvironmentId: String, directConnectServerId: String, primaryURL: String) -> String {
+        let env = serverEnvironmentId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !env.isEmpty { return env }
+        let srv = directConnectServerId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !srv.isEmpty { return srv }
+        let normalized = APIClient.trimBaseURL(primaryURL).lowercased()
+        // 稳定 FNV-1a 64-bit 哈希，确保跨设备、跨重启生成完全一致的 nodeId
+        var hash: UInt64 = 14695981039346656037
+        for byte in normalized.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 1099511628211
+        }
+        return String(format: "node-%016llx", hash)
+    }
+
+    /// 空白新设备（同 Apple ID 下尚未配对的 iPhone / iPad / Mac）自动从 iCloud 私有库 + iCloud 钥匙串完成静默入网直连
+    public func autoBootstrapFromICloudIfUnconfigured() {
+        guard !LunaMausBotStore.shared.isConfigured else { return }
+        guard !syncedNodes.isEmpty else { return }
+
+        // 挑选第一个在 iCloud 钥匙串中已同步到密钥且有有效端点的节点
+        for node in syncedNodes {
+            let token = LunaKeychain.loadNodeToken(nodeId: node.nodeId, fallbackToLegacy: false) ?? ""
+            let sortedEndpoints = node.endpoints.sorted { $0.priority < $1.priority }
+            guard !token.isEmpty, let primaryURL = sortedEndpoints.first?.url, !primaryURL.isEmpty else { continue }
+
+            let candidates: [LunaEndpointCandidate] = sortedEndpoints.map { ep in
+                let kind = LunaEndpointKind(rawValue: ep.kindRaw) ?? (ep.kindRaw.contains("ipv6") ? .ipv6Direct : (ep.kindRaw.contains("lan") ? .lan : .publicEndpoint))
+                return LunaEndpointCandidate(kind: kind, url: ep.url, priority: ep.priority, certFingerprint: ep.certFingerprint)
+            }
+
+            var cfg = AppConfigStore.shared.config
+            cfg.api.mausBotURL = primaryURL
+            cfg.api.mausBotEndpoints = candidates
+            cfg.api.serverEnvironmentId = node.serverEnvironmentId
+            cfg.api.directConnectCertFingerprint = node.certFingerprint
+            cfg.mesh.activeNodeId = node.nodeId
+            AppConfigStore.shared.config = cfg
+            _ = AppConfigStore.shared.save(message: "已通过 Apple 账号自动连上「\(node.displayName)」")
+
+            LunaKeychain.saveMausBotToken(token)
+            if let pub = LunaKeychain.loadNodeE2EEPeerPublicKey(nodeId: node.nodeId, fallbackToLegacy: false), !pub.isEmpty {
+                _ = try? LunaE2EEIdentityStore.shared.pinPeer(publicKeyBase64: pub, roomID: nil, relayWSURL: nil)
+            }
+            activeNodeId = node.nodeId
+            LunaEndpointRouter.shared.syncTLSPinsFromConfig()
+            LunaEndpointRouter.shared.startMonitoringIfNeeded()
+            LunaMausBotStore.shared.reloadConfigFromPersistence()
+            LunaOnboardingState.shared.markCompleted()
+
+            if let store = boundStore {
+                Task { await AppSyncCoordinator.shared.syncAll(trigger: .manualReconnect, store: store) }
+            }
+            statusNote = "已通过你的 Apple 账号自动连接「\(node.displayName)」"
+            return
         }
     }
 

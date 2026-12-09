@@ -136,6 +136,7 @@ public final class LunaICloudSyncService {
         if isSyncEnabled && isICloudAvailable {
             syncNow(reason: "cold-start")
         }
+        LunaICloudMeshCoordinator.shared.bindStore(boundLunaStore)
         LunaICloudMeshCoordinator.shared.startIfNeeded()
     }
 
@@ -236,6 +237,7 @@ public final class LunaICloudSyncService {
         }
         syncNow(reason: "external-change")
         LunaICloudMeshCoordinator.shared.pullFromICloud()
+        LunaICloudMeshCoordinator.shared.autoBootstrapFromICloudIfUnconfigured()
     }
 
     /// 写入 iCloud KVStore 前检查总配额占用并生成预警状态（1 MB 上限 / 80% 预警）
