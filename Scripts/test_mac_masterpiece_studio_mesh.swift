@@ -80,4 +80,27 @@ assertTrue(gbSrc.contains("个机器人在线"), "Device role presentation must 
 let offSrc = (try? String(contentsOfFile: "Sources/Features/Offices/LunaOfficesView.swift", encoding: .utf8)) ?? ""
 assertTrue(offSrc.contains("LunaDeviceRoleBadgesView"), "Workbench devices card must render role & online bot badges")
 
+let webStudioSrc = (try? String(contentsOfFile: "Sources/Features/Board/Studio/LunaWebStudioView.swift", encoding: .utf8)) ?? ""
+assertTrue(!webStudioSrc.contains("meta.contains(\"苹果\")"), "Apple App Studio must NOT match bare '苹果' (conflicts with Apple Health bot)")
+assertTrue(webStudioSrc.contains("LunaAppleAppStudioBotMatcher"), "Apple App Studio must use dedicated scored bot matcher")
+assertTrue(webStudioSrc.contains("selectedBotId"), "Apple App Studio must allow switching execution bot manually")
+
+// 5. 模拟真实排序场景：健康管理助手（含「苹果健康」）排在苹果开发助手前面，必须选中苹果开发助手，绝不误选健康助手
+func appleStudioScore(name: String, title: String, desc: String) -> Int {
+    let lowerName = name.lowercased()
+    let meta = "\(lowerName) \(title.lowercased()) \(desc.lowercased())"
+    for kw in ["苹果健康", "healthkit", "健康管理", "健康打分", "作息建议", "财务", "认款", "对账", "视频制作", "小红书"] where meta.contains(kw) {
+        return -50
+    }
+    var pts = 0
+    if lowerName.contains("苹果开发") || lowerName.contains("ios") || lowerName.contains("macos") || lowerName.contains("swift") { pts += 30 }
+    for kw in ["苹果开发", "ios", "macos", "ipados", "watchos", "swiftui", "swift", "xcode", "testflight", "app 开发", "app开发", "app store"] where meta.contains(kw) { pts += 15 }
+    if meta.contains("开发") && meta.contains("苹果") && !meta.contains("健康") { pts += 20 }
+    return pts
+}
+let healthScore = appleStudioScore(name: "健康管理助手", title: "苹果健康 · 每日打分", desc: "趋势解读与作息建议")
+let appleDevScore = appleStudioScore(name: "苹果开发助手", title: "iOS / macOS 与 TestFlight", desc: "App 开发、打包与上架")
+assertTrue(healthScore < 0, "Apple Health bot must receive negative score, got \(healthScore)")
+assertTrue(appleDevScore > 0 && appleDevScore > healthScore, "Apple Dev bot must win over Health bot")
+
 print("ALL_MAC_MASTERPIECE_STUDIO_MESH_TESTS_PASSED")

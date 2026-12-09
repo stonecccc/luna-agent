@@ -661,25 +661,62 @@ private struct LunaStudioWebViewRepresentable: UIViewRepresentable {
 }
 #endif
 
-// MARK: - 苹果 App 工坊（一期交互入口 + 直连苹果开发助手）
+// MARK: - 苹果 App 工坊精准执行助手匹配器（排除「苹果健康」等非开发干扰词，零个人硬编码）
+
+public enum LunaAppleAppStudioBotMatcher {
+    public static func score(name: String, title: String?, description: String?) -> Int {
+        let lowerName = name.lowercased()
+        let meta = "\(lowerName) \((title ?? "").lowercased()) \((description ?? "").lowercased())"
+
+        // 先排除明显的非开发专员（如「健康管理助手 · 苹果健康」含「苹果」字样但绝不是苹果开发）
+        let exclusionKeywords = ["苹果健康", "healthkit", "健康管理", "健康打分", "作息建议", "财务", "认款", "对账", "视频制作", "小红书"]
+        for kw in exclusionKeywords where meta.contains(kw) {
+            return -50
+        }
+
+        var points = 0
+        if lowerName.contains("苹果开发") || lowerName.contains("ios") || lowerName.contains("macos") || lowerName.contains("swift") {
+            points += 30
+        }
+        let strongKeywords = ["苹果开发", "ios", "macos", "ipados", "watchos", "swiftui", "swift", "xcode", "testflight", "app 开发", "app开发", "app store"]
+        for kw in strongKeywords where meta.contains(kw) {
+            points += 15
+        }
+        return points
+    }
+
+    public static func bestBot(from bots: [LunaMausBot], primaryBot: LunaMausBot?) -> LunaMausBot? {
+        var best: (bot: LunaMausBot, score: Int)?
+        for bot in bots {
+            let s = score(name: bot.name, title: bot.title, description: bot.description)
+            guard s > 0 else { continue }
+            if let current = best {
+                if s > current.score { best = (bot, s) }
+            } else {
+                best = (bot, s)
+            }
+        }
+        return best?.bot ?? primaryBot ?? bots.first
+    }
+}
+
+// MARK: - 苹果 App 工坊（一期交互入口 + 精准匹配苹果开发助手 + 支持一键切换执行助手）
 
 struct LunaAppleAppStudioView: View {
     @Binding var displayMode: LunaBoardDisplayMode
     var hideTopModeSwitch: Bool = false
 
     private var maus = LunaMausBotStore.shared
+    @State private var selectedBotId: String? = nil
     @State private var promptText: String = ""
     @State private var isSending: Bool = false
     @State private var feedback: (text: String, isError: Bool)? = nil
 
     private var appleDevBot: LunaMausBot? {
-        for bot in maus.bots {
-            let meta = "\(bot.name) \(bot.title ?? "") \(bot.description ?? "")".lowercased()
-            if meta.contains("苹果") || meta.contains("ios") || meta.contains("macos") || meta.contains("swift") {
-                return bot
-            }
+        if let selectedBotId, let manual = maus.bots.first(where: { $0.id == selectedBotId }) {
+            return manual
         }
-        return maus.primaryBot ?? maus.bots.first
+        return LunaAppleAppStudioBotMatcher.bestBot(from: maus.bots, primaryBot: maus.primaryBot)
     }
 
     var body: some View {
@@ -718,9 +755,45 @@ struct LunaAppleAppStudioView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 12) {
-                        Text("快速发一条 App 改动指令")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(LunaColors.primaryText)
+                        HStack {
+                            Text("快速发一条 App 改动指令")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(LunaColors.primaryText)
+                            Spacer()
+                            if !maus.bots.isEmpty {
+                                Menu {
+                                    ForEach(maus.bots) { bot in
+                                        Button {
+                                            selectedBotId = bot.id
+                                        } label: {
+                                            HStack {
+                                                Text(bot.name)
+                                                if bot.id == appleDevBot?.id {
+                                                    Image(systemName: "checkmark")
+                                                }
+                                            }
+                                        }
+                                    }
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Text("执行助手：\(appleDevBot?.name ?? "选择助手")")
+                                            .font(.system(size: 12.5, weight: .medium))
+                                            .foregroundStyle(LunaColors.accent)
+                                        Image(systemName: "chevron.up.chevron.down")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(LunaColors.accent)
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(LunaColors.accentSoft, in: Capsule())
+                                }
+                                #if os(macOS)
+                                .menuStyle(.borderlessButton)
+                                .menuIndicator(.hidden)
+                                .fixedSize()
+                                #endif
+                            }
+                        }
 
                         TextField("例如：把设置页的配对按钮放更醒目一点，改完推一版测试包", text: $promptText, axis: .vertical)
                             .lineLimit(2...4)
@@ -729,7 +802,7 @@ struct LunaAppleAppStudioView: View {
 
                         HStack {
                             if let bot = appleDevBot {
-                                Text("将交给「\(bot.name)」执行")
+                                Text("将交给「\(bot.name)」执行（点右上角可切换）")
                                     .font(.system(size: 12.5))
                                     .foregroundStyle(LunaColors.secondaryText)
                             }
