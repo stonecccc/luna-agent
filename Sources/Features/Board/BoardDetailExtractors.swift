@@ -504,11 +504,868 @@ enum LunaBoardInlineTextRenderer {
     }
 }
 
+// MARK: - 会话内任务增量保留与改动留痕数据模型（100% 向后兼容 Codable）
+
+enum LunaBoardPlanChangeKind: String, Codable, Hashable, Sendable {
+    case added
+    case modified
+    case statusChanged
+    case removed
+
+    var badgeText: String {
+        switch self {
+        case .added: return "新增"
+        case .modified: return "已修改"
+        case .statusChanged: return "状态更新"
+        case .removed: return "已移除"
+        }
+    }
+}
+
+struct LunaBoardTrackedPlanStep: Identifiable, Codable, Hashable, Sendable {
+    let id: String
+    var title: String
+    var isDone: Bool
+    var isRemoved: Bool
+    var previousTitle: String?
+    var changeKind: LunaBoardPlanChangeKind?
+    var revisionCount: Int
+    var updatedAt: Date?
+
+    init(
+        id: String,
+        title: String,
+        isDone: Bool,
+        isRemoved: Bool = false,
+        previousTitle: String? = nil,
+        changeKind: LunaBoardPlanChangeKind? = nil,
+        revisionCount: Int = 0,
+        updatedAt: Date? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.isDone = isDone
+        self.isRemoved = isRemoved
+        self.previousTitle = previousTitle
+        self.changeKind = changeKind
+        self.revisionCount = revisionCount
+        self.updatedAt = updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        isDone = try c.decodeIfPresent(Bool.self, forKey: .isDone) ?? false
+        isRemoved = try c.decodeIfPresent(Bool.self, forKey: .isRemoved) ?? false
+        previousTitle = try c.decodeIfPresent(String.self, forKey: .previousTitle)
+        changeKind = try c.decodeIfPresent(LunaBoardPlanChangeKind.self, forKey: .changeKind)
+        revisionCount = try c.decodeIfPresent(Int.self, forKey: .revisionCount) ?? 0
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt)
+    }
+}
+
+struct LunaBoardPlanRevisionRecord: Identifiable, Codable, Hashable, Sendable {
+    let id: String
+    let at: Date
+    let kind: LunaBoardPlanChangeKind
+    let summary: String
+    let previousText: String?
+    let currentText: String?
+
+    init(
+        id: String = UUID().uuidString,
+        at: Date = Date(),
+        kind: LunaBoardPlanChangeKind,
+        summary: String,
+        previousText: String? = nil,
+        currentText: String? = nil
+    ) {
+        self.id = id
+        self.at = at
+        self.kind = kind
+        self.summary = summary
+        self.previousText = previousText
+        self.currentText = currentText
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        at = try c.decodeIfPresent(Date.self, forKey: .at) ?? Date()
+        kind = try c.decodeIfPresent(LunaBoardPlanChangeKind.self, forKey: .kind) ?? .modified
+        summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
+        previousText = try c.decodeIfPresent(String.self, forKey: .previousText)
+        currentText = try c.decodeIfPresent(String.self, forKey: .currentText)
+    }
+}
+
+struct LunaBoardDeliverableRevision: Identifiable, Codable, Hashable, Sendable {
+    let id: String
+    let versionNumber: Int
+    let savedAt: Date
+    let content: String
+
+    init(id: String = UUID().uuidString, versionNumber: Int, savedAt: Date = Date(), content: String) {
+        self.id = id
+        self.versionNumber = versionNumber
+        self.savedAt = savedAt
+        self.content = content
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        versionNumber = try c.decodeIfPresent(Int.self, forKey: .versionNumber) ?? 1
+        savedAt = try c.decodeIfPresent(Date.self, forKey: .savedAt) ?? Date()
+        content = try c.decodeIfPresent(String.self, forKey: .content) ?? ""
+    }
+}
+
+struct LunaBoardThinkingSnapshotEntry: Identifiable, Codable, Hashable, Sendable {
+    let id: String
+    let timestamp: Date
+    let title: String
+    let detail: String?
+    let changedFiles: [String]
+    let durationMs: Double?
+    let repeatCount: Int
+    let isFailed: Bool
+
+    init(from entry: LunaBoardThinkingEntry) {
+        self.id = entry.id
+        self.timestamp = entry.timestamp
+        self.title = entry.title
+        self.detail = entry.detail
+        self.changedFiles = entry.changedFiles
+        self.durationMs = entry.durationMs
+        self.repeatCount = entry.repeatCount
+        self.isFailed = entry.isFailed
+    }
+
+    init(
+        id: String,
+        timestamp: Date,
+        title: String,
+        detail: String? = nil,
+        changedFiles: [String] = [],
+        durationMs: Double? = nil,
+        repeatCount: Int = 1,
+        isFailed: Bool = false
+    ) {
+        self.id = id
+        self.timestamp = timestamp
+        self.title = title
+        self.detail = detail
+        self.changedFiles = changedFiles
+        self.durationMs = durationMs
+        self.repeatCount = max(repeatCount, 1)
+        self.isFailed = isFailed
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        timestamp = try c.decodeIfPresent(Date.self, forKey: .timestamp) ?? Date()
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        detail = try c.decodeIfPresent(String.self, forKey: .detail)
+        changedFiles = try c.decodeIfPresent([String].self, forKey: .changedFiles) ?? []
+        durationMs = try c.decodeIfPresent(Double.self, forKey: .durationMs)
+        repeatCount = max(try c.decodeIfPresent(Int.self, forKey: .repeatCount) ?? 1, 1)
+        isFailed = try c.decodeIfPresent(Bool.self, forKey: .isFailed) ?? false
+    }
+
+    func toThinkingEntry() -> LunaBoardThinkingEntry {
+        LunaBoardThinkingEntry(
+            id: id,
+            timestamp: timestamp,
+            title: title,
+            detail: detail,
+            tools: [],
+            changedFiles: changedFiles,
+            durationMs: durationMs,
+            repeatCount: repeatCount,
+            isFailed: isFailed
+        )
+    }
+}
+
+struct LunaBoardTaskRoundRecord: Identifiable, Codable, Hashable, Sendable {
+    let id: String
+    var roundNumber: Int
+    var anchorKey: String
+    var title: String
+    var userInstruction: String?
+    var delegatedInstruction: String?
+    var startedAt: Date
+    var updatedAt: Date
+    var isCompleted: Bool
+    var planSteps: [LunaBoardTrackedPlanStep]
+    var planRevisions: [LunaBoardPlanRevisionRecord]
+    var thinkingEntries: [LunaBoardThinkingSnapshotEntry]
+    var deliverableText: String?
+    var previousDeliverables: [LunaBoardDeliverableRevision]
+
+    init(
+        id: String,
+        roundNumber: Int,
+        anchorKey: String,
+        title: String,
+        userInstruction: String? = nil,
+        delegatedInstruction: String? = nil,
+        startedAt: Date = Date(),
+        updatedAt: Date = Date(),
+        isCompleted: Bool = false,
+        planSteps: [LunaBoardTrackedPlanStep] = [],
+        planRevisions: [LunaBoardPlanRevisionRecord] = [],
+        thinkingEntries: [LunaBoardThinkingSnapshotEntry] = [],
+        deliverableText: String? = nil,
+        previousDeliverables: [LunaBoardDeliverableRevision] = []
+    ) {
+        self.id = id
+        self.roundNumber = roundNumber
+        self.anchorKey = anchorKey
+        self.title = title
+        self.userInstruction = userInstruction
+        self.delegatedInstruction = delegatedInstruction
+        self.startedAt = startedAt
+        self.updatedAt = updatedAt
+        self.isCompleted = isCompleted
+        self.planSteps = planSteps
+        self.planRevisions = planRevisions
+        self.thinkingEntries = thinkingEntries
+        self.deliverableText = deliverableText
+        self.previousDeliverables = previousDeliverables
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        roundNumber = max(try c.decodeIfPresent(Int.self, forKey: .roundNumber) ?? 1, 1)
+        anchorKey = try c.decodeIfPresent(String.self, forKey: .anchorKey) ?? id
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? "任务记录"
+        userInstruction = try c.decodeIfPresent(String.self, forKey: .userInstruction)
+        delegatedInstruction = try c.decodeIfPresent(String.self, forKey: .delegatedInstruction)
+        startedAt = try c.decodeIfPresent(Date.self, forKey: .startedAt) ?? Date()
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? startedAt
+        isCompleted = try c.decodeIfPresent(Bool.self, forKey: .isCompleted) ?? false
+        planSteps = try c.decodeIfPresent([LunaBoardTrackedPlanStep].self, forKey: .planSteps) ?? []
+        planRevisions = try c.decodeIfPresent([LunaBoardPlanRevisionRecord].self, forKey: .planRevisions) ?? []
+        thinkingEntries = try c.decodeIfPresent([LunaBoardThinkingSnapshotEntry].self, forKey: .thinkingEntries) ?? []
+        deliverableText = try c.decodeIfPresent(String.self, forKey: .deliverableText)
+        previousDeliverables = try c.decodeIfPresent([LunaBoardDeliverableRevision].self, forKey: .previousDeliverables) ?? []
+    }
+
+    var activePlanSteps: [LunaBoardTrackedPlanStep] {
+        planSteps.filter { !$0.isRemoved }
+    }
+
+    var donePlanCount: Int {
+        activePlanSteps.filter(\.isDone).count
+    }
+
+    var totalThinkingSteps: Int {
+        thinkingEntries.reduce(0) { $0 + max($1.repeatCount, 1) }
+    }
+
+    var hasMeaningfulContent: Bool {
+        !planSteps.isEmpty
+            || !thinkingEntries.isEmpty
+            || !(deliverableText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            || !(userInstruction?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    }
+}
+
+public struct LunaBoardSessionLedger: Codable, Hashable, Sendable {
+    var threadId: String
+    var rounds: [LunaBoardTaskRoundRecord]
+    var updatedAt: Date
+
+    init(threadId: String, rounds: [LunaBoardTaskRoundRecord] = [], updatedAt: Date = Date()) {
+        self.threadId = threadId
+        self.rounds = rounds
+        self.updatedAt = updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        threadId = try c.decodeIfPresent(String.self, forKey: .threadId) ?? ""
+        rounds = try c.decodeIfPresent([LunaBoardTaskRoundRecord].self, forKey: .rounds) ?? []
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+    }
+
+    var currentRound: LunaBoardTaskRoundRecord? { rounds.last }
+    var historicalRounds: [LunaBoardTaskRoundRecord] {
+        rounds.count > 1 ? Array(rounds.dropLast().reversed()) : []
+    }
+    var totalRevisionCount: Int {
+        rounds.reduce(0) { $0 + $1.planRevisions.count + $1.previousDeliverables.count }
+    }
+}
+
+// MARK: - 会话任务增量合并与改动留痕引擎
+
+enum LunaBoardSessionHistoryMerger {
+    private static let maxPersistedRounds = 24
+    private static let maxPlanRevisionsPerRound = 40
+    private static let maxDeliverableRevisionsPerRound = 12
+
+    private static func normalizedKey(_ text: String) -> String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .lowercased()
+    }
+
+    private static func shortLabel(_ text: String, limit: Int = 44) -> String {
+        let oneLine = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first(where: { !$0.isEmpty }) ?? ""
+        guard oneLine.count > limit else { return oneLine }
+        return String(oneLine.prefix(limit)) + "…"
+    }
+
+    /// 计划步骤增量合并与改动留痕：
+    /// - 相同标题且状态变化：保留步骤并记录状态变更
+    /// - 同位置标题修改：保留步骤、记录 previousTitle 与修订摘要
+    /// - 新增步骤：增量追加并标为「新增」
+    /// - 被新计划删去的旧步骤：不删除，标为 isRemoved = true（删除线保留）并记录修订摘要
+    static func reconcilePlanSteps(
+        existing: [LunaBoardTrackedPlanStep],
+        existingRevisions: [LunaBoardPlanRevisionRecord],
+        incoming: [LunaBoardPlanStep],
+        now: Date = Date()
+    ) -> (steps: [LunaBoardTrackedPlanStep], revisions: [LunaBoardPlanRevisionRecord]) {
+        guard !incoming.isEmpty else {
+            return (existing, existingRevisions)
+        }
+        if existing.isEmpty {
+            let initial = incoming.enumerated().map { idx, step in
+                LunaBoardTrackedPlanStep(
+                    id: "step-\(idx)-\(normalizedKey(step.title).prefix(24))",
+                    title: step.title,
+                    isDone: step.isDone,
+                    isRemoved: false,
+                    previousTitle: nil,
+                    changeKind: nil,
+                    revisionCount: 0,
+                    updatedAt: nil
+                )
+            }
+            return (initial, existingRevisions)
+        }
+
+        let activeExisting = existing.filter { !$0.isRemoved }
+        let archivedRemoved = existing.filter { $0.isRemoved }
+
+        // 先检测与当前活跃计划是否完全一致，若一致则原样保留（不产生多余变更记录）
+        if activeExisting.count == incoming.count,
+           zip(activeExisting, incoming).allSatisfy({ normalizedKey($0.title) == normalizedKey($1.title) && $0.isDone == $1.isDone }) {
+            return (existing, existingRevisions)
+        }
+
+        var revisions = existingRevisions
+        var matchedOldIndices = Set<Int>()
+        var result: [LunaBoardTrackedPlanStep] = []
+
+        // 第一轮：按归一化标题精确匹配
+        var incomingMatchToOldIndex: [Int: Int] = [:]
+        for (newIdx, newStep) in incoming.enumerated() {
+            let newKey = normalizedKey(newStep.title)
+            if let oldIdx = activeExisting.indices.first(where: { !matchedOldIndices.contains($0) && normalizedKey(activeExisting[$0].title) == newKey }) {
+                incomingMatchToOldIndex[newIdx] = oldIdx
+                matchedOldIndices.insert(oldIdx)
+            }
+        }
+
+        // 第二轮：同位置兜底匹配（判定为文案修改）
+        var unmatchedOldIndices = activeExisting.indices.filter { !matchedOldIndices.contains($0) }
+        for (newIdx, _) in incoming.enumerated() where incomingMatchToOldIndex[newIdx] == nil {
+            if let posMatch = unmatchedOldIndices.first(where: { $0 == newIdx }) {
+                incomingMatchToOldIndex[newIdx] = posMatch
+                matchedOldIndices.insert(posMatch)
+                unmatchedOldIndices.removeAll { $0 == posMatch }
+            }
+        }
+
+        for (newIdx, newStep) in incoming.enumerated() {
+            if let oldIdx = incomingMatchToOldIndex[newIdx] {
+                var updated = activeExisting[oldIdx]
+                let titleChanged = normalizedKey(updated.title) != normalizedKey(newStep.title)
+                let statusChanged = updated.isDone != newStep.isDone
+                if titleChanged {
+                    let oldTitle = updated.title
+                    updated.previousTitle = oldTitle
+                    updated.title = newStep.title
+                    updated.isDone = newStep.isDone
+                    updated.changeKind = .modified
+                    updated.revisionCount += 1
+                    updated.updatedAt = now
+                    revisions.append(LunaBoardPlanRevisionRecord(
+                        at: now,
+                        kind: .modified,
+                        summary: "修改步骤：\(shortLabel(oldTitle, limit: 28)) → \(shortLabel(newStep.title, limit: 28))",
+                        previousText: oldTitle,
+                        currentText: newStep.title
+                    ))
+                } else if statusChanged {
+                    updated.isDone = newStep.isDone
+                    updated.changeKind = .statusChanged
+                    updated.revisionCount += 1
+                    updated.updatedAt = now
+                    revisions.append(LunaBoardPlanRevisionRecord(
+                        at: now,
+                        kind: .statusChanged,
+                        summary: (newStep.isDone ? "标记完成：" : "重新打开：") + shortLabel(newStep.title, limit: 36),
+                        previousText: nil,
+                        currentText: newStep.title
+                    ))
+                }
+                result.append(updated)
+            } else {
+                // 全新追加的步骤
+                let added = LunaBoardTrackedPlanStep(
+                    id: "step-add-\(result.count)-\(normalizedKey(newStep.title).prefix(24))",
+                    title: newStep.title,
+                    isDone: newStep.isDone,
+                    isRemoved: false,
+                    previousTitle: nil,
+                    changeKind: .added,
+                    revisionCount: 1,
+                    updatedAt: now
+                )
+                result.append(added)
+                revisions.append(LunaBoardPlanRevisionRecord(
+                    at: now,
+                    kind: .added,
+                    summary: "新增步骤：\(shortLabel(newStep.title, limit: 36))",
+                    previousText: nil,
+                    currentText: newStep.title
+                ))
+            }
+        }
+
+        // 旧计划中未被匹配到的步骤：不删除，保留为「已移除」状态留痕
+        for oldIdx in activeExisting.indices where !matchedOldIndices.contains(oldIdx) {
+            var removedStep = activeExisting[oldIdx]
+            removedStep.isRemoved = true
+            removedStep.changeKind = .removed
+            removedStep.revisionCount += 1
+            removedStep.updatedAt = now
+            result.append(removedStep)
+            revisions.append(LunaBoardPlanRevisionRecord(
+                at: now,
+                kind: .removed,
+                summary: "移除步骤：\(shortLabel(removedStep.title, limit: 36))",
+                previousText: removedStep.title,
+                currentText: nil
+            ))
+        }
+
+        // 保留历史上已经标记移除的旧步骤（按标题去重）
+        var seenRemoved = Set(result.filter(\.isRemoved).map { normalizedKey($0.title) })
+        for oldRemoved in archivedRemoved {
+            let key = normalizedKey(oldRemoved.title)
+            if seenRemoved.insert(key).inserted {
+                result.append(oldRemoved)
+            }
+        }
+
+        if revisions.count > maxPlanRevisionsPerRound {
+            revisions = Array(revisions.suffix(maxPlanRevisionsPerRound))
+        }
+        return (result, revisions)
+    }
+
+    /// 思考与追踪增量合并：只增不删，绝不让新思考覆盖旧思考
+    static func mergeThinkingEntries(
+        existing: [LunaBoardThinkingSnapshotEntry],
+        incoming: [LunaBoardThinkingEntry]
+    ) -> [LunaBoardThinkingSnapshotEntry] {
+        guard !incoming.isEmpty else { return existing }
+        if existing.isEmpty {
+            return incoming.map { LunaBoardThinkingSnapshotEntry(from: $0) }
+        }
+        var merged = existing
+        var indexById: [String: Int] = [:]
+        var indexByTitle: [String: Int] = [:]
+        for (i, item) in merged.enumerated() {
+            indexById[item.id] = i
+            indexByTitle[normalizedKey(item.title)] = i
+        }
+
+        for entry in incoming {
+            let titleKey = normalizedKey(entry.title)
+            guard !titleKey.isEmpty else { continue }
+            let incomingSnap = LunaBoardThinkingSnapshotEntry(from: entry)
+
+            // 特殊保护：backend-thinking-summary ID 固定，如果标题变化，说明产生了新思考，不能覆盖旧思考，改为增量追加！
+            if entry.id == "backend-thinking-summary" {
+                if let existingIdx = indexByTitle[titleKey] {
+                    // 同一条思考，更新细节/耗时即可
+                    let old = merged[existingIdx]
+                    merged[existingIdx] = LunaBoardThinkingSnapshotEntry(
+                        id: old.id,
+                        timestamp: old.timestamp,
+                        title: old.title,
+                        detail: incomingSnap.detail ?? old.detail,
+                        changedFiles: Array(NSOrderedSet(array: old.changedFiles + incomingSnap.changedFiles).compactMap { $0 as? String }),
+                        durationMs: incomingSnap.durationMs ?? old.durationMs,
+                        repeatCount: max(old.repeatCount, incomingSnap.repeatCount),
+                        isFailed: incomingSnap.isFailed
+                    )
+                } else {
+                    let uniqueId = "backend-thinking-\(merged.count)-\(titleKey.prefix(20))"
+                    let appended = LunaBoardThinkingSnapshotEntry(
+                        id: uniqueId,
+                        timestamp: incomingSnap.timestamp,
+                        title: incomingSnap.title,
+                        detail: incomingSnap.detail,
+                        changedFiles: incomingSnap.changedFiles,
+                        durationMs: incomingSnap.durationMs,
+                        repeatCount: incomingSnap.repeatCount,
+                        isFailed: incomingSnap.isFailed
+                    )
+                    indexById[uniqueId] = merged.count
+                    indexByTitle[titleKey] = merged.count
+                    merged.append(appended)
+                }
+                continue
+            }
+
+            if let idx = indexById[entry.id] ?? indexByTitle[titleKey] {
+                let old = merged[idx]
+                merged[idx] = LunaBoardThinkingSnapshotEntry(
+                    id: old.id,
+                    timestamp: old.timestamp,
+                    title: old.title,
+                    detail: incomingSnap.detail ?? old.detail,
+                    changedFiles: Array(NSOrderedSet(array: old.changedFiles + incomingSnap.changedFiles).compactMap { $0 as? String }),
+                    durationMs: incomingSnap.durationMs ?? old.durationMs,
+                    repeatCount: max(old.repeatCount, incomingSnap.repeatCount),
+                    isFailed: incomingSnap.isFailed
+                )
+            } else {
+                indexById[incomingSnap.id] = merged.count
+                indexByTitle[titleKey] = merged.count
+                merged.append(incomingSnap)
+            }
+        }
+        return merged
+    }
+
+    /// 交付成果修订留痕：若同轮交付成果发生实质性重写/替换（非流式前缀自然增长），保留旧版本
+    static func reconcileDeliverable(
+        existingText: String?,
+        existingRevisions: [LunaBoardDeliverableRevision],
+        incomingText: String?,
+        now: Date = Date()
+    ) -> (text: String?, revisions: [LunaBoardDeliverableRevision]) {
+        let oldClean = existingText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let newClean = incomingText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+        guard !newClean.isEmpty else {
+            return (existingText, existingRevisions)
+        }
+        guard !oldClean.isEmpty else {
+            return (incomingText, existingRevisions)
+        }
+        if oldClean == newClean {
+            return (existingText, existingRevisions)
+        }
+        // 流式自然增长（新文本以旧文本为前缀，或旧文本很短只是过渡态）不产生冗余历史版本
+        if newClean.hasPrefix(oldClean) || oldClean.count < 16 {
+            return (incomingText, existingRevisions)
+        }
+
+        var revisions = existingRevisions
+        if !revisions.contains(where: { $0.content.trimmingCharacters(in: .whitespacesAndNewlines) == oldClean }) {
+            let nextVersion = (revisions.last?.versionNumber ?? 0) + 1
+            revisions.append(LunaBoardDeliverableRevision(
+                versionNumber: nextVersion,
+                savedAt: now,
+                content: oldClean
+            ))
+            if revisions.count > maxDeliverableRevisionsPerRound {
+                revisions = Array(revisions.suffix(maxDeliverableRevisionsPerRound))
+            }
+        }
+        return (incomingText, revisions)
+    }
+
+    /// 按用户消息将完整会话历史切分为多轮，确保老会话冷启动时也能直接还原历史轮次
+    static func extractMessageRounds(
+        messages: [LunaMausMessage],
+        digests: [String: LunaMausDigest],
+        fallbackTitle: String,
+        isDoneColumn: Bool
+    ) -> [LunaBoardTaskRoundRecord] {
+        let cleanMessages = LunaWorkNoiseFilter.filterWorkMessages(messages)
+        guard !cleanMessages.isEmpty else { return [] }
+
+        var buckets: [(userMsg: LunaMausMessage?, msgs: [LunaMausMessage])] = []
+        for msg in cleanMessages {
+            if msg.isUser {
+                let text = msg.displayText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if text.isEmpty && !buckets.isEmpty {
+                    buckets[buckets.count - 1].msgs.append(msg)
+                } else {
+                    buckets.append((userMsg: msg, msgs: [msg]))
+                }
+            } else {
+                if buckets.isEmpty {
+                    buckets.append((userMsg: nil, msgs: [msg]))
+                } else {
+                    buckets[buckets.count - 1].msgs.append(msg)
+                }
+            }
+        }
+
+        return buckets.enumerated().map { idx, bucket in
+            let isLast = idx == buckets.count - 1
+            let userText = bucket.userMsg?.displayText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let anchorKey: String = {
+                if let uid = bucket.userMsg?.id, !uid.isEmpty { return "msg:\(uid)" }
+                if let firstId = bucket.msgs.first?.id, !firstId.isEmpty { return "msg:\(firstId)" }
+                return "round:\(idx + 1)"
+            }()
+            let roundTitle = (userText.flatMap { $0.isEmpty ? nil : shortLabel($0, limit: 48) })
+                ?? (fallbackTitle.isEmpty ? "第 \(idx + 1) 轮任务" : shortLabel(fallbackTitle, limit: 48))
+
+            let rawPlans = LunaMausBoardTaskDetailView.extractPlanSteps(
+                summary: nil,
+                card: nil,
+                task: nil,
+                messages: bucket.msgs,
+                fallbackTitle: roundTitle,
+                isDoneColumn: isLast ? isDoneColumn : true
+            )
+            let trackedPlans = rawPlans.enumerated().map { sIdx, step in
+                LunaBoardTrackedPlanStep(
+                    id: "\(anchorKey)-step-\(sIdx)",
+                    title: step.title,
+                    isDone: isLast ? step.isDone : true
+                )
+            }
+            let thinking = LunaMausBoardTaskDetailView.extractThinkingOverview(
+                summary: nil,
+                card: nil,
+                task: nil,
+                messages: bucket.msgs,
+                digests: digests
+            ).entries.map { LunaBoardThinkingSnapshotEntry(from: $0) }
+            let deliverable = LunaMausBoardTaskDetailView.extractDeliverableText(
+                summary: nil,
+                card: nil,
+                task: nil,
+                messages: bucket.msgs
+            )
+            let startDate = bucket.msgs.first?.createdDate ?? Date()
+            let endDate = bucket.msgs.last?.createdDate ?? startDate
+            let hasAssistantReply = bucket.msgs.contains { !$0.isUser && !$0.displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+            return LunaBoardTaskRoundRecord(
+                id: anchorKey,
+                roundNumber: idx + 1,
+                anchorKey: anchorKey,
+                title: roundTitle,
+                userInstruction: userText,
+                delegatedInstruction: nil,
+                startedAt: startDate,
+                updatedAt: endDate,
+                isCompleted: !isLast || isDoneColumn || hasAssistantReply,
+                planSteps: trackedPlans,
+                planRevisions: [],
+                thinkingEntries: thinking,
+                deliverableText: deliverable,
+                previousDeliverables: []
+            )
+        }
+    }
+
+    /// 主入口：将本地历史账本 + 完整消息轮次 + 最新服务端摘要（boardSummary/task）增量融合，绝不覆盖旧任务
+    static func reconcileLedger(
+        threadId: String,
+        existing: LunaBoardSessionLedger?,
+        messages: [LunaMausMessage],
+        boardSummary: LunaMausBoardSummary?,
+        card: LunaMausBoardCard?,
+        task: LunaMausTask?,
+        digests: [String: LunaMausDigest],
+        fallbackTitle: String,
+        isDoneColumn: Bool,
+        isWorking: Bool,
+        now: Date = Date()
+    ) -> LunaBoardSessionLedger {
+        var rounds = existing?.rounds ?? []
+        let messageRounds = extractMessageRounds(
+            messages: messages,
+            digests: digests,
+            fallbackTitle: fallbackTitle,
+            isDoneColumn: isDoneColumn
+        )
+
+        // 1. 先将消息切分出的所有历史轮次增量并入账本（保留已有账本里的改动痕迹与历史版本）
+        for mRound in messageRounds {
+            if let existingIdx = rounds.firstIndex(where: { $0.anchorKey == mRound.anchorKey || ($0.userInstruction != nil && mRound.userInstruction != nil && normalizedKey($0.userInstruction!) == normalizedKey(mRound.userInstruction!)) }) {
+                var r = rounds[existingIdx]
+                if r.title.isEmpty || r.title == "任务记录" { r.title = mRound.title }
+                if r.userInstruction == nil { r.userInstruction = mRound.userInstruction }
+                // 若本地尚未存该轮计划/思考/成果，则用消息提取补齐
+                if r.planSteps.isEmpty && !mRound.planSteps.isEmpty {
+                    r.planSteps = mRound.planSteps
+                }
+                r.thinkingEntries = mergeThinkingEntries(
+                    existing: r.thinkingEntries,
+                    incoming: mRound.thinkingEntries.map { $0.toThinkingEntry() }
+                )
+                if (r.deliverableText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true),
+                   let deliv = mRound.deliverableText, !deliv.isEmpty {
+                    r.deliverableText = deliv
+                }
+                if mRound.isCompleted && existingIdx < rounds.count - 1 {
+                    r.isCompleted = true
+                }
+                r.updatedAt = max(r.updatedAt, mRound.updatedAt)
+                rounds[existingIdx] = r
+            } else {
+                var newRound = mRound
+                newRound.roundNumber = rounds.count + 1
+                // 追加新轮次前，冻结上一轮
+                if !rounds.isEmpty {
+                    rounds[rounds.count - 1].isCompleted = true
+                }
+                rounds.append(newRound)
+            }
+        }
+
+        // 2. 提取当前最新快照（boardSummary / task / card + 最新消息）
+        let instructions = LunaWorkNoiseFilter.extractInstructions(summary: boardSummary, task: task, messages: messages)
+        let incomingPlans = LunaMausBoardTaskDetailView.extractPlanSteps(
+            summary: boardSummary,
+            card: card,
+            task: task,
+            messages: messages,
+            fallbackTitle: fallbackTitle,
+            isDoneColumn: isDoneColumn
+        )
+        let incomingThinking = LunaMausBoardTaskDetailView.extractThinkingOverview(
+            summary: boardSummary,
+            card: card,
+            task: task,
+            messages: messages,
+            digests: digests
+        ).entries
+        let incomingDeliverable = LunaMausBoardTaskDetailView.extractDeliverableText(
+            summary: boardSummary,
+            card: card,
+            task: task,
+            messages: messages
+        )
+
+        let incomingInstructionText = instructions.userInstruction?.trimmingCharacters(in: .whitespacesAndNewlines)
+            ?? instructions.delegatedInstruction?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasLivePayload = !incomingPlans.isEmpty || !incomingThinking.isEmpty
+            || !(incomingDeliverable?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            || !(incomingInstructionText?.isEmpty ?? true)
+
+        if hasLivePayload {
+            // 判断服务端下发的新 boardSummary/task 是否开启了新的一轮任务（即使 messages 尚未拉全）
+            let shouldStartNewRound: Bool = {
+                guard let last = rounds.last else { return true }
+                if let incInstr = incomingInstructionText, !incInstr.isEmpty,
+                   let lastInstr = last.userInstruction?.trimmingCharacters(in: .whitespacesAndNewlines), !lastInstr.isEmpty,
+                   normalizedKey(incInstr) != normalizedKey(lastInstr) {
+                    return true
+                }
+                return false
+            }()
+
+            if shouldStartNewRound {
+                if !rounds.isEmpty {
+                    rounds[rounds.count - 1].isCompleted = true
+                }
+                let roundNum = rounds.count + 1
+                let anchor = incomingInstructionText.map { "instr:\(normalizedKey($0).prefix(32))" } ?? "live-round-\(roundNum)"
+                let title = (incomingInstructionText.flatMap { $0.isEmpty ? nil : shortLabel($0, limit: 48) })
+                    ?? (fallbackTitle.isEmpty ? "第 \(roundNum) 轮任务" : shortLabel(fallbackTitle, limit: 48))
+                let planRes = reconcilePlanSteps(existing: [], existingRevisions: [], incoming: incomingPlans, now: now)
+                rounds.append(LunaBoardTaskRoundRecord(
+                    id: "\(anchor)-\(roundNum)",
+                    roundNumber: roundNum,
+                    anchorKey: anchor,
+                    title: title,
+                    userInstruction: instructions.userInstruction,
+                    delegatedInstruction: instructions.delegatedInstruction,
+                    startedAt: now,
+                    updatedAt: now,
+                    isCompleted: !isWorking && isDoneColumn,
+                    planSteps: planRes.steps,
+                    planRevisions: planRes.revisions,
+                    thinkingEntries: incomingThinking.map { LunaBoardThinkingSnapshotEntry(from: $0) },
+                    deliverableText: incomingDeliverable,
+                    previousDeliverables: []
+                ))
+            } else if !rounds.isEmpty {
+                var current = rounds[rounds.count - 1]
+                if let u = instructions.userInstruction, !u.isEmpty {
+                    current.userInstruction = u
+                    if current.title.isEmpty || current.title == "任务记录" {
+                        current.title = shortLabel(u, limit: 48)
+                    }
+                }
+                if let d = instructions.delegatedInstruction, !d.isEmpty {
+                    current.delegatedInstruction = d
+                }
+                let planRes = reconcilePlanSteps(
+                    existing: current.planSteps,
+                    existingRevisions: current.planRevisions,
+                    incoming: incomingPlans,
+                    now: now
+                )
+                current.planSteps = planRes.steps
+                current.planRevisions = planRes.revisions
+                current.thinkingEntries = mergeThinkingEntries(
+                    existing: current.thinkingEntries,
+                    incoming: incomingThinking
+                )
+                let delivRes = reconcileDeliverable(
+                    existingText: current.deliverableText,
+                    existingRevisions: current.previousDeliverables,
+                    incomingText: incomingDeliverable,
+                    now: now
+                )
+                current.deliverableText = delivRes.text
+                current.previousDeliverables = delivRes.revisions
+                current.isCompleted = !isWorking && (isDoneColumn || !(delivRes.text?.isEmpty ?? true))
+                current.updatedAt = now
+                rounds[rounds.count - 1] = current
+            }
+        }
+
+        // 重新编号并限制最大持久化轮次，防止无限膨胀
+        if rounds.count > maxPersistedRounds {
+            rounds = Array(rounds.suffix(maxPersistedRounds))
+        }
+        for i in rounds.indices {
+            rounds[i].roundNumber = i + 1
+        }
+
+        return LunaBoardSessionLedger(threadId: threadId, rounds: rounds, updatedAt: now)
+    }
+}
+
 // MARK: - 看板详情页后台预计算快照（消除首帧与状态更新时的主线程卡顿）
 
 struct LunaBoardDetailDerivedSnapshot {
     let taskInstructions: (userInstruction: String?, delegatedInstruction: String?)
     let planSteps: [LunaBoardPlanStep]
+    let trackedPlanSteps: [LunaBoardTrackedPlanStep]
+    let planRevisions: [LunaBoardPlanRevisionRecord]
+    let deliverableRevisions: [LunaBoardDeliverableRevision]
+    let sessionLedger: LunaBoardSessionLedger
+    let historicalRounds: [LunaBoardTaskRoundRecord]
     let thinkingOverview: LunaBoardThinkingOverview
     let deliverableText: String?
     let structuredDeliverable: LunaStructuredDeliverable?
@@ -532,6 +1389,11 @@ struct LunaBoardDetailDerivedSnapshot {
         LunaBoardDetailDerivedSnapshot(
             taskInstructions: (nil, nil),
             planSteps: [],
+            trackedPlanSteps: [],
+            planRevisions: [],
+            deliverableRevisions: [],
+            sessionLedger: LunaBoardSessionLedger(threadId: ""),
+            historicalRounds: [],
             thinkingOverview: LunaBoardThinkingOverview(entries: [], totalStepCount: 0, totalDurationMs: nil),
             deliverableText: nil,
             structuredDeliverable: nil,
@@ -552,6 +1414,8 @@ struct LunaBoardDetailDerivedSnapshot {
     }
 
     static func compute(
+        threadId: String = "",
+        existingLedger: LunaBoardSessionLedger? = nil,
         messages: [LunaMausMessage],
         visibleMessages: [LunaMausMessage],
         boardSummary: LunaMausBoardSummary?,
@@ -568,15 +1432,40 @@ struct LunaBoardDetailDerivedSnapshot {
         fallbackConfirmLatch: LunaQuickConfirmFallbackLatch
     ) -> LunaBoardDetailDerivedSnapshot {
         let isDoneColumn = column == .done
-        let taskInstructions = LunaWorkNoiseFilter.extractInstructions(summary: boardSummary, task: task, messages: messages)
-        let planSteps = LunaMausBoardTaskDetailView.extractPlanSteps(
-            summary: boardSummary,
+        let sessionLedger = LunaBoardSessionHistoryMerger.reconcileLedger(
+            threadId: threadId,
+            existing: existingLedger,
+            messages: messages,
+            boardSummary: boardSummary,
             card: card,
             task: task,
-            messages: messages,
+            digests: digests,
             fallbackTitle: fallbackTitle,
-            isDoneColumn: isDoneColumn
+            isDoneColumn: isDoneColumn,
+            isWorking: isWorking
         )
+        let currentRound = sessionLedger.currentRound
+        let taskInstructions = LunaWorkNoiseFilter.extractInstructions(summary: boardSummary, task: task, messages: messages)
+        let trackedPlanSteps = currentRound?.planSteps ?? []
+        let planRevisions = currentRound?.planRevisions ?? []
+        let deliverableRevisions = currentRound?.previousDeliverables ?? []
+        let historicalRounds = sessionLedger.historicalRounds
+        let planSteps: [LunaBoardPlanStep] = {
+            let active = trackedPlanSteps.filter { !$0.isRemoved }
+            if !active.isEmpty {
+                return active.enumerated().map { idx, item in
+                    LunaBoardPlanStep(id: idx, title: item.title, isDone: item.isDone)
+                }
+            }
+            return LunaMausBoardTaskDetailView.extractPlanSteps(
+                summary: boardSummary,
+                card: card,
+                task: task,
+                messages: messages,
+                fallbackTitle: fallbackTitle,
+                isDoneColumn: isDoneColumn
+            )
+        }()
         let doneStepsCount = planSteps.filter(\.isDone).count
         let serverClaimsAwaiting = job?.isAwaitingUserConfirmation == true || task?.isAwaitingUserConfirmation == true
         let interactionEval = LunaLatestRoundInteractionResolver.evaluate(
@@ -604,19 +1493,32 @@ struct LunaBoardDetailDerivedSnapshot {
         let latestRoundWidgetIds = interactionEval.latestRoundWidgetIds
         let activePendingWidgetIds = interactionEval.activePendingWidgetIds
 
-        let thinkingOverview = LunaMausBoardTaskDetailView.extractThinkingOverview(
+        let rawThinkingOverview = LunaMausBoardTaskDetailView.extractThinkingOverview(
             summary: boardSummary,
             card: card,
             task: task,
             messages: messages,
             digests: digests
         )
-        let deliverableText = LunaMausBoardTaskDetailView.extractDeliverableText(
-            summary: boardSummary,
-            card: card,
-            task: task,
-            messages: messages
-        )
+        let thinkingOverview: LunaBoardThinkingOverview = {
+            guard let retained = currentRound?.thinkingEntries, !retained.isEmpty else {
+                return rawThinkingOverview
+            }
+            let entries = retained.map { $0.toThinkingEntry() }
+            let totalSteps = max(rawThinkingOverview.totalStepCount, entries.reduce(0) { $0 + $1.repeatCount })
+            return LunaBoardThinkingOverview(
+                entries: entries,
+                totalStepCount: totalSteps,
+                totalDurationMs: rawThinkingOverview.totalDurationMs
+            )
+        }()
+        let deliverableText = currentRound?.deliverableText
+            ?? LunaMausBoardTaskDetailView.extractDeliverableText(
+                summary: boardSummary,
+                card: card,
+                task: task,
+                messages: messages
+            )
         let structuredDeliverable = deliverableText.flatMap { $0.isEmpty ? nil : LunaStructuredDeliverable.parse(from: $0) }
 
         // 追问消息与行内组件排布
@@ -654,7 +1556,7 @@ struct LunaBoardDetailDerivedSnapshot {
         )
 
         // 顺带在后台预热计划项与任务指令的行内 Markdown 缓存，确保主线程渲染零耗时
-        for step in planSteps.prefix(8) {
+        for step in trackedPlanSteps.prefix(12) {
             _ = LunaBoardInlineTextRenderer.attributedString(for: step.title)
         }
         if let u = taskInstructions.userInstruction, !u.isEmpty {
@@ -667,6 +1569,11 @@ struct LunaBoardDetailDerivedSnapshot {
         return LunaBoardDetailDerivedSnapshot(
             taskInstructions: taskInstructions,
             planSteps: planSteps,
+            trackedPlanSteps: trackedPlanSteps,
+            planRevisions: planRevisions,
+            deliverableRevisions: deliverableRevisions,
+            sessionLedger: sessionLedger,
+            historicalRounds: historicalRounds,
             thinkingOverview: thinkingOverview,
             deliverableText: deliverableText,
             structuredDeliverable: structuredDeliverable,
