@@ -135,11 +135,21 @@ struct LunaHealthScoreSectionView: View {
                         Spacer(minLength: 4)
                         Text(PersonalAssistantRefreshTimeFormatter.label(for: s.healthRefreshedAt)).font(.system(.caption, design: .monospaced)).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
                     }
-                    Text((ai?.headline.isEmpty == false ? ai?.headline : nil) ?? s.overallSummary).font(.subheadline.weight(.medium)).foregroundStyle(LunaColors.primaryText).fixedSize(horizontal: false, vertical: true)
+                    Text((ai?.headline.isEmpty == false ? ai?.headline : nil) ?? (!health.isAvailable && !s.hasAnyHealthData ? "等待来自你的 iPhone 的健康数据" : s.overallSummary)).font(.subheadline.weight(.medium)).foregroundStyle(LunaColors.primaryText).fixedSize(horizontal: false, vertical: true)
                     let baseSuffix = s.baseline?.hasAnyBaseline == true ? " · 含 \(s.baseline?.windowDays ?? 21) 天基线" : ""
+                    let sourceNote: String = {
+                        if !health.isAvailable {
+                            let src = health.syncedFromDeviceLabel ?? s.syncedSourceDeviceName ?? "你的 iPhone"
+                            if let syncAt = health.lastCrossDeviceSyncAt ?? s.healthRefreshedAt {
+                                return "来自\(src) · \(PersonalAssistantRefreshTimeFormatter.label(for: syncAt))同步"
+                            }
+                            return "来自\(src)"
+                        }
+                        return "来源：\(s.dataSourceNote)"
+                    }()
                     let metaText = ai.map { "助理模型（\($0.modelUsed)）· \(PersonalAssistantRefreshTimeFormatter.label(for: $0.updatedAt)) · 融合 \($0.analyzedMetrics.count) 项指标" }
-                        ?? tiersStore.resolvedAssistantModelOption.map { "助理模型（\($0.compactTitle)）· 来源：\(s.dataSourceNote)\(baseSuffix)" }
-                        ?? "来源：\(s.dataSourceNote)\(baseSuffix)"
+                        ?? tiersStore.resolvedAssistantModelOption.map { "助理模型（\($0.compactTitle)）· \(sourceNote)\(baseSuffix)" }
+                        ?? "\(sourceNote)\(baseSuffix)"
                     Text(metaText).font(.caption2).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
                 }
 
@@ -156,11 +166,26 @@ struct LunaHealthScoreSectionView: View {
                 }
 
                 if !s.hasAnyHealthData {
-                    HStack(spacing: 8) {
-                        Button { Task { await health.requestAuthorizationAndRefresh() } } label: {
-                            Label("授权并读取健康数据", systemImage: "heart.circle.fill").font(.caption.weight(.semibold)).frame(maxWidth: .infinity)
-                        }.buttonStyle(.borderedProminent).controlSize(.small)
-                        Button { assistant.openSystemSettings() } label: { Label("系统设置", systemImage: "gearshape").font(.caption.weight(.semibold)) }.buttonStyle(.bordered).controlSize(.small)
+                    if health.isAvailable {
+                        HStack(spacing: 8) {
+                            Button { Task { await health.requestAuthorizationAndRefresh() } } label: {
+                                Label("授权并读取健康数据", systemImage: "heart.circle.fill").font(.caption.weight(.semibold)).frame(maxWidth: .infinity)
+                            }.buttonStyle(.borderedProminent).controlSize(.small)
+                            Button { assistant.openSystemSettings() } label: { Label("系统设置", systemImage: "gearshape").font(.caption.weight(.semibold)) }.buttonStyle(.bordered).controlSize(.small)
+                        }
+                    } else {
+                        HStack(spacing: 10) {
+                            Image(systemName: "iphone.and.arrow.forward").font(.subheadline).foregroundStyle(LunaColors.accent)
+                            Text("在你的 iPhone 上打开一次 Luna Agent，今日健康打分与 7 天趋势就会自动同步到这里。")
+                                .font(.caption).foregroundStyle(LunaColors.secondaryText).fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 4)
+                            Button("立即检查") {
+                                Task { await health.syncRemoteHealthForCompanionDevice(force: true) }
+                            }
+                            .buttonStyle(.borderedProminent).controlSize(.small)
+                        }
+                        .padding(10)
+                        .background(LunaColors.surfaceElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
                 }
                 if let err = health.lastError, !err.isEmpty { Text(err).font(.caption).foregroundStyle(LunaColors.danger).fixedSize(horizontal: false, vertical: true) }
@@ -170,10 +195,12 @@ struct LunaHealthScoreSectionView: View {
                     Button {
                         Task { await health.refreshWithAuthorizationEnsure(); if context.hasAnyAuthorizedSource { await context.refreshAll() } }
                     } label: {
+                        let btnTitle = health.isAvailable ? (health.hasRequestedAuthorization ? "刷新状态" : "授权健康") : "立即检查同步"
+                        let btnIcon = health.isAvailable ? (health.hasRequestedAuthorization ? "arrow.clockwise" : "heart.text.square") : "arrow.triangle.2.circlepath"
                         HStack(spacing: 5) {
                             if health.isRefreshing { ProgressView().controlSize(.mini).tint(.white) }
-                            else { Image(systemName: health.hasRequestedAuthorization ? "arrow.clockwise" : "heart.text.square").font(.caption.weight(.semibold)) }
-                            Text(health.hasRequestedAuthorization ? "刷新状态" : "授权健康").font(.caption.weight(.semibold))
+                            else { Image(systemName: btnIcon).font(.caption.weight(.semibold)) }
+                            Text(btnTitle).font(.caption.weight(.semibold))
                         }.frame(maxWidth: .infinity).padding(.vertical, 9).background(LunaColors.accent, in: Capsule()).foregroundStyle(.white)
                     }.buttonStyle(LunaTactileButtonStyle(scale: 0.97)).disabled(health.isRefreshing)
 

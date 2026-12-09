@@ -10,6 +10,8 @@ public final class LunaNotificationCenterStore {
     public static let shared = LunaNotificationCenterStore()
 
     private static let cacheFileName = "NotificationCenterCache.json"
+    private static let iCloudWatermarksKey = "luna.icloud.notifications.watermarks.v1"
+    @ObservationIgnored private var kvObserver: NSObjectProtocol? = nil
 
     public struct UndoToast: Identifiable, Equatable, Sendable {
         public let id = UUID()
@@ -36,9 +38,18 @@ public final class LunaNotificationCenterStore {
     @ObservationIgnored private var warmedDecisionThreadIds: Set<String> = []
 
     private init() {
+        kvObserver = NotificationCenter.default.addObserver(
+            forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification,
+            object: NSUbiquitousKeyValueStore.default,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.pullWatermarksFromICloudAndRebuild()
+            }
+        }
         Task { [weak self] in
             await self?.loadFromDiskAsync()
-            self?.rebuildFromLiveStoresNow()
+            self?.pullWatermarksFromICloudAndRebuild()
         }
     }
 
@@ -836,9 +847,33 @@ public final class LunaNotificationCenterStore {
         }
     }
 
+    private func pullWatermarksFromICloudAndRebuild() {
+        let kv = NSUbiquitousKeyValueStore.default
+        kv.synchronize()
+        if let data = kv.data(forKey: Self.iCloudWatermarksKey),
+           let remote = try? LunaJSON.decoder.decode(LunaNotificationWatermarkState.self, from: data) {
+            let merged = watermarks.merged(with: remote)
+            if merged != watermarks {
+                watermarks = merged
+                let url = Self.cacheFileURL()
+                Task.detached(priority: .utility) {
+                    if let d = try? LunaJSON.encoder.encode(merged) {
+                        try? d.write(to: url, options: .atomic)
+                    }
+                }
+            }
+        }
+        rebuildFromLiveStoresNow()
+    }
+
     private func saveToDiskAsync() {
         let snapshot = watermarks
         let url = Self.cacheFileURL()
+        if let data = try? LunaJSON.encoder.encode(snapshot), data.count <= 96_000 {
+            let kv = NSUbiquitousKeyValueStore.default
+            kv.set(data, forKey: Self.iCloudWatermarksKey)
+            kv.synchronize()
+        }
         Task.detached(priority: .utility) {
             if let data = try? LunaJSON.encoder.encode(snapshot) {
                 try? data.write(to: url, options: .atomic)

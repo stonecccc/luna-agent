@@ -97,6 +97,9 @@ public struct LunaQuickModelPickerSheet: View {
     }
 
     public var body: some View {
+        #if os(macOS)
+        macCompactBody
+        #else
         NavigationStack {
             List {
                 Section {
@@ -174,12 +177,190 @@ public struct LunaQuickModelPickerSheet: View {
             .onAppear(perform: seedInitialSelection)
             .task { if maus.isConfigured && maus.instances.isEmpty { await maus.refreshInstances(); seedInitialSelection() } }
         }
-        #if os(iOS)
         .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
-        #else
-        .lunaAdaptiveSheetFrame(minWidth: 420, minHeight: 460)
         #endif
     }
+
+    #if os(macOS)
+    /// Mac Popover / Sheet 专用自适应布局：严禁硬编码超宽 minWidth 导致 Popover 左右裁切
+    private var macCompactBody: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Text("切换模型")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(LunaColors.primaryText)
+                Spacer(minLength: 8)
+                Button("关闭") { dismiss() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+
+            Divider()
+
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: 14) {
+                    Picker("来源类型", selection: $selectedSourceType) {
+                        Text("登录账号").tag(LunaModelSourceType.account)
+                        Text("中转密钥").tag(LunaModelSourceType.api)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(maxWidth: .infinity)
+
+                    if let err = errorMessage, !err.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label(err, systemImage: "exclamationmark.triangle.fill")
+                                .font(.footnote)
+                                .foregroundStyle(LunaColors.danger)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if let r = failedSelection {
+                                Button("重试切换") {
+                                    Task { await applyModel(instanceId: r.instanceId, model: r.model, effort: r.effort) }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(LunaColors.danger.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+
+                    if filteredInstances.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(selectedSourceType == .account ? "还没有已登录的账号" : "还没有配置模型服务")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(LunaColors.primaryText)
+                            Text("可切换另一分类查看，或在「设置 → AI 模型与账号」里直接登录或添加密钥。")
+                                .font(.caption)
+                                .foregroundStyle(LunaColors.secondaryText)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    } else {
+                        ForEach(filteredInstances) { inst in
+                            let models = maus.effectiveModelOptions(for: inst.id)
+                            let displayModels = models.isEmpty ? (inst.defaultModel.isEmpty ? [] : [inst.defaultModel]) : models
+                            if !displayModels.isEmpty {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack(spacing: 6) {
+                                        LunaModelSourceTypeBadge(sourceType: inst.sourceType)
+                                        Text(inst.cleanSourceName)
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(LunaColors.secondaryText)
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                        if !inst.isAvailable {
+                                            Text("未就绪")
+                                                .font(.caption2)
+                                                .foregroundStyle(.orange)
+                                        }
+                                        Spacer(minLength: 4)
+                                    }
+
+                                    VStack(spacing: 2) {
+                                        ForEach(displayModels, id: \.self) { model in
+                                            let isCurrent = (inst.id == currentInstanceId && model == currentModelName)
+                                            let key = "\(inst.id)|\(model)"
+                                            Button {
+                                                Task { await applyModel(instanceId: inst.id, model: model, effort: selectedEffort) }
+                                            } label: {
+                                                HStack(spacing: 8) {
+                                                    Text(model.components(separatedBy: "/").last ?? model)
+                                                        .font(.system(size: 13, weight: isCurrent ? .semibold : .regular))
+                                                        .foregroundStyle(LunaColors.primaryText)
+                                                        .lineLimit(1)
+                                                        .truncationMode(.middle)
+                                                    Spacer(minLength: 6)
+                                                    if savingKey == key {
+                                                        ProgressView().controlSize(.small)
+                                                    } else if isCurrent {
+                                                        Image(systemName: "checkmark.circle.fill")
+                                                            .foregroundStyle(LunaColors.accent)
+                                                    }
+                                                }
+                                                .padding(.horizontal, 10)
+                                                .padding(.vertical, 7)
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                                .background(
+                                                    isCurrent ? LunaColors.accent.opacity(0.10) : Color.clear,
+                                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                )
+                                                .contentShape(Rectangle())
+                                            }
+                                            .buttonStyle(.plain)
+                                            .disabled(savingKey != nil)
+                                        }
+                                    }
+                                    .padding(4)
+                                    .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                }
+                            }
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            Text("思考深度")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(LunaColors.primaryText)
+                            Spacer(minLength: 8)
+                            Picker("思考深度", selection: $selectedEffort) {
+                                Text("默认").tag("")
+                                ForEach(effortOptions, id: \.self) { Text(LunaThinkingLevelFormatter.displayLabel(for: $0)).tag($0) }
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .frame(maxWidth: 210)
+                            .onChange(of: selectedEffort) { _, next in
+                                guard savingKey == nil, !currentInstanceId.isEmpty, !currentModelName.isEmpty, next != (bot.modelSelection?.thinkingLevelText ?? "") else { return }
+                                Task { await applyModel(instanceId: currentInstanceId, model: currentModelName, effort: next) }
+                            }
+                        }
+                        Text("点选模型后立即生效并自动关闭。")
+                            .font(.caption2)
+                            .foregroundStyle(LunaColors.secondaryText)
+                    }
+                    .padding(10)
+                    .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                    if let onOpenFullEditor {
+                        Button {
+                            dismiss()
+                            Task { @MainActor in
+                                try? await Task.sleep(for: .milliseconds(250))
+                                onOpenFullEditor()
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Label("编辑助手资料与能力", systemImage: "person.crop.circle.badge.checkmark")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(LunaColors.primaryText)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(LunaColors.secondaryText)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(16)
+            }
+        }
+        .frame(minWidth: 340, maxWidth: .infinity, minHeight: 380, maxHeight: .infinity)
+        .onAppear(perform: seedInitialSelection)
+        .task { if maus.isConfigured && maus.instances.isEmpty { await maus.refreshInstances(); seedInitialSelection() } }
+    }
+    #endif
 
     private func seedInitialSelection() {
         selectedEffort = bot.modelSelection?.thinkingLevelText ?? ""

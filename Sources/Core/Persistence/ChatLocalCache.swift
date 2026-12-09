@@ -105,6 +105,16 @@ final class ChatLocalCache: @unchecked Sendable {
     private var nextWriteSequence: UInt64 = 0
     private let collabMemoryLock = NSLock()
     private var collabGroupMemoryCache: [String: CollabGroupSnapshot] = [:]
+    private let nodeScopeLock = NSLock()
+    private var activeNodeScopeValue: String = UserDefaults.standard.string(forKey: "luna.cache.activeNodeScope.v1") ?? ""
+
+    func setActiveNodeScope(_ nodeId: String?) {
+        let cleaned = (nodeId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        nodeScopeLock.lock()
+        activeNodeScopeValue = cleaned
+        nodeScopeLock.unlock()
+        UserDefaults.standard.set(cleaned, forKey: "luna.cache.activeNodeScope.v1")
+    }
 
     private func allocateWriteSequence() -> UInt64 {
         writeSequenceLock.lock()
@@ -154,16 +164,25 @@ final class ChatLocalCache: @unchecked Sendable {
 
     func loadBotsAsync() async -> [LunaMausBot] { await decodeAsync([LunaMausBot].self, from: botsFileURL) ?? [] }
     func loadMetaAsync() async -> Meta? { await decodeAsync(Meta.self, from: metaFileURL) }
-    func loadThreadAsync(threadId: String) async -> ThreadSnapshot? {
+    func loadThreadAsync(threadId: String, nodeId: String? = nil) async -> ThreadSnapshot? {
         guard !threadId.isEmpty else { return nil }
-        return await decodeAsync(ThreadSnapshot.self, from: threadFileURL(for: threadId))
+        let scoped = scopedThreadFileURL(for: threadId, nodeId: nodeId)
+        if let hit = await decodeAsync(ThreadSnapshot.self, from: scoped) { return hit }
+        // 100% 向后兼容老版本无 nodeId 前缀的缓存文件
+        let legacy = threadFileURL(for: threadId)
+        if legacy != scoped { return await decodeAsync(ThreadSnapshot.self, from: legacy) }
+        return nil
     }
 
     func loadBotsSync() -> [LunaMausBot] { decodeSync([LunaMausBot].self, from: botsFileURL) ?? [] }
     func loadMetaSync() -> Meta? { decodeSync(Meta.self, from: metaFileURL) }
-    func loadThreadSync(threadId: String) -> ThreadSnapshot? {
+    func loadThreadSync(threadId: String, nodeId: String? = nil) -> ThreadSnapshot? {
         guard !threadId.isEmpty else { return nil }
-        return decodeSync(ThreadSnapshot.self, from: threadFileURL(for: threadId))
+        let scoped = scopedThreadFileURL(for: threadId, nodeId: nodeId)
+        if let hit = decodeSync(ThreadSnapshot.self, from: scoped) { return hit }
+        let legacy = threadFileURL(for: threadId)
+        if legacy != scoped { return decodeSync(ThreadSnapshot.self, from: legacy) }
+        return nil
     }
 
     /// 0ms 同步读取多人协作群缓存（优先命中内存热缓存，未命中时同步读本地磁盘并回填内存）
@@ -226,9 +245,11 @@ final class ChatLocalCache: @unchecked Sendable {
         scheduleWrite(key: "__meta__", dir: rootDirectoryURL, fileURL: metaFileURL) { try Self.encoder.encode(meta) }
     }
 
-    func saveThreadAsync(threadId: String, messages: [LunaMausMessage], digests: [String: LunaMausDigest], boardSummary: LunaMausBoardSummary? = nil, sessionLedger: LunaBoardSessionLedger? = nil) {
+    func saveThreadAsync(threadId: String, nodeId: String? = nil, messages: [LunaMausMessage], digests: [String: LunaMausDigest], boardSummary: LunaMausBoardSummary? = nil, sessionLedger: LunaBoardSessionLedger? = nil) {
         guard !threadId.isEmpty else { return }
-        scheduleWrite(key: "thread:\(threadId)", dir: threadsDirectoryURL, fileURL: threadFileURL(for: threadId)) {
+        let effectiveNode = resolveNodeScope(nodeId)
+        let writeKey = effectiveNode.isEmpty ? "thread:\(threadId)" : "thread:\(effectiveNode)::\(threadId)"
+        scheduleWrite(key: writeKey, dir: threadsDirectoryURL, fileURL: scopedThreadFileURL(for: threadId, nodeId: nodeId)) {
             let trimmed = messages.count > 200 ? Array(messages.suffix(200)) : messages
             let turnIds = Set(trimmed.compactMap(\.turnId))
             let snap = ThreadSnapshot(
@@ -250,6 +271,23 @@ final class ChatLocalCache: @unchecked Sendable {
         Task(priority: .utility) {
             await writer.clearAll(sequence: seq, root: root, threads: threads, collabGroups: collabGroups)
         }
+    }
+
+    private func resolveNodeScope(_ explicitNodeId: String?) -> String {
+        if let n = explicitNodeId?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty { return n }
+        nodeScopeLock.lock()
+        let active = activeNodeScopeValue
+        nodeScopeLock.unlock()
+        return active
+    }
+
+    func scopedThreadFileURL(for threadId: String, nodeId: String? = nil) -> URL {
+        let scope = resolveNodeScope(nodeId)
+        guard !scope.isEmpty else { return threadFileURL(for: threadId) }
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
+        let safeNode = String(scope.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" }.prefix(40))
+        let safeThread = String(threadId.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" }.prefix(80))
+        return threadsDirectoryURL.appendingPathComponent("\(safeNode)__\(safeThread.isEmpty ? "default" : safeThread).json")
     }
 
     private func threadFileURL(for threadId: String) -> URL {

@@ -4,7 +4,7 @@ import SwiftUI
 
 struct LunaTokenUsageEntryCard: View {
     private var usageStore = LunaTokenUsageStore.shared, maus = LunaMausBotStore.shared
-    private var usage: LunaUsageResponse? { usageStore.usage }
+    private var usage: LunaUsageResponse? { usageStore.displayedUsage }
     private var primary: LunaUsagePrimaryModel? { usage?.primaryModel }
     private var officialScheme: LunaUsageOfficialScheme? { primary?.isOfficial == true ? primary?.officialScheme : nil }
 
@@ -125,7 +125,7 @@ struct LunaTokenUsageDetailView: View {
     private var usageStore = LunaTokenUsageStore.shared, maus = LunaMausBotStore.shared
     @State private var selectedPeriod: PeriodTab = .today; @State private var rankingScope: RankingScope = .today
 
-    private var usage: LunaUsageResponse? { usageStore.usage }
+    private var usage: LunaUsageResponse? { usageStore.displayedUsage }
     private var currentPeriodStats: LunaUsagePeriodStats {
         guard let s = usage?.summary else { return .empty }
         switch selectedPeriod { case .today: return s.today; case .last7Days: return s.last7Days; case .month: return s.month }
@@ -159,9 +159,15 @@ struct LunaTokenUsageDetailView: View {
                     VStack(spacing: 10) { ProgressView(); Text("正在加载 Luna Agent Token 用量…").font(.footnote).foregroundStyle(LunaColors.secondaryText) }
                         .frame(maxWidth: .infinity).padding(.vertical, 48).background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 } else if let usage {
+                    if usageStore.nodeSnapshots.count > 1 {
+                        nodeFilterCapsules
+                    }
                     if let err = usageStore.lastError, !err.isEmpty { LunaNoticeBanner(title: "最新刷新未成功（当前展示上次数据）", message: err, tone: .warning) }
                     if let primary = usage.primaryModel { primaryModelSection(primary) }
                     summarySection
+                    if usageStore.nodeSnapshots.count > 1 && usageStore.selectedNodeFilterId == nil {
+                        perNodeBreakdownSection
+                    }
                     rankingSection
                     VStack(alignment: .center, spacing: 3) {
                         if !usage.generatedAt.isEmpty { Text("统计时间：\(LunaTokenFormatter.localDateTimeDisplay(from: usage.generatedAt))").font(.caption2).foregroundStyle(LunaColors.secondaryText) }
@@ -185,6 +191,70 @@ struct LunaTokenUsageDetailView: View {
     private func infoBox(_ text: String, cornerRadius: CGFloat = 11) -> some View {
         Text(text).font(.footnote).foregroundStyle(LunaColors.secondaryText).padding(11).frame(maxWidth: .infinity, alignment: .leading)
             .background(LunaColors.background, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+    }
+
+    private var nodeFilterCapsules: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                nodeFilterPill(title: "全部设备（\(usageStore.nodeSnapshots.count)）", isSelected: usageStore.selectedNodeFilterId == nil, isOffline: false) {
+                    usageStore.selectedNodeFilterId = nil
+                }
+                ForEach(usageStore.nodeSnapshots) { snap in
+                    nodeFilterPill(
+                        title: snap.nodeName,
+                        isSelected: usageStore.selectedNodeFilterId == snap.nodeId,
+                        isOffline: snap.isOfflineSnapshot
+                    ) {
+                        usageStore.selectedNodeFilterId = snap.nodeId
+                    }
+                }
+            }
+        }
+    }
+
+    private func nodeFilterPill(title: String, isSelected: Bool, isOffline: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if isOffline {
+                    Circle().fill(LunaColors.secondaryText.opacity(0.45)).frame(width: 6, height: 6)
+                }
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(isSelected ? .white : LunaColors.primaryText)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(isSelected ? LunaColors.accent : LunaColors.secondaryBackground, in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var perNodeBreakdownSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("按主机分布").font(.headline).foregroundStyle(LunaColors.primaryText)
+            ForEach(usageStore.nodeSnapshots) { snap in
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(snap.isOfflineSnapshot ? LunaColors.secondaryText.opacity(0.45) : LunaColors.success)
+                        .frame(width: 7, height: 7)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(snap.nodeName).font(.subheadline.weight(.medium)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
+                        Text(snap.statusCaption).font(.caption2).foregroundStyle(LunaColors.secondaryText)
+                    }
+                    Spacer(minLength: 6)
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text(LunaUsageFormat.tokens(snap.response.summary.today.totalTokens))
+                            .font(.system(.subheadline, design: .monospaced).weight(.semibold))
+                            .foregroundStyle(LunaColors.primaryText)
+                        Text("今日 \(snap.response.summary.today.turns) 轮")
+                            .font(.caption2).foregroundStyle(LunaColors.secondaryText)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+        }
+        .padding(14)
+        .background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     private func primaryModelSection(_ primary: LunaUsagePrimaryModel) -> some View {

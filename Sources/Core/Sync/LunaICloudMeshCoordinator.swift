@@ -229,7 +229,12 @@ public final class LunaICloudMeshCoordinator {
     public static let kvStoreMeshKey = "luna.icloud.mesh.nodes.v1"
 
     public private(set) var syncedNodes: [LunaICloudMeshNodeRecord] = []
-    public private(set) var activeNodeId: String? = nil
+    public private(set) var activeNodeId: String? = nil {
+        didSet { ChatLocalCache.shared.setActiveNodeScope(activeNodeId) }
+    }
+    public private(set) var probedOnlineByNodeId: [String: Bool] = [:]
+    public private(set) var probedBotCountByNodeId: [String: Int] = [:]
+    @ObservationIgnored private var isProbingNodes = false
     public private(set) var lastMeshSyncedAt: Date? = nil
     public private(set) var detectedGlobalIPv6: String? = nil
     public private(set) var statusNote: String = ""
@@ -761,5 +766,70 @@ public final class LunaICloudMeshCoordinator {
         }
         AppConfigStore.shared.config = cfg
         _ = AppConfigStore.shared.save(message: "")
+    }
+
+    /// 并发轻量探活全部已配对主机（单节点 2 秒硬超时），消灭非当前节点的「假在线」硬编码
+    public func probeAllNodesHealth() async {
+        guard !isProbingNodes else { return }
+        let nodes = syncedNodes
+        guard !nodes.isEmpty else { return }
+        isProbingNodes = true
+        defer { isProbingNodes = false }
+
+        let activeId = activeNodeId
+        let activeConnected = LunaMausBotStore.shared.isConnected
+        let activeBotCount = LunaMausBotStore.shared.bots.count
+
+        struct ProbeSpec: Sendable {
+            let nodeId: String
+            let endpoints: [String]
+            let token: String
+        }
+
+        var specs: [ProbeSpec] = []
+        for node in nodes {
+            if node.nodeId == activeId {
+                probedOnlineByNodeId[node.nodeId] = activeConnected
+                if activeConnected { probedBotCountByNodeId[node.nodeId] = activeBotCount }
+                continue
+            }
+            let urls = node.endpoints.sorted { $0.priority < $1.priority }.map(\.url).filter { !$0.isEmpty }
+            let token = LunaKeychain.loadNodeToken(nodeId: node.nodeId, fallbackToLegacy: false) ?? ""
+            specs.append(ProbeSpec(nodeId: node.nodeId, endpoints: urls, token: token))
+        }
+
+        await withTaskGroup(of: (String, Bool, Int?).self) { group in
+            for spec in specs {
+                group.addTask {
+                    guard !spec.endpoints.isEmpty, !spec.token.isEmpty else {
+                        return (spec.nodeId, false, nil)
+                    }
+                    for url in spec.endpoints.prefix(2) {
+                        if let res = try? await APIClient.shared.getDataWithCache(
+                            baseURL: url,
+                            token: spec.token,
+                            path: "/api/bots?messages=0&compact=1",
+                            timeout: 2.0,
+                            coalesce: false,
+                            useETagCache: false
+                        ) {
+                            if let json = try? JSONSerialization.jsonObject(with: res.data) as? [String: Any],
+                               let arr = json["bots"] as? [Any] {
+                                return (spec.nodeId, true, arr.count)
+                            }
+                            if let arr = try? JSONSerialization.jsonObject(with: res.data) as? [Any] {
+                                return (spec.nodeId, true, arr.count)
+                            }
+                            return (spec.nodeId, true, nil)
+                        }
+                    }
+                    return (spec.nodeId, false, nil)
+                }
+            }
+            for await (nodeId, online, botCount) in group {
+                probedOnlineByNodeId[nodeId] = online
+                if let botCount { probedBotCountByNodeId[nodeId] = botCount }
+            }
+        }
     }
 }

@@ -361,9 +361,12 @@ public final class ServerCapabilitiesStore {
     }
 
     public var supportsTokenUsage: Bool {
-        guard isCompanionServer else { return false }
-        if let section = payload?.workbenchSections?.usage { return section }
-        return flagEnabled(\.tokenUsage, defaultWhenCompanion: false)
+        if isCompanionServer {
+            if let section = payload?.workbenchSections?.usage { return section }
+            return flagEnabled(\.tokenUsage, defaultWhenCompanion: true)
+        }
+        // 纯原版 OpenMausBot 自带 /api/usage 与 /api/plan-usage，只要连上任意主机即可查看用量
+        return LunaMausBotStore.shared.isConfigured || !LunaICloudMeshCoordinator.shared.syncedNodes.isEmpty
     }
 
     public var supportsModelTiers: Bool {

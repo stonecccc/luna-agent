@@ -18,6 +18,13 @@ final class LunaHealthManager {
     var isAnalyzingWithAI = false
     var aiAnalysisNotice: String? = nil
     var lastError: String? = nil
+    var syncedFromDeviceLabel: String? = nil
+    var lastCrossDeviceSyncAt: Date? = nil
+    var isCrossDeviceSyncing = false
+
+    static let iCloudHealthTodayKey = "luna.icloud.health.today.v1"
+    static let cloudKitZoneName = "LunaPersonalZone"
+    @ObservationIgnored private var kvObserver: NSObjectProtocol? = nil
 
     let healthStore = HKHealthStore(), defaults = UserDefaults.standard
     let authRequestedKey = "luna.health.authRequested.v1", manualMoodDayKey = "luna.health.manualMoodDay.v1"
@@ -39,9 +46,22 @@ final class LunaHealthManager {
     private init() {
         hasRequestedAuthorization = defaults.bool(forKey: authRequestedKey)
         loadDailyHistory(); loadCachedSnapshot()
+        if let src = snapshot.syncedSourceDeviceName, !src.isEmpty {
+            syncedFromDeviceLabel = src
+        }
         LunaWatchDiaryManager.shared.onReceiveWatchHealthPayload = { [weak self] data in
             Task { @MainActor [weak self] in self?.applyWatchHealthPayload(data) }
         }
+        kvObserver = NotificationCenter.default.addObserver(
+            forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification,
+            object: NSUbiquitousKeyValueStore.default,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.pullFromICloudKVStoreIfNewer()
+            }
+        }
+        pullFromICloudKVStoreIfNewer()
     }
 
     static func currentPeriodLabel(now: Date = Date()) -> String {
@@ -87,9 +107,14 @@ final class LunaHealthManager {
     }
 
     func requestAuthorizationAndRefresh() async {
-        guard isAvailable else { lastError = "当前设备不支持 Apple 健康数据"; return }
+        guard isAvailable else {
+            lastError = nil
+            await syncRemoteHealthForCompanionDevice(force: true)
+            return
+        }
         if let err = await requestAuthorizationResilient() {
             lastError = "健康权限请求未完成，请到系统「设置 → 健康 → Luna Agent」开启读取权限后重试。"
+            _ = err
         } else {
             lastError = nil
         }
@@ -97,7 +122,11 @@ final class LunaHealthManager {
     }
 
     func refreshWithAuthorizationEnsure() async {
-        guard isAvailable else { lastError = "当前设备不支持 Apple 健康数据"; return }
+        guard isAvailable else {
+            lastError = nil
+            await syncRemoteHealthForCompanionDevice(force: false)
+            return
+        }
         let authErr = await requestAuthorizationResilient()
         await refreshAll()
         if let authErr, !snapshot.hasAnyHealthData, (lastError ?? "").isEmpty {
@@ -111,6 +140,7 @@ final class LunaHealthManager {
         defaults.set(today, forKey: manualMoodDayKey); defaults.set(option.rawValue, forKey: manualMoodLabelKey); defaults.set(option.valence, forKey: manualMoodValenceKey)
         var u = snapshot; u.dayKey = today; u.moodLabel = option.rawValue; u.moodValence = option.valence; u.updatedAt = now; u.moodUpdatedAt = now
         recomputeScoresAndBaselineDeltas(for: &u); snapshot = u; saveCachedSnapshot(); upsertDailyHistory(from: u)
+        publishCrossDeviceHealthSnapshot(u)
     }
 
     func toggleBehaviorTag(_ tag: PersonalAssistantBehaviorTag) {
@@ -120,6 +150,7 @@ final class LunaHealthManager {
         saveTodayBehaviorTags(cur, for: today)
         var u = snapshot; u.dayKey = today; u.behaviorTags = cur; u.updatedAt = Date()
         snapshot = u; saveCachedSnapshot(); upsertDailyHistory(from: u)
+        publishCrossDeviceHealthSnapshot(u)
     }
 
     func mergeBehaviorTags(_ tags: [PersonalAssistantBehaviorTag], forDayKey dayKey: String) {
@@ -166,7 +197,11 @@ final class LunaHealthManager {
     }
 
     func refreshAll() async {
-        guard isAvailable else { lastError = "当前设备不支持 Apple 健康数据"; return }
+        guard isAvailable else {
+            lastError = nil
+            await syncRemoteHealthForCompanionDevice(force: true)
+            return
+        }
         guard !isRefreshing else { return }
         isRefreshing = true; defer { isRefreshing = false }
 
@@ -252,7 +287,161 @@ final class LunaHealthManager {
         if let qErr = firstErr, !snap.hasAnyHealthData {
             lastError = "暂时读不到苹果健康数据，请确认手机已解锁并到系统「设置 → 健康 → Luna Agent」开启读取权限。"
             _ = qErr
-        } else { lastError = nil; if snap.hasAnyHealthData { await analyzeTodayWithFastModel(force: false) } }
+        } else {
+            lastError = nil
+            if snap.hasAnyHealthData {
+                publishCrossDeviceHealthSnapshot(snap)
+                await analyzeTodayWithFastModel(force: false)
+                publishCrossDeviceHealthSnapshot(snapshot)
+            }
+        }
+    }
+
+    // MARK: - 跨端健康同步（iCloud 私有同步主轨 + 主控机健康快照兜底）
+
+    private static var currentFriendlyDeviceName: String {
+        #if os(iOS)
+        return "你的 iPhone"
+        #else
+        return "你的 Mac"
+        #endif
+    }
+
+    func publishCrossDeviceHealthSnapshot(_ snap: LunaHealthSnapshot) {
+        let sourceName = isAvailable ? Self.currentFriendlyDeviceName : (syncedFromDeviceLabel ?? "你的 iPhone")
+        let envelope = LunaHealthCrossDeviceEnvelope(
+            snapshot: snap,
+            recentHistory: dailyHistory,
+            sourceDeviceName: sourceName,
+            syncedAt: Date(),
+            moodUpdatedAt: snap.moodUpdatedAt,
+            behaviorTags: snap.behaviorTags ?? []
+        )
+        if let data = try? LunaJSON.encoder.encode(envelope), data.count <= 60_000 {
+            let kv = NSUbiquitousKeyValueStore.default
+            kv.set(data, forKey: Self.iCloudHealthTodayKey)
+            kv.synchronize()
+        }
+        // 若主控机支持个人助理归档，静默上报最新今日健康快照供无 iCloud 的 Mac 直装版回读
+        let maus = LunaMausBotStore.shared
+        let baseURL = maus.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isAvailable, maus.isConfigured, !baseURL.isEmpty, ServerCapabilitiesStore.shared.supportsAssistantArchive else { return }
+        let token = maus.resolvedToken
+        Task.detached(priority: .utility) {
+            guard let bodyData = try? LunaJSON.encoder.encode(envelope) else { return }
+            _ = try? await APIClient.shared.sendRawJSON(
+                baseURL: baseURL,
+                token: token,
+                path: "/api/assistant/health-snapshot",
+                method: "POST",
+                bodyData: bodyData,
+                timeout: 12
+            )
+        }
+    }
+
+    func pullFromICloudKVStoreIfNewer() {
+        let kv = NSUbiquitousKeyValueStore.default
+        kv.synchronize()
+        guard let data = kv.data(forKey: Self.iCloudHealthTodayKey),
+              let envelope = try? LunaJSON.decoder.decode(LunaHealthCrossDeviceEnvelope.self, from: data) else {
+            return
+        }
+        applyRemoteHealthEnvelope(envelope)
+    }
+
+    func applyRemoteHealthEnvelope(_ envelope: LunaHealthCrossDeviceEnvelope) {
+        let merged = LunaHealthCrossDeviceEnvelope.mergeRemote(envelope, into: snapshot, isCollectorDevice: isAvailable)
+        snapshot = merged
+        if !isAvailable {
+            syncedFromDeviceLabel = envelope.sourceDeviceName
+        }
+        lastCrossDeviceSyncAt = envelope.syncedAt
+        if !envelope.recentHistory.isEmpty {
+            mergeRemoteHistoryEntries(envelope.recentHistory)
+        }
+        saveCachedSnapshot()
+        lastError = nil
+    }
+
+    func mergeRemoteHistoryEntries(_ entries: [LunaHealthDailyHistoryEntry]) {
+        var byDay = Dictionary(uniqueKeysWithValues: dailyHistory.map { ($0.dayKey, $0) })
+        for entry in entries where !entry.dayKey.isEmpty {
+            if let existing = byDay[entry.dayKey] {
+                var merged = entry.updatedAt >= existing.updatedAt ? entry : existing
+                var tags = existing.behaviorTags
+                for t in entry.behaviorTags where !tags.contains(t) { tags.append(t) }
+                merged.behaviorTags = tags
+                byDay[entry.dayKey] = merged
+            } else {
+                byDay[entry.dayKey] = entry
+            }
+        }
+        dailyHistory = byDay.values.sorted { $0.dayKey < $1.dayKey }
+        trimAndSaveDailyHistory()
+    }
+
+    func syncRemoteHealthForCompanionDevice(force: Bool) async {
+        guard !isCrossDeviceSyncing else { return }
+        isCrossDeviceSyncing = true
+        isRefreshing = true
+        defer { isCrossDeviceSyncing = false; isRefreshing = false }
+
+        // 1. 优先读取 iCloud KVStore 同步快照（三端已签通，秒级到达）
+        pullFromICloudKVStoreIfNewer()
+
+        // 2. 主控机兜底：拉取 /api/assistant/health-snapshot 与近 60 天健康归档
+        let maus = LunaMausBotStore.shared
+        let baseURL = maus.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard maus.isConfigured, !baseURL.isEmpty else { return }
+        let token = maus.resolvedToken
+
+        if let remoteEnv: LunaHealthCrossDeviceEnvelope = try? await APIClient.shared.getDecoded(
+            LunaHealthCrossDeviceEnvelope.self,
+            baseURL: baseURL,
+            token: token,
+            path: "/api/assistant/health-snapshot",
+            timeout: 8,
+            coalesce: !force
+        ), remoteEnv.snapshot.hasAnyHealthData {
+            applyRemoteHealthEnvelope(remoteEnv)
+        }
+
+        // 同时拉取最近 30 天归档历史支撑 Mac 端 7 天柱图与 14 天规律卡
+        let cal = Calendar.current
+        let today = Date()
+        let start = cal.date(byAdding: .day, value: -30, to: today) ?? today.addingTimeInterval(-30 * 86400)
+        let fromKey = dayFormatter.string(from: start)
+        let toKey = dayFormatter.string(from: today)
+        let archiveEntries = await LunaAssistantArchiveSyncService.shared.fetchRemoteHealthHistory(from: fromKey, to: toKey)
+        if !archiveEntries.isEmpty {
+            mergeRemoteHistoryEntries(archiveEntries)
+            if !snapshot.hasAnyHealthData, let latest = archiveEntries.sorted(by: { $0.dayKey > $1.dayKey }).first {
+                var rebuilt = LunaHealthSnapshot(updatedAt: latest.updatedAt, dayKey: latest.dayKey)
+                rebuilt.healthRefreshedAt = latest.updatedAt
+                rebuilt.restingHeartRateBpm = latest.restingHeartRateBpm
+                rebuilt.latestHRVMs = latest.hrvMs
+                rebuilt.sleepTotalMinutes = latest.sleepTotalMinutes
+                rebuilt.sleepDeepMinutes = latest.sleepDeepMinutes
+                rebuilt.respiratoryRate = latest.respiratoryRate
+                rebuilt.wristTempDeltaC = latest.wristTempDeltaC
+                rebuilt.steps = latest.steps
+                rebuilt.activeEnergyKcal = latest.activeEnergyKcal
+                rebuilt.exerciseMinutes = latest.exerciseMinutes
+                rebuilt.walkingHeartRateBpm = latest.walkingHeartRateBpm
+                rebuilt.vo2Max = latest.vo2Max
+                rebuilt.moodLabel = latest.moodLabel
+                rebuilt.behaviorTags = latest.behaviorTags
+                rebuilt.syncedSourceDeviceName = "你的 iPhone"
+                rebuilt.dataSourceNote = "来自你的 iPhone"
+                recomputeScoresAndBaselineDeltas(for: &rebuilt)
+                snapshot = rebuilt
+                syncedFromDeviceLabel = "你的 iPhone"
+                lastCrossDeviceSyncAt = latest.updatedAt
+                saveCachedSnapshot()
+            }
+        }
+        lastError = nil
     }
 
     nonisolated static func isBenignNoDataError(_ error: Error?) -> Bool {
