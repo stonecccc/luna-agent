@@ -171,8 +171,14 @@ struct LunaMindmapTreeView: View {
             }
             .buttonStyle(.plain)
 
-            // 展开后的缩进折线任务树
-            if isExpanded {
+            // 项目顶部固定 main 主线基座条（后端返回 mainline 时渲染；旧后端无此字段时静默跳过）
+            if let mainline = branch.mainline {
+                projectMainlineStrip(mainline)
+                    .padding(.top, 6)
+            }
+
+            // 展开后的缩进折线任务树（与上方主线基座条清晰区分）
+            if isExpanded && !branch.tasks.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(Array(branch.tasks.enumerated()), id: \.element.id) { idx, task in
                         let isLast = idx == branch.tasks.count - 1
@@ -188,10 +194,95 @@ struct LunaMindmapTreeView: View {
                     }
                 }
                 .padding(.leading, 8)
-                .padding(.top, 4)
+                .padding(.top, branch.mainline != nil ? 8 : 4)
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
+    }
+
+    // MARK: - 项目顶部 main 主线基座条（最新稳定 Build + 最近合入摘要 + 更新时间 + 未发版合入数 + 状态胶囊）
+
+    private func projectMainlineStrip(_ mainline: LunaProjectMainline) -> some View {
+        let tone = hexColor(mainline.statusToneHex) ?? LunaColors.success
+        let summaryText: String? = {
+            guard let raw = mainline.plainLatestSummary, !raw.isEmpty else { return nil }
+            return LunaTaskMindmapBuilder.sanitizePlainLanguage(raw, fallback: raw, maxLength: 48)
+        }()
+        let updatedText = mainline.relativeUpdatedText()
+        let unreleasedText = mainline.unreleasedSummaryText
+
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .center, spacing: 6) {
+                HStack(spacing: 4) {
+                    Image(systemName: mainline.hasConflict ? "exclamationmark.triangle.fill" : "checkmark.shield.fill")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(tone)
+                    Text("主线 \(mainline.branchName)")
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundStyle(LunaColors.primaryText)
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
+                .background(LunaColors.cardBackground, in: Capsule())
+
+                if let build = mainline.latestReleaseBuild, !build.isEmpty {
+                    Text("Build \(build)")
+                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(LunaColors.secondaryText)
+                        .lineLimit(1)
+                }
+
+                if let unreleasedText, !unreleasedText.isEmpty {
+                    Text(unreleasedText)
+                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(LunaColors.warning)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(LunaColors.warning.opacity(0.14), in: Capsule())
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(tone)
+                        .frame(width: 5.5, height: 5.5)
+                    Text(mainline.plainStatusLabel)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(tone)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(tone.opacity(0.13), in: Capsule())
+            }
+
+            if summaryText != nil || updatedText != nil {
+                HStack(alignment: .center, spacing: 8) {
+                    if let summaryText {
+                        Text(summaryText)
+                            .font(.system(size: 12))
+                            .foregroundStyle(LunaColors.secondaryText)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    if let updatedText {
+                        Text(updatedText)
+                            .font(.system(size: 11))
+                            .foregroundStyle(LunaColors.tertiaryText)
+                            .lineLimit(1)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 8.5)
+        .background(LunaColors.secondaryBackground.opacity(0.85), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(tone.opacity(0.24), lineWidth: 0.7)
+        )
     }
 
     // MARK: - 任务节点卡片（干净原生实底 + 左侧 3pt 语义强调边 + 叶子折线卡因）
@@ -215,6 +306,15 @@ struct LunaMindmapTreeView: View {
                             .foregroundStyle(LunaColors.primaryText)
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
+
+                        if task.missingDescription {
+                            Text("缺描述")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(LunaColors.tertiaryText)
+                                .padding(.horizontal, 5.5)
+                                .padding(.vertical, 1.5)
+                                .background(LunaColors.tertiaryText.opacity(0.12), in: Capsule())
+                        }
 
                         Spacer(minLength: 6)
 
@@ -370,11 +470,19 @@ struct LunaMindmapTreeView: View {
                                         Circle()
                                             .fill(bColor)
                                             .frame(width: 6.5, height: 6.5)
-                                        Text(branch.branchName)
-                                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                        Text(branch.resolvedDisplayTitle)
+                                            .font(.system(size: 12.5, weight: .semibold))
                                             .foregroundStyle(LunaColors.primaryText)
                                             .lineLimit(1)
-                                            .truncationMode(.middle)
+                                            .truncationMode(.tail)
+                                        if branch.missingDescription {
+                                            Text("缺描述")
+                                                .font(.system(size: 9.5, weight: .medium))
+                                                .foregroundStyle(LunaColors.tertiaryText)
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 1.5)
+                                                .background(LunaColors.tertiaryText.opacity(0.12), in: Capsule())
+                                        }
                                         Spacer(minLength: 4)
                                         Text(branch.plainStatusLabel)
                                             .font(.system(size: 10.5, weight: .semibold))
@@ -708,11 +816,19 @@ struct LunaMindmapSideDetailDrawer: View {
                                             Circle()
                                                 .fill(bColor)
                                                 .frame(width: 7, height: 7)
-                                            Text(branch.branchName)
-                                                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                            Text(branch.resolvedDisplayTitle)
+                                                .font(.system(size: 12.5, weight: .semibold))
                                                 .foregroundStyle(LunaColors.primaryText)
                                                 .lineLimit(1)
-                                                .truncationMode(.middle)
+                                                .truncationMode(.tail)
+                                            if branch.missingDescription {
+                                                Text("缺描述")
+                                                    .font(.system(size: 9.5, weight: .medium))
+                                                    .foregroundStyle(LunaColors.tertiaryText)
+                                                    .padding(.horizontal, 5)
+                                                    .padding(.vertical, 1.5)
+                                                    .background(LunaColors.tertiaryText.opacity(0.12), in: Capsule())
+                                            }
                                             Spacer(minLength: 4)
                                             Text(branch.plainStatusLabel)
                                                 .font(.system(size: 10.5, weight: .semibold))

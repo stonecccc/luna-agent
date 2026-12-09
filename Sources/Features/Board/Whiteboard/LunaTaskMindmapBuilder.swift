@@ -180,6 +180,7 @@ public struct LunaMindmapTaskNode: Identifiable, Hashable, Sendable {
     public let gitBranches: [LunaGitBranchStatus]
     public let isProjectFeatureNode: Bool
     public let featureDefaultCollapsed: Bool
+    public let missingDescription: Bool
 
     public init(
         id: String,
@@ -214,7 +215,8 @@ public struct LunaMindmapTaskNode: Identifiable, Hashable, Sendable {
         gitReleaseBuild: String? = nil,
         gitBranches: [LunaGitBranchStatus] = [],
         isProjectFeatureNode: Bool = false,
-        featureDefaultCollapsed: Bool = false
+        featureDefaultCollapsed: Bool = false,
+        missingDescription: Bool = false
     ) {
         self.id = id
         self.itemId = itemId
@@ -249,6 +251,7 @@ public struct LunaMindmapTaskNode: Identifiable, Hashable, Sendable {
         self.gitBranches = gitBranches
         self.isProjectFeatureNode = isProjectFeatureNode
         self.featureDefaultCollapsed = featureDefaultCollapsed
+        self.missingDescription = missingDescription
     }
 }
 
@@ -270,6 +273,8 @@ public struct LunaMindmapBranch: Identifiable, Hashable, Sendable {
     public let unmergedBranchCount: Int
     public let repoCount: Int
     public let isProjectOverviewBranch: Bool
+    public let mainline: LunaProjectMainline?
+    public let projectNote: String?
 
     public init(
         id: String,
@@ -287,7 +292,9 @@ public struct LunaMindmapBranch: Identifiable, Hashable, Sendable {
         activeWorktreeCount: Int = 0,
         unmergedBranchCount: Int = 0,
         repoCount: Int = 0,
-        isProjectOverviewBranch: Bool = false
+        isProjectOverviewBranch: Bool = false,
+        mainline: LunaProjectMainline? = nil,
+        projectNote: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -305,6 +312,8 @@ public struct LunaMindmapBranch: Identifiable, Hashable, Sendable {
         self.unmergedBranchCount = unmergedBranchCount
         self.repoCount = repoCount
         self.isProjectOverviewBranch = isProjectOverviewBranch
+        self.mainline = mainline
+        self.projectNote = projectNote
     }
 
     public var count: Int { tasks.count }
@@ -1081,6 +1090,7 @@ public enum LunaTaskMindmapBuilder {
             }()
 
             let defaultExpanded = onlyBlocked ? true : !allDone
+            let resolvedBuild = project.latestReleaseBuild ?? project.mainline?.latestReleaseBuild
             result.append(LunaMindmapBranch(
                 id: "proj-ov-\(project.id)",
                 kind: kind,
@@ -1092,12 +1102,14 @@ public enum LunaTaskMindmapBuilder {
                 defaultExpanded: defaultExpanded,
                 tasks: featureNodes,
                 projectIcon: project.icon,
-                latestReleaseBuild: project.latestReleaseBuild,
+                latestReleaseBuild: resolvedBuild,
                 projectStatusLabel: (lockLabel?.isEmpty == false ? lockLabel : (project.statusLabel.isEmpty ? nil : project.statusLabel)),
                 activeWorktreeCount: project.activeWorktreeCount,
                 unmergedBranchCount: project.rollup.unmergedBranchCount,
                 repoCount: project.repos.count,
-                isProjectOverviewBranch: true
+                isProjectOverviewBranch: true,
+                mainline: project.mainline,
+                projectNote: project.note
             ))
         }
         return result
@@ -1216,7 +1228,8 @@ public enum LunaTaskMindmapBuilder {
             gitReleaseBuild: feature.releaseBuild,
             gitBranches: feature.gitBranches,
             isProjectFeatureNode: true,
-            featureDefaultCollapsed: feature.defaultCollapsed
+            featureDefaultCollapsed: feature.defaultCollapsed,
+            missingDescription: feature.missingDescription
         )
     }
 
@@ -1262,8 +1275,9 @@ public enum LunaTaskMindmapBuilder {
         var branchLayouts: [BranchLayout] = []
         for branch in tree.branches {
             let isExpanded = !collapsedBranchIds.contains(branch.id)
+            let effectiveBranchHeight = branch.mainline != nil ? 124.0 : branchHeight
             if !isExpanded || branch.tasks.isEmpty {
-                branchLayouts.append(BranchLayout(branch: branch, isExpanded: false, taskLayouts: [], height: branchHeight))
+                branchLayouts.append(BranchLayout(branch: branch, isExpanded: false, taskLayouts: [], height: effectiveBranchHeight))
                 continue
             }
             var tLayouts: [TaskLayout] = []
@@ -1281,7 +1295,7 @@ public enum LunaTaskMindmapBuilder {
                 tLayouts.append(TaskLayout(task: task, showLeaves: showLeaves, height: h))
             }
             let tasksTotalH = tLayouts.reduce(0.0) { $0 + $1.height } + Double(max(0, tLayouts.count - 1)) * taskGapY
-            let bHeight = max(branchHeight, tasksTotalH)
+            let bHeight = max(effectiveBranchHeight, tasksTotalH)
             branchLayouts.append(BranchLayout(branch: branch, isExpanded: true, taskLayouts: tLayouts, height: bHeight))
         }
 
@@ -1311,8 +1325,20 @@ public enum LunaTaskMindmapBuilder {
         for bl in branchLayouts {
             let branch = bl.branch
             let branchId = "mm-\(branch.id)"
-            let branchY = cursorY + (bl.height - branchHeight) / 2.0
+            let effectiveBranchHeight = branch.mainline != nil ? 124.0 : branchHeight
+            let branchY = cursorY + (bl.height - effectiveBranchHeight) / 2.0
             let branchColor = branch.kind.toneHex
+
+            let ml = branch.mainline
+            let mlSummary: String = {
+                guard let raw = ml?.plainLatestSummary else { return "" }
+                return sanitizePlainLanguage(raw, fallback: raw, maxLength: 36)
+            }()
+            let mlUpdatedText = ml?.relativeUpdatedText() ?? ""
+            let mlUnreleasedText = ml?.unreleasedSummaryText ?? ""
+            let mlUnreleasedCount = (ml?.mergedUnreleasedFeatureCount ?? 0) > 0
+                ? (ml?.mergedUnreleasedFeatureCount ?? 0)
+                : (ml?.unreleasedCommitCount ?? 0)
 
             nodes.append([
                 "id": branchId,
@@ -1335,7 +1361,16 @@ public enum LunaTaskMindmapBuilder {
                     "unmergedBranchCount": branch.unmergedBranchCount,
                     "activeWorktreeCount": branch.activeWorktreeCount,
                     "repoCount": branch.repoCount,
-                    "isProjectOverviewBranch": branch.isProjectOverviewBranch
+                    "isProjectOverviewBranch": branch.isProjectOverviewBranch,
+                    "hasMainline": ml != nil,
+                    "mainlineBranchName": ml?.branchName ?? "",
+                    "mainlineBuild": ml?.latestReleaseBuild ?? "",
+                    "mainlineSummary": mlSummary,
+                    "mainlineUpdatedText": mlUpdatedText,
+                    "mainlineStatusLabel": ml?.plainStatusLabel ?? "",
+                    "mainlineStatusToneHex": ml?.statusToneHex ?? "#34C759",
+                    "mainlineUnreleasedCount": mlUnreleasedCount,
+                    "mainlineUnreleasedText": mlUnreleasedText
                 ]
             ])
 
@@ -1393,7 +1428,8 @@ public enum LunaTaskMindmapBuilder {
                             "gitStatusToneHex": task.gitStatusToneHex ?? "",
                             "gitBranchCount": task.gitBranches.count,
                             "branchesExpanded": isFeatureExpanded,
-                            "isProjectFeatureNode": task.isProjectFeatureNode
+                            "isProjectFeatureNode": task.isProjectFeatureNode,
+                            "missingDescription": task.missingDescription
                         ]
                     ])
 
@@ -1420,7 +1456,8 @@ public enum LunaTaskMindmapBuilder {
                                 let leafNodeId = "mm-git-\(task.id)-\(gb.id)"
                                 let prefixRepo = gb.repoLabel.isEmpty ? "" : "[\(gb.repoLabel)] "
                                 let wtSuffix = gb.worktreeActive ? " · 活跃副本" : ""
-                                let displayText = "\(prefixRepo)\(gb.branchName) · \(gb.plainStatusLabel)\(wtSuffix)"
+                                let branchTitle = sanitizePlainLanguage(gb.resolvedDisplayTitle, fallback: gb.resolvedDisplayTitle, maxLength: 32)
+                                let displayText = "\(prefixRepo)\(branchTitle) · \(gb.plainStatusLabel)\(wtSuffix)"
                                 nodes.append([
                                     "id": leafNodeId,
                                     "type": "mindmapLeaf",
@@ -1436,7 +1473,8 @@ public enum LunaTaskMindmapBuilder {
                                         "text": displayText,
                                         "status": gb.mergeState,
                                         "durationText": "",
-                                        "accentHex": gb.mergeStateToneHex
+                                        "accentHex": gb.mergeStateToneHex,
+                                        "missingDescription": gb.missingDescription
                                     ]
                                 ])
 

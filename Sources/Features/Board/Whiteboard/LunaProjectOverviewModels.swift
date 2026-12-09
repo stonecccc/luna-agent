@@ -124,6 +124,183 @@ public struct LunaProjectActiveLock: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
+public struct LunaMainlineMergedSummary: Codable, Identifiable, Hashable, Sendable {
+    public let sha: String?
+    public let summary: String
+    public let rawSubject: String?
+    public let updatedAtMs: Double?
+    public let isInLatestRelease: Bool
+
+    public var id: String {
+        if let sha, !sha.isEmpty { return sha }
+        return "\(summary)::\(Int(updatedAtMs ?? 0))"
+    }
+
+    public init(
+        sha: String? = nil,
+        summary: String = "",
+        rawSubject: String? = nil,
+        updatedAtMs: Double? = nil,
+        isInLatestRelease: Bool = false
+    ) {
+        self.sha = sha
+        self.summary = summary
+        self.rawSubject = rawSubject
+        self.updatedAtMs = updatedAtMs
+        self.isInLatestRelease = isInLatestRelease
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.sha = try c.decodeIfPresent(String.self, forKey: .sha)
+        self.summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
+        self.rawSubject = try c.decodeIfPresent(String.self, forKey: .rawSubject)
+        self.updatedAtMs = try c.decodeIfPresent(Double.self, forKey: .updatedAtMs)
+        self.isInLatestRelease = try c.decodeIfPresent(Bool.self, forKey: .isInLatestRelease) ?? false
+    }
+}
+
+public struct LunaProjectMainline: Codable, Hashable, Sendable {
+    public let branchName: String
+    public let repoId: String?
+    public let repoLabel: String?
+    public let latestSha: String?
+    public let latestCommitSummary: String?
+    public let latestCommitRaw: String?
+    public let updatedAtMs: Double?
+    public let latestReleaseBuild: String?
+    public let latestReleaseAtMs: Double?
+    public let unreleasedCommitCount: Int
+    public let mergedUnreleasedFeatureCount: Int
+    public let hasUncommittedChanges: Bool
+    public let hasConflict: Bool
+    public let status: String
+    public let statusLabel: String
+    public let recentMergedSummaries: [LunaMainlineMergedSummary]
+
+    public init(
+        branchName: String = "main",
+        repoId: String? = nil,
+        repoLabel: String? = nil,
+        latestSha: String? = nil,
+        latestCommitSummary: String? = nil,
+        latestCommitRaw: String? = nil,
+        updatedAtMs: Double? = nil,
+        latestReleaseBuild: String? = nil,
+        latestReleaseAtMs: Double? = nil,
+        unreleasedCommitCount: Int = 0,
+        mergedUnreleasedFeatureCount: Int = 0,
+        hasUncommittedChanges: Bool = false,
+        hasConflict: Bool = false,
+        status: String = "stable",
+        statusLabel: String = "",
+        recentMergedSummaries: [LunaMainlineMergedSummary] = []
+    ) {
+        self.branchName = branchName
+        self.repoId = repoId
+        self.repoLabel = repoLabel
+        self.latestSha = latestSha
+        self.latestCommitSummary = latestCommitSummary
+        self.latestCommitRaw = latestCommitRaw
+        self.updatedAtMs = updatedAtMs
+        self.latestReleaseBuild = latestReleaseBuild
+        self.latestReleaseAtMs = latestReleaseAtMs
+        self.unreleasedCommitCount = unreleasedCommitCount
+        self.mergedUnreleasedFeatureCount = mergedUnreleasedFeatureCount
+        self.hasUncommittedChanges = hasUncommittedChanges
+        self.hasConflict = hasConflict
+        self.status = status
+        self.statusLabel = statusLabel
+        self.recentMergedSummaries = recentMergedSummaries
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rawBranch = try c.decodeIfPresent(String.self, forKey: .branchName)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.branchName = (rawBranch?.isEmpty == false) ? rawBranch! : "main"
+        self.repoId = try c.decodeIfPresent(String.self, forKey: .repoId)
+        self.repoLabel = try c.decodeIfPresent(String.self, forKey: .repoLabel)
+        self.latestSha = try c.decodeIfPresent(String.self, forKey: .latestSha)
+        self.latestCommitSummary = try c.decodeIfPresent(String.self, forKey: .latestCommitSummary)
+        self.latestCommitRaw = try c.decodeIfPresent(String.self, forKey: .latestCommitRaw)
+        self.updatedAtMs = try c.decodeIfPresent(Double.self, forKey: .updatedAtMs)
+        self.latestReleaseBuild = try c.decodeIfPresent(String.self, forKey: .latestReleaseBuild)
+        self.latestReleaseAtMs = try c.decodeIfPresent(Double.self, forKey: .latestReleaseAtMs)
+        self.unreleasedCommitCount = try c.decodeIfPresent(Int.self, forKey: .unreleasedCommitCount) ?? 0
+        self.mergedUnreleasedFeatureCount = try c.decodeIfPresent(Int.self, forKey: .mergedUnreleasedFeatureCount) ?? 0
+        self.hasUncommittedChanges = try c.decodeIfPresent(Bool.self, forKey: .hasUncommittedChanges) ?? false
+        self.hasConflict = try c.decodeIfPresent(Bool.self, forKey: .hasConflict) ?? false
+        self.status = try c.decodeIfPresent(String.self, forKey: .status) ?? "stable"
+        self.statusLabel = try c.decodeIfPresent(String.self, forKey: .statusLabel) ?? ""
+        self.recentMergedSummaries = try c.decodeIfPresent([LunaMainlineMergedSummary].self, forKey: .recentMergedSummaries) ?? []
+    }
+
+    /// 老板可读主线基座状态标签
+    public var plainStatusLabel: String {
+        if hasConflict || status == "conflict" {
+            return "主线有冲突待处理"
+        }
+        let trimmed = statusLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            return trimmed
+        }
+        if mergedUnreleasedFeatureCount > 0 {
+            return "有 \(mergedUnreleasedFeatureCount) 项已合待发版"
+        }
+        if unreleasedCommitCount > 0 {
+            return "有 \(unreleasedCommitCount) 笔新合入 · 待发版"
+        }
+        if let build = latestReleaseBuild?.trimmingCharacters(in: .whitespacesAndNewlines), !build.isEmpty {
+            return "已发版 · Build \(build)"
+        }
+        return "主线稳定"
+    }
+
+    /// 主线状态语义色（红=冲突、琥珀=有未发版合入、绿=已发版/稳定）
+    public var statusToneHex: String {
+        if hasConflict || status == "conflict" { return "#FF3B30" }
+        if status == "ready_to_release" || mergedUnreleasedFeatureCount > 0 || unreleasedCommitCount > 0 {
+            return "#D97706"
+        }
+        return "#34C759"
+    }
+
+    /// 最近合入中文摘要（优先 latestCommitSummary，回退 recentMergedSummaries 首项）
+    public var plainLatestSummary: String? {
+        if let summary = latestCommitSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
+            return summary
+        }
+        if let first = recentMergedSummaries.first?.summary.trimmingCharacters(in: .whitespacesAndNewlines), !first.isEmpty {
+            return first
+        }
+        return nil
+    }
+
+    /// 未发版合入简短标签
+    public var unreleasedSummaryText: String? {
+        if mergedUnreleasedFeatureCount > 0 {
+            return "\(mergedUnreleasedFeatureCount) 项待发版"
+        }
+        if unreleasedCommitCount > 0 {
+            return "\(unreleasedCommitCount) 笔待发版"
+        }
+        return nil
+    }
+
+    /// 相对更新时间（大白话）
+    public func relativeUpdatedText(now: Date = Date()) -> String? {
+        guard let ms = updatedAtMs, ms > 0 else { return nil }
+        let deltaSec = max(0, now.timeIntervalSince1970 - ms / 1000.0)
+        let mins = Int(deltaSec / 60.0)
+        if mins < 1 { return "刚刚更新" }
+        if mins < 60 { return "\(mins) 分钟前" }
+        let hours = mins / 60
+        if hours < 24 { return "\(hours) 小时前" }
+        let days = hours / 24
+        return "\(days) 天前"
+    }
+}
+
 public struct LunaProjectRepoSummary: Codable, Identifiable, Hashable, Sendable {
     public let repoId: String
     public let label: String
@@ -133,6 +310,7 @@ public struct LunaProjectRepoSummary: Codable, Identifiable, Hashable, Sendable 
     public let latestReleaseAtMs: Double?
     public let activeWorktreeCount: Int
     public let branchCount: Int
+    public let mainline: LunaProjectMainline?
 
     public var id: String { repoId }
 
@@ -144,7 +322,8 @@ public struct LunaProjectRepoSummary: Codable, Identifiable, Hashable, Sendable 
         latestReleaseBuild: String? = nil,
         latestReleaseAtMs: Double? = nil,
         activeWorktreeCount: Int = 0,
-        branchCount: Int = 0
+        branchCount: Int = 0,
+        mainline: LunaProjectMainline? = nil
     ) {
         self.repoId = repoId
         self.label = label
@@ -154,6 +333,7 @@ public struct LunaProjectRepoSummary: Codable, Identifiable, Hashable, Sendable 
         self.latestReleaseAtMs = latestReleaseAtMs
         self.activeWorktreeCount = activeWorktreeCount
         self.branchCount = branchCount
+        self.mainline = mainline
     }
 
     public init(from decoder: Decoder) throws {
@@ -166,6 +346,7 @@ public struct LunaProjectRepoSummary: Codable, Identifiable, Hashable, Sendable 
         self.latestReleaseAtMs = try c.decodeIfPresent(Double.self, forKey: .latestReleaseAtMs)
         self.activeWorktreeCount = try c.decodeIfPresent(Int.self, forKey: .activeWorktreeCount) ?? 0
         self.branchCount = try c.decodeIfPresent(Int.self, forKey: .branchCount) ?? 0
+        self.mainline = try c.decodeIfPresent(LunaProjectMainline.self, forKey: .mainline)
     }
 }
 
@@ -216,10 +397,13 @@ public struct LunaProjectOverviewItem: Codable, Identifiable, Hashable, Sendable
     public let id: String
     public let displayName: String
     public let icon: String?
+    public let pinned: Bool
+    public let note: String?
     public let status: String
     public let statusLabel: String
     public let latestReleaseBuild: String?
     public let latestReleaseAtMs: Double?
+    public let mainline: LunaProjectMainline?
     public let activeWorktreeCount: Int
     public let activeLocks: [LunaProjectActiveLock]
     public let repos: [LunaProjectRepoSummary]
@@ -230,10 +414,13 @@ public struct LunaProjectOverviewItem: Codable, Identifiable, Hashable, Sendable
         id: String,
         displayName: String,
         icon: String? = nil,
+        pinned: Bool = false,
+        note: String? = nil,
         status: String = "active",
         statusLabel: String = "",
         latestReleaseBuild: String? = nil,
         latestReleaseAtMs: Double? = nil,
+        mainline: LunaProjectMainline? = nil,
         activeWorktreeCount: Int = 0,
         activeLocks: [LunaProjectActiveLock] = [],
         repos: [LunaProjectRepoSummary] = [],
@@ -243,10 +430,13 @@ public struct LunaProjectOverviewItem: Codable, Identifiable, Hashable, Sendable
         self.id = id
         self.displayName = displayName
         self.icon = icon
+        self.pinned = pinned
+        self.note = note
         self.status = status
         self.statusLabel = statusLabel
         self.latestReleaseBuild = latestReleaseBuild
         self.latestReleaseAtMs = latestReleaseAtMs
+        self.mainline = mainline
         self.activeWorktreeCount = activeWorktreeCount
         self.activeLocks = activeLocks
         self.repos = repos
@@ -259,10 +449,13 @@ public struct LunaProjectOverviewItem: Codable, Identifiable, Hashable, Sendable
         self.id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
         self.displayName = try c.decodeIfPresent(String.self, forKey: .displayName) ?? self.id
         self.icon = try c.decodeIfPresent(String.self, forKey: .icon)
+        self.pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
+        self.note = try c.decodeIfPresent(String.self, forKey: .note)
         self.status = try c.decodeIfPresent(String.self, forKey: .status) ?? "active"
         self.statusLabel = try c.decodeIfPresent(String.self, forKey: .statusLabel) ?? ""
         self.latestReleaseBuild = try c.decodeIfPresent(String.self, forKey: .latestReleaseBuild)
         self.latestReleaseAtMs = try c.decodeIfPresent(Double.self, forKey: .latestReleaseAtMs)
+        self.mainline = try c.decodeIfPresent(LunaProjectMainline.self, forKey: .mainline)
         self.activeWorktreeCount = try c.decodeIfPresent(Int.self, forKey: .activeWorktreeCount) ?? 0
         self.activeLocks = try c.decodeIfPresent([LunaProjectActiveLock].self, forKey: .activeLocks) ?? []
         self.repos = try c.decodeIfPresent([LunaProjectRepoSummary].self, forKey: .repos) ?? []
@@ -351,6 +544,10 @@ public struct LunaGitBranchStatus: Codable, Identifiable, Hashable, Sendable {
     public let repoId: String
     public let repoLabel: String
     public let branchName: String
+    public let branchDescription: String?
+    public let displayTitle: String?
+    public let titleSource: String?
+    public let missingDescription: Bool
     public let worktreeActive: Bool
     public let hasUncommittedChanges: Bool
     public let hasConflict: Bool
@@ -371,6 +568,10 @@ public struct LunaGitBranchStatus: Codable, Identifiable, Hashable, Sendable {
         repoId: String = "",
         repoLabel: String = "",
         branchName: String = "",
+        branchDescription: String? = nil,
+        displayTitle: String? = nil,
+        titleSource: String? = nil,
+        missingDescription: Bool = false,
         worktreeActive: Bool = false,
         hasUncommittedChanges: Bool = false,
         hasConflict: Bool = false,
@@ -388,6 +589,10 @@ public struct LunaGitBranchStatus: Codable, Identifiable, Hashable, Sendable {
         self.repoId = repoId
         self.repoLabel = repoLabel
         self.branchName = branchName
+        self.branchDescription = branchDescription
+        self.displayTitle = displayTitle
+        self.titleSource = titleSource
+        self.missingDescription = missingDescription
         self.worktreeActive = worktreeActive
         self.hasUncommittedChanges = hasUncommittedChanges
         self.hasConflict = hasConflict
@@ -408,6 +613,10 @@ public struct LunaGitBranchStatus: Codable, Identifiable, Hashable, Sendable {
         self.repoId = try c.decodeIfPresent(String.self, forKey: .repoId) ?? ""
         self.repoLabel = try c.decodeIfPresent(String.self, forKey: .repoLabel) ?? ""
         self.branchName = try c.decodeIfPresent(String.self, forKey: .branchName) ?? ""
+        self.branchDescription = try c.decodeIfPresent(String.self, forKey: .branchDescription)
+        self.displayTitle = try c.decodeIfPresent(String.self, forKey: .displayTitle)
+        self.titleSource = try c.decodeIfPresent(String.self, forKey: .titleSource)
+        self.missingDescription = try c.decodeIfPresent(Bool.self, forKey: .missingDescription) ?? false
         self.worktreeActive = try c.decodeIfPresent(Bool.self, forKey: .worktreeActive) ?? false
         self.hasUncommittedChanges = try c.decodeIfPresent(Bool.self, forKey: .hasUncommittedChanges) ?? false
         self.hasConflict = try c.decodeIfPresent(Bool.self, forKey: .hasConflict) ?? false
@@ -421,6 +630,18 @@ public struct LunaGitBranchStatus: Codable, Identifiable, Hashable, Sendable {
         self.ownerBotName = try c.decodeIfPresent(String.self, forKey: .ownerBotName)
         self.lastCommitSummary = try c.decodeIfPresent(String.self, forKey: .lastCommitSummary) ?? ""
         self.updatedAtMs = try c.decodeIfPresent(Double.self, forKey: .updatedAtMs)
+    }
+
+    /// 优先展示后端解析的中文标题（Git 分支中文描述 / 黑板标题 / 提交摘要），旧后端无此字段时平滑回退分支名
+    public var resolvedDisplayTitle: String {
+        if let title = displayTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+            return title
+        }
+        if let desc = branchDescription?.trimmingCharacters(in: .whitespacesAndNewlines), !desc.isEmpty {
+            return desc
+        }
+        let raw = branchName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw.isEmpty ? "未命名分支" : raw
     }
 
     /// 老板可读大白话分支交付状态标签
@@ -478,6 +699,9 @@ public struct LunaFeatureOverviewItem: Codable, Identifiable, Hashable, Sendable
     public let projectId: String
     public let title: String
     public let scope: String?
+    public let pinned: Bool
+    public let note: String?
+    public let missingDescription: Bool
     public let status: String
     public let statusLabel: String
     public let defaultCollapsed: Bool
@@ -493,6 +717,9 @@ public struct LunaFeatureOverviewItem: Codable, Identifiable, Hashable, Sendable
         projectId: String,
         title: String,
         scope: String? = nil,
+        pinned: Bool = false,
+        note: String? = nil,
+        missingDescription: Bool = false,
         status: String = "developing",
         statusLabel: String = "",
         defaultCollapsed: Bool = false,
@@ -507,6 +734,9 @@ public struct LunaFeatureOverviewItem: Codable, Identifiable, Hashable, Sendable
         self.projectId = projectId
         self.title = title
         self.scope = scope
+        self.pinned = pinned
+        self.note = note
+        self.missingDescription = missingDescription
         self.status = status
         self.statusLabel = statusLabel
         self.defaultCollapsed = defaultCollapsed
@@ -524,6 +754,9 @@ public struct LunaFeatureOverviewItem: Codable, Identifiable, Hashable, Sendable
         self.projectId = try c.decodeIfPresent(String.self, forKey: .projectId) ?? ""
         self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? "未命名功能"
         self.scope = try c.decodeIfPresent(String.self, forKey: .scope)
+        self.pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
+        self.note = try c.decodeIfPresent(String.self, forKey: .note)
+        self.missingDescription = try c.decodeIfPresent(Bool.self, forKey: .missingDescription) ?? false
         self.status = try c.decodeIfPresent(String.self, forKey: .status) ?? "developing"
         self.statusLabel = try c.decodeIfPresent(String.self, forKey: .statusLabel) ?? ""
         self.defaultCollapsed = try c.decodeIfPresent(Bool.self, forKey: .defaultCollapsed) ?? (self.status == "released")
