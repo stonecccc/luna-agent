@@ -75,6 +75,8 @@ struct LunaVideoStudioCanvasView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
     @State private var viewMode: LunaVideoCanvasViewMode? = nil
+    @State private var activeStageKey: LunaVideoStudioStageKey? = nil
+    @State private var showNodeCanvasOverlay: Bool = false
     @State private var selectedSegmentId: String? = nil
     @State private var composerText: String = ""
     @State private var isSending = false
@@ -193,7 +195,68 @@ struct LunaVideoStudioCanvasView: View {
     var body: some View {
         VStack(spacing: 0) {
             topDirectorBar
-            if let project = activeProject, !project.stages.isEmpty {
+            if let stage = activeStageKey, !showNodeCanvasOverlay {
+                LunaVideoStageSubHeaderBar(
+                    activeStage: stage,
+                    isSending: isSending,
+                    onReturnToOverview: {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            activeStageKey = nil
+                            showNodeCanvasOverlay = false
+                            viewMode = nil
+                        }
+                    },
+                    onSwitchStage: { next in
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            activeStageKey = next
+                            showNodeCanvasOverlay = false
+                            viewMode = nil
+                        }
+                    },
+                    onConfirmCurrentStage: {
+                        guard let project = activeProject else { return }
+                        let action = LunaVideoActionPayload(projectId: project.projectId, action: .approveGate)
+                        let ctx = LunaVideoClientContextBuilder.build(
+                            preferences: creativeParams,
+                            executionMode: executionMode,
+                            action: action
+                        )
+                        dispatchStudioCommand(
+                            actionLabel: stage.confirmActionLabel,
+                            message: stage.confirmCommandText,
+                            context: ctx
+                        )
+                    }
+                )
+            } else if showNodeCanvasOverlay || viewMode != nil {
+                HStack(spacing: 10) {
+                    Button {
+                        LunaHaptics.selection()
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showNodeCanvasOverlay = false
+                            viewMode = nil
+                            activeStageKey = nil
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "chevron.left").font(.system(size: 12.5, weight: .bold))
+                            Text("返回总览").font(.system(size: 13, weight: .semibold))
+                        }
+                        .foregroundStyle(LunaColors.accent)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(LunaColors.accentSoft, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    Text(showNodeCanvasOverlay || viewMode == .nodeCanvas ? "全景流程节点画布" : (viewMode?.rawValue ?? "视频工坊"))
+                        .font(.system(size: 13.5, weight: .bold))
+                        .foregroundStyle(LunaColors.primaryText)
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(LunaColors.surfaceSecondary.opacity(0.75))
+            } else if let project = activeProject, !project.stages.isEmpty {
                 realStageStrip(project: project)
             }
             Divider().overlay(LunaColors.separator)
@@ -638,23 +701,35 @@ struct LunaVideoStudioCanvasView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 ForEach(Array(project.stages.prefix(4).enumerated()), id: \.element.id) { idx, st in
-                    HStack(spacing: 4) {
-                        if st.isDone {
-                            Image(systemName: "checkmark.circle.fill")
-                                .font(.caption)
-                                .foregroundStyle(LunaColors.success)
-                        } else if st.isWaitingApproval {
-                            Circle().fill(LunaColors.warning).frame(width: 7, height: 7)
-                        } else if st.isRunning {
-                            Circle().fill(LunaColors.accent).frame(width: 7, height: 7)
-                        } else {
-                            Circle().stroke(LunaColors.tertiaryText, lineWidth: 1.2).frame(width: 7, height: 7)
+                    let mappedStage = LunaVideoStageHubModel.stageKey(forRawStageId: st.id, title: st.title)
+                    Button {
+                        LunaHaptics.selection()
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            activeStageKey = mappedStage
+                            showNodeCanvasOverlay = false
+                            viewMode = nil
                         }
-                        Text(st.title)
-                            .font(.caption.weight(st.isWaitingApproval || st.isRunning ? .semibold : .medium))
-                            .foregroundStyle(st.isDone || st.isWaitingApproval || st.isRunning ? LunaColors.primaryText : LunaColors.secondaryText)
-                            .lineLimit(1)
+                    } label: {
+                        HStack(spacing: 4) {
+                            if st.isDone {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(LunaColors.success)
+                            } else if st.isWaitingApproval {
+                                Circle().fill(LunaColors.warning).frame(width: 7, height: 7)
+                            } else if st.isRunning {
+                                Circle().fill(LunaColors.accent).frame(width: 7, height: 7)
+                            } else {
+                                Circle().stroke(LunaColors.tertiaryText, lineWidth: 1.2).frame(width: 7, height: 7)
+                            }
+                            Text(st.title)
+                                .font(.caption.weight(st.isWaitingApproval || st.isRunning ? .semibold : .medium))
+                                .foregroundStyle(st.isDone || st.isWaitingApproval || st.isRunning ? LunaColors.primaryText : LunaColors.secondaryText)
+                                .lineLimit(1)
+                        }
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
                     if idx < min(project.stages.count, 4) - 1 {
                         Spacer(minLength: 2)
                         Image(systemName: "chevron.right")
@@ -681,47 +756,7 @@ struct LunaVideoStudioCanvasView: View {
     @ViewBuilder
     private var canvasStageViewport: some View {
         if let project = activeProject {
-            if effectiveViewMode == .lookbook {
-                LunaVideoLookbookModuleView(
-                    project: project,
-                    isLargeScreen: isLargeScreen,
-                    mediaRefreshNonce: mediaRefreshNonce,
-                    selectingCastId: selectingCastId,
-                    selectingSceneId: selectingSceneId,
-                    onSelectCharacter: { option in
-                        selectCastOption(
-                            project: project,
-                            castId: option.id,
-                            label: option.label,
-                            assetPath: option.effectiveMediaRef,
-                            role: option.effectiveRole
-                        )
-                    },
-                    onSelectScene: { scene in
-                        selectSceneOption(project: project, scene: scene)
-                    },
-                    onInspectItem: { inspectItem, focusRedraw in
-                        focusedLookbookTarget = FocusedLookbookTarget(
-                            projectId: project.projectId,
-                            item: inspectItem,
-                            focusRedraw: focusRedraw
-                        )
-                    },
-                    onRequestGenerateCharacters: {
-                        composerText = "帮我生成主角和配角的人物定妆照："
-                        isComposerFocused = true
-                        showToast("已填入底部指令条，直接发送或补充要求即可")
-                    },
-                    onRequestGenerateScenes: {
-                        composerText = "帮我补充主要场景的多角度动态背景参考（不要做成固定底图）："
-                        isComposerFocused = true
-                        showToast("已填入底部指令条，直接发送或补充要求即可")
-                    },
-                    onRefresh: {
-                        await refreshProjectAndMedia(force: true)
-                    }
-                )
-            } else if effectiveViewMode == .nodeCanvas {
+            if showNodeCanvasOverlay || viewMode == .nodeCanvas {
                 LunaVideoXYFlowCanvasContainer(
                     project: project,
                     showMiniMap: isLargeScreen,
@@ -761,12 +796,336 @@ struct LunaVideoStudioCanvasView: View {
                         )
                     }
                 }
-            } else {
+            } else if let stage = activeStageKey {
+                switch stage {
+                case .scriptAndStoryboard:
+                    scriptAndStoryboardStageView(project: project)
+                case .lookbookAndScenes:
+                    LunaVideoLookbookModuleView(
+                        project: project,
+                        isLargeScreen: isLargeScreen,
+                        mediaRefreshNonce: mediaRefreshNonce,
+                        selectingCastId: selectingCastId,
+                        selectingSceneId: selectingSceneId,
+                        onSelectCharacter: { option in
+                            selectCastOption(
+                                project: project,
+                                castId: option.id,
+                                label: option.label,
+                                assetPath: option.effectiveMediaRef,
+                                role: option.effectiveRole
+                            )
+                        },
+                        onSelectScene: { scene in
+                            selectSceneOption(project: project, scene: scene)
+                        },
+                        onInspectItem: { inspectItem, focusRedraw in
+                            focusedLookbookTarget = FocusedLookbookTarget(
+                                projectId: project.projectId,
+                                item: inspectItem,
+                                focusRedraw: focusRedraw
+                            )
+                        },
+                        onRequestGenerateCharacters: {
+                            composerText = "帮我生成主角和配角的人物定妆照："
+                            isComposerFocused = true
+                            showToast("已填入底部指令条，直接发送或补充要求即可")
+                        },
+                        onRequestGenerateScenes: {
+                            composerText = "帮我补充主要场景的多角度动态背景参考（不要做成固定底图）："
+                            isComposerFocused = true
+                            showToast("已填入底部指令条，直接发送或补充要求即可")
+                        },
+                        onRefresh: {
+                            await refreshProjectAndMedia(force: true)
+                        }
+                    )
+                case .keyframesAndMusic:
+                    keyframesAndMusicStageView(project: project)
+                case .clipsAndFinalCut:
+                    clipsAndFinalCutStageView(project: project)
+                }
+            } else if viewMode == .lookbook {
+                LunaVideoLookbookModuleView(
+                    project: project,
+                    isLargeScreen: isLargeScreen,
+                    mediaRefreshNonce: mediaRefreshNonce,
+                    selectingCastId: selectingCastId,
+                    selectingSceneId: selectingSceneId,
+                    onSelectCharacter: { option in
+                        selectCastOption(
+                            project: project,
+                            castId: option.id,
+                            label: option.label,
+                            assetPath: option.effectiveMediaRef,
+                            role: option.effectiveRole
+                        )
+                    },
+                    onSelectScene: { scene in
+                        selectSceneOption(project: project, scene: scene)
+                    },
+                    onInspectItem: { inspectItem, focusRedraw in
+                        focusedLookbookTarget = FocusedLookbookTarget(
+                            projectId: project.projectId,
+                            item: inspectItem,
+                            focusRedraw: focusRedraw
+                        )
+                    },
+                    onRequestGenerateCharacters: {
+                        composerText = "帮我生成主角和配角的人物定妆照："
+                        isComposerFocused = true
+                        showToast("已填入底部指令条，直接发送或补充要求即可")
+                    },
+                    onRequestGenerateScenes: {
+                        composerText = "帮我补充主要场景的多角度动态背景参考（不要做成固定底图）："
+                        isComposerFocused = true
+                        showToast("已填入底部指令条，直接发送或补充要求即可")
+                    },
+                    onRefresh: {
+                        await refreshProjectAndMedia(force: true)
+                    }
+                )
+            } else if viewMode == .storyboardWall {
                 nativeStoryboardScrollView(project: project)
+            } else {
+                LunaVideoStudioOverviewHubView(
+                    project: project,
+                    isLargeScreen: isLargeScreen,
+                    onEnterStage: { stage in
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            viewMode = nil
+                            showNodeCanvasOverlay = false
+                            activeStageKey = stage
+                        }
+                    },
+                    onOpenNodeCanvas: {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            activeStageKey = nil
+                            showNodeCanvasOverlay = true
+                        }
+                    },
+                    onRefresh: {
+                        await refreshProjectAndMedia(force: true)
+                    }
+                )
             }
         } else {
             emptyCanvasGuide
         }
+    }
+
+    // MARK: 4 大确认环节专属工作区（剧本分镜 / 首帧配乐 / 成片终片验收）
+
+    private func scriptAndStoryboardStageView(project: LunaVideoProjectSnapshot) -> some View {
+        let allShots = project.segments.flatMap(\.shots)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                scriptSection(project: project)
+
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Label("分镜台词与镜号清单", systemImage: "list.number")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(LunaColors.primaryText)
+                        Spacer()
+                        Text("共 \(allShots.count) 镜")
+                            .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(LunaColors.secondaryText)
+                    }
+
+                    if allShots.isEmpty {
+                        Text("剧本确认后将自动拆解分镜与台词，也可以直接在下方补充故事方向。")
+                            .font(.system(size: 13))
+                            .foregroundStyle(LunaColors.secondaryText)
+                            .padding(.vertical, 6)
+                    } else {
+                        ForEach(allShots) { shot in
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(shot.displayName)
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .foregroundStyle(LunaColors.primaryText)
+                                    Spacer()
+                                    if let dur = shot.durationSec, dur > 0 {
+                                        Text("\(Int(dur)) 秒")
+                                            .font(.system(size: 12, weight: .medium).monospacedDigit())
+                                            .foregroundStyle(LunaColors.secondaryText)
+                                    }
+                                }
+                                if let line = shot.dialogue?.trimmingCharacters(in: .whitespacesAndNewlines), !line.isEmpty {
+                                    Text(line)
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(LunaColors.secondaryText)
+                                }
+                            }
+                            .padding(11)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        }
+                    }
+                }
+                .padding(14)
+                .background(LunaColors.cardBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .padding(16)
+        }
+        .refreshable { await refreshProjectAndMedia(force: true) }
+    }
+
+    private func keyframesAndMusicStageView(project: LunaVideoProjectSnapshot) -> some View {
+        let bgmLabel = project.bgm?.label ?? project.segments.compactMap(\.bgmStyle).first ?? "尚未选定配乐风格"
+        return VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Image(systemName: "music.note")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(LunaColors.accent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("配乐方案：\(bgmLabel)")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(LunaColors.primaryText)
+                        .lineLimit(1)
+                    Text("点下方任意首帧可放大微调构图或附多张参考图重画")
+                        .font(.system(size: 12))
+                        .foregroundStyle(LunaColors.secondaryText)
+                }
+                Spacer()
+                Button("换配乐") {
+                    LunaHaptics.light()
+                    composerText = "帮我调整这条片子的配乐风格："
+                    isComposerFocused = true
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(LunaColors.secondaryBackground.opacity(0.75))
+
+            nativeStoryboardScrollView(project: project)
+        }
+    }
+
+    private func clipsAndFinalCutStageView(project: LunaVideoProjectSnapshot) -> some View {
+        let allShots = project.segments.flatMap(\.shots)
+        let clips = allShots.filter { $0.effectiveClip != nil }
+        let finals = project.segments.filter { $0.effectiveFinalVideo != nil }
+
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                // 质检与 iCloud 同步状态卡片
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Label("终片质检与交付状态", systemImage: "checkmark.shield.fill")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(LunaColors.primaryText)
+                        Spacer()
+                        Text(finals.isEmpty ? "待合成终片" : "终片已就绪")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(finals.isEmpty ? LunaColors.warning : LunaColors.success)
+                    }
+                    Text("• 锁脸 / 口型质检：已出分镜视频 \(clips.count)/\(allShots.count) 镜，发现不满意镜头可直接点「单镜返工」")
+                        .font(.system(size: 13))
+                        .foregroundStyle(LunaColors.secondaryText)
+                    Text("• iCloud 同步状态：成片定稿后将自动同步至你的 iCloud 云盘根目录，避免占满聊天存储")
+                        .font(.system(size: 13))
+                        .foregroundStyle(LunaColors.secondaryText)
+                }
+                .padding(14)
+                .background(LunaColors.cardBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                // 主成片试看卡
+                if !finals.isEmpty {
+                    ForEach(finals) { seg in
+                        if let finalRef = seg.effectiveFinalVideo {
+                            Button {
+                                LunaHaptics.light()
+                                activeVideoPlayTarget = VideoPlayTarget(projectId: project.projectId, mediaRef: finalRef, title: seg.displayName)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "play.circle.fill")
+                                        .font(.title2)
+                                        .foregroundStyle(.white)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("播放主成片 · \(seg.displayName)")
+                                            .font(.system(size: 14.5, weight: .bold))
+                                            .foregroundStyle(.white)
+                                        Text("点击全屏试看 · 确认无误点右上角「确认本环节」定稿")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(.white.opacity(0.9))
+                                    }
+                                    Spacer()
+                                }
+                                .padding(14)
+                                .background(LunaColors.accent, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                // 分镜视频清单 + 单镜定向返工
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("分镜视频与单镜定向返工")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(LunaColors.primaryText)
+
+                    if allShots.isEmpty {
+                        Text("暂无分镜数据，请先完成前序环节。")
+                            .font(.system(size: 13))
+                            .foregroundStyle(LunaColors.secondaryText)
+                    } else {
+                        ForEach(allShots) { shot in
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(shot.displayName)
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .foregroundStyle(LunaColors.primaryText)
+                                    Text(shot.effectiveClip != nil ? "视频已生成 · 可试看或定向返工" : "等待生成本镜视频")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(LunaColors.secondaryText)
+                                }
+                                Spacer()
+                                if let clipRef = shot.effectiveClip {
+                                    Button("试看") {
+                                        LunaHaptics.light()
+                                        activeVideoPlayTarget = VideoPlayTarget(projectId: project.projectId, mediaRef: clipRef, title: shot.displayName)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
+                                Button("单镜返工") {
+                                    let action = LunaVideoActionPayload(
+                                        projectId: project.projectId,
+                                        action: .fixFrame,
+                                        shotId: shot.id,
+                                        preserveOthers: true
+                                    )
+                                    let ctx = LunaVideoClientContextBuilder.build(
+                                        preferences: creativeParams,
+                                        executionMode: executionMode,
+                                        action: action
+                                    )
+                                    dispatchStudioCommand(
+                                        actionLabel: "单镜返工「\(shot.displayName)」",
+                                        message: "请单独重做「\(shot.displayName)」这一镜视频，保持人物锁脸与前后镜连贯，其他镜头不变",
+                                        context: ctx
+                                    )
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(isSending)
+                            }
+                            .padding(12)
+                            .background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                    }
+                }
+                .padding(14)
+                .background(LunaColors.cardBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .padding(16)
+        }
+        .refreshable { await refreshProjectAndMedia(force: true) }
     }
 
     private func nativeStoryboardScrollView(project: LunaVideoProjectSnapshot) -> some View {

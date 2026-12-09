@@ -70,5 +70,20 @@ expect(refEditor.contains("PKCanvasView") && refEditor.contains("LunaRefCropAspe
 expect(lookbook.contains("LunaReferenceImagePickerStrip") && inspectSheet.contains("LunaReferenceImagePickerStrip"), "定妆与分镜弹窗均接入多图预览条与逐张编辑")
 expect(pbx.contains("VideoStudioReferenceImageEditor.swift"), "VideoStudioReferenceImageEditor.swift 已注册进 Xcode 工程")
 
+print("▶ 7. 视频工坊顶层 4 环节总览 ↔ 随时进出与返回总览架构门禁")
+let stageHub = read("Sources/Features/Chat/VideoStudio/VideoStudioStageHubView.swift")
+expect(stageHub.contains("case scriptAndStoryboard") && stageHub.contains("case lookbookAndScenes") && stageHub.contains("case keyframesAndMusic") && stageHub.contains("case clipsAndFinalCut"), "覆盖剧本分镜、人物定妆与场景、首帧与配乐、分镜成片与终片验收 4 大核心确认关")
+expect(stageHub.contains("LunaVideoStudioOverviewHubView") && stageHub.contains("LunaVideoStageSubHeaderBar") && stageHub.contains("返回总览"), "具备顶层项目总览视图与醒目一键「返回总览」子环节导航条")
+expect(videoWorkbench.contains("LunaVideoStudioOverviewHubView") && videoWorkbench.contains("scriptAndStoryboardStageView") && videoWorkbench.contains("keyframesAndMusicStageView") && videoWorkbench.contains("clipsAndFinalCutStageView"), "视频工坊主视图接入顶层总览与 4 大确认环节专属工作区")
+expect(pbx.contains("VideoStudioStageHubView.swift"), "VideoStudioStageHubView.swift 已注册进 Xcode 工程")
+
+print("▶ 8. MacBook 在线设备「连接失效」根治（Data Protection 钥匙串同步 + 凭证自愈 + 多链路探活）")
+let keychain = read("Sources/Core/Security/LunaKeychain.swift")
+let mesh = read("Sources/Core/Sync/LunaICloudMeshCoordinator.swift")
+let groupBoard = read("Sources/Features/Offices/GroupBoardService.swift")
+expect(keychain.contains("kSecUseDataProtectionKeychain") && keychain.contains("kSecAttrSynchronizable"), "macOS iCloud 同步钥匙串启用 kSecUseDataProtectionKeychain 防止同步静默失败")
+expect(mesh.contains("selfHealNodeCredentialsFromActiveSession") && mesh.contains("probeBestReachableURL"), "多节点协调器具备同 Apple ID 有效会话凭证自愈与多链路 /api/health 并行探活")
+expect(groupBoard.contains("isUnsupportedOptionalEndpoint") && groupBoard.contains("selfHealNodeCredentialsFromActiveSession"), "在线设备列表不再因可选接口 404 误报连接失效，遇鉴权失效自动触发自愈并给大白话恢复提示")
+
 print("\nSummary: \(passed) passed, \(failed) failed")
 if failed > 0 { exit(1) }

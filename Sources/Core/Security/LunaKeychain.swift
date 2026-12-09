@@ -218,12 +218,17 @@ enum LunaKeychain {
     }
 
     private static func syncableQuery(account: String) -> [String: Any] {
-        [
+        var q: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
             kSecAttrSynchronizable as String: kCFBooleanTrue as Any
         ]
+        #if os(macOS)
+        // macOS 上 kSecAttrSynchronizable 必须启用 Data Protection Keychain，否则 SecItemAdd/CopyMatching 会因旧 login keychain 不支持 iCloud 同步而静默失败
+        q[kSecUseDataProtectionKeychain as String] = kCFBooleanTrue as Any
+        #endif
+        return q
     }
 
     private static func loadSyncableSecret(account: String) -> String? {
