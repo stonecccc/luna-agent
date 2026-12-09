@@ -1,4 +1,5 @@
 import SwiftUI
+import LunaCore
 
 // MARK: - 手动连接主服务弹窗 & 来源徽章
 
@@ -113,8 +114,8 @@ public struct LunaQuickModelPickerSheet: View {
                 if filteredInstances.isEmpty {
                     Section {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(selectedSourceType == .account ? "还没有已登录的账号" : "还没有配置 API 线路").font(.subheadline.weight(.medium)).foregroundStyle(LunaColors.primaryText)
-                            Text("可切换另一分类查看，或在「设置 → 高级选项 → 账号与 API 来源」里添加。").font(.caption).foregroundStyle(LunaColors.secondaryText)
+                            Text(selectedSourceType == .account ? "还没有已登录的账号" : "还没有配置模型服务").font(.subheadline.weight(.medium)).foregroundStyle(LunaColors.primaryText)
+                            Text("可切换另一分类查看，或在「设置 → AI 模型与账号」里直接登录或添加密钥。").font(.caption).foregroundStyle(LunaColors.secondaryText)
                         }.padding(.vertical, 4)
                     }
                 } else {
@@ -196,41 +197,138 @@ public struct LunaQuickModelPickerSheet: View {
     }
 }
 
-// MARK: - 模型来源管理页与区块（账号 / API 二分类 + 一键测通）
+// MARK: - AI 模型与账号一站式管理页（登录账号 / 连接密钥 / 默认模型 / 新建助手 100% App 内闭环）
 
 public struct LunaModelSourcesView: View {
-    private var maus = LunaMausBotStore.shared; private var tiersStore = LunaSystemModelTiersStore.shared
+    private var maus = LunaMausBotStore.shared
+    private var tiersStore = LunaSystemModelTiersStore.shared
     @State private var showAddAPI = false
-    public init() {}
+    @State private var showAddAccount = false
+    @State private var showCreateBot = false
+    public var onConfiguredAnyEngine: (() -> Void)? = nil
+
+    public init(onConfiguredAnyEngine: (() -> Void)? = nil) {
+        self.onConfiguredAnyEngine = onConfiguredAnyEngine
+    }
+
     public var body: some View {
-        Form { LunaModelSourcesSections(showAddAPI: $showAddAPI) }
-            .lunaReadableWidth(780).navigationTitle("账号与 API 来源").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button { showAddAPI = true } label: { Label("新增 API", systemImage: "plus") } } }
-            .refreshable { await maus.refreshInstances(); await tiersStore.refreshIfNeeded(force: true) }
-            .task { if maus.isConfigured && maus.instances.isEmpty { await maus.refreshInstances() }; await tiersStore.refreshIfNeeded() }
-            .sheet(isPresented: $showAddAPI) { LunaAddCustomAPISheet() }
+        Form {
+            LunaModelSourcesSections(
+                showAddAPI: $showAddAPI,
+                showAddAccount: $showAddAccount,
+                showCreateBot: $showCreateBot,
+                onConfiguredAnyEngine: onConfiguredAnyEngine
+            )
+        }
+        .lunaReadableWidth(780)
+        .navigationTitle("AI 模型与账号")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button { showAddAPI = true } label: { Label("添加连接密钥", systemImage: "key.horizontal.fill") }
+                    Button { showAddAccount = true } label: { Label("新增 AI 账号", systemImage: "person.badge.plus") }
+                    if maus.isConfigured {
+                        Button { showCreateBot = true } label: { Label("新建助手", systemImage: "sparkles") }
+                    }
+                } label: {
+                    Label("添加", systemImage: "plus")
+                }
+            }
+        }
+        .refreshable {
+            await maus.refreshInstances()
+            await maus.refreshServerConfig()
+            await tiersStore.refreshIfNeeded(force: true)
+        }
+        .task {
+            if maus.isConfigured {
+                async let i: Void = maus.refreshInstances()
+                async let c: Void = maus.refreshServerConfig()
+                async let t: Void = tiersStore.refreshIfNeeded()
+                _ = await (i, c, t)
+            }
+        }
+        .sheet(isPresented: $showAddAPI) {
+            LunaAddCustomAPISheet {
+                onConfiguredAnyEngine?()
+            }
+        }
+        .sheet(isPresented: $showAddAccount) {
+            LunaAddAccountSheet {
+                onConfiguredAnyEngine?()
+            }
+        }
+        .sheet(isPresented: $showCreateBot) {
+            LunaMausCreateBotSheet()
+        }
     }
 }
 
 public struct LunaModelSourcesSections: View {
-    private var maus = LunaMausBotStore.shared; private var tiersStore = LunaSystemModelTiersStore.shared
+    private var maus = LunaMausBotStore.shared
+    private var tiersStore = LunaSystemModelTiersStore.shared
     @Binding var showAddAPI: Bool
-    @State private var statusBanner: String? = nil; @State private var statusIsError = false
-    @State private var deletingId: String? = nil; @State private var checkingIds: Set<String> = []
+    var showAddAccount: Binding<Bool>?
+    var showCreateBot: Binding<Bool>?
+    var showPrimaryTiersLink: Bool
+    var onConfiguredAnyEngine: (() -> Void)?
+
+    @State private var localShowAddAccount = false
+    @State private var localShowCreateBot = false
+    @State private var statusBanner: String? = nil
+    @State private var statusIsError = false
+    @State private var deletingId: String? = nil
+    @State private var installingIds: Set<String> = []
+    @State private var refreshingModelIds: Set<String> = []
+    @State private var checkingIds: Set<String> = []
+    @State private var signingOutIds: Set<String> = []
     @State private var checkResults: [String: (ok: Bool, text: String)] = [:]
-    public init(showAddAPI: Binding<Bool>) { self._showAddAPI = showAddAPI }
+    @State private var authSheetInstance: LunaMausInstance? = nil
+    @State private var pendingSignOutInstance: LunaMausInstance? = nil
+    @State private var pendingDeleteInstance: LunaMausInstance? = nil
+    @State private var defaultSelection: LunaMausBotModelSelection? = nil
+    @State private var isSavingDefaultModel = false
+
+    public init(
+        showAddAPI: Binding<Bool>,
+        showAddAccount: Binding<Bool>? = nil,
+        showCreateBot: Binding<Bool>? = nil,
+        showPrimaryTiersLink: Bool = true,
+        onConfiguredAnyEngine: (() -> Void)? = nil
+    ) {
+        self._showAddAPI = showAddAPI
+        self.showAddAccount = showAddAccount
+        self.showCreateBot = showCreateBot
+        self.showPrimaryTiersLink = showPrimaryTiersLink
+        self.onConfiguredAnyEngine = onConfiguredAnyEngine
+    }
 
     private struct UnifiedSourceItem: Identifiable {
-        let id, name, statusText: String; let sourceType: LunaModelSourceType
-        let isAvailable, isRemovable: Bool; let models: [String]; let instanceId: String?
+        let id, name, statusText: String
+        let sourceType: LunaModelSourceType
+        let isAvailable, isRemovable: Bool
+        let models: [String]
+        let instance: LunaMausInstance?
+        var instanceId: String? { instance?.id }
     }
 
     private var allSources: [UnifiedSourceItem] {
         var result: [UnifiedSourceItem] = [], seen = Set<String>()
         for inst in maus.instances where !LunaDeprecatedProviderFilter.isDeprecated(id: inst.id, label: inst.label, provider: inst.provider) {
             let name = inst.cleanSourceName
-            seen.insert("\(inst.sourceType.rawValue)|\(name.lowercased())"); seen.insert("\(inst.sourceType.rawValue)|\(inst.id.lowercased())")
-            result.append(.init(id: "inst-\(inst.id)", name: name, statusText: inst.statusSummaryText, sourceType: inst.sourceType, isAvailable: inst.isAvailable, isRemovable: inst.isRemovable, models: maus.effectiveModelOptions(for: inst.id), instanceId: inst.id))
+            seen.insert("\(inst.sourceType.rawValue)|\(name.lowercased())")
+            seen.insert("\(inst.sourceType.rawValue)|\(inst.id.lowercased())")
+            result.append(.init(
+                id: "inst-\(inst.id)",
+                name: name,
+                statusText: inst.statusSummaryText,
+                sourceType: inst.sourceType,
+                isAvailable: inst.isAvailable,
+                isRemovable: inst.isRemovable,
+                models: maus.effectiveModelOptions(for: inst.id),
+                instance: inst
+            ))
         }
         var grouped: [String: (type: LunaModelSourceType, name: String, models: [String])] = [:], order: [String] = []
         for opt in tiersStore.availableModels where !LunaDeprecatedProviderFilter.isDeprecated(id: opt.provider, label: opt.sourceName, provider: opt.providerName, ref: opt.ref) {
@@ -241,102 +339,1002 @@ public struct LunaModelSourcesSections: View {
         }
         for key in order {
             guard let item = grouped[key] else { continue }
-            result.append(.init(id: "tier-\(key)", name: item.name, statusText: item.type == .api ? "可用于主力与备选模型" : "已登录，可用于模型切换", sourceType: item.type, isAvailable: true, isRemovable: false, models: item.models, instanceId: nil))
+            result.append(.init(
+                id: "tier-\(key)",
+                name: item.name,
+                statusText: item.type == .api ? "可用于主力与备选模型" : "已登录，可用于模型切换",
+                sourceType: item.type,
+                isAvailable: true,
+                isRemovable: false,
+                models: item.models,
+                instance: nil
+            ))
         }
         return result.sorted { $0.isAvailable != $1.isAvailable ? $0.isAvailable : $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
+    private var availableEngineInstances: [LunaMausInstance] {
+        maus.instances.filter { $0.isAvailable && !LunaDeprecatedProviderFilter.isDeprecated(id: $0.id, label: $0.label, provider: $0.provider) }
+    }
+
+    private func triggerAddAccount() {
+        if let binding = showAddAccount { binding.wrappedValue = true } else { localShowAddAccount = true }
+    }
+
+    private func triggerCreateBot() {
+        if let binding = showCreateBot { binding.wrappedValue = true } else { localShowCreateBot = true }
+    }
+
+    private func needsInstall(_ inst: LunaMausInstance) -> Bool {
+        let stateLow = inst.state.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let reasonLow = (inst.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return stateLow == "missing" || stateLow == "not_installed" || reasonLow.contains("not installed") || reasonLow.contains("未安装")
+    }
+
     public var body: some View {
-        let accounts = allSources.filter { $0.sourceType == .account }, apis = allSources.filter { $0.sourceType == .api }
-        if let b = statusBanner, !b.isEmpty { Section { Text(b).font(.footnote).foregroundStyle(statusIsError ? LunaColors.danger : LunaColors.success) } }
-        Section {
-            if accounts.isEmpty {
-                Text(!maus.isConfigured ? "扫码连接后，已登录的 Google Gemini、Claude、Codex 等账号会自动显示在这里。" : "暂未发现已连接的登录账号。").font(.caption).foregroundStyle(LunaColors.secondaryText)
-            } else { ForEach(accounts, content: sourceRow) }
-        } header: { HStack(spacing: 6) { Image(systemName: LunaModelSourceType.account.symbolName).foregroundStyle(LunaColors.accent); Text("登录账号（\(accounts.count)）") } }
-          footer: { Text("使用官方订阅登录的模型账号，可在「主力与备选模型」中直接选用。") }
+        let accounts = allSources.filter { $0.sourceType == .account }
+        let apis = allSources.filter { $0.sourceType == .api }
+
+        if let b = statusBanner, !b.isEmpty {
+            Section {
+                HStack(spacing: 8) {
+                    Image(systemName: statusIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        .foregroundStyle(statusIsError ? LunaColors.danger : LunaColors.success)
+                    Text(b).font(.footnote).foregroundStyle(statusIsError ? LunaColors.danger : LunaColors.success)
+                }
+            }
+        }
+
+        if maus.isConfigured && availableEngineInstances.isEmpty && !maus.instances.isEmpty {
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("还没有可用的 AI 大脑", systemImage: "sparkles")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.orange)
+                    Text("在下面登录一个 AI 账号，或填写连接密钥，10 秒配好即可开聊。")
+                        .font(.caption)
+                        .foregroundStyle(LunaColors.secondaryText)
+                    HStack(spacing: 10) {
+                        Button { showAddAPI = true } label: {
+                            Label("填连接密钥", systemImage: "key.horizontal.fill")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+
+                        Button { triggerAddAccount() } label: {
+                            Label("新增账号", systemImage: "person.badge.plus")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+        }
+
+        if showPrimaryTiersLink {
+            Section {
+                NavigationLink {
+                    LunaSystemModelTiersView()
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "square.stack.3d.up.fill")
+                            .foregroundStyle(LunaColors.accent)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("主力与备选模型")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(LunaColors.primaryText)
+                            Text("当前主力：\(tiersStore.primaryPreviewText)")
+                                .font(.caption)
+                                .foregroundStyle(LunaColors.secondaryText)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                    }
+                }
+
+                if !availableEngineInstances.isEmpty {
+                    Menu {
+                        ForEach(availableEngineInstances) { inst in
+                            let opts = maus.effectiveModelOptions(for: inst.id)
+                            let candidates = opts.isEmpty ? (inst.defaultModel.isEmpty ? [] : [inst.defaultModel]) : Array(opts.prefix(12))
+                            if !candidates.isEmpty {
+                                Section(inst.cleanSourceName) {
+                                    ForEach(candidates, id: \.self) { m in
+                                        Button {
+                                            Task {
+                                                isSavingDefaultModel = true
+                                                let r = await maus.updateDefaultModelSelection(instanceId: inst.id, model: m)
+                                                isSavingDefaultModel = false
+                                                statusIsError = !r.ok
+                                                statusBanner = r.message
+                                                if r.ok {
+                                                    LunaHaptics.success()
+                                                    defaultSelection = LunaMausBotModelSelection(instanceId: inst.id, model: m)
+                                                }
+                                            }
+                                        } label: {
+                                            let isCurrent = defaultSelection?.instanceId == inst.id && defaultSelection?.model == m
+                                            Label(m.components(separatedBy: "/").last ?? m, systemImage: isCurrent ? "checkmark" : "cpu")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "cpu.fill")
+                                .foregroundStyle(LunaColors.accent)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("新助手默认大脑")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(LunaColors.primaryText)
+                                let curName = (defaultSelection?.model?.components(separatedBy: "/").last) ?? "跟随系统自动选择"
+                                Text("当前默认：\(curName)")
+                                    .font(.caption)
+                                    .foregroundStyle(LunaColors.secondaryText)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            if isSavingDefaultModel { ProgressView().controlSize(.small) }
+                            else { Text("切换").font(.caption.weight(.semibold)).foregroundStyle(LunaColors.accent) }
+                        }
+                    }
+                    .disabled(isSavingDefaultModel)
+                }
+
+                if maus.isConfigured {
+                    Button { triggerCreateBot() } label: {
+                        Label("新建一位 AI 助手", systemImage: "plus.bubble.fill")
+                            .font(.subheadline.weight(.medium))
+                    }
+                }
+            } header: {
+                Text("默认模型与助手")
+            }
+        }
 
         Section {
-            if apis.isEmpty { Text("还没有添加模型服务，点下方按钮即可添加。").font(.caption).foregroundStyle(LunaColors.secondaryText) }
-            else { ForEach(apis, content: sourceRow) }
-            Button { showAddAPI = true } label: { Label("添加模型服务", systemImage: "plus.circle.fill").font(.subheadline.weight(.medium)) }
-        } header: { HStack(spacing: 6) { Image(systemName: LunaModelSourceType.api.symbolName).foregroundStyle(.orange); Text("API（\(apis.count)）") } }
-          footer: { Text("包含中转站线路、官方接口与自定义兼容线路。") }
+            if accounts.isEmpty {
+                Text(!maus.isConfigured ? "扫码连接电脑后，可在这里直接登录 Google Gemini、Claude、ChatGPT 等账号。" : "还没有添加 AI 账号，点下方按钮即可登录。")
+                    .font(.caption)
+                    .foregroundStyle(LunaColors.secondaryText)
+            } else {
+                ForEach(accounts, content: sourceRow)
+            }
+            if maus.isConfigured {
+                Button { triggerAddAccount() } label: {
+                    Label("新增 AI 账号（Claude / ChatGPT / Gemini）", systemImage: "person.badge.plus")
+                        .font(.subheadline.weight(.medium))
+                }
+            }
+        } header: {
+            HStack(spacing: 6) {
+                Image(systemName: LunaModelSourceType.account.symbolName).foregroundStyle(LunaColors.accent)
+                Text("登录账号（\(accounts.count)）")
+            }
+        } footer: {
+            Text("直接在 App 内完成登录、安装和退出，无需跳转网页后台。")
+        }
+
+        Section {
+            if apis.isEmpty {
+                Text("还没有添加模型服务与密钥，点下方按钮 10 秒接入。")
+                    .font(.caption)
+                    .foregroundStyle(LunaColors.secondaryText)
+            } else {
+                ForEach(apis, content: sourceRow)
+            }
+            Button { showAddAPI = true } label: {
+                Label("添加模型服务与连接密钥", systemImage: "plus.circle.fill")
+                    .font(.subheadline.weight(.medium))
+            }
+        } header: {
+            HStack(spacing: 6) {
+                Image(systemName: LunaModelSourceType.api.symbolName).foregroundStyle(.orange)
+                Text("模型服务与密钥（\(apis.count)）")
+            }
+        } footer: {
+            Text("支持 LLMRelay 中转站、DeepSeek、OpenAI、Anthropic、OpenRouter 与自定义服务，填完即可一键测通。")
+        }
+        .task {
+            if maus.isConfigured {
+                defaultSelection = await maus.fetchDefaultModelSelection()
+            }
+        }
+        .sheet(item: $authSheetInstance) { inst in
+            LunaInstanceAuthSheet(instance: inst) {
+                statusIsError = false
+                statusBanner = "「\(inst.cleanSourceName)」已登录并可使用"
+                onConfiguredAnyEngine?()
+            }
+        }
+        .sheet(isPresented: $localShowAddAccount) {
+            LunaAddAccountSheet {
+                onConfiguredAnyEngine?()
+            }
+        }
+        .sheet(isPresented: $localShowCreateBot) {
+            LunaMausCreateBotSheet()
+        }
+        .confirmationDialog(
+            "退出「\(pendingSignOutInstance?.cleanSourceName ?? "")」的登录？",
+            isPresented: Binding(get: { pendingSignOutInstance != nil }, set: { if !$0 { pendingSignOutInstance = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("退出登录", role: .destructive) {
+                guard let target = pendingSignOutInstance else { return }
+                pendingSignOutInstance = nil
+                Task {
+                    signingOutIds.insert(target.id)
+                    let r = await maus.signOutInstance(instanceId: target.id)
+                    signingOutIds.remove(target.id)
+                    statusIsError = !r.ok
+                    statusBanner = r.message
+                }
+            }
+            Button("取消", role: .cancel) { pendingSignOutInstance = nil }
+        } message: {
+            Text("退出后可随时再次登录，不会删除历史对话记录。")
+        }
+        .confirmationDialog(
+            "移除「\(pendingDeleteInstance?.cleanSourceName ?? "")」？",
+            isPresented: Binding(get: { pendingDeleteInstance != nil }, set: { if !$0 { pendingDeleteInstance = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("确认移除", role: .destructive) {
+                guard let target = pendingDeleteInstance else { return }
+                pendingDeleteInstance = nil
+                Task {
+                    deletingId = target.id
+                    let r = await maus.deleteInstance(instanceId: target.id)
+                    deletingId = nil
+                    statusIsError = !r.ok
+                    statusBanner = r.message
+                }
+            }
+            Button("取消", role: .cancel) { pendingDeleteInstance = nil }
+        } message: {
+            Text("移除后该来源将不再出现在模型列表里，随时可以重新添加。")
+        }
     }
 
     @ViewBuilder private func sourceRow(_ item: UnifiedSourceItem) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Text(item.name).font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText); Spacer()
-                LunaStatusBadge(text: item.isAvailable ? (item.sourceType == .account ? "已登录" : "可用") : "未就绪", tone: item.isAvailable ? .success : .warning)
+                Text(item.name).font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText)
+                Spacer()
+                let badgeText: String = {
+                    if let inst = item.instance, needsInstall(inst) { return "待安装" }
+                    return item.isAvailable ? (item.sourceType == .account ? "已登录" : "可用") : (item.sourceType == .account ? "待登录" : "待配置")
+                }()
+                LunaStatusBadge(text: badgeText, tone: item.isAvailable ? .success : .warning)
             }
-            Text(item.statusText).font(.caption).foregroundStyle(item.isAvailable ? LunaColors.secondaryText : .orange)
+
+            Text(item.statusText)
+                .font(.caption)
+                .foregroundStyle(item.isAvailable ? LunaColors.secondaryText : .orange)
+
             if !item.models.isEmpty {
-                Text("可用模型（\(item.models.count)）：\(item.models.prefix(4).joined(separator: " · "))\(item.models.count > 4 ? " …" : "")").font(.caption2).foregroundStyle(LunaColors.secondaryText).lineLimit(2)
+                Text("可用模型（\(item.models.count)）：\(item.models.prefix(4).joined(separator: " · "))\(item.models.count > 4 ? " …" : "")")
+                    .font(.caption2)
+                    .foregroundStyle(LunaColors.secondaryText)
+                    .lineLimit(2)
             }
-            if let instId = item.instanceId {
+
+            if let inst = item.instance {
+                let instId = inst.id
                 if let res = checkResults[instId] {
-                    Label(res.text, systemImage: res.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill").font(.caption2).foregroundStyle(res.ok ? LunaColors.success : LunaColors.danger)
+                    Label(res.text, systemImage: res.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(res.ok ? LunaColors.success : LunaColors.danger)
                 }
-                HStack(spacing: 12) {
-                    Button { Task { checkingIds.insert(instId); let r = await maus.checkInstance(instanceId: instId); checkingIds.remove(instId); checkResults[instId] = (r.ok, r.message); if r.ok { LunaHaptics.success() } } } label: {
+
+                HStack(spacing: 8) {
+                    if item.sourceType == .account && needsInstall(inst) {
+                        Button {
+                            Task {
+                                installingIds.insert(instId)
+                                let r = await maus.installInstance(instanceId: instId)
+                                installingIds.remove(instId)
+                                checkResults[instId] = (r.ok, r.message)
+                                if r.ok { LunaHaptics.success(); onConfiguredAnyEngine?() }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                if installingIds.contains(instId) { ProgressView().controlSize(.mini) }
+                                else { Image(systemName: "arrow.down.circle.fill") }
+                                Text(installingIds.contains(instId) ? "安装中…" : "一键安装")
+                            }
+                            .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.mini)
+                        .disabled(installingIds.contains(instId))
+                    } else if item.sourceType == .account && (!item.isAvailable || inst.authenticated == false) {
+                        Button {
+                            LunaHaptics.selection()
+                            authSheetInstance = inst
+                        } label: {
+                            Label("登录账号", systemImage: "person.badge.key.fill")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.mini)
+                    } else if item.sourceType == .api && !item.isAvailable {
+                        Button {
+                            showAddAPI = true
+                        } label: {
+                            Label("填写密钥", systemImage: "key.horizontal.fill")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.mini)
+                    }
+
+                    Button {
+                        Task {
+                            checkingIds.insert(instId)
+                            let r = await maus.checkInstance(instanceId: instId)
+                            checkingIds.remove(instId)
+                            checkResults[instId] = (r.ok, r.message)
+                            if r.ok { LunaHaptics.success() }
+                        }
+                    } label: {
                         HStack(spacing: 4) {
-                            if checkingIds.contains(instId) { ProgressView().controlSize(.mini) } else { Image(systemName: "bolt.horizontal.circle") }
-                            Text(checkingIds.contains(instId) ? "测试中…" : "测试是否可用")
-                        }.font(.caption.weight(.medium))
-                    }.buttonStyle(.bordered).controlSize(.mini).disabled(checkingIds.contains(instId))
+                            if checkingIds.contains(instId) { ProgressView().controlSize(.mini) }
+                            else { Image(systemName: "bolt.horizontal.circle") }
+                            Text(checkingIds.contains(instId) ? "测试中…" : "测通")
+                        }
+                        .font(.caption.weight(.medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .disabled(checkingIds.contains(instId))
+
+                    if item.isAvailable {
+                        Button {
+                            Task {
+                                refreshingModelIds.insert(instId)
+                                let r = await maus.refreshInstanceModels(instanceId: instId)
+                                refreshingModelIds.remove(instId)
+                                checkResults[instId] = (r.ok, r.message)
+                                if r.ok { LunaHaptics.success() }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                if refreshingModelIds.contains(instId) { ProgressView().controlSize(.mini) }
+                                else { Image(systemName: "arrow.clockwise") }
+                                Text(refreshingModelIds.contains(instId) ? "刷新中…" : "刷新模型")
+                            }
+                            .font(.caption.weight(.medium))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .disabled(refreshingModelIds.contains(instId))
+                    }
+
                     Spacer()
+
+                    if item.sourceType == .account && inst.authenticated == true {
+                        Button(role: .destructive) {
+                            pendingSignOutInstance = inst
+                        } label: {
+                            Text(signingOutIds.contains(instId) ? "退出中…" : "退出").font(.caption)
+                        }
+                        .disabled(signingOutIds.contains(instId))
+                    }
+
                     if item.isRemovable {
                         Button(role: .destructive) {
-                            Task { deletingId = instId; let r = await maus.deleteInstance(instanceId: instId); deletingId = nil; statusIsError = !r.ok; statusBanner = r.message }
-                        } label: { Text(deletingId == instId ? "移除中…" : "移除").font(.caption) }.disabled(deletingId == instId)
+                            pendingDeleteInstance = inst
+                        } label: {
+                            Text(deletingId == instId ? "移除中…" : "移除").font(.caption)
+                        }
+                        .disabled(deletingId == instId)
                     }
-                }.padding(.top, 2)
+                }
+                .padding(.top, 2)
             }
-        }.padding(.vertical, 3)
+        }
+        .padding(.vertical, 3)
     }
 }
 
-public struct LunaAddCustomAPISheet: View {
+// MARK: - 通用账号登录弹窗（设备码一键复制 / 网页授权 / 粘贴验证码三模式全支持）
+
+public struct LunaInstanceAuthSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     private var maus = LunaMausBotStore.shared
-    @State private var displayName = ""; @State private var endpointURL = ""; @State private var apiKey = ""; @State private var modelsText = ""
-    @State private var isSaving = false; @State private var errorMessage: String? = nil
-    public init() {}
-    private var canSave: Bool { !isSaving && ![displayName, endpointURL, apiKey].contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } }
+
+    public let instance: LunaMausInstance
+    public var onSuccess: (() -> Void)? = nil
+
+    @State private var flow: LunaMausAuthFlowState? = nil
+    @State private var isStarting = true
+    @State private var isSubmittingCode = false
+    @State private var codeInput = ""
+    @State private var statusText: String? = nil
+    @State private var errorMessage: String? = nil
+    @State private var didCopyCode = false
+    @State private var pollTask: Task<Void, Never>? = nil
+
+    public init(instance: LunaMausInstance, onSuccess: (() -> Void)? = nil) {
+        self.instance = instance
+        self.onSuccess = onSuccess
+    }
+
+    private var authURLString: String? {
+        for cand in [flow?.verificationUrl, flow?.authorizeUrl] {
+            if let t = cand?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty { return t }
+        }
+        return nil
+    }
 
     public var body: some View {
         NavigationStack {
             Form {
-                Section("线路信息") {
-                    TextField("名称（如 公司中转站 / DeepSeek）", text: $displayName)
-                    TextField("接口地址（如 https://api.example.com/v1）", text: $endpointURL).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    SecureField("连接密钥", text: $apiKey).textInputAutocapitalization(.never).autocorrectionDisabled()
+                if isStarting {
+                    Section {
+                        HStack(spacing: 12) {
+                            ProgressView()
+                            Text("正在准备「\(instance.cleanSourceName)」登录信息…")
+                                .font(.subheadline)
+                                .foregroundStyle(LunaColors.secondaryText)
+                        }
+                        .padding(.vertical, 8)
+                    }
+                } else if flow?.phase == "succeeded" {
+                    Section {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Label("登录成功！", systemImage: "checkmark.circle.fill")
+                                .font(.headline)
+                                .foregroundStyle(LunaColors.success)
+                            Text("「\(instance.cleanSourceName)」已连接并可直接用于对话。")
+                                .font(.subheadline)
+                                .foregroundStyle(LunaColors.secondaryText)
+                        }
+                        .padding(.vertical, 6)
+                    }
+                } else {
+                    if let userCode = flow?.userCode?.trimmingCharacters(in: .whitespacesAndNewlines), !userCode.isEmpty {
+                        Section("第 1 步：复制登录验证码") {
+                            HStack {
+                                Text(userCode)
+                                    .font(.title2.monospaced().bold())
+                                    .foregroundStyle(LunaColors.primaryText)
+                                    .textSelection(.enabled)
+                                Spacer()
+                                Button {
+                                    LunaClipboard.copy(userCode)
+                                    didCopyCode = true
+                                    LunaHaptics.success()
+                                } label: {
+                                    Label(didCopyCode ? "已复制" : "复制", systemImage: didCopyCode ? "checkmark" : "doc.on.doc")
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                            .padding(.vertical, 4)
+
+                            if let urlStr = authURLString, let url = URL(string: urlStr) {
+                                Button {
+                                    LunaClipboard.copy(userCode)
+                                    didCopyCode = true
+                                    openURL(url)
+                                } label: {
+                                    Label("复制验证码并打开登录网页", systemImage: "safari.fill")
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.borderedProminent)
+                            }
+                        }
+                    } else if let urlStr = authURLString, let url = URL(string: urlStr) {
+                        Section("第 1 步：打开登录网页") {
+                            Button {
+                                openURL(url)
+                            } label: {
+                                Label("打开「\(instance.cleanSourceName)」登录页面", systemImage: "safari.fill")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                    }
+
+                    if let flowId = flow?.flowId, !flowId.isEmpty {
+                        Section {
+                            TextField("把网页上显示的验证码或链接粘在这里", text: $codeInput)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            Button {
+                                Task { await submitManualCode(flowId: flowId) }
+                            } label: {
+                                HStack {
+                                    if isSubmittingCode { ProgressView().controlSize(.small) }
+                                    Text(isSubmittingCode ? "正在验证…" : "提交验证码完成登录")
+                                }
+                            }
+                            .disabled(isSubmittingCode || codeInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        } header: {
+                            Text("第 2 步：完成授权（若网页自动跳转则无需填写）")
+                        } footer: {
+                            Text("网页点同意后，本页会自动检测登录状态；若网页给了一串验证码或回调链接，粘到上面点提交即可。")
+                        }
+                    }
+
+                    if let statusText, !statusText.isEmpty {
+                        Section {
+                            HStack(spacing: 8) {
+                                ProgressView().controlSize(.small)
+                                Text(statusText).font(.footnote).foregroundStyle(LunaColors.secondaryText)
+                            }
+                        }
+                    }
                 }
-                Section("可用模型（可选）") { TextField("模型名称（逗号分隔，留空会自动获取）", text: $modelsText).textInputAutocapitalization(.never).autocorrectionDisabled() }
+
                 if let err = errorMessage, !err.isEmpty {
                     Section {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text(err).font(.footnote).foregroundStyle(LunaColors.danger)
-                            Button("重试保存") { Task { await submitAddAPI() } }.buttonStyle(.bordered).controlSize(.small)
+                            Label(err, systemImage: "exclamationmark.triangle.fill")
+                                .font(.footnote)
+                                .foregroundStyle(LunaColors.danger)
+                            Button("重新发起登录") {
+                                Task { await beginAuth() }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
                         }
                     }
                 }
             }
-            .navigationTitle("添加模型服务").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("登录 \(instance.cleanSourceName)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(flow?.phase == "succeeded" ? "完成" : "取消") {
+                        cancelAndClose()
+                    }
+                }
+            }
+            .task { await beginAuth() }
+            .onDisappear { pollTask?.cancel() }
+        }
+        .lunaAdaptiveSheetFrame(minWidth: 460, minHeight: 420)
+    }
+
+    private func beginAuth() async {
+        pollTask?.cancel()
+        isStarting = true
+        errorMessage = nil
+        statusText = nil
+        let res = await maus.startInstanceAuth(instanceId: instance.id)
+        isStarting = false
+        guard res.ok else {
+            errorMessage = res.message
+            return
+        }
+        flow = res.flow
+        if res.flow?.phase == "succeeded" {
+            LunaHaptics.success()
+            onSuccess?()
+            return
+        }
+        if let fid = res.flow?.flowId, !fid.isEmpty {
+            statusText = "正在等待你在网页中确认登录…"
+            startPolling(flowId: fid)
+        }
+    }
+
+    private func startPolling(flowId: String) {
+        pollTask?.cancel()
+        pollTask = Task { @MainActor in
+            for _ in 0..<120 {
+                try? await Task.sleep(for: .seconds(2.5))
+                guard !Task.isCancelled else { return }
+                guard let latest = await maus.pollInstanceAuthStatus(instanceId: instance.id, flowId: flowId) else { continue }
+                flow = latest
+                if latest.phase == "succeeded" {
+                    statusText = nil
+                    errorMessage = nil
+                    LunaHaptics.success()
+                    onSuccess?()
+                    return
+                }
+                if latest.phase == "failed" || latest.phase == "cancelled" || latest.phase == "expired" {
+                    statusText = nil
+                    errorMessage = "登录未能完成或已超时，点下方「重新发起登录」再试一次。"
+                    return
+                }
+            }
+        }
+    }
+
+    private func submitManualCode(flowId: String) async {
+        isSubmittingCode = true
+        errorMessage = nil
+        let res = await maus.completeInstanceAuth(instanceId: instance.id, flowId: flowId, codeOrCallback: codeInput)
+        isSubmittingCode = false
+        if res.ok {
+            pollTask?.cancel()
+            flow?.phase = "succeeded"
+            statusText = nil
+            LunaHaptics.success()
+            onSuccess?()
+            dismiss()
+        } else {
+            errorMessage = res.message
+        }
+    }
+
+    private func cancelAndClose() {
+        pollTask?.cancel()
+        if let fid = flow?.flowId, !fid.isEmpty, flow?.phase != "succeeded" {
+            Task { await maus.cancelInstanceAuth(instanceId: instance.id, flowId: fid) }
+        }
+        dismiss()
+    }
+}
+
+// MARK: - 新增订阅制 AI 账号弹窗
+
+public struct LunaAddAccountSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    private var maus = LunaMausBotStore.shared
+    public var onAdded: (() -> Void)? = nil
+
+    private enum AccountKind: String, CaseIterable, Identifiable {
+        case claude = "Claude 账号"
+        case chatgpt = "ChatGPT 账号"
+        case antigravity = "Google / Gemini 账号"
+        var id: String { rawValue }
+    }
+
+    @State private var selectedKind: AccountKind = .claude
+    @State private var displayName = ""
+    @State private var isSaving = false
+    @State private var errorMessage: String? = nil
+
+    public init(onAdded: (() -> Void)? = nil) { self.onAdded = onAdded }
+
+    public var body: some View {
+        NavigationStack {
+            Form {
+                Section("选择账号类型") {
+                    Picker("账号类型", selection: $selectedKind) {
+                        ForEach(AccountKind.allCases) { kind in
+                            Text(kind.rawValue).tag(kind)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                }
+
+                Section("给这个账号起个名字") {
+                    TextField("例如：我的主力账号 / 备用账号", text: $displayName)
+                }
+
+                if let err = errorMessage, !err.isEmpty {
+                    Section {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label(err, systemImage: "exclamationmark.triangle.fill")
+                                .font(.footnote)
+                                .foregroundStyle(LunaColors.danger)
+                            Button("重试添加") { Task { await submit() } }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("新增 AI 账号")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) { Button(isSaving ? "保存中…" : "保存") { Task { await submitAddAPI() } }.disabled(!canSave) }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(isSaving ? "添加中…" : "添加") { Task { await submit() } }
+                        .disabled(isSaving || displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
             }
-        }.lunaAdaptiveSheetFrame(minWidth: 460, minHeight: 380)
+        }
+        .lunaAdaptiveSheetFrame(minWidth: 440, minHeight: 380)
+    }
+
+    private func submit() async {
+        let name = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        isSaving = true
+        errorMessage = nil
+        let res: (ok: Bool, message: String)
+        switch selectedKind {
+        case .claude: res = await maus.addClaudeAccount(displayName: name)
+        case .chatgpt: res = await maus.addChatGPTAccount(displayName: name)
+        case .antigravity: res = await maus.addAntigravityAccount(displayName: name)
+        }
+        isSaving = false
+        if res.ok {
+            LunaHaptics.success()
+            onAdded?()
+            dismiss()
+        } else {
+            errorMessage = res.message
+        }
+    }
+}
+
+// MARK: - 快速接入模型服务与密钥弹窗（含主流预设 + 一键测通 + 自动写入电脑端）
+
+public struct LunaAddCustomAPISheet: View {
+    @Environment(\.dismiss) private var dismiss
+    private var maus = LunaMausBotStore.shared
+    public var onSaved: (() -> Void)? = nil
+
+    @State private var selectedPresetId = LunaModelSetupOnboardingPolicyCore.quickServicePresets.first?.id ?? "llmrelay"
+    @State private var displayName = "LLMRelay 中转站"
+    @State private var endpointURL = "https://llmrelay.ai/v1"
+    @State private var apiKey = ""
+    @State private var modelsText = ""
+    @State private var isTesting = false
+    @State private var testFeedback: (ok: Bool, text: String)? = nil
+    @State private var isSaving = false
+    @State private var errorMessage: String? = nil
+
+    public init(onSaved: (() -> Void)? = nil) { self.onSaved = onSaved }
+
+    private var selectedPreset: LunaModelSetupOnboardingPolicyCore.ServicePreset {
+        LunaModelSetupOnboardingPolicyCore.quickServicePresets.first(where: { $0.id == selectedPresetId })
+            ?? LunaModelSetupOnboardingPolicyCore.quickServicePresets[0]
+    }
+
+    private var canTestOrSave: Bool {
+        guard !isSaving && !isTesting else { return false }
+        let hasKey = !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if selectedPreset.usesOpenAICompatEndpoint {
+            return hasKey
+                && !displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && !endpointURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        return hasKey
+    }
+
+    public var body: some View {
+        NavigationStack {
+            Form {
+                Section("选择模型服务") {
+                    Picker("服务预设", selection: $selectedPresetId) {
+                        ForEach(LunaModelSetupOnboardingPolicyCore.quickServicePresets) { preset in
+                            Text(preset.title).tag(preset.id)
+                        }
+                    }
+                    .onChange(of: selectedPresetId) { _, _ in
+                        let p = selectedPreset
+                        displayName = p.id == "custom" ? "" : p.title
+                        endpointURL = p.defaultURL
+                        testFeedback = nil
+                        errorMessage = nil
+                    }
+                    Text(selectedPreset.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(LunaColors.secondaryText)
+                }
+
+                Section("填写连接密钥") {
+                    if selectedPreset.usesOpenAICompatEndpoint {
+                        TextField("名称（如 LLMRelay / DeepSeek）", text: $displayName)
+                        TextField("服务地址（如 https://api.example.com/v1）", text: $endpointURL)
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                    SecureField(selectedPreset.keyPlaceholder, text: $apiKey)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+
+                    Button {
+                        Task { await runKeyTest() }
+                    } label: {
+                        HStack {
+                            if isTesting { ProgressView().controlSize(.small) }
+                            else { Image(systemName: "bolt.horizontal.circle") }
+                            Text(isTesting ? "正在测通…" : "先测一下能不能用")
+                        }
+                    }
+                    .disabled(!canTestOrSave)
+
+                    if let fb = testFeedback {
+                        Label(fb.text, systemImage: fb.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(fb.ok ? LunaColors.success : LunaColors.danger)
+                    }
+                }
+
+                if selectedPreset.usesOpenAICompatEndpoint {
+                    Section("可用模型（可选）") {
+                        TextField("留空会自动获取模型列表", text: $modelsText)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                }
+
+                if let err = errorMessage, !err.isEmpty {
+                    Section {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label(err, systemImage: "exclamationmark.triangle.fill")
+                                .font(.footnote)
+                                .foregroundStyle(LunaColors.danger)
+                            Button("重试保存") { Task { await submitAddAPI() } }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("添加模型服务")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(isSaving ? "保存中…" : "保存并启用") { Task { await submitAddAPI() } }
+                        .disabled(!canTestOrSave)
+                }
+            }
+        }
+        .lunaAdaptiveSheetFrame(minWidth: 460, minHeight: 440)
+    }
+
+    private func runKeyTest() async {
+        isTesting = true
+        testFeedback = nil
+        errorMessage = nil
+        let urlArg = selectedPreset.usesOpenAICompatEndpoint ? endpointURL : nil
+        let res = await maus.testAPIProviderKey(provider: selectedPreset.providerKey, key: apiKey, url: urlArg)
+        isTesting = false
+        testFeedback = (res.ok, res.message)
+        if res.ok { LunaHaptics.success() }
     }
 
     private func submitAddAPI() async {
-        isSaving = true; errorMessage = nil
-        let models = modelsText.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        let res = await maus.addOpenAICompatEndpoint(displayName: displayName, url: endpointURL, key: apiKey, models: models)
+        isSaving = true
+        errorMessage = nil
+        let res: (ok: Bool, message: String)
+        if selectedPreset.usesOpenAICompatEndpoint {
+            let models = modelsText.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            res = await maus.addOpenAICompatEndpoint(displayName: displayName, url: endpointURL, key: apiKey, models: models)
+        } else {
+            res = await maus.saveAPIProvider(provider: selectedPreset.providerKey, key: apiKey)
+        }
         isSaving = false
-        if res.ok { LunaHaptics.success(); dismiss() } else { errorMessage = res.message.isEmpty ? "没能添加这项模型服务，请检查地址和密钥后重试。" : res.message }
+        if res.ok {
+            LunaHaptics.success()
+            onSaved?()
+            dismiss()
+        } else {
+            errorMessage = res.message.isEmpty ? "没能保存这项模型服务，请核对地址和密钥后重试。" : res.message
+        }
+    }
+}
+
+// MARK: - 新装零引擎 1 屏极简引导（「选一个 AI 大脑」，仅 engines == 0 时弹出，老用户零打扰）
+
+public struct LunaZeroEngineSetupSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    private var maus = LunaMausBotStore.shared
+    public var onCompleted: () -> Void
+    public var onSkip: () -> Void
+
+    @State private var showAddKeySheet = false
+    @State private var showAccountsSheet = false
+
+    public init(onCompleted: @escaping () -> Void, onSkip: @escaping () -> Void) {
+        self.onCompleted = onCompleted
+        self.onSkip = onSkip
+    }
+
+    public var body: some View {
+        NavigationStack {
+            VStack(spacing: 22) {
+                Spacer(minLength: 8)
+
+                LunaBrandMark(size: 56, showGlow: true)
+
+                VStack(spacing: 8) {
+                    Text("选一个 AI 大脑")
+                        .font(.title2.bold())
+                        .foregroundStyle(LunaColors.primaryText)
+                    Text("连上任意一个连接密钥或 AI 账号，就能立刻开始聊天。")
+                        .font(.subheadline)
+                        .foregroundStyle(LunaColors.secondaryText)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 12)
+                }
+
+                VStack(spacing: 12) {
+                    Button {
+                        LunaHaptics.selection()
+                        showAddKeySheet = true
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "key.horizontal.fill")
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("填一个连接密钥（推荐）").font(.subheadline.weight(.semibold))
+                                Text("支持 LLMRelay 中转、DeepSeek、OpenAI、Anthropic 等").font(.caption2).opacity(0.85)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                        }
+                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+
+                    Button {
+                        LunaHaptics.selection()
+                        showAccountsSheet = true
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "person.crop.circle.badge.checkmark")
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("登录我的 AI 账号").font(.subheadline.weight(.semibold))
+                                Text("直接登录 Claude、ChatGPT 或 Google Gemini").font(.caption2).foregroundStyle(LunaColors.secondaryText)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(LunaColors.secondaryText)
+                        }
+                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                }
+                .padding(.horizontal, 4)
+
+                Button("稍后再说，先逛逛界面") {
+                    onSkip()
+                    dismiss()
+                }
+                .font(.footnote)
+                .foregroundStyle(LunaColors.secondaryText)
+                .padding(.top, 4)
+
+                Spacer(minLength: 12)
+            }
+            .padding(24)
+            .navigationTitle("开始使用")
+            .navigationBarTitleDisplayMode(.inline)
+            .sheet(isPresented: $showAddKeySheet) {
+                LunaAddCustomAPISheet {
+                    Task {
+                        await maus.refreshInstances()
+                        if let first = maus.instances.first(where: { $0.isAvailable }),
+                           let model = maus.effectiveModelOptions(for: first.id).first ?? (first.defaultModel.isEmpty ? nil : first.defaultModel) {
+                            _ = await maus.updateDefaultModelSelection(instanceId: first.id, model: model)
+                        }
+                        onCompleted()
+                        dismiss()
+                    }
+                }
+            }
+            .sheet(isPresented: $showAccountsSheet) {
+                NavigationStack {
+                    LunaModelSourcesView {
+                        onCompleted()
+                        dismiss()
+                    }
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("关闭") { showAccountsSheet = false }
+                        }
+                    }
+                }
+            }
+        }
+        #if os(iOS)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        #else
+        .lunaAdaptiveSheetFrame(minWidth: 460, minHeight: 440)
+        #endif
     }
 }
 

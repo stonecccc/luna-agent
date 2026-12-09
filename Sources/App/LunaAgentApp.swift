@@ -230,6 +230,9 @@ struct LunaAgentApp: App {
             LunaWatchDiaryManager.shared.activateWatchSession()
         }
         await AppSyncCoordinator.shared.syncAll(trigger: .coldStart, store: store)
+        Task(priority: .utility) { @MainActor in
+            await LunaOnboardingState.shared.evaluateZeroEngineSetupIfNeeded()
+        }
         LunaSystemLiveActivityCoordinator.shared.reconcileOnLaunch(hasActiveTasks: !LunaMausBotStore.shared.trackedActiveTasks.isEmpty)
         AppRouter.shared.consumePendingHandoffIfReady(store: store)
         AppRouter.shared.restorePendingDraftIfReady(store: store)
@@ -398,6 +401,20 @@ struct LunaRootTabView: View {
         .sheet(item: $announcementCenter.pendingAnnouncement) { LunaAnnouncementSheet(announcement: $0) { announcementCenter.dismissCurrentAnnouncement() } }
         .fullScreenCover(item: $visualPresenter.activeItem, onDismiss: { isKeyboardVisible = false }) { LunaVisualFullScreenView(item: $0) { visualPresenter.dismiss() } }
         .fullScreenCover(isPresented: $onboarding.isPresented) { LunaOnboardingView(store: store, onOpenQRScanner: nil, onFinish: { onboarding.markCompleted() }) }
+        .sheet(isPresented: $onboarding.isZeroEngineSetupPresented) {
+            LunaZeroEngineSetupSheet(
+                onCompleted: {
+                    onboarding.dismissZeroEngineSetup()
+                    Task {
+                        await maus.refreshInstances()
+                        await maus.refreshBots()
+                    }
+                },
+                onSkip: {
+                    onboarding.dismissZeroEngineSetup()
+                }
+            )
+        }
         .sheet(isPresented: Binding(get: { router.showMacPairQRSheet }, set: { router.showMacPairQRSheet = $0 })) { LunaPairQRCodeSheet() }
         #if !os(macOS)
         .sheet(isPresented: Binding(get: { router.showNotificationCenter }, set: { router.showNotificationCenter = $0 })) {

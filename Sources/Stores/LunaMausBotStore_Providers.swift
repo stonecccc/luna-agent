@@ -1,4 +1,5 @@
 import Foundation
+import LunaCore
 
 // MARK: - 引擎实例、认证流程、CLI 检测、API Provider 与模型目录管理
 
@@ -177,6 +178,88 @@ extension LunaMausBotStore {
         return await performJSONAction(path: "/api/instances/\(instanceId)/auth/complete", body: t.lowercased().hasPrefix("http") ? ["flowId": flowId, "callbackUrl": t] : ["flowId": flowId, "code": t], timeout: 30, errorPrefix: "提交授权码失败", successMessage: "账号登录已完成", refreshInstancesAfter: true)
     }
 
+    public func cancelInstanceAuth(instanceId: String, flowId: String) async {
+        guard isConfigured, !flowId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        _ = try? await APIClient.shared.send(
+            baseURL: baseURL,
+            token: resolvedToken,
+            path: "/api/instances/\(instanceId)/auth/cancel",
+            method: "POST",
+            jsonBody: ["flowId": flowId],
+            timeout: 12
+        )
+    }
+
+    public func fetchAvailableEngineCount() async -> Int? {
+        reloadConfigFromPersistence()
+        guard isConfigured else { return nil }
+        do {
+            let (data, http) = try await APIClient.shared.send(
+                baseURL: baseURL,
+                token: resolvedToken,
+                path: "/api/health/engines",
+                method: "GET",
+                timeout: 8
+            )
+            guard (200...299).contains(http.statusCode) else { return nil }
+            return LunaModelSetupOnboardingPolicyCore.parseEngineCount(from: data)
+        } catch {
+            return nil
+        }
+    }
+
+    public func fetchDefaultModelSelection() async -> LunaMausBotModelSelection? {
+        reloadConfigFromPersistence()
+        guard isConfigured else { return nil }
+        do {
+            let (data, http) = try await APIClient.shared.send(
+                baseURL: baseURL,
+                token: resolvedToken,
+                path: "/api/bot-defaults",
+                method: "GET",
+                timeout: 12
+            )
+            guard (200...299).contains(http.statusCode) else { return nil }
+            return await Task.detached(priority: .userInitiated) {
+                guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let sel = root["modelSelection"] as? [String: Any] else { return nil }
+                let inst = (sel["instanceId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let model = (sel["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard !inst.isEmpty || !model.isEmpty else { return nil }
+                return LunaMausBotModelSelection(
+                    instanceId: inst.isEmpty ? nil : inst,
+                    model: model.isEmpty ? nil : model,
+                    effort: (sel["effort"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                    variant: (sel["variant"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                )
+            }.value
+        } catch {
+            return nil
+        }
+    }
+
+    public func updateDefaultModelSelection(instanceId: String, model: String, effort: String? = nil) async -> (ok: Bool, message: String) {
+        reloadConfigFromPersistence()
+        guard isConfigured else { return (false, "还没连上电脑端，请先在设置中扫码连接。") }
+        let cleanInst = instanceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanInst.isEmpty, !cleanModel.isEmpty else { return (false, "请先选好模型来源和模型名称。") }
+        var sel: [String: Any] = ["instanceId": cleanInst, "model": cleanModel]
+        if let e = effort?.trimmingCharacters(in: .whitespacesAndNewlines), !e.isEmpty {
+            sel[isVariantEngine(cleanInst) ? "variant" : "effort"] = e
+        }
+        let shortModel = cleanModel.components(separatedBy: "/").last ?? cleanModel
+        return await performJSONAction(
+            path: "/api/bot-defaults",
+            method: "PATCH",
+            body: ["modelSelection": sel],
+            timeout: 20,
+            errorPrefix: "保存默认模型",
+            successMessage: "已将默认模型设为 \(shortModel)",
+            refreshInstancesAfter: false
+        )
+    }
+
     public func signOutInstance(instanceId: String) async -> (ok: Bool, message: String) {
         await performJSONAction(path: "/api/instances/\(instanceId)/auth/sign-out", body: [:], timeout: 20, errorPrefix: "退出登录失败", successMessage: "已退出当前账号", parseInstancesFromResponse: true)
     }
@@ -295,9 +378,12 @@ extension LunaMausBotStore {
         var body: [String: Any] = ["provider": provider]
         let k = key.trimmingCharacters(in: .whitespacesAndNewlines); if !k.isEmpty { body["key"] = k }
         if let u = url?.trimmingCharacters(in: .whitespacesAndNewlines), !u.isEmpty { body["url"] = u }
-        return await sendAndParseObject(path: "/api/keys/test", body: body, timeout: 25, errorPrefix: "测试失败", fallbackSuccess: "测试通过") { obj in
+        return await sendAndParseObject(path: "/api/keys/test", body: body, timeout: 25, errorPrefix: "验证密钥", fallbackSuccess: "连接密钥验证通过，可以正常使用") { obj in
             let ok = (obj["ok"] as? Bool) ?? false
-            return (ok, (obj["message"] as? String) ?? (obj["reason"] as? String) ?? (ok ? "API Key 验证通过" : "API Key 验证失败"))
+            let raw = (obj["message"] as? String) ?? (obj["reason"] as? String) ?? ""
+            let hasCJK = raw.range(of: #"\p{Han}"#, options: .regularExpression) != nil
+            let cleanMsg = (hasCJK && !raw.contains("HTTP ")) ? raw : (ok ? "连接密钥验证通过，可以正常使用" : "密钥不对或已过期，请核对后再试")
+            return (ok, cleanMsg)
         }
     }
 

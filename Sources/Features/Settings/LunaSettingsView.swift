@@ -162,6 +162,9 @@ struct LunaSettingsView: View {
                 }
 
                 Section {
+                    LunaSettingsNavRow(title: "AI 模型与账号", subtitle: modelSourcesSummaryText, icon: "brain.head.profile") { LunaModelSourcesView() }
+                        .accessibilityIdentifier("settings.modelSources")
+
                     LunaSettingsNavRow(title: "主力与备选模型", subtitle: "当前主力：\(modelTiers.primaryPreviewText)", icon: "square.stack.3d.up.fill") { LunaSystemModelTiersView() }
                         .accessibilityIdentifier("settings.systemModelTiers")
 
@@ -232,9 +235,6 @@ struct LunaSettingsView: View {
                                 Task { _ = await mausBot.setContextAutoCompactMode(mode) }
                             }
                         }.padding(.vertical, 4)
-
-                        LunaSettingsNavRow(title: "AI 账号与模型来源", subtitle: modelSourcesSummaryText, icon: "person.2.badge.key") { LunaModelSourcesView() }
-                            .accessibilityIdentifier("settings.modelSources")
 
                         VStack(alignment: .leading, spacing: 6) {
                             Toggle(isOn: Binding(
@@ -388,10 +388,14 @@ struct LunaSettingsView: View {
 
     private var modelSourcesSummaryText: String {
         let active = mausBot.instances.filter { !LunaDeprecatedProviderFilter.isDeprecated(id: $0.id, label: $0.label, provider: $0.provider) }
+        let readyCount = active.filter(\.isAvailable).count
         var accounts = Set(active.filter { $0.sourceType == .account }.map { $0.cleanSourceName.lowercased() })
         var apis = Set(active.filter { $0.sourceType == .api }.map { $0.cleanSourceName.lowercased() })
         for opt in modelTiers.availableModels { if opt.sourceType == .account { accounts.insert(opt.sourceName.lowercased()) } else { apis.insert(opt.sourceName.lowercased()) } }
-        return (accounts.isEmpty && apis.isEmpty) ? "已自动配置" : "\(accounts.count) 个登录账号 · \(apis.count) 条 API 线路"
+        if mausBot.isConfigured && !active.isEmpty && readyCount == 0 {
+            return "还没配模型，点这里 10 秒配好"
+        }
+        return (accounts.isEmpty && apis.isEmpty) ? "点这里登录账号或填密钥" : "\(accounts.count) 个账号 · \(apis.count) 项密钥服务"
     }
 
     private var workspaceDirectoriesSummaryText: String {

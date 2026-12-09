@@ -296,9 +296,21 @@ struct LunaAPISettingsPage: View {
         if !relayKeyInput.isEmpty { relayKeyInput = "" }
         noticeMessage = "已保存，正在刷新连接…"
         Task {
+            if !draft.relayAPIKey.isEmpty && mausBot.isConfigured {
+                let syncRes = await mausBot.saveAPIProvider(
+                    provider: "openaiCompat",
+                    key: draft.relayAPIKey,
+                    url: draft.effectiveRelayBaseURL
+                )
+                if !syncRes.ok {
+                    noticeMessage = "本地已保存，但同步到电脑端未完成：\(syncRes.message)"
+                }
+            }
             await mausBot.refreshBots()
             await mausBot.refreshInstances()
-            noticeMessage = "连接与服务设置已更新。"
+            if noticeMessage == "已保存，正在刷新连接…" {
+                noticeMessage = "连接与服务设置已更新，并已同步到电脑端。"
+            }
         }
     }
 

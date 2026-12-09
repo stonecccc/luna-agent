@@ -1,4 +1,5 @@
 import Foundation
+import LunaCore
 import Observation
 
 // MARK: - 1. 远程配置同步服务（ETag 零流量检查 + 平滑生效）
@@ -301,6 +302,9 @@ final class LunaOnboardingState {
     static let shared = LunaOnboardingState()
     private static let completedKey = "luna.onboarding.completed.v1"
     var isPresented = false
+    var isZeroEngineSetupPresented = false
+    private var hasDismissedZeroEngineSetupInSession = false
+    private var isEvaluatingZeroEngineSetup = false
 
     var hasCompleted: Bool {
         get { UserDefaults.standard.bool(forKey: Self.completedKey) }
@@ -359,6 +363,34 @@ final class LunaOnboardingState {
         isPresented = true
     }
 
-    func markCompleted() { hasCompleted = true; isPresented = false }
+    func markCompleted() {
+        hasCompleted = true
+        isPresented = false
+        Task { await evaluateZeroEngineSetupIfNeeded() }
+    }
+
     func reopen() { isPresented = true }
+
+    /// 仅在已连上电脑端且后端明确返回 engines == 0 时弹出 1 屏「选一个 AI 大脑」引导；
+    /// 老用户（engines > 0）或离线/探测失败（nil）一律零打扰。
+    func evaluateZeroEngineSetupIfNeeded() async {
+        let maus = LunaMausBotStore.shared
+        guard !isPresented, !hasDismissedZeroEngineSetupInSession, !isEvaluatingZeroEngineSetup, maus.isConfigured else { return }
+        isEvaluatingZeroEngineSetup = true
+        defer { isEvaluatingZeroEngineSetup = false }
+        let engineCount = await maus.fetchAvailableEngineCount()
+        if LunaModelSetupOnboardingPolicyCore.shouldPresentZeroEngineOnboarding(
+            isConfigured: maus.isConfigured,
+            engineCount: engineCount,
+            dismissedInSession: hasDismissedZeroEngineSetupInSession
+        ) {
+            await maus.refreshInstances()
+            isZeroEngineSetupPresented = true
+        }
+    }
+
+    func dismissZeroEngineSetup() {
+        hasDismissedZeroEngineSetupInSession = true
+        isZeroEngineSetupPresented = false
+    }
 }

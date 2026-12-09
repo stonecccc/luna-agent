@@ -693,7 +693,7 @@ extension LunaMausBotStore {
         }
     }
 
-    public func submitWidgetAction(to bot: LunaMausBot, threadId explicitThreadId: String? = nil, messageId: String, ref: String, label: String, rev: Int? = nil, values: [String: LunaWidgetFieldValue] = [:], other: [String: String] = [:], extraNote: String? = nil, recordedNote: String? = nil) async -> (ok: Bool, errorMessage: String?) {
+    public func submitWidgetAction(to bot: LunaMausBot, threadId explicitThreadId: String? = nil, messageId: String, ref: String, label: String, rev: Int? = nil, values: [String: LunaWidgetFieldValue] = [:], other: [String: String] = [:], extraNote: String? = nil, recordedNote: String? = nil, forceTextReply: Bool = false) async -> (ok: Bool, errorMessage: String?) {
         guard isConfigured else { return (false, "请先配置服务地址与访问密钥") }
         let tid = (explicitThreadId?.isEmpty == false ? explicitThreadId! : bot.activeThreadId)
         guard !tid.isEmpty, !messageId.isEmpty else { return (false, "当前会话信息不完整，请刷新后重试") }
@@ -704,12 +704,12 @@ extension LunaMausBotStore {
         var body: [String: Any] = ["threadId": tid, "sendId": UUID().uuidString]
         var optimisticMsgId: String? = nil
 
-        if !cleanExtra.isEmpty {
-            var lines: [String] = label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? [] : ["已选：\(label)"]
+        if forceTextReply || !cleanExtra.isEmpty {
+            var lines: [String] = label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? [] : [cleanExtra.isEmpty && values.isEmpty && other.isEmpty ? label : "已选：\(label)"]
             for (k, v) in values.sorted(by: { $0.key < $1.key }) { let t = v.textValue.trimmingCharacters(in: .whitespacesAndNewlines); if !t.isEmpty && t != "false" { lines.append("\(k): \(t == "true" ? "是" : t)") } }
             for (k, v) in other.sorted(by: { $0.key < $1.key }) { let t = v.trimmingCharacters(in: .whitespacesAndNewlines); if !t.isEmpty { lines.append("\(k): \(t)") } }
-            lines.append("备注：\(cleanExtra)")
-            let composedText = lines.joined(separator: "\n")
+            if !cleanExtra.isEmpty { lines.append("备注：\(cleanExtra)") }
+            let composedText = lines.isEmpty ? displayLabel : lines.joined(separator: "\n")
             body["text"] = composedText; body["replyToId"] = messageId
 
             let localId = "local-\(UUID().uuidString)"
