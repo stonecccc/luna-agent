@@ -684,7 +684,7 @@ struct LunaRootTabView: View {
     #if os(macOS)
     private var sortedMacBots: [LunaMausBot] {
         let primaryId = maus.primaryBot?.id
-        return maus.bots.sorted { lhs, rhs in
+        return maus.visibleBots.sorted { lhs, rhs in
             let lPrimary = lhs.id == primaryId
             let rPrimary = rhs.id == primaryId
             if lPrimary != rPrimary { return lPrimary }

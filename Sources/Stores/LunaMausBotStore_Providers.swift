@@ -466,6 +466,74 @@ extension LunaMausBotStore {
         } catch { return (false, Self.friendlyProviderError(statusCode: nil, error: error, action: "保存助手设置")) }
     }
 
+    public func deleteBot(botId: String) async -> (ok: Bool, message: String) {
+        reloadConfigFromPersistence(); guard isConfigured else { return (false, "还没连上电脑端，请先在设置中扫码连接。") }
+        let target = bots.first(where: { $0.id == botId })
+        let displayName = target?.name.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? "该机器人"
+        if let target {
+            switch LunaBotRemovalPolicy.action(for: target, isPrimaryBot: isPrimaryBot(target)) {
+            case .protectedPrimary(let reason):
+                return (false, reason)
+            case .hideBuiltInHelper(let reason, _):
+                return (false, reason)
+            case .deleteCustomBot:
+                break
+            }
+        }
+        let encBot = botId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? botId
+        do {
+            let (data, http) = try await APIClient.shared.send(baseURL: baseURL, token: resolvedToken, path: "/api/bots/\(encBot)", method: "DELETE", timeout: 22)
+            if (200...299).contains(http.statusCode) || http.statusCode == 404 {
+                bots.removeAll { $0.id == botId }
+                localCache.saveBotsAsync(bots)
+                if AppRouter.shared.selectedMacBotId == botId {
+                    AppRouter.shared.selectedMacBotId = primaryBot?.id
+                }
+                await APIClient.shared.invalidateCache(matchingPathSubstring: "/api/bots")
+                await refreshBots()
+                return (true, "已删除「\(displayName)」")
+            }
+            if http.statusCode == 409 {
+                return (false, "「\(displayName)」当前无法删除，可能是系统内置助手或正在执行迁移，请稍后再试。")
+            }
+            return (false, Self.friendlyProviderError(statusCode: http.statusCode, data: data, action: "删除机器人"))
+        } catch {
+            return (false, Self.friendlyProviderError(statusCode: nil, error: error, action: "删除机器人"))
+        }
+    }
+
+    public func hideBuiltInBotFromSidebar(botId: String) async -> (ok: Bool, message: String) {
+        reloadConfigFromPersistence(); guard isConfigured else { return (false, "还没连上电脑端，请先在设置中扫码连接。") }
+        let target = bots.first(where: { $0.id == botId })
+        let displayName = target?.name.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? "该助手"
+        let encBot = botId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? botId
+        do {
+            let (data, http) = try await APIClient.shared.send(
+                baseURL: baseURL,
+                token: resolvedToken,
+                path: "/api/bots/\(encBot)",
+                method: "PATCH",
+                jsonBody: ["sidebarHidden": true],
+                timeout: 20
+            )
+            guard (200...299).contains(http.statusCode) else {
+                return (false, Self.friendlyProviderError(statusCode: http.statusCode, data: data, action: "隐藏助手"))
+            }
+            if let idx = bots.firstIndex(where: { $0.id == botId }) {
+                bots[idx].sidebarHidden = true
+                localCache.saveBotsAsync(bots)
+            }
+            if AppRouter.shared.selectedMacBotId == botId {
+                AppRouter.shared.selectedMacBotId = primaryBot?.id
+            }
+            await APIClient.shared.invalidateCache(matchingPathSubstring: "/api/bots")
+            await refreshBots()
+            return (true, "已将「\(displayName)」从列表隐藏")
+        } catch {
+            return (false, Self.friendlyProviderError(statusCode: nil, error: error, action: "隐藏助手"))
+        }
+    }
+
     public func fetchBotSkills(botId: String) async -> (ok: Bool, skills: [LunaMausBotSkill], message: String?) {
         reloadConfigFromPersistence(); guard isConfigured else { return (false, [], "尚未连接服务，连上网后即可查看技能") }
         let encBot = botId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? botId

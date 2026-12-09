@@ -19,10 +19,10 @@ struct LunaInboxView: View {
     private var mainBot: LunaMausBot? { maus.primaryBot }
     private var activeBot: LunaMausBot? {
         #if os(macOS)
-        if let id = router.selectedMacBotId, let found = maus.bots.first(where: { $0.id == id }) { return found }
+        if let id = router.selectedMacBotId, let found = maus.visibleBots.first(where: { $0.id == id }) { return found }
         return mainBot
         #else
-        if layoutClass.isRegular, let id = selectedBotId, let found = maus.bots.first(where: { $0.id == id }) { return found }
+        if layoutClass.isRegular, let id = selectedBotId, let found = maus.visibleBots.first(where: { $0.id == id }) { return found }
         return mainBot
         #endif
     }
@@ -48,7 +48,7 @@ struct LunaInboxView: View {
                         .id(bot.id)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     #else
-                    if layoutClass.isRegular && maus.bots.count > 1 {
+                    if layoutClass.isRegular && maus.visibleBots.count > 1 {
                         HStack(spacing: 0) {
                             botDirectorySidebar(selectedId: bot.id).frame(width: 228)
                             Rectangle().fill(LunaColors.separator.opacity(0.65)).frame(width: 1)
@@ -110,7 +110,7 @@ struct LunaInboxView: View {
             Divider().overlay(LunaColors.separator)
             ScrollView(.vertical, showsIndicators: false) {
                 LazyVStack(spacing: 4) {
-                    ForEach(maus.bots) { bot in
+                    ForEach(maus.visibleBots) { bot in
                         let isSelected = (bot.id == selectedId)
                         Button { LunaHaptics.selection(); selectedBotId = bot.id } label: {
                             HStack(spacing: 9) {

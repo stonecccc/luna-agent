@@ -107,8 +107,11 @@ struct MacRootWindowView: View {
             }
         }
         .onChange(of: maus.botsVersion) { _, _ in
-            if case .bot(let id) = resolvedSelection, id.isEmpty, let primaryId = maus.primaryBot?.id {
+            if case .bot(let id) = resolvedSelection,
+               (id.isEmpty || !maus.visibleBots.contains(where: { $0.id == id })),
+               let primaryId = maus.primaryBot?.id {
                 sidebarSelection = .bot(primaryId)
+                router.selectedMacBotId = primaryId
             }
             router.consumePendingHandoffIfReady(store: store)
             router.restorePendingDraftIfReady(store: store)
@@ -266,10 +269,10 @@ struct MacRootWindowView: View {
     }
 
     private func resolvedBot(for botId: String) -> LunaMausBot? {
-        if !botId.isEmpty, let found = maus.bots.first(where: { $0.id == botId }) {
+        if !botId.isEmpty, let found = maus.visibleBots.first(where: { $0.id == botId }) {
             return found
         }
-        return maus.primaryBot ?? maus.bots.first
+        return maus.primaryBot ?? maus.visibleBots.first ?? maus.bots.first
     }
 
     private var unconfiguredDesktopCanvas: some View {

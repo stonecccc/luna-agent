@@ -436,7 +436,7 @@ struct LunaWBTeamBotsMatrixView: View {
         var matchedRecordIds = Set<String>()
         func norm(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
 
-        for bot in maus.bots {
+        for bot in maus.visibleBots {
             let bn = norm(bot.name)
             let matched = store.workbench.bots.first { rec in
                 norm(rec.id) == norm(bot.id) || norm(rec.name) == bn || (!rec.aka.isEmpty && norm(rec.aka) == bn)

@@ -79,7 +79,7 @@ struct MacSidebarView: View {
 
     private var sortedBots: [LunaMausBot] {
         let primaryId = primaryBotId
-        return maus.bots.sorted { lhs, rhs in
+        return maus.visibleBots.sorted { lhs, rhs in
             let lPrimary = lhs.id == primaryId
             let rPrimary = rhs.id == primaryId
             if lPrimary != rPrimary { return lPrimary }

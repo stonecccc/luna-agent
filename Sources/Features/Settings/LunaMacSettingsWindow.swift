@@ -783,9 +783,10 @@ struct LunaMacQuickSwitcherSheet: View {
     @FocusState private var isSearchFocused: Bool
 
     private var filteredBots: [LunaMausBot] {
+        let visible = maus.visibleBots
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return Array(maus.bots.prefix(8)) }
-        return maus.bots.filter { bot in
+        guard !q.isEmpty else { return Array(visible.prefix(8)) }
+        return visible.filter { bot in
             bot.name.lowercased().contains(q) || (bot.title?.lowercased().contains(q) ?? false)
         }
     }
