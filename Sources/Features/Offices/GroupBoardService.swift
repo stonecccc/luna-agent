@@ -125,31 +125,33 @@ public struct LunaDeviceRolePresentation: Equatable, Sendable {
     }
 }
 
+/// 极简机器人主机展示徽章：只展示该主机上的在线机器人数量与机器人名称，不再展示绕口的「主控/被控」标签
 struct LunaDeviceRoleBadgesView: View {
     let presentation: LunaDeviceRolePresentation
+    var botNames: [String] = []
     var compact: Bool = false
 
     var body: some View {
-        HStack(spacing: 5) {
-            if presentation.isController {
-                Text("主控")
-                    .font(.system(size: compact ? 11 : 12, weight: .semibold))
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                if let botText = presentation.botCountText {
+                    HStack(spacing: 4) {
+                        Image(systemName: "cpu")
+                            .font(.system(size: compact ? 10.5 : 11.5, weight: .semibold))
+                        Text(botText)
+                            .font(.system(size: compact ? 11.5 : 12.5, weight: .semibold).monospacedDigit())
+                    }
                     .foregroundStyle(LunaColors.accent)
-                    .padding(.horizontal, compact ? 6 : 7)
-                    .padding(.vertical, 2)
+                    .padding(.horizontal, compact ? 7 : 8)
+                    .padding(.vertical, 2.5)
                     .background(LunaColors.accentSoft, in: Capsule())
+                }
             }
-            if presentation.isControlled {
-                Text("被控")
-                    .font(.system(size: compact ? 11 : 12, weight: .semibold))
-                    .foregroundStyle(Color.teal)
-                    .padding(.horizontal, compact ? 6 : 7)
-                    .padding(.vertical, 2)
-                    .background(Color.teal.opacity(0.14), in: Capsule())
-            }
-            if let botText = presentation.botCountText {
-                Text(botText)
-                    .font(.system(size: compact ? 11 : 12, weight: .medium).monospacedDigit())
+            if !botNames.isEmpty {
+                let shown = Array(botNames.prefix(compact ? 3 : 5))
+                let extra = max(0, botNames.count - shown.count)
+                Text(shown.joined(separator: " · ") + (extra > 0 ? " 等 \(botNames.count) 位" : ""))
+                    .font(.system(size: compact ? 11.5 : 12))
                     .foregroundStyle(LunaColors.secondaryText)
                     .lineLimit(1)
             }
@@ -465,12 +467,15 @@ struct LunaGroupBoardDetailView: View {
                 if !mergedOnlineDevices.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Text("在线设备（\(mergedOnlineDevices.filter(\.online).count)/\(mergedOnlineDevices.count)）")
+                            Text("在线机器人主机（\(mergedOnlineDevices.filter(\.online).count)/\(mergedOnlineDevices.count)）")
                                 .font(.system(size: 13.5, weight: .semibold))
                                 .foregroundStyle(LunaColors.primaryText)
                             Spacer()
                         }
                         ForEach(mergedOnlineDevices) { dev in
+                            let hostBotNames: [String] = (dev.online && maus.isConnected && (dev.id == mesh.activeNodeId || mergedOnlineDevices.count == 1))
+                                ? maus.bots.map(\.name)
+                                : []
                             HStack(spacing: 10) {
                                 Circle()
                                     .fill(dev.online ? LunaColors.success : LunaColors.secondaryText.opacity(0.45))
@@ -485,7 +490,7 @@ struct LunaGroupBoardDetailView: View {
                                             .font(.system(size: 12, weight: .medium))
                                             .foregroundStyle(dev.online ? LunaColors.success : LunaColors.secondaryText)
                                     }
-                                    LunaDeviceRoleBadgesView(presentation: dev.rolePresentation, compact: false)
+                                    LunaDeviceRoleBadgesView(presentation: dev.rolePresentation, botNames: hostBotNames, compact: false)
                                 }
                                 Spacer(minLength: 4)
                             }

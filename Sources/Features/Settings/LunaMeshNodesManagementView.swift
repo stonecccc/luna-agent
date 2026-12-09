@@ -50,7 +50,33 @@ struct LunaMeshNodesManagementView: View {
                 }
             }
 
-            Section("我的主机节点（\(mesh.syncedNodes.count) 台）") {
+            Section("已登录的客户端设备") {
+                HStack(spacing: 10) {
+                    Image(systemName: currentClientSymbol)
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(LunaColors.accent)
+                        .frame(width: 32, height: 32)
+                        .background(LunaColors.accentSoft, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(currentClientName)
+                                .font(.system(size: 14.5, weight: .semibold))
+                            Text("本机")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(LunaColors.accent, in: Capsule())
+                        }
+                        Text(mesh.isICloudReady ? "已登录当前 Apple 账号 · 自动同步名下全部机器人主机" : "本机客户端 · 开启 iCloud 后可多端自动同步")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(LunaColors.secondaryText)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+
+            Section("机器人所在主机（\(mesh.syncedNodes.count) 台）") {
                 if mesh.syncedNodes.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("还没有发现其他主机")
@@ -81,7 +107,7 @@ struct LunaMeshNodesManagementView: View {
                         .font(.system(size: 13))
                         .foregroundStyle(LunaColors.secondaryText)
                 } else {
-                    let currentHostName = mesh.syncedNodes.first(where: { $0.nodeId == mesh.activeNodeId })?.displayName ?? "当前主控主机"
+                    let currentHostName = mesh.syncedNodes.first(where: { $0.nodeId == mesh.activeNodeId })?.displayName ?? "当前机器人主机"
                     ForEach(maus.bots) { bot in
                         HStack(spacing: 10) {
                             Image(systemName: bot.avatarSymbol)
@@ -125,7 +151,7 @@ struct LunaMeshNodesManagementView: View {
         #if os(macOS)
         .formStyle(.grouped)
         #endif
-        .navigationTitle("我的主机节点")
+        .navigationTitle("我的设备")
         .onAppear {
             mesh.pullFromICloud()
             mesh.registerCurrentNodeIfConfigured(publishToCloud: false)
@@ -182,7 +208,11 @@ struct LunaMeshNodesManagementView: View {
                     }
                 }
 
-                LunaDeviceRoleBadgesView(presentation: rolePresentation, compact: false)
+                LunaDeviceRoleBadgesView(
+                    presentation: rolePresentation,
+                    botNames: isActive && maus.isConnected ? maus.bots.map(\.name) : [],
+                    compact: false
+                )
 
                 HStack(spacing: 8) {
                     Text(hasLAN ? "局域网直连" : "远程线路")
@@ -231,5 +261,21 @@ struct LunaMeshNodesManagementView: View {
                 }
             }
         }
+    }
+
+    private var currentClientName: String {
+        #if os(macOS)
+        return Host.current().localizedName ?? "我的 Mac"
+        #else
+        return UIDevice.current.name
+        #endif
+    }
+
+    private var currentClientSymbol: String {
+        #if os(macOS)
+        return "laptopcomputer"
+        #else
+        return UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
+        #endif
     }
 }

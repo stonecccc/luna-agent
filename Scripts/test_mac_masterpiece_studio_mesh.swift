@@ -75,10 +75,12 @@ let meshSrc = (try? String(contentsOfFile: "Sources/Core/Sync/LunaICloudMeshCoor
 assertTrue(meshSrc.contains("autoBootstrapFromICloudIfUnconfigured"), "New devices under same Apple ID must auto-bootstrap from iCloud")
 
 let gbSrc = (try? String(contentsOfFile: "Sources/Features/Offices/GroupBoardService.swift", encoding: .utf8)) ?? ""
-assertTrue(gbSrc.contains("主控 + 被控"), "Device role presentation must support dual role (controller + controlled)")
+assertTrue(gbSrc.contains("在线机器人主机") && !gbSrc.contains("Text(\"主控\")") && !gbSrc.contains("Text(\"被控\")"), "Workbench must show online robot hosts & bots without controller/controlled pills")
 assertTrue(gbSrc.contains("个机器人在线"), "Device role presentation must show online bot count")
 let offSrc = (try? String(contentsOfFile: "Sources/Features/Offices/LunaOfficesView.swift", encoding: .utf8)) ?? ""
-assertTrue(offSrc.contains("LunaDeviceRoleBadgesView"), "Workbench devices card must render role & online bot badges")
+assertTrue(offSrc.contains("LunaDeviceRoleBadgesView"), "Workbench devices card must render online bot badges")
+let meshViewSrc = (try? String(contentsOfFile: "Sources/Features/Settings/LunaMeshNodesManagementView.swift", encoding: .utf8)) ?? ""
+assertTrue(meshViewSrc.contains("已登录的客户端设备") && meshViewSrc.contains("机器人所在主机") && meshViewSrc.contains("navigationTitle(\"我的设备\")"), "Settings -> My Devices must separate logged-in clients from robot hosts")
 
 let webStudioSrc = (try? String(contentsOfFile: "Sources/Features/Board/Studio/LunaWebStudioView.swift", encoding: .utf8)) ?? ""
 assertTrue(!webStudioSrc.contains("meta.contains(\"苹果\")"), "Apple App Studio must NOT match bare '苹果' (conflicts with Apple Health bot)")
