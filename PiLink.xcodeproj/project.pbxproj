@@ -22,6 +22,10 @@
 		F6A8D5041606B533B36E4D9F /* Core/Config/LunaConfigModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17B9117E6A934B6300690D46 /* Core/Config/LunaConfigModels.swift */; };
 		6134B432C681C17BDDC63B91 /* Core/Config/RemoteConfigSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6612F68A0C87993830C78197 /* Core/Config/RemoteConfigSync.swift */; };
 		6274966E74B0228B9D429B94 /* Core/Config/RemoteConfigSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6612F68A0C87993830C78197 /* Core/Config/RemoteConfigSync.swift */; };
+		A8391B60C0FE2E5534CA9935 /* Core/Engine/LunaEngineSupervisor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75C27BDDA2DA320AD6BB9164 /* Core/Engine/LunaEngineSupervisor.swift */; };
+		E391E642B06DCFDDEEE7936D /* Core/Engine/LunaEngineSupervisor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75C27BDDA2DA320AD6BB9164 /* Core/Engine/LunaEngineSupervisor.swift */; };
+		51CE5035879B9972F70C8007 /* Core/Engine/LunaStandalonePaths.swift in Sources */ = {isa = PBXBuildFile; fileRef = 828E11ECCA4EEAC9C7B2246A /* Core/Engine/LunaStandalonePaths.swift */; };
+		0F07238A5E09EEF017AA91D1 /* Core/Engine/LunaStandalonePaths.swift in Sources */ = {isa = PBXBuildFile; fileRef = 828E11ECCA4EEAC9C7B2246A /* Core/Engine/LunaStandalonePaths.swift */; };
 		C97191DFE0B5F23064EE73A7 /* Core/Logging/LunaLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53242080771300F3839BB80C /* Core/Logging/LunaLog.swift */; };
 		3886FA680661EB5CA27B3870 /* Core/Logging/LunaLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53242080771300F3839BB80C /* Core/Logging/LunaLog.swift */; };
 		9CBF198DC6A0434572CB164B /* Core/Network/APIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B196AE036F92C3CC167ED23 /* Core/Network/APIClient.swift */; };
@@ -454,6 +458,8 @@
 		85D4F9D346DF9FB9A9C3234B /* Core/Config/AppConfigStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Core/Config/AppConfigStore.swift"; sourceTree = "<group>"; };
 		17B9117E6A934B6300690D46 /* Core/Config/LunaConfigModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Core/Config/LunaConfigModels.swift"; sourceTree = "<group>"; };
 		6612F68A0C87993830C78197 /* Core/Config/RemoteConfigSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Core/Config/RemoteConfigSync.swift"; sourceTree = "<group>"; };
+		75C27BDDA2DA320AD6BB9164 /* Core/Engine/LunaEngineSupervisor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Core/Engine/LunaEngineSupervisor.swift"; sourceTree = "<group>"; };
+		828E11ECCA4EEAC9C7B2246A /* Core/Engine/LunaStandalonePaths.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Core/Engine/LunaStandalonePaths.swift"; sourceTree = "<group>"; };
 		53242080771300F3839BB80C /* Core/Logging/LunaLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Core/Logging/LunaLog.swift"; sourceTree = "<group>"; };
 		3B196AE036F92C3CC167ED23 /* Core/Network/APIClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Core/Network/APIClient.swift"; sourceTree = "<group>"; };
 		F1365A7EFA11C8429EE664DD /* Core/Network/LunaEndpointRouterRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Core/Network/LunaEndpointRouterRuntime.swift"; sourceTree = "<group>"; };
@@ -776,6 +782,8 @@
 				85D4F9D346DF9FB9A9C3234B /* Core/Config/AppConfigStore.swift */,
 				17B9117E6A934B6300690D46 /* Core/Config/LunaConfigModels.swift */,
 				6612F68A0C87993830C78197 /* Core/Config/RemoteConfigSync.swift */,
+				75C27BDDA2DA320AD6BB9164 /* Core/Engine/LunaEngineSupervisor.swift */,
+				828E11ECCA4EEAC9C7B2246A /* Core/Engine/LunaStandalonePaths.swift */,
 				53242080771300F3839BB80C /* Core/Logging/LunaLog.swift */,
 				3B196AE036F92C3CC167ED23 /* Core/Network/APIClient.swift */,
 				F1365A7EFA11C8429EE664DD /* Core/Network/LunaEndpointRouterRuntime.swift */,
@@ -1202,6 +1210,8 @@
 				CA4F046161F4DB2B78F4032F /* Core/Config/AppConfigStore.swift in Sources */,
 				7DB28FF199C3FA168B73E656 /* Core/Config/LunaConfigModels.swift in Sources */,
 				6134B432C681C17BDDC63B91 /* Core/Config/RemoteConfigSync.swift in Sources */,
+				A8391B60C0FE2E5534CA9935 /* Core/Engine/LunaEngineSupervisor.swift in Sources */,
+				51CE5035879B9972F70C8007 /* Core/Engine/LunaStandalonePaths.swift in Sources */,
 				C97191DFE0B5F23064EE73A7 /* Core/Logging/LunaLog.swift in Sources */,
 				9CBF198DC6A0434572CB164B /* Core/Network/APIClient.swift in Sources */,
 				417AB435EBA3D39D579BC5F0 /* Core/Network/LunaEndpointRouterRuntime.swift in Sources */,
@@ -1398,6 +1408,8 @@
 				A3E3B928AFD08FF37C20CBBF /* Core/Config/AppConfigStore.swift in Sources */,
 				F6A8D5041606B533B36E4D9F /* Core/Config/LunaConfigModels.swift in Sources */,
 				6274966E74B0228B9D429B94 /* Core/Config/RemoteConfigSync.swift in Sources */,
+				E391E642B06DCFDDEEE7936D /* Core/Engine/LunaEngineSupervisor.swift in Sources */,
+				0F07238A5E09EEF017AA91D1 /* Core/Engine/LunaStandalonePaths.swift in Sources */,
 				3886FA680661EB5CA27B3870 /* Core/Logging/LunaLog.swift in Sources */,
 				00480A5147226345C67284B1 /* Core/Network/APIClient.swift in Sources */,
 				A2A7BB59A05924E807F1F019 /* Core/Network/LunaEndpointRouterRuntime.swift in Sources */,

@@ -229,6 +229,12 @@ struct LunaAgentApp: App {
             try? await Task.sleep(for: .milliseconds(350))
             LunaWatchDiaryManager.shared.activateWatchSession()
         }
+        #if os(macOS)
+        // Phase 1 脱沙盒独立版原位安全探测：异步只读检查四区目录、现有 8799 服务与内置静态 Node 24（绝不抢占端口）
+        Task(priority: .utility) { @MainActor in
+            _ = await LunaEngineSupervisor.shared.probeEnvironment()
+        }
+        #endif
         await AppSyncCoordinator.shared.syncAll(trigger: .coldStart, store: store)
         Task(priority: .utility) { @MainActor in
             await LunaOnboardingState.shared.evaluateZeroEngineSetupIfNeeded()
