@@ -87,5 +87,15 @@ expect(cleaned2 == "等你拍板", "英文状态词 pending_approval 精准翻�
 let cleanedLong = sanitizeDemo(String(repeating: "测", count: 40), maxLen: 28)
 expect(cleanedLong.count == 29 && cleanedLong.hasSuffix("…"), "超长摘要自动截断至 ≤28 字加省略号")
 
+print("▶ 7. 团队协同黑板白板接入、详情与一键 Markdown 预览门禁")
+let graphBuilder = read("Sources/Features/Board/Whiteboard/LunaTaskNetworkGraphBuilder.swift")
+expect(graphBuilder.contains("collabDir") && graphBuilder.contains("summaryText") && graphBuilder.contains("members:"), "LunaTaskNetworkCollabContext 扩展支持黑板目录、进展摘要与专员分工")
+expect(builder.contains("hasBlackboard") && builder.contains("blackboardDocCount") && builder.contains("blackboardSummary"), "LunaMindmapTaskNode 透传黑板标记、文档数与大白话进展")
+expect(builder.contains("\"hasBlackboard\"") && builder.contains("\"blackboardDocCount\""), "xyflow 载荷透传 hasBlackboard 与 blackboardDocCount")
+expect(treeView.contains("协同黑板") && treeView.contains("onPreviewArtifact") && treeView.contains("专员分工"), "原生缩进树与宽屏右侧抽屉支持协同黑板标签、专员分工与文档一键预览")
+expect(canvas.contains("/api/collab/blackboards") && canvas.contains("/api/collab-groups/") && canvas.contains("openInlineMarkdown") && canvas.contains("401") && canvas.contains("403"), "白板画布同时对接全局黑板接口与任务组黑板接口、支持原生 Markdown 预览并拦截 401/403 鉴权失败")
+expect(canvas.contains("重试") && !treeView.contains("state.json") && !treeView.contains("collabDir") && !canvas.contains("state.json"), "黑板报错提供一键重试且界面文案 0 技术黑话")
+expect(html.contains("hasBlackboard") && html.contains("blackboardDocCount"), "离线 xyflow 节点组件在有黑板数据时展示黑板文档胶囊")
+
 print("\nSummary: \(passed) passed, \(failed) failed")
 if failed > 0 { exit(1) }

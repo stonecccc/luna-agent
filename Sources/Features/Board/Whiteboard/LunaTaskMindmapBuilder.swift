@@ -65,6 +65,7 @@ public enum LunaMindmapGroupingMode: String, CaseIterable, Identifiable, Sendabl
 public enum LunaMindmapBranchKind: String, CaseIterable, Identifiable, Sendable {
     case blocked
     case inProgress
+    case blackboard
     case issues
     case completed
     case project
@@ -75,6 +76,7 @@ public enum LunaMindmapBranchKind: String, CaseIterable, Identifiable, Sendable 
         switch self {
         case .blocked: return "卡住了 / 等你拍板"
         case .inProgress: return "正在推进"
+        case .blackboard: return "团队协同黑板"
         case .issues: return "遗留问题 / 静默超时"
         case .completed: return "已完成战果"
         case .project: return "项目脉络"
@@ -83,7 +85,7 @@ public enum LunaMindmapBranchKind: String, CaseIterable, Identifiable, Sendable 
 
     public var defaultExpanded: Bool {
         switch self {
-        case .blocked, .inProgress, .project:
+        case .blocked, .inProgress, .blackboard, .project:
             return true
         case .issues:
             return true
@@ -96,6 +98,7 @@ public enum LunaMindmapBranchKind: String, CaseIterable, Identifiable, Sendable 
         switch self {
         case .blocked: return "#FF3B30"
         case .inProgress: return "#007AFF"
+        case .blackboard: return "#5856D6"
         case .issues: return "#D97706"
         case .completed: return "#34C759"
         case .project: return "#007AFF"
@@ -162,6 +165,16 @@ public struct LunaMindmapLeafNode: Identifiable, Hashable, Sendable {
     public let isInterrupted: Bool
 }
 
+public struct LunaMindmapBlackboardMember: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let botName: String
+    public let botInitial: String
+    public let status: LunaMindmapNodeStatus
+    public let statusLabel: String
+    public let summary: String
+    public let isOrchestrator: Bool
+}
+
 public struct LunaMindmapTaskNode: Identifiable, Hashable, Sendable {
     public let id: String
     public let itemId: String
@@ -178,6 +191,11 @@ public struct LunaMindmapTaskNode: Identifiable, Hashable, Sendable {
     public let durationText: String?
     public let actionLabel: String
     public let artifactCount: Int
+    public let hasBlackboard: Bool
+    public let blackboardTaskId: String?
+    public let blackboardDocCount: Int
+    public let blackboardSummary: String?
+    public let blackboardMembers: [LunaMindmapBlackboardMember]
     public let isMultiBotCollab: Bool
     public let specialistCount: Int
     public let isInterrupted: Bool
@@ -367,6 +385,7 @@ public enum LunaTaskMindmapBuilder {
         boardItems: [LunaMausUnifiedBoardItem],
         collabGroups: [LunaBoardCollabGroup],
         collabContexts: [String: LunaTaskNetworkCollabContext] = [:],
+        blackboards: [LunaCollabBlackboardDTO] = [],
         requestedWindow: LunaMindmapTimeWindow = .today,
         groupingMode: LunaMindmapGroupingMode = .byStatus,
         onlyBlocked: Bool = false,
@@ -436,6 +455,14 @@ public enum LunaTaskMindmapBuilder {
         let issuesCount = issueTasks.count
         let completedCount = completedTasks.count
 
+        // 3.5 构建团队协同黑板节点（无数据时静默隐藏，100% 向后兼容）
+        let blackboardNodes: [LunaMindmapTaskNode] = buildBlackboardTaskNodes(
+            from: blackboards,
+            cutoffMs: cutoffMs,
+            onlyBlocked: onlyBlocked,
+            now: now
+        )
+
         // 4. 构造分支（按状态看卡点 vs 按项目看脉络）
         var branches: [LunaMindmapBranch] = []
         if onlyBlocked {
@@ -447,6 +474,16 @@ public enum LunaTaskMindmapBuilder {
                     subtitle: "\(blockedTasks.count) 处需你拍板或处理",
                     defaultExpanded: true,
                     tasks: blockedTasks
+                ))
+            }
+            if !blackboardNodes.isEmpty {
+                branches.append(LunaMindmapBranch(
+                    id: "branch-blackboards",
+                    kind: .blackboard,
+                    title: LunaMindmapBranchKind.blackboard.title,
+                    subtitle: "\(blackboardNodes.count) 处黑板卡点待处理",
+                    defaultExpanded: true,
+                    tasks: blackboardNodes
                 ))
             }
             if !issueTasks.isEmpty {
@@ -480,6 +517,20 @@ public enum LunaTaskMindmapBuilder {
                     tasks: inProgressTasks
                 ))
             }
+            if !blackboardNodes.isEmpty {
+                let bbBlocked = blackboardNodes.filter { $0.status.isBlockedGroup }.count
+                let bbSubtitle = bbBlocked > 0
+                    ? "\(bbBlocked) 项卡住 · 共 \(blackboardNodes.count) 个协作项目"
+                    : "\(blackboardNodes.count) 个协作项目黑板"
+                branches.append(LunaMindmapBranch(
+                    id: "branch-blackboards",
+                    kind: .blackboard,
+                    title: LunaMindmapBranchKind.blackboard.title,
+                    subtitle: bbSubtitle,
+                    defaultExpanded: true,
+                    tasks: blackboardNodes
+                ))
+            }
             if !issueTasks.isEmpty {
                 branches.append(LunaMindmapBranch(
                     id: "branch-issues",
@@ -501,6 +552,16 @@ public enum LunaTaskMindmapBuilder {
                 ))
             }
         } else {
+            if !blackboardNodes.isEmpty {
+                branches.append(LunaMindmapBranch(
+                    id: "branch-blackboards",
+                    kind: .blackboard,
+                    title: LunaMindmapBranchKind.blackboard.title,
+                    subtitle: "\(blackboardNodes.count) 个协作项目黑板",
+                    defaultExpanded: true,
+                    tasks: blackboardNodes
+                ))
+            }
             // 按项目/专员脉络分组
             let grouped = Dictionary(grouping: allTasks) { task -> String in
                 if task.isMultiBotCollab {
@@ -721,6 +782,10 @@ public enum LunaTaskMindmapBuilder {
                             "durationText": task.durationText ?? "",
                             "actionLabel": task.actionLabel,
                             "artifactCount": task.artifactCount,
+                            "hasBlackboard": task.hasBlackboard,
+                            "blackboardTaskId": task.blackboardTaskId ?? "",
+                            "blackboardDocCount": task.blackboardDocCount,
+                            "blackboardSummary": task.blackboardSummary ?? "",
                             "specialistCount": task.specialistCount,
                             "isMultiBotCollab": task.isMultiBotCollab,
                             "accentHex": task.status.accentHex
@@ -881,8 +946,14 @@ public enum LunaTaskMindmapBuilder {
         }()
 
         let rawReason: String = {
+            if let blocker = context.blockerReason?.trimmingCharacters(in: .whitespacesAndNewlines), !blocker.isEmpty {
+                return blocker
+            }
             if let reason = leadMember?.interruptionReason?.trimmingCharacters(in: .whitespacesAndNewlines), !reason.isEmpty {
                 return reason
+            }
+            if let bbSummary = context.summaryText?.trimmingCharacters(in: .whitespacesAndNewlines), !bbSummary.isEmpty {
+                return bbSummary
             }
             if let sub = leadItem?.subtitle.trimmingCharacters(in: .whitespacesAndNewlines), !sub.isEmpty {
                 return sub
@@ -937,6 +1008,59 @@ public enum LunaTaskMindmapBuilder {
             )
         }
 
+        let blackboardSummary: String? = {
+            guard context.hasBlackboard else { return nil }
+            let candidate = (context.blockerReason?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                ? context.blockerReason!
+                : (context.summaryText ?? "")
+            let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            return sanitizePlainLanguage(trimmed, fallback: fallbackSummary, maxLength: 64)
+        }()
+
+        let blackboardMembers: [LunaMindmapBlackboardMember] = {
+            if !context.members.isEmpty {
+                return context.members.enumerated().map { idx, m in
+                    let name = (m.shortName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? m.shortName! : (m.botName ?? "专员"))
+                    let stateRaw = (m.state ?? "").lowercased()
+                    let mappedStatus: LunaMindmapNodeStatus = {
+                        if m.isInterrupted == true || stateRaw == "interrupted" { return .interrupted }
+                        if m.hasPendingAction == true || stateRaw == "blocked" { return .decision }
+                        if stateRaw == "working" { return .working }
+                        if stateRaw == "done" { return .done }
+                        return .todo
+                    }()
+                    let label = (m.statusLabel?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                        ? sanitizePlainLanguage(m.statusLabel!, fallback: mappedStatus.label, maxLength: 10)
+                        : mappedStatus.label
+                    let rawAct = (m.interruptionReason?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                        ? m.interruptionReason!
+                        : (m.activitySummary ?? m.taskTitle ?? "")
+                    let cleanAct = sanitizePlainLanguage(rawAct, fallback: label, maxLength: 42)
+                    return LunaMindmapBlackboardMember(
+                        id: m.threadId ?? m.botId ?? "bb-m-\(idx)-\(name)",
+                        botName: name,
+                        botInitial: LunaTaskNetworkGraphBuilder.botInitial(for: name),
+                        status: mappedStatus,
+                        statusLabel: label,
+                        summary: cleanAct,
+                        isOrchestrator: m.isOrchestrator == true
+                    )
+                }
+            }
+            return leaves.map { leaf in
+                LunaMindmapBlackboardMember(
+                    id: leaf.id,
+                    botName: leaf.botName,
+                    botInitial: leaf.botInitial,
+                    status: leaf.status,
+                    statusLabel: leaf.status.label,
+                    summary: leaf.text,
+                    isOrchestrator: false
+                )
+            }
+        }()
+
         let leadBotName = leadMember?.botName ?? "协同助手"
         return LunaMindmapTaskNode(
             id: "grp-\(group.id)",
@@ -954,6 +1078,11 @@ public enum LunaTaskMindmapBuilder {
             durationText: durationText,
             actionLabel: overallStatus.actionLabel,
             artifactCount: context.artifacts.count,
+            hasBlackboard: context.hasBlackboard,
+            blackboardTaskId: nil,
+            blackboardDocCount: context.artifacts.count,
+            blackboardSummary: blackboardSummary,
+            blackboardMembers: blackboardMembers,
             isMultiBotCollab: group.isMultiBotCollab,
             specialistCount: group.distinctSpecialistCount,
             isInterrupted: group.interruptedCount > 0,
@@ -1027,11 +1156,160 @@ public enum LunaTaskMindmapBuilder {
             durationText: durationText,
             actionLabel: status.actionLabel,
             artifactCount: 0,
+            hasBlackboard: false,
+            blackboardTaskId: nil,
+            blackboardDocCount: 0,
+            blackboardSummary: nil,
+            blackboardMembers: [],
             isMultiBotCollab: false,
             specialistCount: 1,
             isInterrupted: false,
             updatedAtMs: item.updatedAtMs,
             leaves: [singleLeaf]
         )
+    }
+
+    private static func buildBlackboardTaskNodes(
+        from blackboards: [LunaCollabBlackboardDTO],
+        cutoffMs: Double,
+        onlyBlocked: Bool,
+        now: Date
+    ) -> [LunaMindmapTaskNode] {
+        guard !blackboards.isEmpty else { return [] }
+
+        func mapStatus(_ raw: String?) -> LunaMindmapNodeStatus {
+            switch (raw ?? "").lowercased() {
+            case "waiting_decision", "needs_decision", "pending_approval":
+                return .decision
+            case "blocked", "interrupted":
+                return .interrupted
+            case "running", "in_progress", "working":
+                return .working
+            case "done", "completed":
+                return .done
+            default:
+                return .todo
+            }
+        }
+
+        var nodes: [LunaMindmapTaskNode] = []
+        for bb in blackboards {
+            let tid = bb.resolvedTaskId
+            guard !tid.isEmpty else { continue }
+            let st = mapStatus(bb.status)
+            let isUrgent = st.isBlockedGroup || st == .working
+            if onlyBlocked && !st.isBlockedGroup { continue }
+            // 结构化黑板或活跃黑板优先展示；历史非结构化黑板按时间窗收敛
+            let updatedMs = bb.updatedAtMs
+            if !isUrgent && bb.hasStateJson != true && updatedMs > 0 && updatedMs < cutoffMs {
+                continue
+            }
+
+            let steps = bb.steps ?? []
+            let totalSteps = bb.resolvedTotalSteps
+            let doneSteps = bb.resolvedDoneSteps
+            let firstBlocker = bb.activeBlockers?.first
+            let rawSummary: String = {
+                if let b = firstBlocker?.blocker?.trimmingCharacters(in: .whitespacesAndNewlines), !b.isEmpty {
+                    let who = firstBlocker?.owner?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    return who.isEmpty ? b : "\(who)：\(b)"
+                }
+                if totalSteps > 0 {
+                    return "已完成 \(doneSteps)/\(totalSteps) 步"
+                }
+                if bb.resolvedFileCount > 0 {
+                    return "已沉淀 \(bb.resolvedFileCount) 份协作报告"
+                }
+                return bb.statusLabel ?? st.label
+            }()
+
+            let plainSummary = sanitizePlainLanguage(rawSummary, fallback: st.label, maxLength: 36)
+            let bbSummary = sanitizePlainLanguage(rawSummary, fallback: st.label, maxLength: 72)
+
+            let members: [LunaMindmapBlackboardMember] = steps.enumerated().map { idx, step in
+                let ownerName = (step.owner?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                    ? step.owner!
+                    : "专员"
+                let stepStatus = mapStatus(step.status)
+                let label = (step.statusLabel?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                    ? sanitizePlainLanguage(step.statusLabel!, fallback: stepStatus.label, maxLength: 10)
+                    : stepStatus.label
+                let detailRaw = (step.blocker?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                    ? step.blocker!
+                    : ((step.summary?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                        ? step.summary!
+                        : (step.title ?? label))
+                return LunaMindmapBlackboardMember(
+                    id: "bb-\(tid)-step-\(idx)-\(step.resolvedId)",
+                    botName: ownerName,
+                    botInitial: LunaTaskNetworkGraphBuilder.botInitial(for: ownerName),
+                    status: stepStatus,
+                    statusLabel: label,
+                    summary: sanitizePlainLanguage(detailRaw, fallback: label, maxLength: 42),
+                    isOrchestrator: false
+                )
+            }
+
+            let leaves: [LunaMindmapLeafNode] = members.map { m in
+                LunaMindmapLeafNode(
+                    id: "leaf-\(m.id)",
+                    itemId: "bb:\(tid)",
+                    groupId: "",
+                    botName: m.botName,
+                    botInitial: m.botInitial,
+                    avatarColorHex: LunaTaskNetworkGraphBuilder.avatarColorHex(for: m.botName),
+                    text: "\(m.botName)：\(m.summary)",
+                    status: m.status,
+                    durationText: nil,
+                    isInterrupted: m.status == .interrupted
+                )
+            }
+
+            let ownerName = (bb.owner?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? bb.owner! : "总控"
+            let distinctSpecialists = max(1, Set(members.map(\.botName)).count)
+            let durationText: String? = {
+                guard st.isBlockedGroup, updatedMs > 0 else { return nil }
+                return formatDurationText(silentMinutes: 0, updatedAtMs: updatedMs, now: now, prefix: st == .decision ? "已等" : "已卡")
+            }()
+
+            nodes.append(LunaMindmapTaskNode(
+                id: "bb-\(tid)",
+                itemId: "bb:\(tid)",
+                groupId: "",
+                threadId: "",
+                botId: "",
+                title: sanitizePlainLanguage(bb.resolvedTitle, fallback: "协同黑板", maxLength: 32),
+                botName: ownerName,
+                botInitial: LunaTaskNetworkGraphBuilder.botInitial(for: ownerName),
+                avatarColorHex: LunaTaskNetworkGraphBuilder.avatarColorHex(for: ownerName),
+                status: st,
+                statusLabel: (bb.statusLabel?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                    ? sanitizePlainLanguage(bb.statusLabel!, fallback: st.label, maxLength: 10)
+                    : st.label,
+                plainSummary: plainSummary,
+                durationText: durationText,
+                actionLabel: "看黑板",
+                artifactCount: bb.resolvedFileCount,
+                hasBlackboard: true,
+                blackboardTaskId: tid,
+                blackboardDocCount: bb.resolvedFileCount,
+                blackboardSummary: bbSummary,
+                blackboardMembers: members,
+                isMultiBotCollab: distinctSpecialists >= 2,
+                specialistCount: distinctSpecialists,
+                isInterrupted: st == .interrupted,
+                updatedAtMs: updatedMs,
+                leaves: leaves
+            ))
+        }
+
+        nodes.sort { a, b in
+            let pa = sortPriority(for: a.status)
+            let pb = sortPriority(for: b.status)
+            if pa != pb { return pa < pb }
+            if a.updatedAtMs != b.updatedAtMs { return a.updatedAtMs > b.updatedAtMs }
+            return a.id < b.id
+        }
+        return Array(nodes.prefix(8))
     }
 }
