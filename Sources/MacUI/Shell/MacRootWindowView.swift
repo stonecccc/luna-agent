@@ -127,6 +127,21 @@ struct MacRootWindowView: View {
             LunaOnboardingView(store: store, onOpenQRScanner: nil, onFinish: { onboarding.markCompleted() })
                 .frame(minWidth: 520, minHeight: 540)
         }
+        .sheet(isPresented: $onboarding.isZeroEngineSetupPresented) {
+            LunaZeroEngineSetupSheet(
+                onCompleted: {
+                    onboarding.dismissZeroEngineSetup()
+                    Task {
+                        await maus.refreshInstances()
+                        await maus.refreshBots()
+                    }
+                },
+                onSkip: {
+                    onboarding.dismissZeroEngineSetup()
+                }
+            )
+            .frame(minWidth: 460, minHeight: 440)
+        }
         .sheet(isPresented: Binding(get: { router.showMacPairQRSheet }, set: { router.showMacPairQRSheet = $0 })) {
             LunaPairQRCodeSheet()
                 .frame(width: 420, height: 480)

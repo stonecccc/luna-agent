@@ -27,7 +27,11 @@ public enum LunaWidgetSettledPolicyCore: Sendable {
     public static func isExplicitlySettledByServer(hasServerSettled: Bool, serverStatus: String?) -> Bool {
         if hasServerSettled { return true }
         let normalized = (serverStatus ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return normalized == "submitted" || normalized == "cancelled" || normalized == "canceled"
+        return normalized == "submitted"
+            || normalized == "answered"
+            || normalized == "expired"
+            || normalized == "cancelled"
+            || normalized == "canceled"
     }
 
     public static func isWidgetSettled(
@@ -37,6 +41,23 @@ public enum LunaWidgetSettledPolicyCore: Sendable {
     ) -> Bool {
         if hasLocalReceipt { return true }
         return isExplicitlySettledByServer(hasServerSettled: hasServerSettled, serverStatus: serverStatus)
+    }
+
+    /// 交互卡片按钮是否应置灰禁用的统一判定：
+    /// 仅当节点自身被显式禁用、正在提交、卡片已真正终态（非外链）、或既无动作又无文案时才禁用；
+    /// 若按钮省略了 onClickAction 但有文案且卡片未终态，客户端会走兜底文字回复，绝不提前置灰不可点。
+    public static func shouldDisableButton(
+        isNodeDisabled: Bool,
+        isSubmitting: Bool,
+        isSettled: Bool,
+        isOpenURL: Bool,
+        hasExplicitAction: Bool,
+        hasNonEmptyLabel: Bool
+    ) -> Bool {
+        if isNodeDisabled || isSubmitting { return true }
+        if isSettled && !isOpenURL { return true }
+        if !hasExplicitAction && !hasNonEmptyLabel { return true }
+        return false
     }
 
     /// 后续新消息 / 新回复不再隐式作废未提交的交互卡片，恒返回空集合。

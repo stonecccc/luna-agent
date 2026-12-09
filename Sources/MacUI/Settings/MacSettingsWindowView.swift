@@ -11,7 +11,7 @@ struct MacSettingsWindowView: View {
 
     enum SettingsCategory: String, CaseIterable, Identifiable {
         case general = "通用与连接"
-        case models = "模型档位"
+        case models = "AI 模型与账号"
         case notifications = "通知与提醒"
         case about = "关于"
 
@@ -42,7 +42,7 @@ struct MacSettingsWindowView: View {
                 case .general:
                     MacSettingsGeneralPane()
                 case .models:
-                    LunaSystemModelTiersView()
+                    MacSettingsModelsPane()
                         .padding(.top, 4)
                 case .notifications:
                     LunaNotificationPreferencesView()
@@ -222,6 +222,87 @@ private struct MacSettingsGeneralPane: View {
         } catch {
             launchAtLogin = SMAppService.mainApp.status == .enabled
             launchAtLoginError = "未能修改开机自启设置，可在系统设置 → 通用 → 登录项中手动开启。"
+        }
+    }
+}
+
+private struct MacSettingsModelsPane: View {
+    private enum SubTab: String, CaseIterable, Identifiable {
+        case accountsAndKeys = "账号与密钥"
+        case modelTiers = "主力与备选模型"
+        var id: String { rawValue }
+    }
+
+    private var maus = LunaMausBotStore.shared
+    private var tiersStore = LunaSystemModelTiersStore.shared
+    @State private var activeTab: SubTab = .accountsAndKeys
+    @State private var showAddAPI = false
+    @State private var showAddAccount = false
+    @State private var showCreateBot = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Picker("模块", selection: $activeTab) {
+                    ForEach(SubTab.allCases) { tab in
+                        Text(tab.rawValue).tag(tab)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 260)
+
+                Spacer()
+
+                if activeTab == .accountsAndKeys {
+                    Button { showAddAPI = true } label: {
+                        Label("添加密钥", systemImage: "key.horizontal.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+
+                    Button { showAddAccount = true } label: {
+                        Label("新增账号", systemImage: "person.badge.plus")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+
+            Divider()
+
+            if activeTab == .accountsAndKeys {
+                Form {
+                    LunaModelSourcesSections(
+                        showAddAPI: $showAddAPI,
+                        showAddAccount: $showAddAccount,
+                        showCreateBot: $showCreateBot,
+                        showPrimaryTiersLink: false
+                    )
+                }
+                .formStyle(.grouped)
+                .task {
+                    if maus.isConfigured {
+                        async let i: Void = maus.refreshInstances()
+                        async let c: Void = maus.refreshServerConfig()
+                        async let t: Void = tiersStore.refreshIfNeeded()
+                        _ = await (i, c, t)
+                    }
+                }
+            } else {
+                LunaSystemModelTiersView()
+            }
+        }
+        .sheet(isPresented: $showAddAPI) {
+            LunaAddCustomAPISheet()
+        }
+        .sheet(isPresented: $showAddAccount) {
+            LunaAddAccountSheet()
+        }
+        .sheet(isPresented: $showCreateBot) {
+            LunaMausCreateBotSheet()
         }
     }
 }

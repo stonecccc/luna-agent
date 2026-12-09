@@ -616,7 +616,7 @@ public struct LunaWidgetCardView: View {
 
     private func resolveButtonRoles(for buttons: [LunaWidgetNode], formSubmitAction: LunaWidgetAction?) -> [WidgetButtonVisualRole] {
         var roles: [WidgetButtonVisualRole] = buttons.map { node in
-            let act = node.onClickAction ?? (node.submit == true ? formSubmitAction : nil)
+            let act = node.resolvedButtonAction(formSubmitAction: formSubmitAction)
             let style = (node.style ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             if style == "danger" { return .danger }
             if style == "primary" || node.submit == true { return .primary }
@@ -660,7 +660,7 @@ public struct LunaWidgetCardView: View {
     }
 
     private func renderButton(_ node: LunaWidgetNode, formSubmitAction: LunaWidgetAction?, visualRole: WidgetButtonVisualRole? = nil, fullWidth: Bool = true, isCapsule: Bool = false) -> some View {
-        let action = node.onClickAction ?? (node.submit == true ? formSubmitAction : nil)
+        let action = node.resolvedButtonAction(formSubmitAction: formSubmitAction)
         let role: WidgetButtonVisualRole = visualRole ?? {
             let s = (node.style ?? "").lowercased()
             if s == "danger" { return .danger }
@@ -682,7 +682,14 @@ public struct LunaWidgetCardView: View {
         let isOpenURL = action?.isOpenURL == true
         let isThisSubmitting = isSubmitting && submittingRef == ref
         let isPicked = isSettled && (serverSettled?.ref == ref || localReceipt?.label == label)
-        let isDisabled = isNodeDisabled || isSubmitting || (isSettled && !isOpenURL) || action == nil
+        let isDisabled = LunaWidgetSettledPolicyCore.shouldDisableButton(
+            isNodeDisabled: isNodeDisabled,
+            isSubmitting: isSubmitting,
+            isSettled: isSettled,
+            isOpenURL: isOpenURL,
+            hasExplicitAction: action != nil,
+            hasNonEmptyLabel: !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        )
 
         let fg: Color = isPicked
             ? LunaColors.success
@@ -1333,7 +1340,8 @@ public struct LunaWidgetCardView: View {
             let result = await LunaMausBotStore.shared.submitWidgetAction(
                 to: bot, threadId: threadId, messageId: message.id, ref: ref, label: label,
                 rev: payload?.rev, values: scopedValues, other: scopedOther,
-                extraNote: extraNoteToSend, recordedNote: trimmedNote.isEmpty ? nil : trimmedNote
+                extraNote: extraNoteToSend, recordedNote: trimmedNote.isEmpty ? nil : trimmedNote,
+                forceTextReply: action.isClientFallbackTextReply
             )
             isSubmitting = false; submittingRef = nil
             if result.ok { LunaHaptics.success(); errorNotice = nil }

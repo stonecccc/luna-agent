@@ -41,8 +41,18 @@ expect(
     "1. LunaWidgetSettledPolicyCore 不再将后续出现新消息的未提交卡片判定为 superseded"
 )
 expect(
-    policyCore.contains("normalized == \"submitted\" || normalized == \"cancelled\" || normalized == \"canceled\""),
-    "2. LunaWidgetSettledPolicyCore 仅在本地回执或后端 settled/submitted/cancelled 时锁定卡片"
+    policyCore.contains("normalized == \"submitted\"")
+        && policyCore.contains("normalized == \"answered\"")
+        && policyCore.contains("normalized == \"expired\"")
+        && policyCore.contains("normalized == \"cancelled\""),
+    "2. LunaWidgetSettledPolicyCore 仅在本地回执或后端 settled/submitted/answered/expired/cancelled 时锁定卡片"
+)
+expect(
+    policyCore.contains("public static func shouldDisableButton(")
+        && widgetModels.contains("public func resolvedButtonAction(formSubmitAction:")
+        && widgetCard.contains("LunaWidgetSettledPolicyCore.shouldDisableButton(")
+        && messagesCache.contains("forceTextReply: Bool = false"),
+    "2b. 交互卡片按钮省略 onClickAction 时走兜底文字回复，绝不提前置灰不可点"
 )
 expect(
     widgetModels.contains("public var isExplicitlySettledByServer: Bool")

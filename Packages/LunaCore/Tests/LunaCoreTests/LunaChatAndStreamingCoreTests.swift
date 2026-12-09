@@ -141,15 +141,61 @@ struct LunaChatAndStreamingCoreTests {
         // 用户本地真正提交 -> 锁定
         #expect(LunaWidgetSettledPolicyCore.isWidgetSettled(hasServerSettled: false, serverStatus: nil, hasLocalReceipt: true) == true)
 
-        // 后端明确返回 settled 或 status=submitted/cancelled/canceled -> 锁定
+        // 后端明确返回 settled 或 status=submitted/cancelled/canceled/answered/expired -> 锁定
         #expect(LunaWidgetSettledPolicyCore.isWidgetSettled(hasServerSettled: true, serverStatus: nil, hasLocalReceipt: false) == true)
         #expect(LunaWidgetSettledPolicyCore.isWidgetSettled(hasServerSettled: false, serverStatus: "submitted", hasLocalReceipt: false) == true)
         #expect(LunaWidgetSettledPolicyCore.isWidgetSettled(hasServerSettled: false, serverStatus: " SUBMITTED ", hasLocalReceipt: false) == true)
+        #expect(LunaWidgetSettledPolicyCore.isWidgetSettled(hasServerSettled: false, serverStatus: "answered", hasLocalReceipt: false) == true)
+        #expect(LunaWidgetSettledPolicyCore.isWidgetSettled(hasServerSettled: false, serverStatus: "expired", hasLocalReceipt: false) == true)
         #expect(LunaWidgetSettledPolicyCore.isWidgetSettled(hasServerSettled: false, serverStatus: "cancelled", hasLocalReceipt: false) == true)
         #expect(LunaWidgetSettledPolicyCore.isWidgetSettled(hasServerSettled: false, serverStatus: "canceled", hasLocalReceipt: false) == true)
         #expect(LunaWidgetSettledPolicyCore.isCancelled(serverStatus: "cancelled") == true)
         #expect(LunaWidgetSettledPolicyCore.isCancelled(serverStatus: "canceled") == true)
         #expect(LunaWidgetSettledPolicyCore.isCancelled(serverStatus: "submitted") == false)
+
+        // 按钮省略 onClickAction 时，只要卡片未终态且按钮有文案，绝不提前置灰不可点
+        #expect(LunaWidgetSettledPolicyCore.shouldDisableButton(
+            isNodeDisabled: false,
+            isSubmitting: false,
+            isSettled: false,
+            isOpenURL: false,
+            hasExplicitAction: false,
+            hasNonEmptyLabel: true
+        ) == false)
+        // 显式终态后非外链按钮置灰，外链按钮仍可点
+        #expect(LunaWidgetSettledPolicyCore.shouldDisableButton(
+            isNodeDisabled: false,
+            isSubmitting: false,
+            isSettled: true,
+            isOpenURL: false,
+            hasExplicitAction: false,
+            hasNonEmptyLabel: true
+        ) == true)
+        #expect(LunaWidgetSettledPolicyCore.shouldDisableButton(
+            isNodeDisabled: false,
+            isSubmitting: false,
+            isSettled: true,
+            isOpenURL: true,
+            hasExplicitAction: true,
+            hasNonEmptyLabel: true
+        ) == false)
+        // 显式 disabled=true 或无文案无动作仍禁用
+        #expect(LunaWidgetSettledPolicyCore.shouldDisableButton(
+            isNodeDisabled: true,
+            isSubmitting: false,
+            isSettled: false,
+            isOpenURL: false,
+            hasExplicitAction: true,
+            hasNonEmptyLabel: true
+        ) == true)
+        #expect(LunaWidgetSettledPolicyCore.shouldDisableButton(
+            isNodeDisabled: false,
+            isSubmitting: false,
+            isSettled: false,
+            isOpenURL: false,
+            hasExplicitAction: false,
+            hasNonEmptyLabel: false
+        ) == true)
     }
 
     @Test("三态滚动状态机：主动上滑 >16pt 瞬间脱锁，且 24~60pt 滞回带不磁吸回拉")

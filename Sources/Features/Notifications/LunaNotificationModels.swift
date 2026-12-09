@@ -620,7 +620,8 @@ public enum LunaWidgetQuickSubmitHelper {
             values: scopedValues,
             other: [:],
             extraNote: nil,
-            recordedNote: nil
+            recordedNote: nil,
+            forceTextReply: quick.action.isClientFallbackTextReply
         )
     }
 }

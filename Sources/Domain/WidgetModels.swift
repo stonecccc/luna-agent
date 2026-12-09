@@ -50,8 +50,10 @@ public struct LunaWidgetAction: Codable, Hashable, Sendable {
         self.type = type; self.payload = payload
     }
 
+    public static let clientFallbackTextReplyType = "luna_fallback_text_reply"
     public var isOpenURL: Bool { type == "open_url" }
     public var isClientOnly: Bool { ["open_url", "open_thread", "open_phone_pairing"].contains(type) }
+    public var isClientFallbackTextReply: Bool { type == Self.clientFallbackTextReplyType }
     public var openURLValue: URL? {
         guard isOpenURL, let raw = payload?["url"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
         return URL(string: raw)
@@ -310,13 +312,23 @@ public struct LunaWidgetNode: Codable, Hashable, Sendable, Identifiable {
         return found
     }
 
+    /// 解析按钮最终动作：优先显式 onClickAction / Form submit；若缺失但按钮未禁用且有文案，自动兜底为客户端文字回复，避免卡片按钮未点就置灰。
+    public func resolvedButtonAction(formSubmitAction: LunaWidgetAction?) -> LunaWidgetAction? {
+        if let onClickAction { return onClickAction }
+        if submit == true, let formSubmitAction { return formSubmitAction }
+        guard type == "Button", disabled != true else { return nil }
+        let trimmedLabel = (label ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedLabel.isEmpty else { return nil }
+        return LunaWidgetAction(type: LunaWidgetAction.clientFallbackTextReplyType)
+    }
+
     public var hasSubmittableAction: Bool {
         if let confirm, !confirm.action.isClientOnly { return true }
         var found = false
         walkWithAncestors { n, anc in
             if n.type == "Button", n.disabled != true {
-                if let act = n.onClickAction, !act.isClientOnly { found = true }
-                else if n.submit == true, let act = anc.last(where: { $0.type == "Form" })?.onSubmitAction, !act.isClientOnly { found = true }
+                let formAct = anc.last(where: { $0.type == "Form" })?.onSubmitAction
+                if let act = n.resolvedButtonAction(formSubmitAction: formAct), !act.isClientOnly { found = true }
             } else if n.type == "ListViewItem", let act = n.onClickAction, !act.isClientOnly {
                 found = true
             }
@@ -363,7 +375,8 @@ public struct LunaWidgetNode: Codable, Hashable, Sendable, Identifiable {
         walkWithAncestors { n, anc in
             guard n.disabled != true else { return }
             if n.type == "Button" {
-                let act = n.onClickAction ?? (n.submit == true ? anc.last(where: { $0.type == "Form" })?.onSubmitAction : nil)
+                let formAct = anc.last(where: { $0.type == "Form" })?.onSubmitAction
+                let act = n.resolvedButtonAction(formSubmitAction: formAct)
                 guard let act, !act.isClientOnly else { return }
                 let rawLabel = n.label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let label = rawLabel.isEmpty ? "确认" : rawLabel
