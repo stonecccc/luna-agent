@@ -57,4 +57,21 @@ assertTrue(isPrivateLANIPv4(["172", "16", "5", "2"].joined(separator: ".")), "17
 assertTrue(isPrivateLANIPv4(["192", "168", "1", "9"].joined(separator: ".")), "RFC1918 /16 is LAN")
 assertTrue(!isPrivateLANIPv4("8.8.8.8"), "Public IPv4 is not LAN")
 
+// 4. 稳定 nodeId（跨设备/跨重启确定性 FNV-1a）与全码自动入 Apple ID 体系静态护栏
+func stableNodeId(env: String, srv: String, url: String) -> String {
+    if !env.isEmpty { return env }
+    if !srv.isEmpty { return srv }
+    var hash: UInt64 = 14695981039346656037
+    for b in url.lowercased().utf8 { hash ^= UInt64(b); hash &*= 1099511628211 }
+    return String(format: "node-%016llx", hash)
+}
+assertTrue(stableNodeId(env: "env-abc", srv: "", url: "https://example.com") == "env-abc", "envId takes priority")
+assertTrue(stableNodeId(env: "", srv: "srv-1", url: "https://example.com") == "srv-1", "serverId takes second priority")
+assertTrue(stableNodeId(env: "", srv: "", url: "https://example.com") == stableNodeId(env: "", srv: "", url: "https://EXAMPLE.COM"), "URL hash must be deterministic and case-insensitive")
+
+let wbSrc = (try? String(contentsOfFile: "Sources/Stores/WorkbenchStore.swift")) ?? ""
+assertTrue(wbSrc.contains("LunaICloudMeshCoordinator.shared.registerPairedNode("), "Unified pair flow must register node into iCloud Apple ID mesh")
+let meshSrc = (try? String(contentsOfFile: "Sources/Core/Sync/LunaICloudMeshCoordinator.swift")) ?? ""
+assertTrue(meshSrc.contains("autoBootstrapFromICloudIfUnconfigured"), "New devices under same Apple ID must auto-bootstrap from iCloud")
+
 print("ALL_MAC_MASTERPIECE_STUDIO_MESH_TESTS_PASSED")

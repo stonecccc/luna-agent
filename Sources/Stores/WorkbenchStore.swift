@@ -375,26 +375,52 @@ final class LunaStore {
         }
 
         if parsed.requiresOneTimeRedemption {
-            // v3 / openmausbot 已经由 /api/auth/pair 实时验证并换得单设备长期 Token，直接触发后台同步并秒进主界面
+            // v3 / openmausbot 已经由 /api/auth/pair 实时验证并换得单设备长期 Token，直接加入当前 Apple ID 的 iCloud 多节点体系并秒进主界面
+            let syncedRecord = LunaICloudMeshCoordinator.shared.registerPairedNode(
+                displayName: resolvedHostName,
+                serverEnvironmentId: nextAPI.serverEnvironmentId,
+                directConnectServerId: nextAPI.directConnectServerId,
+                certFingerprint: nextAPI.directConnectCertFingerprint,
+                endpoints: nextAPI.mausBotEndpoints,
+                primaryURL: nextAPI.mausBotURL,
+                token: nextAPI.mausBotToken,
+                e2eePublicKey: parsed.e2eePubKey
+            )
             onStage?(.succeeded(fingerprint: e2eePinnedFingerprint))
             LunaEndpointRouter.shared.startMonitoringIfNeeded()
             Task { await AppSyncCoordinator.shared.syncAll(trigger: .manualReconnect, store: self) }
             LunaOnboardingState.shared.markCompleted()
             selectedTab = .inbox
-            let msg = e2eePinnedFingerprint.map { "直连成功！已启用端到端加密（安全码 \($0)）。" } ?? "直连成功！现在可以直接和助手聊天了。"
-            return PairApplyOutcome(ok: true, message: msg, userError: nil, hostName: resolvedHostName, fingerprint: e2eePinnedFingerprint)
+            let cloudSuffix = (syncedRecord != nil && LunaICloudMeshCoordinator.shared.isICloudReady)
+                ? "已自动加入你的 Apple 账号，其他设备无需重复扫码。"
+                : ""
+            let baseMsg = e2eePinnedFingerprint.map { "直连成功！已启用端到端加密（安全码 \($0)）。" } ?? "直连成功！现在可以直接和助手聊天了。"
+            return PairApplyOutcome(ok: true, message: baseMsg + cloudSuffix, userError: nil, hostName: resolvedHostName, fingerprint: e2eePinnedFingerprint)
         }
 
         let tok = nextAPI.mausBotToken.isEmpty ? LunaMausBotStore.shared.resolvedToken : nextAPI.mausBotToken
         let testRes = await LunaMausBotStore.shared.testConnection(baseURL: nextAPI.mausBotURL, token: tok)
         if testRes.ok {
+            let syncedRecord = LunaICloudMeshCoordinator.shared.registerPairedNode(
+                displayName: resolvedHostName,
+                serverEnvironmentId: nextAPI.serverEnvironmentId,
+                directConnectServerId: nextAPI.directConnectServerId,
+                certFingerprint: nextAPI.directConnectCertFingerprint,
+                endpoints: nextAPI.mausBotEndpoints,
+                primaryURL: nextAPI.mausBotURL,
+                token: tok,
+                e2eePublicKey: parsed.e2eePubKey
+            )
             onStage?(.succeeded(fingerprint: e2eePinnedFingerprint))
             LunaEndpointRouter.shared.startMonitoringIfNeeded()
             Task { await AppSyncCoordinator.shared.syncAll(trigger: .manualReconnect, store: self) }
             LunaOnboardingState.shared.markCompleted()
             selectedTab = .inbox
-            let msg = e2eePinnedFingerprint.map { "直连成功！已启用端到端加密（安全码 \($0)）。" } ?? "直连成功！现在可以直接和助手聊天了。"
-            return PairApplyOutcome(ok: true, message: msg, userError: nil, hostName: resolvedHostName, fingerprint: e2eePinnedFingerprint)
+            let cloudSuffix = (syncedRecord != nil && LunaICloudMeshCoordinator.shared.isICloudReady)
+                ? "已自动加入你的 Apple 账号，其他设备无需重复扫码。"
+                : ""
+            let baseMsg = e2eePinnedFingerprint.map { "直连成功！已启用端到端加密（安全码 \($0)）。" } ?? "直连成功！现在可以直接和助手聊天了。"
+            return PairApplyOutcome(ok: true, message: baseMsg + cloudSuffix, userError: nil, hostName: resolvedHostName, fingerprint: e2eePinnedFingerprint)
         }
         let fallbackErr = LunaErrorCatalog.map(
             hasOnlyLocalEndpoints: parsed.endpoints.allSatisfy { $0.kind.isLocalNetwork },
