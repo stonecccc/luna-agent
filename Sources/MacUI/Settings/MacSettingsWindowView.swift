@@ -7,10 +7,12 @@ import SwiftUI
 
 struct MacSettingsWindowView: View {
     @Environment(LunaStore.self) private var store
+    @Bindable private var router = AppRouter.shared
     @State private var selectedCategory: SettingsCategory? = .general
 
     enum SettingsCategory: String, CaseIterable, Identifiable {
         case general = "通用与连接"
+        case mesh = "我的主机节点"
         case models = "AI 模型与账号"
         case notifications = "通知与提醒"
         case about = "关于"
@@ -20,6 +22,7 @@ struct MacSettingsWindowView: View {
         var icon: String {
             switch self {
             case .general: return "link.circle"
+            case .mesh: return "desktopcomputer.and.macbook"
             case .models: return "cpu"
             case .notifications: return "bell.badge"
             case .about: return "info.circle"
@@ -30,17 +33,25 @@ struct MacSettingsWindowView: View {
     var body: some View {
         NavigationSplitView {
             List(SettingsCategory.allCases, selection: $selectedCategory) { cat in
-                Label(cat.rawValue, systemImage: cat.icon)
-                    .font(.system(size: 13))
-                    .tag(cat)
+                Label {
+                    Text(cat.rawValue)
+                        .font(MacTypography.sidebarRow)
+                } icon: {
+                    Image(systemName: cat.icon)
+                        .font(.system(size: MacIconSize.sidebar, weight: .medium))
+                }
+                .padding(.vertical, 3)
+                .tag(cat)
             }
             .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 170, ideal: 184, max: 200)
+            .navigationSplitViewColumnWidth(min: 192, ideal: 206, max: 228)
         } detail: {
             Group {
                 switch selectedCategory ?? .general {
                 case .general:
                     MacSettingsGeneralPane()
+                case .mesh:
+                    LunaMeshNodesManagementView()
                 case .models:
                     MacSettingsModelsPane()
                         .padding(.top, 4)
@@ -55,7 +66,23 @@ struct MacSettingsWindowView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .navigationSplitViewStyle(.balanced)
-        .frame(minWidth: 680, idealWidth: 720, minHeight: 500, idealHeight: 540)
+        .frame(minWidth: 740, idealWidth: 800, minHeight: 560, idealHeight: 620)
+        .onAppear { applyPendingSectionIfNeeded() }
+        .onChange(of: router.pendingMacSettingsSection) { _, _ in
+            applyPendingSectionIfNeeded()
+        }
+    }
+
+    private func applyPendingSectionIfNeeded() {
+        guard let target = router.pendingMacSettingsSection else { return }
+        router.pendingMacSettingsSection = nil
+        switch target {
+        case "models": selectedCategory = .models
+        case "mesh": selectedCategory = .mesh
+        case "notifications": selectedCategory = .notifications
+        case "about": selectedCategory = .about
+        default: selectedCategory = .general
+        }
     }
 }
 
@@ -96,32 +123,34 @@ private struct MacSettingsGeneralPane: View {
     var body: some View {
         Form {
             Section("电脑连接与配对") {
-                HStack(spacing: 12) {
+                HStack(spacing: 14) {
                     Image(systemName: maus.isConnected ? "checkmark.circle.fill" : "exclamationmark.circle")
-                        .font(.system(size: 22))
+                        .font(.system(size: 24))
                         .foregroundStyle(maus.isConnected ? MacNativeColors.systemGreen : MacNativeColors.systemOrange)
 
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 3) {
                         Text(connectionStatusTitle)
-                            .font(.system(size: 13.5, weight: .semibold))
+                            .font(MacTypography.sectionTitle)
                         Text(maus.isConnected ? "当前线路：\(endpointRouter.activeChannelBadgeText) · \(maus.bots.count) 位助手在线" : "粘贴主控电脑密钥或显示本机配对码即可连接")
-                            .font(.system(size: 12))
+                            .font(MacTypography.cardSubtitle)
                             .foregroundStyle(MacNativeColors.secondaryLabel)
                     }
                     Spacer()
                 }
-                .padding(.vertical, 2)
+                .padding(.vertical, 4)
 
-                HStack(spacing: 8) {
+                HStack(spacing: 10) {
                     Button("显示本机配对码") {
                         showPairQRCode = true
                     }
                     .buttonStyle(.borderedProminent)
+                    .controlSize(.regular)
 
                     Button("粘贴连接密钥") {
                         showPastePairKey = true
                     }
                     .buttonStyle(.bordered)
+                    .controlSize(.regular)
 
                     Button {
                         guard !isRefreshing else { return }
@@ -135,14 +164,62 @@ private struct MacSettingsGeneralPane: View {
                         Text(isRefreshing ? "刷新中…" : "刷新状态")
                     }
                     .buttonStyle(.bordered)
+                    .controlSize(.regular)
                     .disabled(isRefreshing)
                 }
 
                 if let feedbackText {
                     Text(feedbackText)
-                        .font(.system(size: 11.5))
+                        .font(MacTypography.metadata)
                         .foregroundStyle(MacNativeColors.secondaryLabel)
                 }
+            }
+
+            Section("界面与阅读字号") {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text("阅读字号档位")
+                            .font(MacTypography.controlLabel)
+                        Spacer()
+                        Text("\(Int((router.macFontScale * 100).rounded()))%")
+                            .font(MacTypography.badge)
+                            .foregroundStyle(MacNativeColors.secondaryLabel)
+                    }
+
+                    Picker("阅读字号", selection: Binding(
+                        get: { router.macFontSizePreset },
+                        set: { router.macFontSizePreset = $0 }
+                    )) {
+                        ForEach(MacFontSizePreset.allCases) { preset in
+                            Text(preset.title).tag(preset)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+
+                    Text("也可随时按 ⌘+ / ⌘- 微调，⌘0 恢复标准")
+                        .font(MacTypography.metadata)
+                        .foregroundStyle(MacNativeColors.secondaryLabel)
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("这是实时阅读字号预览：全站对话、侧栏与看板都会一起舒适放大。")
+                            .font(MacTypography.body)
+                            .lineSpacing(MacSpacing.bodyLineSpacing)
+                            .foregroundStyle(MacNativeColors.label)
+                        Text("辅助说明与时间标签预览 · 始终保持清晰易读")
+                            .font(MacTypography.metadata)
+                            .foregroundStyle(MacNativeColors.secondaryLabel)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .background(MacNativeColors.controlSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(MacNativeColors.separator.opacity(0.55), lineWidth: 0.5)
+                    )
+                }
+                .padding(.vertical, 4)
             }
 
             Section("桌面习惯") {
@@ -150,9 +227,11 @@ private struct MacSettingsGeneralPane: View {
                     get: { launchAtLogin },
                     set: { enable in setLaunchAtLogin(enable) }
                 ))
+                .font(MacTypography.controlLabel)
+
                 if let launchAtLoginError {
                     Text(launchAtLoginError)
-                        .font(.system(size: 11.5))
+                        .font(MacTypography.metadata)
                         .foregroundStyle(MacNativeColors.systemOrange)
                 }
 
@@ -160,53 +239,38 @@ private struct MacSettingsGeneralPane: View {
                     Text("回车 (↩) 发送 · Shift+回车 换行").tag(true)
                     Text("Command+回车 (⌘↩) 发送 · 回车换行").tag(false)
                 }
-
-                HStack {
-                    Text("对话阅读字号")
-                    Spacer()
-                    Text("\(Int((router.macFontScale * 100).rounded()))%")
-                        .font(.system(size: 12).monospacedDigit())
-                        .foregroundStyle(MacNativeColors.secondaryLabel)
-                    Button("缩小") { router.zoomOutMacFont() }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    Button("还原") { router.resetMacFontScale() }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    Button("放大") { router.zoomInMacFont() }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                }
             }
 
-            Section("多设备同步") {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("iCloud 跨设备配置同步")
-                        Text("已开启跨设备配置自动同步")
-                            .font(.system(size: 11.5))
+            Section("多设备同步（iCloud 隐形账号）") {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("iCloud 跨设备配置与主机节点自动同步")
+                            .font(MacTypography.controlLabel)
+                        Text(iCloudSync.statusSubtitle)
+                            .font(MacTypography.metadata)
                             .foregroundStyle(MacNativeColors.secondaryLabel)
                     }
                     Spacer()
                     Button("立即同步") {
+                        iCloudSync.syncNow(reason: "mac-settings-manual")
                         Task { await AppSyncCoordinator.shared.syncAll(trigger: .manualReconnect, store: store) }
                     }
                     .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .controlSize(.regular)
                 }
             }
         }
         .formStyle(.grouped)
         .sheet(isPresented: $showPairQRCode) {
             LunaPairQRCodeSheet()
-                .frame(width: 420, height: 480)
+                .frame(width: 640, height: 460)
         }
         .sheet(isPresented: $showPastePairKey) {
             LunaPastePairKeySheet(onConnected: {
                 showPastePairKey = false
                 Task { await AppSyncCoordinator.shared.syncAll(trigger: .manualReconnect, store: store) }
             })
-            .frame(width: 420, height: 320)
+            .frame(width: 480, height: 360)
         }
     }
 
@@ -302,7 +366,7 @@ private struct MacSettingsModelsPane: View {
             LunaAddAccountSheet()
         }
         .sheet(isPresented: $showCreateBot) {
-            LunaMausCreateBotSheet()
+            MacCreateBotSheet()
         }
     }
 }
@@ -320,7 +384,7 @@ private struct MacSettingsAboutPane: View {
                 LabeledContent("应用版本", value: appVersion)
                 LabeledContent("系统平台", value: "macOS 原生桌面端")
                 Text("关闭主窗口后会自动常驻顶部菜单栏，随时通过 ⌘K 快速唤起对话或任务。")
-                    .font(.system(size: 12))
+                    .font(MacTypography.metadata)
                     .foregroundStyle(MacNativeColors.secondaryLabel)
             }
         }

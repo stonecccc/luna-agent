@@ -1,0 +1,497 @@
+import Darwin
+import Foundation
+import Network
+import Observation
+
+// MARK: - iCloud 私有库多节点注册表 + 动态 IPv6 自动同步协调器（0 注册 · 0 服务器成本 · 100% Apple ID 隐私隔离）
+
+public struct LunaICloudMeshNodeRecord: Codable, Hashable, Identifiable, Sendable {
+    public var id: String { nodeId }
+    public var nodeId: String
+    public var displayName: String
+    public var platform: String
+    public var serverEnvironmentId: String
+    public var certFingerprint: String
+    public var endpoints: [LunaMeshNodeEndpoint]
+    public var relayNodePath: String?
+    public var updatedAt: TimeInterval
+    public var isPrimary: Bool
+
+    public init(
+        nodeId: String,
+        displayName: String,
+        platform: String,
+        serverEnvironmentId: String = "",
+        certFingerprint: String = "",
+        endpoints: [LunaMeshNodeEndpoint] = [],
+        relayNodePath: String? = nil,
+        updatedAt: TimeInterval = Date().timeIntervalSince1970,
+        isPrimary: Bool = false
+    ) {
+        self.nodeId = nodeId
+        self.displayName = displayName
+        self.platform = platform
+        self.serverEnvironmentId = serverEnvironmentId
+        self.certFingerprint = certFingerprint
+        self.endpoints = endpoints
+        self.relayNodePath = relayNodePath
+        self.updatedAt = updatedAt
+        self.isPrimary = isPrimary
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case nodeId, displayName, platform, serverEnvironmentId, certFingerprint, endpoints, relayNodePath, updatedAt, isPrimary
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.nodeId = (try? c.decodeIfPresent(String.self, forKey: .nodeId)) ?? ""
+        self.displayName = (try? c.decodeIfPresent(String.self, forKey: .displayName)) ?? "我的主机"
+        self.platform = (try? c.decodeIfPresent(String.self, forKey: .platform)) ?? "macos"
+        self.serverEnvironmentId = (try? c.decodeIfPresent(String.self, forKey: .serverEnvironmentId)) ?? ""
+        self.certFingerprint = (try? c.decodeIfPresent(String.self, forKey: .certFingerprint)) ?? ""
+        self.endpoints = (try? c.decodeIfPresent([LunaMeshNodeEndpoint].self, forKey: .endpoints)) ?? []
+        self.relayNodePath = try? c.decodeIfPresent(String.self, forKey: .relayNodePath)
+        self.updatedAt = (try? c.decodeIfPresent(TimeInterval.self, forKey: .updatedAt)) ?? 0
+        self.isPrimary = (try? c.decodeIfPresent(Bool.self, forKey: .isPrimary)) ?? false
+    }
+
+    public var dynamicIPv6Endpoints: [LunaMeshNodeEndpoint] {
+        endpoints.filter { $0.kindRaw.contains("ipv6") }
+    }
+
+    public var lanEndpoints: [LunaMeshNodeEndpoint] {
+        endpoints.filter { $0.kindRaw == "lan" || $0.kindRaw == "lan_direct" || $0.kindRaw == "bonjour" }
+    }
+}
+
+public struct LunaICloudMeshEnvelope: Codable, Hashable, Sendable {
+    public var schemaVersion: Int
+    public var updatedAt: TimeInterval
+    public var nodes: [LunaICloudMeshNodeRecord]
+
+    public init(schemaVersion: Int = 1, updatedAt: TimeInterval = Date().timeIntervalSince1970, nodes: [LunaICloudMeshNodeRecord] = []) {
+        self.schemaVersion = schemaVersion
+        self.updatedAt = updatedAt
+        self.nodes = nodes
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion, updatedAt, nodes
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.schemaVersion = (try? c.decodeIfPresent(Int.self, forKey: .schemaVersion)) ?? 1
+        self.updatedAt = (try? c.decodeIfPresent(TimeInterval.self, forKey: .updatedAt)) ?? 0
+        self.nodes = (try? c.decodeIfPresent([LunaICloudMeshNodeRecord].self, forKey: .nodes)) ?? []
+    }
+}
+
+// MARK: - 纯逻辑 IPv4 / 全局单播动态 IPv6 地址采集与校验（跨端可单测）
+
+public enum LunaLocalNetworkAddressCollector {
+    public struct CollectedAddresses: Equatable, Sendable {
+        public let lanIPv4: [String]
+        public let globalIPv6: [String]
+    }
+
+    /// 过滤出合法全局单播 IPv6（2000::/3），排除链路本地 fe80::、ULA fc00::/fd00::、回环 ::1 与多播 ff00::
+    public static func isGlobalUnicastIPv6(_ raw: String) -> Bool {
+        let cleaned = raw.split(separator: "%").first.map(String.init)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        guard cleaned.contains(":"), cleaned != "::1", !cleaned.hasPrefix("::") else { return false }
+        var addr = in6_addr()
+        guard inet_pton(AF_INET6, cleaned, &addr) == 1 else { return false }
+        let firstByte = withUnsafeBytes(of: &addr) { $0[0] }
+        // 全局单播 2000::/3 => 高 3 位为 001 (0x20...0x3F)
+        return (firstByte & 0xE0) == 0x20
+    }
+
+    /// 过滤 RFC1918 私有局域网 IPv4
+    public static func isPrivateLANIPv4(_ raw: String) -> Bool {
+        let parts = raw.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ".")
+        guard parts.count == 4,
+              let a = Int(parts[0]), let b = Int(parts[1]), let c = Int(parts[2]), let d = Int(parts[3]),
+              (0...255).contains(a), (0...255).contains(b), (0...255).contains(c), (0...255).contains(d) else {
+            return false
+        }
+        if a == 10 { return true }
+        if a == 172 && (16...31).contains(b) { return true }
+        if a == 192 && b == 168 { return true }
+        return false
+    }
+
+    /// 枚举当前设备全部有效局域网 IPv4 与全局单播动态 IPv6
+    public static func collectCurrentAddresses() -> CollectedAddresses {
+        var ifaddrPtr: UnsafeMutablePointer<ifaddrs>? = nil
+        guard getifaddrs(&ifaddrPtr) == 0, let firstAddr = ifaddrPtr else {
+            return CollectedAddresses(lanIPv4: [], globalIPv6: [])
+        }
+        defer { freeifaddrs(ifaddrPtr) }
+
+        var ipv4List: [String] = []
+        var ipv6List: [String] = []
+        var seen4: Set<String> = []
+        var seen6: Set<String> = []
+
+        var ptr: UnsafeMutablePointer<ifaddrs>? = firstAddr
+        while let current = ptr {
+            let flags = Int32(current.pointee.ifa_flags)
+            let isUp = (flags & IFF_UP) != 0
+            let isRunning = (flags & IFF_RUNNING) != 0
+            let isLoopback = (flags & IFF_LOOPBACK) != 0
+            if isUp && isRunning && !isLoopback, let sa = current.pointee.ifa_addr {
+                let family = sa.pointee.sa_family
+                var hostBuffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                if family == UInt8(AF_INET) {
+                    if getnameinfo(sa, socklen_t(sa.pointee.sa_len), &hostBuffer, socklen_t(hostBuffer.count), nil, 0, NI_NUMERICHOST) == 0 {
+                        let ip = String(cString: hostBuffer)
+                        if isPrivateLANIPv4(ip), seen4.insert(ip).inserted {
+                            ipv4List.append(ip)
+                        }
+                    }
+                } else if family == UInt8(AF_INET6) {
+                    if getnameinfo(sa, socklen_t(sa.pointee.sa_len), &hostBuffer, socklen_t(hostBuffer.count), nil, 0, NI_NUMERICHOST) == 0 {
+                        let raw = String(cString: hostBuffer)
+                        let ip = raw.split(separator: "%").first.map(String.init) ?? raw
+                        if isGlobalUnicastIPv6(ip), seen6.insert(ip).inserted {
+                            ipv6List.append(ip)
+                        }
+                    }
+                }
+            }
+            ptr = current.pointee.ifa_next
+        }
+        return CollectedAddresses(lanIPv4: ipv4List, globalIPv6: ipv6List)
+    }
+
+    /// 合并动态采集的局域网 IPv4 / 全局单播 IPv6 到既有节点端点列表中（保留原有公网/中继端点，刷新最新动态地址）
+    public static func mergeDynamicEndpoints(
+        existing: [LunaMeshNodeEndpoint],
+        lanIPv4: [String],
+        globalIPv6: [String],
+        scheme: String,
+        port: Int?,
+        certFingerprint: String?
+    ) -> [LunaMeshNodeEndpoint] {
+        let portSuffix: String = {
+            guard let port, port > 0, port != 80, port != 443 else { return "" }
+            return ":\(port)"
+        }()
+        let cleanScheme = (scheme == "http" || scheme == "https") ? scheme : "https"
+        let ipv6Scheme = "https"
+
+        var result: [LunaMeshNodeEndpoint] = []
+        var seen: Set<String> = []
+
+        for ip in lanIPv4.prefix(2) {
+            let url = "\(cleanScheme)://\(ip)\(portSuffix)"
+            if seen.insert(url.lowercased()).inserted {
+                result.append(LunaMeshNodeEndpoint(kindRaw: "lan", url: url, priority: 10, certFingerprint: certFingerprint))
+            }
+        }
+        for ip6 in globalIPv6.prefix(2) {
+            let url = "\(ipv6Scheme)://[\(ip6)]\(portSuffix)"
+            if seen.insert(url.lowercased()).inserted {
+                result.append(LunaMeshNodeEndpoint(kindRaw: "ipv6_direct", url: url, priority: 20, certFingerprint: certFingerprint))
+            }
+        }
+        for ep in existing {
+            let low = ep.url.lowercased()
+            if ep.kindRaw == "ipv6_direct" && !globalIPv6.isEmpty { continue }
+            if seen.insert(low).inserted {
+                result.append(ep)
+            }
+        }
+        return result.sorted { $0.priority < $1.priority }
+    }
+}
+
+// MARK: - iCloud 隐形多节点与动态 IPv6 同步服务
+
+@MainActor
+@Observable
+public final class LunaICloudMeshCoordinator {
+    public static let shared = LunaICloudMeshCoordinator()
+    public static let kvStoreMeshKey = "luna.icloud.mesh.nodes.v1"
+
+    public private(set) var syncedNodes: [LunaICloudMeshNodeRecord] = []
+    public private(set) var activeNodeId: String? = nil
+    public private(set) var lastMeshSyncedAt: Date? = nil
+    public private(set) var detectedGlobalIPv6: String? = nil
+    public private(set) var statusNote: String = ""
+
+    @ObservationIgnored private var didStart = false
+    @ObservationIgnored private var pathMonitor: NWPathMonitor? = nil
+    @ObservationIgnored private var ipv6DebounceTask: Task<Void, Never>? = nil
+
+    private init() {
+        self.activeNodeId = AppConfigStore.shared.config.mesh.activeNodeId
+    }
+
+    public var isICloudReady: Bool {
+        FileManager.default.ubiquityIdentityToken != nil && LunaICloudSyncService.shared.isSyncEnabled
+    }
+
+    public func startIfNeeded() {
+        guard !didStart else { return }
+        didStart = true
+
+        pullFromICloud()
+        registerCurrentNodeIfConfigured(publishToCloud: true)
+
+        #if os(macOS)
+        startNetworkPathMonitor()
+        #endif
+    }
+
+    /// Mac 端监听网络/IPv6 变化：变化后 1.5 秒防抖自动刷新局域网与全局动态 IPv6 并写入 iCloud 私有库
+    #if os(macOS)
+    private func startNetworkPathMonitor() {
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            guard path.status == .satisfied else { return }
+            Task { @MainActor [weak self] in
+                self?.scheduleDynamicAddressPublish()
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "ai.luna.agent.mesh.netmonitor", qos: .utility))
+        pathMonitor = monitor
+        scheduleDynamicAddressPublish()
+    }
+
+    public func scheduleDynamicAddressPublish() {
+        ipv6DebounceTask?.cancel()
+        ipv6DebounceTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(1500))
+            guard !Task.isCancelled, let self else { return }
+            self.registerCurrentNodeIfConfigured(publishToCloud: true)
+        }
+    }
+    #endif
+
+    /// 将当前已配对或本机运行的节点登记进多节点列表（并同步到 iCloud 私有库 + iCloud 钥匙串）
+    public func registerCurrentNodeIfConfigured(publishToCloud: Bool = true) {
+        let configStore = AppConfigStore.shared
+        let maus = LunaMausBotStore.shared
+        let api = configStore.config.api
+        let rawBase = APIClient.trimBaseURL(maus.baseURL.isEmpty ? configStore.mausBotURL : maus.baseURL)
+        guard !rawBase.isEmpty else { return }
+
+        let parsedURL = URL(string: rawBase)
+        let nodeId: String = {
+            if !api.serverEnvironmentId.isEmpty { return api.serverEnvironmentId }
+            if !api.directConnectServerId.isEmpty { return api.directConnectServerId }
+            if let existing = configStore.config.mesh.activeNodeId, !existing.isEmpty { return existing }
+            return "node-\(abs(rawBase.lowercased().hashValue))"
+        }()
+
+        let defaultDisplayName: String = {
+            #if os(macOS)
+            if let name = Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+                return name
+            }
+            return "我的 Mac 主机"
+            #else
+            return configStore.config.profileName.isEmpty ? "我的主控主机" : configStore.config.profileName
+            #endif
+        }()
+
+        let platform: String = {
+            #if os(macOS)
+            return LunaAPIConfig.isLoopbackURL(rawBase) ? "macos" : "server"
+            #else
+            return "server"
+            #endif
+        }()
+
+        var endpoints: [LunaMeshNodeEndpoint] = api.mausBotEndpoints.compactMap { ep in
+            let clean = APIClient.trimBaseURL(ep.url)
+            guard !clean.isEmpty, !LunaAPIConfig.isLoopbackURL(clean) else { return nil }
+            return LunaMeshNodeEndpoint(
+                kindRaw: ep.kind.rawValue,
+                url: clean,
+                priority: ep.priority,
+                certFingerprint: ep.certFingerprint ?? (api.directConnectCertFingerprint.isEmpty ? nil : api.directConnectCertFingerprint)
+            )
+        }
+        if !LunaAPIConfig.isLoopbackURL(rawBase), !endpoints.contains(where: { $0.url.caseInsensitiveCompare(rawBase) == .orderedSame }) {
+            endpoints.append(LunaMeshNodeEndpoint(kindRaw: "public", url: rawBase, priority: 40, certFingerprint: api.directConnectCertFingerprint.isEmpty ? nil : api.directConnectCertFingerprint))
+        }
+
+        #if os(macOS)
+        // Mac 端自动采集最新局域网 IPv4 + 全局单播动态 IPv6，写回用户自己的 iCloud 私有库
+        let collected = LunaLocalNetworkAddressCollector.collectCurrentAddresses()
+        detectedGlobalIPv6 = collected.globalIPv6.first
+        let isLocalHost = LunaAPIConfig.isLoopbackURL(rawBase) || platform == "macos"
+        if isLocalHost && (!collected.lanIPv4.isEmpty || !collected.globalIPv6.isEmpty) {
+            endpoints = LunaLocalNetworkAddressCollector.mergeDynamicEndpoints(
+                existing: endpoints,
+                lanIPv4: collected.lanIPv4,
+                globalIPv6: collected.globalIPv6,
+                scheme: parsedURL?.scheme ?? "https",
+                port: parsedURL?.port,
+                certFingerprint: api.directConnectCertFingerprint.isEmpty ? nil : api.directConnectCertFingerprint
+            )
+        }
+        #endif
+
+        let token = maus.resolvedToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !token.isEmpty {
+            LunaKeychain.saveNodeToken(token, nodeId: nodeId)
+        }
+
+        let record = LunaICloudMeshNodeRecord(
+            nodeId: nodeId,
+            displayName: defaultDisplayName,
+            platform: platform,
+            serverEnvironmentId: api.serverEnvironmentId,
+            certFingerprint: api.directConnectCertFingerprint,
+            endpoints: endpoints,
+            relayNodePath: nil,
+            updatedAt: Date().timeIntervalSince1970,
+            isPrimary: true
+        )
+
+        upsertNodeLocally(record)
+        activeNodeId = nodeId
+        if publishToCloud {
+            pushToICloud()
+        }
+    }
+
+    /// 从 iCloud 私有库拉取全部同 Apple ID 下的主机节点与最新动态 IPv6 地址，自动喂入三级竞速直连
+    public func pullFromICloud() {
+        guard isICloudReady else { return }
+        let kv = NSUbiquitousKeyValueStore.default
+        kv.synchronize()
+        guard let data = kv.data(forKey: Self.kvStoreMeshKey),
+              let envelope = try? JSONDecoder().decode(LunaICloudMeshEnvelope.self, from: data) else {
+            return
+        }
+
+        var mergedById = Dictionary(uniqueKeysWithValues: syncedNodes.map { ($0.nodeId, $0) })
+        for remote in envelope.nodes where !remote.nodeId.isEmpty {
+            if let local = mergedById[remote.nodeId] {
+                if remote.updatedAt >= local.updatedAt {
+                    mergedById[remote.nodeId] = remote
+                }
+            } else {
+                mergedById[remote.nodeId] = remote
+            }
+        }
+        let sorted = mergedById.values.sorted { lhs, rhs in
+            if lhs.nodeId == activeNodeId { return true }
+            if rhs.nodeId == activeNodeId { return false }
+            return lhs.updatedAt > rhs.updatedAt
+        }
+        syncedNodes = sorted
+        lastMeshSyncedAt = Date()
+        syncNodesIntoAppConfig(sorted)
+        statusNote = sorted.isEmpty ? "当前还没有发现其他主机" : "已通过 Apple 账号自动同步 \(sorted.count) 台主机"
+    }
+
+    public func pushToICloud() {
+        guard isICloudReady else { return }
+        let envelope = LunaICloudMeshEnvelope(
+            schemaVersion: 1,
+            updatedAt: Date().timeIntervalSince1970,
+            nodes: Array(syncedNodes.prefix(12))
+        )
+        guard let data = try? JSONEncoder().encode(envelope), data.count <= 32 * 1024 else { return }
+        let kv = NSUbiquitousKeyValueStore.default
+        kv.set(data, forKey: Self.kvStoreMeshKey)
+        kv.synchronize()
+        lastMeshSyncedAt = Date()
+    }
+
+    /// 一键切换到目标主机节点（自动从本机/iCloud 钥匙串取密钥，切通三级竞速并拉取该主机全部机器人）
+    func switchToNode(_ node: LunaICloudMeshNodeRecord, store: LunaStore) async -> (ok: Bool, message: String) {
+        let token = LunaKeychain.loadNodeToken(nodeId: node.nodeId, fallbackToLegacy: node.isPrimary) ?? ""
+        guard !token.isEmpty else {
+            return (false, "这台主机的连接密钥还未同步过来，请稍等片刻或扫码添加一次。")
+        }
+
+        let sortedEndpoints = node.endpoints.sorted { $0.priority < $1.priority }
+        guard let primaryURL = sortedEndpoints.first?.url, !primaryURL.isEmpty else {
+            return (false, "这台主机还没有可用的连接地址，请先在主机端打开 Luna Agent。")
+        }
+
+        let candidates: [LunaEndpointCandidate] = sortedEndpoints.map { ep in
+            let kind = LunaEndpointKind(rawValue: ep.kindRaw) ?? (ep.kindRaw.contains("ipv6") ? .ipv6Direct : (ep.kindRaw.contains("lan") ? .lan : .publicEndpoint))
+            return LunaEndpointCandidate(kind: kind, url: ep.url, priority: ep.priority, certFingerprint: ep.certFingerprint)
+        }
+
+        var cfg = AppConfigStore.shared.config
+        cfg.api.mausBotURL = primaryURL
+        cfg.api.mausBotEndpoints = candidates
+        cfg.api.serverEnvironmentId = node.serverEnvironmentId
+        cfg.api.directConnectCertFingerprint = node.certFingerprint
+        cfg.mesh.activeNodeId = node.nodeId
+        AppConfigStore.shared.config = cfg
+        _ = AppConfigStore.shared.save(message: "已切换到主机「\(node.displayName)」")
+
+        LunaKeychain.saveMausBotToken(token)
+        activeNodeId = node.nodeId
+
+        LunaMausBotStore.shared.reloadConfigFromPersistence()
+        await AppSyncCoordinator.shared.syncAll(trigger: .manualReconnect, store: store)
+        return (true, "已切换到「\(node.displayName)」")
+    }
+
+    public func removeNode(_ nodeId: String) {
+        syncedNodes.removeAll { $0.nodeId == nodeId }
+        LunaKeychain.revokeNodeCredentials(nodeId: nodeId)
+        syncNodesIntoAppConfig(syncedNodes)
+        pushToICloud()
+    }
+
+    private func upsertNodeLocally(_ record: LunaICloudMeshNodeRecord) {
+        if let idx = syncedNodes.firstIndex(where: { $0.nodeId == record.nodeId }) {
+            syncedNodes[idx] = record
+        } else {
+            syncedNodes.insert(record, at: 0)
+        }
+        syncNodesIntoAppConfig(syncedNodes)
+    }
+
+    /// 将最新多节点与动态 IPv6 地址同步回 AppConfigStore，使当前活跃节点即时参与三级竞速直连
+    private func syncNodesIntoAppConfig(_ records: [LunaICloudMeshNodeRecord]) {
+        var cfg = AppConfigStore.shared.config
+        cfg.mesh.nodes = records.map { rec in
+            LunaMeshNodeProfile(
+                nodeId: rec.nodeId,
+                displayName: rec.displayName,
+                platform: rec.platform,
+                isLocalHost: false,
+                isPrimary: rec.isPrimary,
+                serverEnvironmentId: rec.serverEnvironmentId,
+                certFingerprint: rec.certFingerprint,
+                endpoints: rec.endpoints,
+                relayNodePath: rec.relayNodePath,
+                lastSeenAt: Date(timeIntervalSince1970: rec.updatedAt),
+                isEnabled: true
+            )
+        }
+        if cfg.mesh.activeNodeId == nil {
+            cfg.mesh.activeNodeId = records.first?.nodeId
+        }
+        // 若当前活跃节点在 iCloud 收到最新动态 IPv6 / LAN 端点，静默合并进三级竞速端点池
+        if let activeId = cfg.mesh.activeNodeId,
+           let activeRec = records.first(where: { $0.nodeId == activeId }),
+           !activeRec.endpoints.isEmpty {
+            var existingByURL = Set(cfg.api.mausBotEndpoints.map { $0.url.lowercased() })
+            var updatedEndpoints = cfg.api.mausBotEndpoints
+            for ep in activeRec.endpoints {
+                guard !LunaAPIConfig.isLoopbackURL(ep.url) else { continue }
+                if existingByURL.insert(ep.url.lowercased()).inserted {
+                    let kind = LunaEndpointKind(rawValue: ep.kindRaw) ?? (ep.kindRaw.contains("ipv6") ? .ipv6Direct : (ep.kindRaw.contains("lan") ? .lan : .publicEndpoint))
+                    updatedEndpoints.append(LunaEndpointCandidate(kind: kind, url: ep.url, priority: ep.priority, certFingerprint: ep.certFingerprint))
+                }
+            }
+            cfg.api.mausBotEndpoints = updatedEndpoints.sorted { $0.priority < $1.priority }
+        }
+        AppConfigStore.shared.config = cfg
+        _ = AppConfigStore.shared.save(message: "")
+    }
+}

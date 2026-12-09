@@ -65,6 +65,7 @@ struct LunaVideoStudioCanvasView: View {
     @Binding var executionMode: LunaVideoExecutionMode
     @Binding var creativeParams: LunaVideoCreativeParams
     var boardDisplayMode: Binding<LunaBoardDisplayMode>? = nil
+    var hideTopModeSwitch: Bool = false
     let onBackToChat: () -> Void
     let onSendCommand: (_ text: String, _ images: [LunaPendingChatImage], _ clientContext: [String: Any]?) async -> Bool
 
@@ -402,9 +403,9 @@ struct LunaVideoStudioCanvasView: View {
     private var topDirectorBar: some View {
         VStack(spacing: 8) {
             HStack(spacing: 8) {
-                if let boardDisplayMode {
+                if let boardDisplayMode, !hideTopModeSwitch {
                     LunaBoardModeSegmentedSwitch(mode: boardDisplayMode)
-                } else {
+                } else if boardDisplayMode == nil {
                     Button {
                         LunaHaptics.selection()
                         onBackToChat()
@@ -419,6 +420,8 @@ struct LunaVideoStudioCanvasView: View {
                         .background(LunaColors.accentSoft, in: Capsule())
                     }
                     .buttonStyle(.plain)
+                } else if activeProject != nil {
+                    projectTitleOrPicker
                 }
 
                 Spacer(minLength: 4)
@@ -427,13 +430,15 @@ struct LunaVideoStudioCanvasView: View {
                     projectTitleOrPicker
                     Spacer(minLength: 4)
                     canvasModeToggleButton
+                } else if hideTopModeSwitch && activeProject != nil {
+                    canvasModeToggleButton
                 }
 
                 directorSettingsMenu
                 directorRefreshButton
             }
 
-            if boardDisplayMode != nil, activeProject != nil {
+            if boardDisplayMode != nil, !hideTopModeSwitch, activeProject != nil {
                 HStack(spacing: 8) {
                     projectTitleOrPicker
                     Spacer(minLength: 6)

@@ -44,35 +44,70 @@ enum MacNativeColors {
     }
 }
 
-// MARK: - 桌面印刷级排版标尺（支持 ⌘+ / ⌘- / ⌘0 全局缩放）
+// MARK: - 桌面印刷级排版、图标与间距标尺（60cm 视距 · 全站 ≥12pt · 全量随 scale 联动）
+
+enum MacIconSize {
+    static let inline: CGFloat = 13
+    static let control: CGFloat = 14
+    static let toolbar: CGFloat = 15
+    static let sidebar: CGFloat = 15
+    static let tile: CGFloat = 22
+    static let hero: CGFloat = 28
+}
+
+enum MacSpacing {
+    static let windowPadding: CGFloat = 24
+    static let sectionGap: CGFloat = 18
+    static let cardPadding: CGFloat = 16
+    static let cardCornerRadius: CGFloat = 12
+    static let controlCornerRadius: CGFloat = 8
+    static let bodyLineSpacing: CGFloat = 6.5
+    static let cardLineSpacing: CGFloat = 3.5
+    static let quoteLineSpacing: CGFloat = 6.0
+    static let codeLineSpacing: CGFloat = 5.0
+}
 
 @MainActor
 enum MacTypography {
-    static let readingColumnMaxWidth: CGFloat = 720
-    static let composerMaxWidth: CGFloat = 740
+    static let readingColumnMaxWidth: CGFloat = 760
+    static let composerMaxWidth: CGFloat = 780
     static let readingHorizontalPadding: CGFloat = 28
 
-    private static var scale: CGFloat {
+    static var scale: CGFloat {
         CGFloat(AppRouter.shared.macFontScale)
     }
 
-    static var welcomeTitle: Font { .system(size: 22, weight: .semibold) }
-    static var toolbarTitle: Font { .system(size: 13.5, weight: .semibold) }
-    static var sidebarRow: Font { .system(size: 13, weight: .regular) }
-    static var sidebarSection: Font { .system(size: 11, weight: .semibold) }
-    static var metadata: Font { .system(size: 11.5, weight: .regular) }
-    static var metadataMedium: Font { .system(size: 11.5, weight: .medium) }
+    static func scaled(_ base: CGFloat, weight: Font.Weight = .regular, design: Font.Design = .default) -> Font {
+        .system(size: max(12, base * scale), weight: weight, design: design)
+    }
 
-    static var heading1: Font { .system(size: 20 * scale, weight: .bold) }
-    static var heading2: Font { .system(size: 17 * scale, weight: .semibold) }
-    static var heading3: Font { .system(size: 15 * scale, weight: .semibold) }
-    static var heading4: Font { .system(size: 14.5 * scale, weight: .semibold) }
-    static var body: Font { .system(size: 14.5 * scale, weight: .regular) }
-    static var bodyMedium: Font { .system(size: 14.5 * scale, weight: .medium) }
-    static var quote: Font { .system(size: 13.5 * scale, weight: .regular) }
-    static var code: Font { .system(size: 12.5 * scale, weight: .regular, design: .monospaced) }
-    static var tableHeader: Font { .system(size: 12.5 * scale, weight: .semibold) }
-    static var tableCell: Font { .system(size: 13 * scale, weight: .regular) }
+    static var displayTitle: Font { .system(size: max(12, 24 * scale), weight: .semibold) }
+    static var welcomeTitle: Font { displayTitle }
+    static var pageTitle: Font { .system(size: max(12, 18 * scale), weight: .semibold) }
+    static var toolbarTitle: Font { .system(size: max(12, 15 * scale), weight: .semibold) }
+    static var sectionTitle: Font { .system(size: max(12, 14.5 * scale), weight: .semibold) }
+    static var sidebarSection: Font { .system(size: max(12, 12.5 * scale), weight: .semibold) }
+    static var sidebarRow: Font { .system(size: max(12, 14 * scale), weight: .regular) }
+    static var sidebarRowSelected: Font { .system(size: max(12, 14 * scale), weight: .medium) }
+
+    static var body: Font { .system(size: max(12, 15 * scale), weight: .regular) }
+    static var bodyMedium: Font { .system(size: max(12, 15 * scale), weight: .medium) }
+    static var cardTitle: Font { .system(size: max(12, 14.5 * scale), weight: .semibold) }
+    static var cardSubtitle: Font { .system(size: max(12, 13.5 * scale), weight: .regular) }
+    static var controlLabel: Font { .system(size: max(12, 13.5 * scale), weight: .medium) }
+    static var metadata: Font { .system(size: max(12, 12.5 * scale), weight: .regular) }
+    static var metadataMedium: Font { .system(size: max(12, 12.5 * scale), weight: .medium) }
+    static var badge: Font { .system(size: max(12, 12 * scale), weight: .medium).monospacedDigit() }
+    static var badgeRounded: Font { .system(size: max(12, 12 * scale), weight: .medium, design: .rounded) }
+
+    static var heading1: Font { .system(size: max(12, 22 * scale), weight: .bold) }
+    static var heading2: Font { .system(size: max(12, 18.5 * scale), weight: .semibold) }
+    static var heading3: Font { .system(size: max(12, 16.5 * scale), weight: .semibold) }
+    static var heading4: Font { .system(size: max(12, 15 * scale), weight: .semibold) }
+    static var quote: Font { .system(size: max(12, 14.5 * scale), weight: .regular) }
+    static var code: Font { .system(size: max(12, 13.5 * scale), weight: .regular, design: .monospaced) }
+    static var tableHeader: Font { .system(size: max(12, 13.5 * scale), weight: .semibold) }
+    static var tableCell: Font { .system(size: max(12, 14 * scale), weight: .regular) }
 }
 
 // MARK: - Liquid Glass 渐进增强浮层材质（仅用于 4 个悬浮控制层，严禁玻璃叠玻璃）
@@ -189,14 +224,14 @@ struct MacCleanBotAvatar: View {
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                         .fill(Color.primary.opacity(scheme == .dark ? 0.12 : 0.06))
                     Text(emoji)
-                        .font(.system(size: max(11, size * 0.56)))
+                        .font(.system(size: max(12, size * 0.56)))
                 }
             } else if let bot {
                 ZStack {
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                         .fill(Color.primary.opacity(scheme == .dark ? 0.12 : 0.06))
                     Image(systemName: avatarStore.resolvedSymbol(for: bot))
-                        .font(.system(size: max(10, size * 0.50), weight: .medium))
+                        .font(.system(size: max(12, size * 0.50), weight: .medium))
                         .foregroundStyle(MacNativeColors.secondaryLabel)
                 }
             } else {
@@ -204,7 +239,7 @@ struct MacCleanBotAvatar: View {
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                         .fill(Color.primary.opacity(scheme == .dark ? 0.12 : 0.06))
                     Text(displayInitial)
-                        .font(.system(size: max(10, size * 0.48), weight: .semibold, design: .rounded))
+                        .font(.system(size: max(12, size * 0.48), weight: .semibold, design: .rounded))
                         .foregroundStyle(MacNativeColors.secondaryLabel)
                 }
             }

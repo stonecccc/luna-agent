@@ -90,7 +90,7 @@ enum LunaTypography {
     @MainActor
     static var pageTitle: Font {
         #if os(macOS)
-        return .system(size: 15 * macScale, weight: .semibold)
+        return .system(size: 16 * macScale, weight: .semibold)
         #else
         return .body.weight(.semibold)
         #endif
@@ -99,7 +99,7 @@ enum LunaTypography {
     @MainActor
     static var sectionTitle: Font {
         #if os(macOS)
-        return .system(size: 14 * macScale, weight: .semibold)
+        return .system(size: 15 * macScale, weight: .semibold)
         #else
         return .subheadline.weight(.semibold)
         #endif
@@ -108,7 +108,7 @@ enum LunaTypography {
     @MainActor
     static var chatBody: Font {
         #if os(macOS)
-        return .system(size: 14.5 * macScale, weight: .regular)
+        return .system(size: 15 * macScale, weight: .regular)
         #else
         return .subheadline
         #endif
@@ -117,7 +117,7 @@ enum LunaTypography {
     @MainActor
     static var chatBodySemibold: Font {
         #if os(macOS)
-        return .system(size: 14.5 * macScale, weight: .semibold)
+        return .system(size: 15 * macScale, weight: .semibold)
         #else
         return .subheadline.weight(.semibold)
         #endif
@@ -125,7 +125,7 @@ enum LunaTypography {
 
     static var chatLineSpacing: CGFloat {
         #if os(macOS)
-        return 5.5
+        return 6.5
         #else
         return 4.0
         #endif
@@ -136,10 +136,10 @@ enum LunaTypography {
         #if os(macOS)
         let s = macScale
         switch level {
-        case 1: return .system(size: 20 * s, weight: .bold)
-        case 2: return .system(size: 17 * s, weight: .bold)
-        case 3: return .system(size: 15 * s, weight: .semibold)
-        default: return .system(size: 14.5 * s, weight: .semibold)
+        case 1: return .system(size: 22 * s, weight: .bold)
+        case 2: return .system(size: 18.5 * s, weight: .bold)
+        case 3: return .system(size: 16.5 * s, weight: .semibold)
+        default: return .system(size: 15 * s, weight: .semibold)
         }
         #else
         switch level {
@@ -154,7 +154,7 @@ enum LunaTypography {
     @MainActor
     static var quoteBody: Font {
         #if os(macOS)
-        return .system(size: 13.5 * macScale, weight: .regular)
+        return .system(size: 14.5 * macScale, weight: .regular)
         #else
         return .footnote
         #endif
@@ -162,7 +162,7 @@ enum LunaTypography {
 
     static var quoteLineSpacing: CGFloat {
         #if os(macOS)
-        return 4.5
+        return 6.0
         #else
         return 3.0
         #endif
@@ -171,7 +171,7 @@ enum LunaTypography {
     @MainActor
     static var codeBody: Font {
         #if os(macOS)
-        return .system(size: 13 * macScale, weight: .regular, design: .monospaced)
+        return .system(size: 13.5 * macScale, weight: .regular, design: .monospaced)
         #else
         return .system(.caption, design: .monospaced)
         #endif
@@ -179,7 +179,7 @@ enum LunaTypography {
 
     static var codeLineSpacing: CGFloat {
         #if os(macOS)
-        return 4.0
+        return 5.0
         #else
         return 2.0
         #endif
@@ -188,7 +188,7 @@ enum LunaTypography {
     @MainActor
     static var tableHeader: Font {
         #if os(macOS)
-        return .system(size: 13 * macScale, weight: .semibold)
+        return .system(size: 13.5 * macScale, weight: .semibold)
         #else
         return .caption.weight(.bold)
         #endif
@@ -197,7 +197,7 @@ enum LunaTypography {
     @MainActor
     static var tableCell: Font {
         #if os(macOS)
-        return .system(size: 13 * macScale, weight: .regular)
+        return .system(size: 14 * macScale, weight: .regular)
         #else
         return .caption
         #endif
@@ -206,7 +206,7 @@ enum LunaTypography {
     @MainActor
     static func sidebarNav(isSelected: Bool) -> Font {
         #if os(macOS)
-        return .system(size: 14, weight: isSelected ? .semibold : .medium)
+        return .system(size: 14 * macScale, weight: isSelected ? .semibold : .medium)
         #else
         return .footnote.weight(isSelected ? .semibold : .medium)
         #endif
@@ -215,15 +215,16 @@ enum LunaTypography {
     @MainActor
     static func sidebarItem(isSelected: Bool) -> Font {
         #if os(macOS)
-        return .system(size: 13.5, weight: isSelected ? .semibold : .medium)
+        return .system(size: 14 * macScale, weight: isSelected ? .semibold : .medium)
         #else
         return .caption.weight(isSelected ? .semibold : .medium)
         #endif
     }
 
+    @MainActor
     static var sidebarSection: Font {
         #if os(macOS)
-        return .system(size: 11.5, weight: .semibold)
+        return .system(size: 12.5 * macScale, weight: .semibold)
         #else
         return .caption.weight(.semibold)
         #endif
@@ -232,15 +233,16 @@ enum LunaTypography {
     @MainActor
     static var cardBody: Font {
         #if os(macOS)
-        return .system(size: 13 * macScale, weight: .regular)
+        return .system(size: 14 * macScale, weight: .regular)
         #else
         return .caption
         #endif
     }
 
+    @MainActor
     static var meta: Font {
         #if os(macOS)
-        return .system(size: 12, weight: .regular)
+        return .system(size: 12.5 * macScale, weight: .regular)
         #else
         return .caption
         #endif

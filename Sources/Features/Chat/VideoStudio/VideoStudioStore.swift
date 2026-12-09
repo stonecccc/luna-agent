@@ -32,7 +32,8 @@ public final class LunaVideoProjectStore {
 
     public func selectProject(_ projectId: String) {
         selectedProjectId = projectId
-        Task { await loadProjectDetail(projectId: projectId, force: false) }
+        // 先用本地缓存秒开，同时后台静默强制校验最新快照，确保手机端/Mac端分镜与成片实时同步
+        Task { await loadProjectDetail(projectId: projectId, force: true) }
     }
 
     public func refresh(threadId: String? = nil, force: Bool = false) async {

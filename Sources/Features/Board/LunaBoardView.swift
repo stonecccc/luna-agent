@@ -166,6 +166,16 @@ struct LunaBoardView: View {
                     LunaBoardVideoStudioHostView(displayMode: $displayMode)
                         .lunaHideNavigationBar()
                 }
+            } else if displayMode == .webStudio {
+                NavigationStack {
+                    LunaWebStudioView(displayMode: $displayMode)
+                        .lunaHideNavigationBar()
+                }
+            } else if displayMode == .appleAppStudio {
+                NavigationStack {
+                    LunaAppleAppStudioView(displayMode: $displayMode)
+                        .lunaHideNavigationBar()
+                }
             } else if displayMode == .whiteboard {
                 NavigationStack {
                     LunaWhiteboardView(

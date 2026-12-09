@@ -67,12 +67,12 @@ struct MacWorkbenchView: View {
                             Image(systemName: "checkmark.circle.fill")
                                 .foregroundStyle(MacNativeColors.systemGreen)
                             Text(notice)
-                                .font(.system(size: 13))
+                                .font(MacTypography.cardSubtitle)
                                 .foregroundStyle(MacNativeColors.label)
                             Spacer()
                             Button("关闭") { store.actionNotice = nil }
                                 .buttonStyle(.plain)
-                                .font(.system(size: 12))
+                                .font(MacTypography.metadataMedium)
                                 .foregroundStyle(MacNativeColors.secondaryLabel)
                         }
                         .padding(.horizontal, 14)
@@ -192,8 +192,8 @@ struct MacWorkbenchView: View {
                         }
                     }
                 }
-                .frame(maxWidth: 960)
-                .padding(24)
+                .frame(maxWidth: 1020)
+                .padding(28)
                 .frame(maxWidth: .infinity)
             }
             .background(MacNativeColors.windowBackground)
@@ -225,10 +225,10 @@ struct MacWorkbenchView: View {
     private func metricCell(title: String, value: String, progress: Double?) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
-                .font(.system(size: 11.5, weight: .medium))
+                .font(MacTypography.controlLabel)
                 .foregroundStyle(MacNativeColors.secondaryLabel)
             Text(value)
-                .font(.system(size: 20, weight: .semibold).monospacedDigit())
+                .font(MacTypography.scaled(22, weight: .semibold).monospacedDigit())
                 .foregroundStyle(MacNativeColors.label)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
@@ -242,7 +242,7 @@ struct MacWorkbenchView: View {
                             .frame(width: max(4, geo.size.width * progress))
                     }
                 }
-                .frame(height: 4)
+                .frame(height: 5)
             }
         }
         .padding(.horizontal, 18)
@@ -255,30 +255,31 @@ struct MacWorkbenchView: View {
             .frame(width: 0.5, height: 42)
     }
 
-    // MARK: - 双列清爽卡片（统一 12pt 圆角、16pt 内边距、单色系 SF Symbols）
+    // MARK: - 双列清爽卡片（统一 12pt 圆角、18pt 内边距、单色系 SF Symbols）
 
     private func workbenchTile(icon: String, title: String, subtitle: String, footer: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 Image(systemName: icon)
-                    .font(.system(size: 18, weight: .medium))
+                    .font(.system(size: MacIconSize.tile, weight: .medium))
                     .symbolRenderingMode(.hierarchical)
                     .foregroundStyle(Color.accentColor)
-                    .frame(width: 24, height: 24)
+                    .frame(width: 28, height: 28)
 
                 Text(title)
-                    .font(.system(size: 14.5, weight: .semibold))
+                    .font(MacTypography.scaled(15.5, weight: .semibold))
                     .foregroundStyle(MacNativeColors.label)
 
                 Spacer(minLength: 4)
 
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(MacNativeColors.tertiaryLabel)
             }
 
             Text(subtitle)
-                .font(.system(size: 12.5))
+                .font(MacTypography.cardSubtitle)
+                .lineSpacing(MacSpacing.cardLineSpacing)
                 .foregroundStyle(MacNativeColors.secondaryLabel)
                 .lineLimit(2)
                 .multilineTextAlignment(.leading)
@@ -290,8 +291,8 @@ struct MacWorkbenchView: View {
                 .foregroundStyle(MacNativeColors.tertiaryLabel)
                 .lineLimit(1)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, minHeight: 118, alignment: .leading)
+        .padding(18)
+        .frame(maxWidth: .infinity, minHeight: 132, alignment: .leading)
         .background(MacNativeColors.controlSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)

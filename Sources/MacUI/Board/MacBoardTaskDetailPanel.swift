@@ -269,7 +269,7 @@ struct MacBoardTaskDetailPanel: View {
                 Button(action: onBack) {
                     HStack(spacing: 3) {
                         Image(systemName: "chevron.left")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.system(size: 12.5, weight: .semibold))
                         Text(backTitle)
                             .font(.system(size: 12, weight: .medium))
                             .lineLimit(1)
@@ -293,12 +293,12 @@ struct MacBoardTaskDetailPanel: View {
                 HStack(spacing: 6) {
                     MacCleanBotAvatar(bot: bot, fallbackName: bot?.name ?? "未指派", size: 15)
                     Text(bot?.name ?? "未指派助手")
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(MacNativeColors.secondaryLabel)
                         .lineLimit(1)
 
                     Text("·")
-                        .font(.system(size: 11))
+                        .font(.system(size: 12.5))
                         .foregroundStyle(MacNativeColors.tertiaryLabel)
 
                     Menu {
@@ -316,10 +316,10 @@ struct MacBoardTaskDetailPanel: View {
                                 .fill(MacBoardFormatters.columnTint(for: currentColumn))
                                 .frame(width: 6, height: 6)
                             Text(currentColumn.label)
-                                .font(.system(size: 11.5, weight: .medium))
+                                .font(.system(size: 12.5, weight: .medium))
                                 .foregroundStyle(MacNativeColors.secondaryLabel)
                             Image(systemName: "chevron.down")
-                                .font(.system(size: 8.5, weight: .semibold))
+                                .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(MacNativeColors.tertiaryLabel)
                         }
                     }
@@ -339,9 +339,9 @@ struct MacBoardTaskDetailPanel: View {
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "bubble.left.and.bubble.right")
-                            .font(.system(size: 11))
+                            .font(.system(size: 12.5))
                         Text("会话中打开")
-                            .font(.system(size: 11.5, weight: .medium))
+                            .font(.system(size: 12.5, weight: .medium))
                     }
                 }
                 .buttonStyle(.bordered)
@@ -424,7 +424,7 @@ struct MacBoardTaskDetailPanel: View {
             // 控件 3：关闭详情面板
             Button(action: onClose) {
                 Image(systemName: "xmark")
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(MacNativeColors.secondaryLabel)
                     .frame(width: 26, height: 26)
                     .contentShape(Rectangle())
@@ -448,7 +448,7 @@ struct MacBoardTaskDetailPanel: View {
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "quote.opening")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(Color.accentColor)
                 Text("任务指令")
                     .font(.system(size: 12.5, weight: .semibold))
@@ -458,7 +458,7 @@ struct MacBoardTaskDetailPanel: View {
                     Button(isInstructionsExpanded ? "收起" : "展开全文") {
                         withAnimation(.easeOut(duration: 0.16)) { isInstructionsExpanded.toggle() }
                     }
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(Color.accentColor)
                     .buttonStyle(.plain)
                 }
@@ -481,7 +481,7 @@ struct MacBoardTaskDetailPanel: View {
     private func quoteLine(title: String, text: String, accent: Color) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title)
-                .font(.system(size: 11, weight: .semibold))
+                .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(MacNativeColors.secondaryLabel)
             Text(LunaBoardInlineTextRenderer.attributedString(for: text))
                 .font(.system(size: 12.5))
@@ -502,14 +502,14 @@ struct MacBoardTaskDetailPanel: View {
             if !activePendingWidgetIdSet.isEmpty {
                 HStack(spacing: 6) {
                     Image(systemName: "hand.tap.fill")
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(MacNativeColors.systemOrange)
                     Text("待你确认")
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(MacNativeColors.label)
                     Spacer()
                     Text("点选即可回复")
-                        .font(.system(size: 11))
+                        .font(.system(size: 12.5))
                         .foregroundStyle(MacNativeColors.secondaryLabel)
                 }
             }
@@ -528,7 +528,7 @@ struct MacBoardTaskDetailPanel: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "hand.tap.fill")
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(Color.accentColor)
                 Text("快捷确认")
                     .font(.system(size: 12.5, weight: .semibold))
@@ -554,7 +554,7 @@ struct MacBoardTaskDetailPanel: View {
     private func numberedSectionHeader<Trailing: View>(_ index: String, _ title: String, @ViewBuilder trailing: () -> Trailing) -> some View {
         HStack(spacing: 7) {
             Text(index)
-                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
                 .foregroundStyle(Color.accentColor)
             Text(title)
                 .font(.system(size: 13.5, weight: .semibold))
@@ -572,7 +572,7 @@ struct MacBoardTaskDetailPanel: View {
             numberedSectionHeader("01", "计划") {
                 if !planSteps.isEmpty {
                     Text("\(doneCount) / \(planSteps.count) 完成")
-                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .font(.system(size: 12.5, weight: .medium).monospacedDigit())
                         .foregroundStyle(MacNativeColors.secondaryLabel)
                 }
             }
@@ -634,18 +634,18 @@ struct MacBoardTaskDetailPanel: View {
             } label: {
                 HStack(spacing: 7) {
                     Text("02")
-                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                        .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
                         .foregroundStyle(Color.accentColor)
                     Text("思考与追踪")
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(MacNativeColors.label)
                     Spacer(minLength: 6)
                     Text(summary.isEmpty ? (isWorking ? "进行中" : "暂无记录") : summary)
-                        .font(.system(size: 11.5))
+                        .font(.system(size: 12.5))
                         .foregroundStyle(isWorking ? Color.accentColor : MacNativeColors.secondaryLabel)
                         .lineLimit(1)
                     Image(systemName: isThinkingSectionExpanded ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(MacNativeColors.tertiaryLabel)
                 }
                 .contentShape(Rectangle())
@@ -681,7 +681,7 @@ struct MacBoardTaskDetailPanel: View {
                             withAnimation(.easeOut(duration: 0.16)) { isShowingAllThinkingHistory = hidden > 0 }
                         } label: {
                             Text(hidden > 0 ? "查看全部 \(entries.count) 条记录（还有 \(hidden) 条）" : "收起较早记录")
-                                .font(.system(size: 11.5, weight: .medium))
+                                .font(.system(size: 12.5, weight: .medium))
                                 .foregroundStyle(Color.accentColor)
                         }
                         .buttonStyle(.plain)
@@ -704,13 +704,13 @@ struct MacBoardTaskDetailPanel: View {
                 Group {
                     if entry.isFailed {
                         Image(systemName: "exclamationmark.circle.fill")
-                            .font(.system(size: 11.5))
+                            .font(.system(size: 12.5))
                             .foregroundStyle(MacNativeColors.systemRed)
                     } else if isLatestActive {
                         Circle().fill(Color.accentColor).frame(width: 7, height: 7).padding(2)
                     } else {
                         Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 11.5))
+                            .font(.system(size: 12.5))
                             .foregroundStyle(MacNativeColors.systemGreen)
                     }
                 }
@@ -723,7 +723,7 @@ struct MacBoardTaskDetailPanel: View {
                         .lineLimit(expanded ? nil : 2)
                     if !expanded, let brief = entry.detail?.trimmingCharacters(in: .whitespacesAndNewlines), !brief.isEmpty, brief != entry.title {
                         Text(brief)
-                            .font(.system(size: 11.5))
+                            .font(.system(size: 12.5))
                             .foregroundStyle(MacNativeColors.secondaryLabel)
                             .lineLimit(1)
                     }
@@ -733,7 +733,7 @@ struct MacBoardTaskDetailPanel: View {
 
                 if let d = entry.formattedDuration {
                     Text(d)
-                        .font(.system(size: 11).monospacedDigit())
+                        .font(.system(size: 12.5).monospacedDigit())
                         .foregroundStyle(MacNativeColors.tertiaryLabel)
                 }
             }
@@ -748,7 +748,7 @@ struct MacBoardTaskDetailPanel: View {
 
             if expanded, let d = entry.detail, !d.isEmpty, d != entry.title {
                 Text(d)
-                    .font(.system(size: 11.5))
+                    .font(.system(size: 12.5))
                     .foregroundStyle(MacNativeColors.secondaryLabel)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, 20)
@@ -771,7 +771,7 @@ struct MacBoardTaskDetailPanel: View {
                         tint: MacNativeColors.systemGreen,
                         background: MacNativeColors.systemGreen.opacity(0.12),
                         strokeColor: MacNativeColors.systemGreen.opacity(0.28),
-                        font: .system(size: 11, weight: .semibold),
+                        font: .system(size: 12.5, weight: .semibold),
                         payload: { LunaRichMessageView.simplifyLocalFileLinks(res) }
                     )
                 }
@@ -820,7 +820,7 @@ struct MacBoardTaskDetailPanel: View {
                             Text(isDeliverableDetailExpanded ? "收起完整细节" : "查看完整细节")
                                 .font(.system(size: 12, weight: .medium))
                             Image(systemName: isDeliverableDetailExpanded ? "chevron.up" : "chevron.right")
-                                .font(.system(size: 9.5, weight: .semibold))
+                                .font(.system(size: 12, weight: .semibold))
                         }
                         .foregroundStyle(Color.accentColor)
                     }
@@ -866,7 +866,7 @@ struct MacBoardTaskDetailPanel: View {
                                     .foregroundStyle(MacNativeColors.label)
                                     .lineLimit(1)
                                 Image(systemName: "chevron.right")
-                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .font(.system(size: 12, weight: .semibold))
                                     .foregroundStyle(MacNativeColors.tertiaryLabel)
                             }
                             .padding(.horizontal, 10)
@@ -906,10 +906,10 @@ struct MacBoardTaskDetailPanel: View {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 6) {
                                 Text(msg.isUser ? "我" : (bot?.name ?? "助手"))
-                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .font(.system(size: 12.5, weight: .semibold))
                                     .foregroundStyle(msg.isUser ? Color.accentColor : MacNativeColors.secondaryLabel)
                                 Text(msg.createdDate.formatted(date: .omitted, time: .shortened))
-                                    .font(.system(size: 10.5).monospacedDigit())
+                                    .font(.system(size: 12).monospacedDigit())
                                     .foregroundStyle(MacNativeColors.tertiaryLabel)
                                 Spacer()
                             }
@@ -950,7 +950,7 @@ struct MacBoardTaskDetailPanel: View {
                     sendFollowUp(text: retryText, to: targetBot)
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.mini)
+                .controlSize(.small)
             }
         }
         .padding(.horizontal, 10)

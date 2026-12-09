@@ -40,29 +40,29 @@ struct MacBoardColumnView: View {
 
         VStack(alignment: .leading, spacing: 0) {
             // 列头
-            HStack(spacing: 7) {
+            HStack(spacing: 8) {
                 Image(systemName: column.systemImage)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: MacIconSize.control, weight: .semibold))
                     .foregroundStyle(tint)
 
                 Text(column.label)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(MacTypography.sectionTitle)
                     .foregroundStyle(MacNativeColors.label)
 
                 Text("\(entries.count)")
-                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .font(MacTypography.badge)
                     .foregroundStyle(MacNativeColors.secondaryLabel)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1.5)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
                     .background(Color.primary.opacity(scheme == .dark ? 0.08 : 0.05), in: Capsule())
 
                 Spacer(minLength: 4)
 
                 Button(action: onCreateInColumn) {
                     Image(systemName: "plus")
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(MacNativeColors.secondaryLabel)
-                        .frame(width: 24, height: 24)
+                        .frame(width: 26, height: 26)
                         .contentShape(Rectangle())
                         .macNativeHover(cornerRadius: 6)
                 }
@@ -71,18 +71,18 @@ struct MacBoardColumnView: View {
                 .accessibilityLabel("在\(column.label)列新建任务")
             }
             .padding(.horizontal, 12)
-            .padding(.top, 10)
-            .padding(.bottom, 8)
+            .padding(.top, 12)
+            .padding(.bottom, 10)
 
             // 泳道卡片流
             ScrollView(.vertical, showsIndicators: true) {
                 if entries.isEmpty {
-                    VStack(spacing: 6) {
+                    VStack(spacing: 8) {
                         Image(systemName: isDropTargeted ? "arrow.down.doc" : column.systemImage)
-                            .font(.system(size: 18, weight: .light))
+                            .font(.system(size: 20, weight: .light))
                             .foregroundStyle(isDropTargeted ? Color.accentColor : MacNativeColors.tertiaryLabel)
                         Text(isDropTargeted ? "松手移入「\(column.label)」" : "暂无\(column.label)任务")
-                            .font(.system(size: 12))
+                            .font(MacTypography.metadata)
                             .foregroundStyle(isDropTargeted ? Color.accentColor : MacNativeColors.tertiaryLabel)
                     }
                     .frame(maxWidth: .infinity)

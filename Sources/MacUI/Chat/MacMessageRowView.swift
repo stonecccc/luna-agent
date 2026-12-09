@@ -149,10 +149,10 @@ struct MacMessageRowView: View {
 
     private var assistantMessageRow: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 7) {
-                MacCleanBotAvatar(bot: bot, fallbackName: botDisplayName, size: 18)
+            HStack(spacing: 8) {
+                MacCleanBotAvatar(bot: bot, fallbackName: botDisplayName, size: 22)
                 Text(botDisplayName)
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(MacTypography.controlLabel.weight(.semibold))
                     .foregroundStyle(MacNativeColors.secondaryLabel)
             }
 
@@ -206,20 +206,20 @@ struct MacMessageRowView: View {
             if hasText {
                 Button(action: onCopy) {
                     Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(isCopied ? MacNativeColors.systemGreen : MacNativeColors.secondaryLabel)
-                        .frame(width: 22, height: 22)
-                        .macNativeHover(cornerRadius: 5)
+                        .frame(width: 26, height: 26)
+                        .macNativeHover(cornerRadius: 6)
                 }
                 .buttonStyle(.plain)
                 .help(isCopied ? "已复制" : "复制内容")
 
                 Button(action: onQuote) {
                     Image(systemName: "quote.bubble")
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(MacNativeColors.secondaryLabel)
-                        .frame(width: 22, height: 22)
-                        .macNativeHover(cornerRadius: 5)
+                        .frame(width: 26, height: 26)
+                        .macNativeHover(cornerRadius: 6)
                 }
                 .buttonStyle(.plain)
                 .help("引用此消息")
@@ -227,13 +227,13 @@ struct MacMessageRowView: View {
 
             if !formattedTime.isEmpty {
                 Text(formattedTime)
-                    .font(.system(size: 11).monospacedDigit())
+                    .font(MacTypography.badge)
                     .foregroundStyle(MacNativeColors.tertiaryLabel)
             }
 
             if alignment == .leading { Spacer(minLength: 0) }
         }
-        .frame(height: 22)
+        .frame(height: 28)
         .opacity(isHovered || isCopied ? 1 : 0)
         .allowsHitTesting(isHovered || isCopied)
     }
@@ -252,10 +252,10 @@ struct MacLiveActivityInlineView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 7) {
-                MacCleanBotAvatar(bot: bot, fallbackName: botDisplayName, size: 18)
+            HStack(spacing: 8) {
+                MacCleanBotAvatar(bot: bot, fallbackName: botDisplayName, size: 22)
                 Text(botDisplayName)
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(MacTypography.controlLabel.weight(.semibold))
                     .foregroundStyle(MacNativeColors.secondaryLabel)
             }
 
@@ -264,7 +264,7 @@ struct MacLiveActivityInlineView: View {
                 HStack(spacing: 8) {
                     Circle()
                         .fill(activity.isFailed ? MacNativeColors.systemRed : Color.accentColor)
-                        .frame(width: 7, height: 7)
+                        .frame(width: 8, height: 8)
                         .opacity(reduceMotion || activity.isFailed ? 1.0 : (isPulsing ? 0.35 : 1.0))
                         .animation(
                             reduceMotion || activity.isFailed
@@ -274,13 +274,13 @@ struct MacLiveActivityInlineView: View {
                         )
 
                     Text(activity.currentStatusText)
-                        .font(.system(size: 13.5, weight: .medium))
+                        .font(MacTypography.sidebarRowSelected)
                         .foregroundStyle(activity.isFailed ? MacNativeColors.systemRed : MacNativeColors.secondaryLabel)
                         .lineLimit(1)
 
                     if !activity.isFailed {
                         Text("\(elapsed)s")
-                            .font(MacTypography.metadata.monospacedDigit())
+                            .font(MacTypography.badge)
                             .foregroundStyle(MacNativeColors.tertiaryLabel)
                     }
 
@@ -291,9 +291,9 @@ struct MacLiveActivityInlineView: View {
                             }
                         } label: {
                             Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                                .font(.system(size: 10, weight: .semibold))
+                                .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(MacNativeColors.tertiaryLabel)
-                                .frame(width: 18, height: 18)
+                                .frame(width: 22, height: 22)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -312,14 +312,14 @@ struct MacLiveActivityInlineView: View {
                         .frame(width: 1.5)
                         .padding(.leading, 3)
 
-                    VStack(alignment: .leading, spacing: 5) {
+                    VStack(alignment: .leading, spacing: 6) {
                         ForEach(activity.steps) { step in
                             HStack(spacing: 6) {
                                 Image(systemName: step.isFailed ? "xmark.circle.fill" : (step.isDone ? "checkmark.circle.fill" : "circle.dotted"))
-                                    .font(.system(size: 11))
+                                    .font(.system(size: 12.5))
                                     .foregroundStyle(step.isFailed ? MacNativeColors.systemRed : (step.isDone ? MacNativeColors.systemGreen : MacNativeColors.tertiaryLabel))
                                 Text(step.title)
-                                    .font(.system(size: 12))
+                                    .font(MacTypography.metadata)
                                     .foregroundStyle(MacNativeColors.secondaryLabel)
                                     .lineLimit(1)
                             }
