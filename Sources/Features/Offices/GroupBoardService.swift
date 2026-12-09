@@ -258,7 +258,26 @@ final class LunaGroupBoardStore {
             OfficesCacheIO.save(GroupBoardCachePayload(devices: devices, posts: posts, summary: summary, updatedAt: lastUpdatedAt ?? Date()), filename: Self.cacheFile)
             LunaNotificationCenterStore.shared.scheduleRebuildFromLiveStores()
         }
-        if let err = firstError { lastError = APIClient.friendlyErrorMessage(err) }
+        if let err = firstError {
+            // 若主网关已连接，且集团公告板接口返回 404（未部署可选公告插件），不误报「连接失效」干扰在线设备展示
+            let isUnsupportedOptionalEndpoint: Bool = {
+                if case APIClient.ClientError.httpStatus(let code, _) = err, code == 404 { return true }
+                return false
+            }()
+            let isAuthFailure: Bool = {
+                if case APIClient.ClientError.httpStatus(let code, _) = err, code == 401 || code == 403 { return true }
+                return false
+            }()
+            if isUnsupportedOptionalEndpoint && LunaMausBotStore.shared.isConnected {
+                lastError = nil
+            } else if isAuthFailure {
+                // 先尝试同 Apple ID 钥匙串凭证自愈，再给出大白话提示
+                LunaICloudMeshCoordinator.shared.selfHealNodeCredentialsFromActiveSession()
+                lastError = "当前主机访问口令已更新，请点右上角刷新同步，或在设置中重新扫码恢复。"
+            } else {
+                lastError = APIClient.friendlyErrorMessage(err)
+            }
+        }
     }
 
     @discardableResult

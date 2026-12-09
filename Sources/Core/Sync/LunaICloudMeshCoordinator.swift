@@ -567,8 +567,86 @@ public final class LunaICloudMeshCoordinator {
         }
         syncedNodes = sorted
         lastMeshSyncedAt = Date()
+        selfHealNodeCredentialsFromActiveSession()
         syncNodesIntoAppConfig(sorted)
         statusNote = sorted.isEmpty ? "当前还没有发现其他主机" : "已通过 Apple 账号自动同步 \(sorted.count) 台主机"
+    }
+
+    /// 自愈机制：当本机当前已连上某个主机且持有有效访问口令时，自动按 nodeId / serverEnvironmentId / 主机域名匹配已同步节点，
+    /// 将有效口令回写到本机与 iCloud Data Protection 钥匙串，彻底避免 MacBook 同步到节点列表却缺少口令而误报「连接失效」。
+    public func selfHealNodeCredentialsFromActiveSession() {
+        let maus = LunaMausBotStore.shared
+        let liveToken = maus.resolvedToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !liveToken.isEmpty else { return }
+
+        let activeEnv = AppConfigStore.shared.config.api.serverEnvironmentId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let activeHost = URL(string: APIClient.trimBaseURL(maus.baseURL))?.host?.lowercased() ?? ""
+
+        for node in syncedNodes {
+            let existing = LunaKeychain.loadNodeToken(nodeId: node.nodeId, fallbackToLegacy: false) ?? ""
+            if !existing.isEmpty { continue }
+
+            let matchesEnv = !activeEnv.isEmpty && !node.serverEnvironmentId.isEmpty && node.serverEnvironmentId == activeEnv
+            let matchesActiveId = (activeNodeId == node.nodeId)
+            let matchesHost = !activeHost.isEmpty && node.endpoints.contains { ep in
+                URL(string: ep.url)?.host?.lowercased() == activeHost
+            }
+            if matchesEnv || matchesActiveId || matchesHost {
+                LunaKeychain.saveNodeToken(liveToken, nodeId: node.nodeId)
+            }
+        }
+    }
+
+    /// 按可达链路优先级选出最佳探活与连接端点（优先非局域网不可达地址回退，不因单条内网地址不通把在线主机误判为失效）
+    public static func orderedEndpointsForReachability(_ endpoints: [LunaMeshNodeEndpoint]) -> [LunaMeshNodeEndpoint] {
+        let valid = endpoints.filter { !$0.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !LunaAPIConfig.isLoopbackURL($0.url) }
+        return valid.sorted { lhs, rhs in
+            if lhs.priority != rhs.priority { return lhs.priority < rhs.priority }
+            let lhsIsHttps = lhs.url.lowercased().hasPrefix("https://") ? 0 : 1
+            let rhsIsHttps = rhs.url.lowercased().hasPrefix("https://") ? 0 : 1
+            return lhsIsHttps < rhsIsHttps
+        }
+    }
+
+    /// 对目标节点的全部候选地址（局域网 / IPv6 / Tailscale / 公网 HTTPS）并行探活 `/api/health`，返回最快可达地址
+    public func probeBestReachableURL(for node: LunaICloudMeshNodeRecord, token: String) async -> String? {
+        let candidates = Self.orderedEndpointsForReachability(node.endpoints)
+        guard !candidates.isEmpty else { return nil }
+        if candidates.count == 1 { return candidates[0].url }
+
+        return await withTaskGroup(of: (Int, String)?.self) { group in
+            for (idx, ep) in candidates.prefix(5).enumerated() {
+                group.addTask {
+                    let cleanBase = APIClient.trimBaseURL(ep.url)
+                    guard !cleanBase.isEmpty else { return nil }
+                    do {
+                        let (_, http) = try await APIClient.shared.send(
+                            baseURL: cleanBase,
+                            token: token,
+                            path: "/api/health",
+                            method: "GET",
+                            jsonBody: nil,
+                            timeout: 3.5
+                        )
+                        if (200..<300).contains(http.statusCode) {
+                            return (idx, cleanBase)
+                        }
+                    } catch {
+                        return nil
+                    }
+                    return nil
+                }
+            }
+            var best: (Int, String)? = nil
+            for await hit in group {
+                if let hit {
+                    if best == nil || hit.0 < best!.0 {
+                        best = hit
+                    }
+                }
+            }
+            return best?.1
+        }
     }
 
     public func pushToICloud() {
@@ -585,17 +663,25 @@ public final class LunaICloudMeshCoordinator {
         lastMeshSyncedAt = Date()
     }
 
-    /// 一键切换到目标主机节点（自动从本机/iCloud 钥匙串取密钥，切通三级竞速并拉取该主机全部机器人）
+    /// 一键切换到目标主机节点（自动从本机/iCloud 钥匙串取密钥并支持同账号自愈，并行探活最优可达地址后切通）
     func switchToNode(_ node: LunaICloudMeshNodeRecord, store: LunaStore) async -> (ok: Bool, message: String) {
-        let token = LunaKeychain.loadNodeToken(nodeId: node.nodeId, fallbackToLegacy: node.isPrimary) ?? ""
+        selfHealNodeCredentialsFromActiveSession()
+        var token = LunaKeychain.loadNodeToken(nodeId: node.nodeId, fallbackToLegacy: node.isPrimary) ?? ""
+        if token.isEmpty {
+            // 尝试强制刷新一次 iCloud 私有库并再读同步钥匙串
+            pullFromICloud()
+            token = LunaKeychain.loadNodeToken(nodeId: node.nodeId, fallbackToLegacy: node.isPrimary) ?? ""
+        }
         guard !token.isEmpty else {
-            return (false, "这台主机的连接密钥还未同步过来，请稍等片刻或扫码添加一次。")
+            return (false, "这台主机的访问口令还没同步到本机钥匙串，请稍等几秒点重试，或在设置里扫一下该主机二维码立刻恢复。")
         }
 
-        let sortedEndpoints = node.endpoints.sorted { $0.priority < $1.priority }
-        guard let primaryURL = sortedEndpoints.first?.url, !primaryURL.isEmpty else {
+        let sortedEndpoints = Self.orderedEndpointsForReachability(node.endpoints)
+        guard let fallbackURL = sortedEndpoints.first?.url, !fallbackURL.isEmpty else {
             return (false, "这台主机还没有可用的连接地址，请先在主机端打开 Luna Agent。")
         }
+
+        let primaryURL = await probeBestReachableURL(for: node, token: token) ?? fallbackURL
 
         let candidates: [LunaEndpointCandidate] = sortedEndpoints.map { ep in
             let kind = LunaEndpointKind(rawValue: ep.kindRaw) ?? (ep.kindRaw.contains("ipv6") ? .ipv6Direct : (ep.kindRaw.contains("lan") ? .lan : .publicEndpoint))
@@ -612,8 +698,10 @@ public final class LunaICloudMeshCoordinator {
         _ = AppConfigStore.shared.save(message: "已切换到主机「\(node.displayName)」")
 
         LunaKeychain.saveMausBotToken(token)
+        LunaKeychain.saveNodeToken(token, nodeId: node.nodeId)
         activeNodeId = node.nodeId
 
+        LunaEndpointRouter.shared.syncTLSPinsFromConfig()
         LunaMausBotStore.shared.reloadConfigFromPersistence()
         await AppSyncCoordinator.shared.syncAll(trigger: .manualReconnect, store: store)
         return (true, "已切换到「\(node.displayName)」")
