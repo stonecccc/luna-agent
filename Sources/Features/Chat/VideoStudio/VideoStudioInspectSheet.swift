@@ -22,7 +22,6 @@ struct LunaVideoFrameFocusSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showPreviousVersion = false
     @State private var fixNote = ""
-    @State private var pickedPhotoItem: PhotosPickerItem? = nil
     @State private var referenceImages: [LunaPendingChatImage] = []
 
     private var roleTitle: String { frameRole == "start" ? "首帧" : "尾帧" }
@@ -82,37 +81,18 @@ struct LunaVideoFrameFocusSheet: View {
                 Spacer(minLength: 4)
 
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("只修这一张（\(shot.displayName) · \(roleTitle)）")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(LunaColors.secondaryText)
-                        Spacer()
-                        if !referenceImages.isEmpty {
-                            HStack(spacing: 4) {
-                                Text("已附 \(referenceImages.count) 张参考图")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(LunaColors.success)
-                                Button {
-                                    referenceImages.removeAll()
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .font(.caption2)
-                                        .foregroundStyle(LunaColors.tertiaryText)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
+                    Text("只修这一张（\(shot.displayName) · \(roleTitle)）")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(LunaColors.secondaryText)
+
+                    LunaReferenceImagePickerStrip(
+                        referenceImages: $referenceImages,
+                        maxCount: 6,
+                        helperHint: "支持多选最多 6 张参考图，点缩略图可裁剪或圈画标注"
+                    )
+
                     HStack(spacing: 8) {
-                        PhotosPicker(selection: $pickedPhotoItem, matching: .images) {
-                            Image(systemName: "photo.badge.plus")
-                                .font(.body.weight(.semibold))
-                                .foregroundStyle(LunaColors.accent)
-                                .frame(width: 36, height: 36)
-                                .background(LunaColors.accentSoft, in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("附实拍参考图")
+                        LunaReferenceMultiPhotoButton(referenceImages: $referenceImages, maxCount: 6)
 
                         TextField("说说这张画面要怎么改…", text: $fixNote, axis: .vertical)
                             .lineLimit(1...3)
@@ -126,10 +106,10 @@ struct LunaVideoFrameFocusSheet: View {
                             let clean = LunaVideoStudioComposerPolicy.trimmedDraft(fixNote)
                             guard !clean.isEmpty || !referenceImages.isEmpty else { return }
                             LunaHaptics.light()
-                            onFixFrame(clean.isEmpty ? "请按所附实拍参考图修正这一帧" : clean, referenceImages)
+                            onFixFrame(clean.isEmpty ? "请按所附 \(referenceImages.count) 张实拍参考图修正这一帧" : clean, referenceImages)
                             dismiss()
                         } label: {
-                            Text("发送重修")
+                            Text(referenceImages.count > 1 ? "上传 \(referenceImages.count) 张重修" : "发送重修")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 14)
@@ -153,26 +133,6 @@ struct LunaVideoFrameFocusSheet: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }
-                }
-            }
-            .onChange(of: pickedPhotoItem) { _, newItem in
-                guard let newItem else { return }
-                Task {
-                    if let data = try? await newItem.loadTransferable(type: Data.self),
-                       let img = UIImage(data: data) {
-                        #if os(iOS)
-                        let jpeg = img.jpegData(compressionQuality: 0.85) ?? data
-                        #else
-                        let jpeg = data
-                        #endif
-                        let pending = LunaPendingChatImage(
-                            filename: "ref-\(Int(Date().timeIntervalSince1970)).jpg",
-                            jpegData: jpeg,
-                            previewImage: img
-                        )
-                        referenceImages = [pending]
-                    }
-                    pickedPhotoItem = nil
                 }
             }
         }

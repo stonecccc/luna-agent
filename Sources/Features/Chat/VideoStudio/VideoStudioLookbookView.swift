@@ -710,7 +710,6 @@ struct LunaVideoLookbookInspectSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var selectedIndex: Int
     @State private var redrawNote = ""
-    @State private var pickedPhotoItem: PhotosPickerItem? = nil
     @State private var referenceImages: [LunaPendingChatImage] = []
     @FocusState private var isNoteFocused: Bool
 
@@ -866,40 +865,20 @@ struct LunaVideoLookbookInspectSheet: View {
 
                 Spacer(minLength: 4)
 
-                // 单独重画输入区（支持附实拍参考图）
+                // 单独重画输入区（支持多张实拍参考图 + 逐张裁剪/旋转/圈画编辑 + 一键批量上传）
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text(item.isCharacter ? "单独重画这套人物定妆" : "单独重画这处场景参考")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(LunaColors.secondaryText)
-                        Spacer()
-                        if !referenceImages.isEmpty {
-                            HStack(spacing: 4) {
-                                Text("已附 \(referenceImages.count) 张参考图")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(LunaColors.success)
-                                Button {
-                                    referenceImages.removeAll()
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .font(.caption2)
-                                        .foregroundStyle(LunaColors.tertiaryText)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
+                    Text(item.isCharacter ? "单独重画这套人物定妆" : "单独重画这处场景参考")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(LunaColors.secondaryText)
+
+                    LunaReferenceImagePickerStrip(
+                        referenceImages: $referenceImages,
+                        maxCount: 6,
+                        helperHint: "支持多选最多 6 张参考图，点缩略图可裁剪正脸或圈画标注"
+                    )
 
                     HStack(spacing: 8) {
-                        PhotosPicker(selection: $pickedPhotoItem, matching: .images) {
-                            Image(systemName: "photo.badge.plus")
-                                .font(.body.weight(.semibold))
-                                .foregroundStyle(LunaColors.accent)
-                                .frame(width: 36, height: 36)
-                                .background(LunaColors.accentSoft, in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("附参考图")
+                        LunaReferenceMultiPhotoButton(referenceImages: $referenceImages, maxCount: 6)
 
                         TextField(
                             item.isCharacter ? "说说服装、发型或气质要怎么改…" : "说说光线、机位角度或环境氛围要怎么改…",
@@ -919,11 +898,11 @@ struct LunaVideoLookbookInspectSheet: View {
                             let clean = LunaVideoStudioComposerPolicy.trimmedDraft(redrawNote)
                             guard !clean.isEmpty || !referenceImages.isEmpty else { return }
                             LunaHaptics.light()
-                            let defaultNote = item.isCharacter ? "请按所附参考图重新设计这套人物定妆" : "请按所附参考图重新生成这处多角度场景参考"
+                            let defaultNote = item.isCharacter ? "请按所附 \(referenceImages.count) 张参考图重新设计这套人物定妆" : "请按所附 \(referenceImages.count) 张参考图重新生成这处多角度场景参考"
                             onRedraw(clean.isEmpty ? defaultNote : clean, referenceImages)
                             dismiss()
                         } label: {
-                            Text("重画")
+                            Text(referenceImages.count > 1 ? "上传 \(referenceImages.count) 张并重画" : "重画")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 14)
@@ -955,26 +934,6 @@ struct LunaVideoLookbookInspectSheet: View {
                         try? await Task.sleep(for: .milliseconds(220))
                         isNoteFocused = true
                     }
-                }
-            }
-            .onChange(of: pickedPhotoItem) { _, newItem in
-                guard let newItem else { return }
-                Task {
-                    if let data = try? await newItem.loadTransferable(type: Data.self),
-                       let img = UIImage(data: data) {
-                        #if os(iOS)
-                        let jpeg = img.jpegData(compressionQuality: 0.85) ?? data
-                        #else
-                        let jpeg = data
-                        #endif
-                        let pending = LunaPendingChatImage(
-                            filename: "lookbook-ref-\(Int(Date().timeIntervalSince1970)).jpg",
-                            jpegData: jpeg,
-                            previewImage: img
-                        )
-                        referenceImages = [pending]
-                    }
-                    pickedPhotoItem = nil
                 }
             }
         }
