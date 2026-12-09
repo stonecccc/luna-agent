@@ -18,12 +18,21 @@ Guidance for AI coding assistants working in the **Luna Agent** repository.
 ## One-Shot Verification Gate (Mandatory Before Review)
 
 ```bash
-./Scripts/verify.sh
+./Scripts/verify.sh --staged         # Fast incremental gate (format/lint/ratchet/semgrep/privacy/gitleaks + targeted tests)
+./Scripts/verify.sh --staged --fix   # Auto-format staged Swift/JS/Python files, then verify
+./Scripts/verify.sh                  # Full gate (privacy + gitleaks + semgrep + Relay & LunaCore unit tests)
 ```
 
-- Runs: `Scripts/check_privacy_guard.py --repo` + `gitleaks` + `Relay` unit tests + `Packages/LunaCore` SwiftPM tests (`swift test`).
 - **Do not submit for review or open a PR until `./Scripts/verify.sh` exits `0`.**
 - **AI-TDD for Bug Fixes (Red → Green):** Add a failing regression test reproducing the bug before fixing production code; never delete or weaken existing tests to make checks pass.
+
+## Code Quality Redlines (Enforced Incrementally)
+
+1. **File & Function Size Limits:** New source files should stay `<= 400` lines (hard limit `600` lines); functions `<= 50` lines (hard limit `60`), nesting `<= 3` levels, cyclomatic complexity `<= 10`.
+2. **Monolith Shrink-Only Ratchet:** Legacy files `> 600` lines must never grow net lines; extract new features or helpers into dedicated `+Extension.swift` or separate module files.
+3. **Smallest Diff Radius:** Touch only code directly required by the task; never opportunistically reformat or refactor unrelated files.
+4. **Explicit Error Handling:** Never write empty `catch {}`, bare `except: pass`, `try!`, or `as!` in production code; always log, handle, or propagate errors explicitly.
+5. **Pre-Commit Gate:** Run `./Scripts/verify.sh --staged` (and `./Scripts/verify.sh` before PR/review) with real exit code `0`.
 
 ## Hard Rules (Never Violate)
 

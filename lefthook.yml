@@ -1,0 +1,5 @@
+# Lightweight local Git hooks (optional: run `lefthook install` to enable)
+pre-commit:
+  commands:
+    verify-staged:
+      run: ./Scripts/verify.sh --staged --no-test

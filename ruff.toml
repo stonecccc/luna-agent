@@ -1,0 +1,18 @@
+# Ruff configuration for Luna Agent Python scripts
+line-length = 100
+target-version = "py311"
+exclude = [
+  ".git",
+  ".build",
+  "Build",
+  "DerivedData",
+  "node_modules",
+  "__pycache__",
+]
+
+[lint]
+select = ["E", "F", "I", "W", "UP", "B", "C901"]
+ignore = ["E501"]
+
+[lint.mccabe]
+max-complexity = 10
