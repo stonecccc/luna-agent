@@ -50,6 +50,8 @@ struct MacChatCanvasView: View {
     @State private var widgetHighlightTask: Task<Void, Never>? = nil
     @State private var workingStartedAt: Date? = nil
     @State private var dismissedInterruptedSignature: String? = nil
+    @State private var queuedFollowUpsByThread: [String: [MacQueuedFollowUpItem]] = [:]
+    @State private var isDrainingQueue = false
 
     init(
         bot: LunaMausBot,
@@ -287,7 +289,7 @@ struct MacChatCanvasView: View {
                 }
 
                 MacFloatingComposerDock(
-                    placeholder: isThreadBusy ? "\(botDisplayName)正在忙，随时可以直接发新消息插话…" : "给 \(botDisplayName) 发消息…",
+                    placeholder: isThreadBusy ? "\(botDisplayName)正在忙，随时可以继续打字排队追问…" : "给 \(botDisplayName) 发消息…",
                     isBusy: isThreadBusy,
                     isSending: threadState.isSending,
                     focusRequestToken: composerFocusToken,
@@ -295,6 +297,18 @@ struct MacChatCanvasView: View {
                     textInjection: composerTextInjection,
                     draftReplacement: composerDraftReplacement,
                     externalDrop: externalDrop,
+                    modelDisplayText: bot.modelDisplayText,
+                    onModelCapsuleTap: { showQuickModelPicker = true },
+                    queuedFollowUps: queuedFollowUpsByThread[currentThreadId] ?? [],
+                    onSteerQueuedItem: { item in
+                        steerQueuedFollowUp(item, in: currentThreadId)
+                    },
+                    onRemoveQueuedItem: { item in
+                        removeQueuedFollowUp(item, in: currentThreadId)
+                    },
+                    onQueueFollowUp: { text, images, files in
+                        enqueueFollowUp(text: text, images: images, files: files, in: currentThreadId)
+                    },
                     onDraftTextChanged: { newText in
                         handleDraftTextChanged(newText)
                     },
@@ -351,6 +365,7 @@ struct MacChatCanvasView: View {
                 if workingStartedAt == nil { workingStartedAt = Date() }
             } else {
                 workingStartedAt = nil
+                drainNextQueuedFollowUpIfReady(for: currentThreadId)
             }
         }
         .onChange(of: router.pendingComposerFocusNonce) { _, _ in
@@ -737,6 +752,10 @@ struct MacChatCanvasView: View {
             for w in row.attachedWidgets where supersededIds.contains(w.id) { ids.insert(w.id) }
             return ids
         }()
+        let completedProcess: LunaCompletedProcessRecord? = {
+            guard !msg.isUser, !msg.isCompaction, !msg.id.hasPrefix("stream-") else { return nil }
+            return threadState.completedProcessRecord(for: msg, digestsByTurnId: maus.digestsByTurnId)
+        }()
         return MacMessageRowView(
             message: msg,
             attachedWidgets: row.attachedWidgets,
@@ -749,6 +768,7 @@ struct MacChatCanvasView: View {
             supersededWidgetIds: rowSuperseded,
             isCopied: copiedMessageId == msg.id,
             fontScale: router.macFontScale,
+            completedProcessRecord: completedProcess,
             onCopy: {
                 LunaClipboard.copy(msg.displayText)
                 copiedMessageId = msg.id
@@ -1171,6 +1191,71 @@ struct MacChatCanvasView: View {
         }
         pendingScrollCommand = MacChatScrollCommand(target: .bottom(animated: true))
         return nil
+    }
+
+    // MARK: - 排队追问管理（FIFO 自动出队 + 立即插队 + 撤回）
+
+    private func enqueueFollowUp(
+        text: String,
+        images: [LunaPendingChatImage],
+        files: [LunaPendingChatFile],
+        in threadId: String
+    ) {
+        let item = MacQueuedFollowUpItem(text: text, images: images, files: files)
+        withAnimation(.easeOut(duration: 0.16)) {
+            var list = queuedFollowUpsByThread[threadId] ?? []
+            list.append(item)
+            queuedFollowUpsByThread[threadId] = list
+        }
+        showToast("已加入排队，上一轮结束后自动发送", isError: false)
+    }
+
+    private func removeQueuedFollowUp(_ item: MacQueuedFollowUpItem, in threadId: String) {
+        withAnimation(.easeOut(duration: 0.16)) {
+            var list = queuedFollowUpsByThread[threadId] ?? []
+            list.removeAll { $0.id == item.id }
+            if list.isEmpty {
+                queuedFollowUpsByThread.removeValue(forKey: threadId)
+            } else {
+                queuedFollowUpsByThread[threadId] = list
+            }
+        }
+    }
+
+    private func steerQueuedFollowUp(_ item: MacQueuedFollowUpItem, in threadId: String) {
+        removeQueuedFollowUp(item, in: threadId)
+        Task { @MainActor in
+            let err = await performSend(text: item.text, images: item.images, files: item.files)
+            if err != nil {
+                var list = queuedFollowUpsByThread[threadId] ?? []
+                list.insert(item, at: 0)
+                queuedFollowUpsByThread[threadId] = list
+            }
+        }
+    }
+
+    private func drainNextQueuedFollowUpIfReady(for threadId: String) {
+        guard !isDrainingQueue, !isThreadBusy else { return }
+        guard var list = queuedFollowUpsByThread[threadId], !list.isEmpty else { return }
+        let next = list.removeFirst()
+        withAnimation(.easeOut(duration: 0.16)) {
+            if list.isEmpty {
+                queuedFollowUpsByThread.removeValue(forKey: threadId)
+            } else {
+                queuedFollowUpsByThread[threadId] = list
+            }
+        }
+        isDrainingQueue = true
+        Task { @MainActor in
+            defer { isDrainingQueue = false }
+            let err = await performSend(text: next.text, images: next.images, files: next.files)
+            if err != nil {
+                // 发送失败不盲目自动重试，放回队首等待用户手动插队或撤回
+                var current = queuedFollowUpsByThread[threadId] ?? []
+                current.insert(next, at: 0)
+                queuedFollowUpsByThread[threadId] = current
+            }
+        }
     }
 
     private func locatePendingWidget(messageId: String) {

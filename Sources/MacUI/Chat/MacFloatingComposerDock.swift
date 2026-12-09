@@ -11,6 +11,146 @@ struct MacComposerExternalDrop: Identifiable {
     let payload: MacComposerPastedPayload
 }
 
+struct MacQueuedFollowUpItem: Identifiable, Equatable {
+    let id: UUID
+    let text: String
+    let images: [LunaPendingChatImage]
+    let files: [LunaPendingChatFile]
+    let createdAt: Date
+
+    init(
+        id: UUID = UUID(),
+        text: String,
+        images: [LunaPendingChatImage] = [],
+        files: [LunaPendingChatFile] = [],
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.text = text
+        self.images = images
+        self.files = files
+        self.createdAt = createdAt
+    }
+
+    static func == (lhs: MacQueuedFollowUpItem, rhs: MacQueuedFollowUpItem) -> Bool {
+        lhs.id == rhs.id && lhs.text == rhs.text && lhs.images.count == rhs.images.count && lhs.files.count == rhs.files.count
+    }
+
+    var summaryLine: String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\n", with: " ")
+        let attCount = images.count + files.count
+        if !trimmed.isEmpty {
+            return attCount > 0 ? "\(trimmed)（含 \(attCount) 个附件）" : trimmed
+        }
+        if !images.isEmpty && !files.isEmpty {
+            return "已选 \(images.count) 张图片、\(files.count) 个文件"
+        }
+        if !images.isEmpty {
+            return "已选 \(images.count) 张图片"
+        }
+        if !files.isEmpty {
+            return "已选 \(files.count) 个文件"
+        }
+        return "待发送追问"
+    }
+}
+
+/// 输入舱顶部极简「排队追问条」（参考 Codex Queue/Steer：运行中追问可视化停靠，支持一键插队或撤回）
+struct MacQueuedFollowUpsBar: View {
+    let items: [MacQueuedFollowUpItem]
+    let onSteer: (MacQueuedFollowUpItem) -> Void
+    let onRemove: (MacQueuedFollowUpItem) -> Void
+
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Image(systemName: "text.line.first.and.arrowtriangle.forward")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                Text("排队等待中（\(items.count)）· 上一轮结束后自动发送")
+                    .font(MacTypography.badge)
+                    .foregroundStyle(MacNativeColors.secondaryLabel)
+                Spacer(minLength: 4)
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+
+            VStack(spacing: 4) {
+                ForEach(Array(items.prefix(3))) { item in
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(Color.accentColor.opacity(0.75))
+                            .frame(width: 5, height: 5)
+
+                        Text(item.summaryLine)
+                            .font(MacTypography.metadata)
+                            .foregroundStyle(MacNativeColors.label)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+
+                        Spacer(minLength: 6)
+
+                        Button {
+                            onSteer(item)
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "bolt.fill")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                Text("插队")
+                                    .font(MacTypography.badge)
+                            }
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Color.accentColor.opacity(scheme == .dark ? 0.16 : 0.10), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help("不等上一轮，立即插队发出")
+                        .accessibilityLabel("立即插队发送")
+
+                        Button {
+                            onRemove(item)
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(MacNativeColors.tertiaryLabel)
+                                .frame(width: 22, height: 22)
+                                .contentShape(Rectangle())
+                                .macNativeHover(cornerRadius: 6)
+                        }
+                        .buttonStyle(.plain)
+                        .help("撤回这条排队追问")
+                        .accessibilityLabel("撤回排队追问")
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 3)
+                }
+
+                if items.count > 3 {
+                    Text("还有 \(items.count - 3) 条追问在队列中")
+                        .font(MacTypography.badge)
+                        .foregroundStyle(MacNativeColors.tertiaryLabel)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 25)
+                        .padding(.top, 1)
+                }
+            }
+            .padding(.bottom, 8)
+        }
+        .background(
+            Color.primary.opacity(scheme == .dark ? 0.06 : 0.035),
+            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(MacNativeColors.separator.opacity(0.55), lineWidth: 0.5)
+        )
+    }
+}
+
 struct MacFloatingComposerDock: View {
     let placeholder: String
     let isBusy: Bool
@@ -20,6 +160,12 @@ struct MacFloatingComposerDock: View {
     var textInjection: LunaComposerTextInjection? = nil
     var draftReplacement: LunaComposerTextInjection? = nil
     var externalDrop: MacComposerExternalDrop? = nil
+    var modelDisplayText: String? = nil
+    var onModelCapsuleTap: (() -> Void)? = nil
+    var queuedFollowUps: [MacQueuedFollowUpItem] = []
+    var onSteerQueuedItem: ((MacQueuedFollowUpItem) -> Void)? = nil
+    var onRemoveQueuedItem: ((MacQueuedFollowUpItem) -> Void)? = nil
+    var onQueueFollowUp: ((_ text: String, _ images: [LunaPendingChatImage], _ files: [LunaPendingChatFile]) -> Void)? = nil
     var onDraftTextChanged: ((String) -> Void)? = nil
     var onMentionTriggerTap: (() -> Void)? = nil
     var onStartVoiceCall: (() -> Void)? = nil
@@ -58,7 +204,17 @@ struct MacFloatingComposerDock: View {
     }
 
     var body: some View {
-        ZStack {
+        VStack(spacing: 8) {
+            if !queuedFollowUps.isEmpty, let onSteerQueuedItem, let onRemoveQueuedItem {
+                MacQueuedFollowUpsBar(
+                    items: queuedFollowUps,
+                    onSteer: onSteerQueuedItem,
+                    onRemove: onRemoveQueuedItem
+                )
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+
+            ZStack {
             VStack(spacing: 0) {
                 if let quote = pendingQuote {
                     LunaChatQuotePreviewBar(quote: quote) {
@@ -172,6 +328,30 @@ struct MacFloatingComposerDock: View {
                         .accessibilityLabel("点名助手")
                     }
 
+                    if let modelDisplayText, !modelDisplayText.isEmpty, let onModelCapsuleTap {
+                        Button(action: onModelCapsuleTap) {
+                            HStack(spacing: 4) {
+                                Text(modelDisplayText)
+                                    .font(MacTypography.metadataMedium)
+                                    .foregroundStyle(MacNativeColors.secondaryLabel)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(MacNativeColors.tertiaryLabel)
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(height: 30)
+                            .frame(maxWidth: 168)
+                            .background(Color.primary.opacity(scheme == .dark ? 0.08 : 0.05), in: Capsule())
+                            .contentShape(Capsule())
+                            .macNativeHover(cornerRadius: 15)
+                        }
+                        .buttonStyle(.plain)
+                        .help("快速切换当前模型")
+                        .accessibilityLabel("当前模型 \(modelDisplayText)，点击切换")
+                    }
+
                     Spacer(minLength: 8)
 
                     trailingActionButton
@@ -202,6 +382,7 @@ struct MacFloatingComposerDock: View {
             }
             .onDrop(of: [.fileURL, .image, .png, .tiff], isTargeted: $isDropTargeted) { providers in
                 handleDroppedProviders(providers)
+            }
             }
         }
         .frame(maxWidth: MacTypography.composerMaxWidth)
@@ -273,7 +454,35 @@ struct MacFloatingComposerDock: View {
 
     @ViewBuilder
     private var trailingActionButton: some View {
-        if isBusy && !hasDraftContent {
+        if isBusy && hasDraftContent {
+            // Codex 风格：AI 回复中打字不覆盖停止键，并排保留「停止 ■」+「排队发 ↑」
+            HStack(spacing: 6) {
+                Button(action: onInterrupt) {
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(MacNativeColors.label)
+                        .frame(width: 32, height: 32)
+                        .background(Color.primary.opacity(scheme == .dark ? 0.14 : 0.08), in: Circle())
+                        .contentShape(Circle())
+                        .macNativeHover(cornerRadius: 16)
+                }
+                .buttonStyle(.plain)
+                .help("停止当前回复")
+                .accessibilityLabel("停止当前回复")
+
+                Button(action: sendNow) {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(scheme == .dark ? Color.black : Color.white)
+                        .frame(width: 32, height: 32)
+                        .background(scheme == .dark ? Color.white : Color.accentColor, in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help(onQueueFollowUp != nil ? "加入排队，上一轮结束后自动发送" : "立即插话发送")
+                .accessibilityLabel("排队发送")
+            }
+        } else if isBusy && !hasDraftContent {
             Button(action: onInterrupt) {
                 Image(systemName: "stop.fill")
                     .font(.system(size: 13, weight: .bold))
@@ -334,6 +543,11 @@ struct MacFloatingComposerDock: View {
         pendingImages = []
         pendingFiles = []
         pendingQuote = nil
+
+        if isBusy, let onQueueFollowUp {
+            onQueueFollowUp(composedText, imgs, files)
+            return
+        }
 
         // 非阻塞发送：立即清空输入框，后台并发投递，绝不锁死发送键或出现沙漏
         Task {

@@ -15,6 +15,7 @@ struct MacMessageRowView: View {
     let supersededWidgetIds: Set<String>
     let isCopied: Bool
     let fontScale: Double
+    var completedProcessRecord: LunaCompletedProcessRecord? = nil
     let onCopy: () -> Void
     let onQuote: () -> Void
     var onEditAndResend: (() -> Void)? = nil
@@ -186,6 +187,10 @@ struct MacMessageRowView: View {
                 Text(botDisplayName)
                     .font(MacTypography.controlLabel.weight(.semibold))
                     .foregroundStyle(MacNativeColors.secondaryLabel)
+            }
+
+            if !message.id.hasPrefix("stream-"), let record = completedProcessRecord {
+                MacCompletedProcessCapsuleView(record: record)
             }
 
             if !imageAttachments.isEmpty {
@@ -387,6 +392,94 @@ struct MacLiveActivityInlineView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+// MARK: - 历史回复单行折叠过程胶囊（默认折叠为单行大白话摘要，点开才看执行明细，绝不暴露工具名）
+
+struct MacCompletedProcessCapsuleView: View {
+    let record: LunaCompletedProcessRecord
+
+    @Environment(\.colorScheme) private var scheme
+    @State private var isExpanded = false
+
+    private var hasDetails: Bool {
+        !record.steps.isEmpty || !record.changedFiles.isEmpty
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                guard hasDetails else { return }
+                withAnimation(.easeOut(duration: 0.16)) {
+                    isExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(MacNativeColors.tertiaryLabel)
+
+                    Text(record.summaryLabel)
+                        .font(MacTypography.metadata)
+                        .foregroundStyle(MacNativeColors.secondaryLabel)
+                        .lineLimit(1)
+
+                    if hasDetails {
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(MacNativeColors.tertiaryLabel)
+                    }
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(
+                    Color.primary.opacity(scheme == .dark ? 0.05 : 0.035),
+                    in: Capsule()
+                )
+                .contentShape(Capsule())
+                .macNativeHover(cornerRadius: 12)
+            }
+            .buttonStyle(.plain)
+            .disabled(!hasDetails)
+            .help(hasDetails ? (isExpanded ? "收起执行步骤" : "展开查看刚才的执行步骤") : record.summaryLabel)
+
+            if isExpanded && hasDetails {
+                HStack(alignment: .top, spacing: 10) {
+                    Rectangle()
+                        .fill(MacNativeColors.separator.opacity(0.6))
+                        .frame(width: 1.5)
+                        .padding(.leading, 4)
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(record.steps) { step in
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Image(systemName: step.isFailed ? "xmark.circle.fill" : "checkmark.circle.fill")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(step.isFailed ? MacNativeColors.systemRed : MacNativeColors.systemGreen.opacity(0.85))
+                                Text(step.displayLine)
+                                    .font(MacTypography.metadata)
+                                    .foregroundStyle(MacNativeColors.secondaryLabel)
+                                    .lineLimit(2)
+                            }
+                        }
+
+                        if !record.changedFiles.isEmpty {
+                            HStack(spacing: 6) {
+                                Image(systemName: "doc.badge.gearshape")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(MacNativeColors.tertiaryLabel)
+                                Text("已更新 \(record.changedFiles.count) 份资料或文件")
+                                    .font(MacTypography.metadata)
+                                    .foregroundStyle(MacNativeColors.tertiaryLabel)
+                            }
+                        }
+                    }
+                }
+                .padding(.leading, 4)
+                .padding(.top, 2)
+            }
+        }
     }
 }
 #endif
