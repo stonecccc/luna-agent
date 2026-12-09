@@ -42,17 +42,18 @@ struct MacSidebarView: View {
         }
     }
 
-    private var statusDotColor: Color {
-        if !maus.isConfigured { return MacNativeColors.tertiaryLabel }
-        if maus.isConnected { return MacNativeColors.systemGreen }
-        if maus.isReconnecting { return MacNativeColors.systemOrange }
-        return MacNativeColors.systemRed
+    private var trafficLightState: LunaNetworkTrafficLightPresentation {
+        LunaNetworkTrafficLightEvaluator.currentPresentation(maus: maus)
     }
 
     private var statusText: String {
         if !maus.isConfigured { return "未连接电脑" }
-        if !maus.isConnected {
-            return maus.isReconnecting ? "正在重连…" : "已断开连接"
+        let state = trafficLightState
+        if state.tone == .red { return "已断开连接" }
+        if state.tone == .yellow {
+            if maus.isServerBusy { return "电脑忙" }
+            if maus.isReconnecting { return "正在重连…" }
+            return state.routeTitle
         }
         let relation = LunaMacConnectionModeResolver.resolveHostRelation(
             baseURL: maus.baseURL,
@@ -191,9 +192,11 @@ struct MacSidebarView: View {
                     showConnectionPopover.toggle()
                 } label: {
                     HStack(spacing: 6) {
-                        Circle()
-                            .fill(statusDotColor)
-                            .frame(width: 6, height: 6)
+                        LunaTrafficLightOrb(
+                            tone: trafficLightState.tone,
+                            shouldPulse: trafficLightState.shouldPulse,
+                            size: .mini
+                        )
                         Text(statusText)
                             .font(MacTypography.metadata)
                             .foregroundStyle(MacNativeColors.secondaryLabel)

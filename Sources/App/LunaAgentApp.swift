@@ -652,11 +652,8 @@ struct LunaRootTabView: View {
         return []
     }
 
-    private var macSidebarStatusDotColor: Color {
-        if !maus.isConfigured { return LunaColors.tertiaryText }
-        if maus.isConnected { return LunaColors.success }
-        if maus.isReconnecting { return LunaColors.warning }
-        return LunaColors.danger
+    private var macSidebarTrafficLight: LunaNetworkTrafficLightPresentation {
+        LunaNetworkTrafficLightEvaluator.currentPresentation(maus: maus)
     }
 
     private var macSidebarHostLabel: String {
@@ -880,9 +877,11 @@ struct LunaRootTabView: View {
             VStack(spacing: 0) {
                 Divider()
                 HStack(spacing: 8) {
-                    Circle()
-                        .fill(macSidebarStatusDotColor)
-                        .frame(width: 7, height: 7)
+                    LunaTrafficLightOrb(
+                        tone: macSidebarTrafficLight.tone,
+                        shouldPulse: macSidebarTrafficLight.shouldPulse,
+                        size: .mini
+                    )
                     Text(macSidebarHostLabel)
                         .font(LunaTypography.metaMedium)
                         .foregroundStyle(LunaColors.secondaryText)

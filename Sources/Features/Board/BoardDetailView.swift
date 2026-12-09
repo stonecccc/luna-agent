@@ -406,7 +406,7 @@ struct LunaMausBoardTaskDetailView: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                LunaConnectionStatusLight()
+                LunaNetworkTrafficLightButton(style: .toolbarItem)
                 Button { Task { await refreshAll(forceBotsRefresh: true) } } label: { Image(systemName: "arrow.clockwise") }.accessibilityLabel("刷新任务与会话")
             }
         }

@@ -893,7 +893,7 @@ public struct LunaMausBotChatView: View {
         .task(id: currentThreadId) {
             await videoProjectStore.refresh(threadId: currentThreadId)
         }
-        .toolbar { if !embedded { ToolbarItem(placement: .topBarTrailing) { LunaNetworkTrafficLightButton() } } }
+        .toolbar { if !embedded { ToolbarItem(placement: .topBarTrailing) { LunaNetworkTrafficLightButton(style: .toolbarItem) } } }
         #if os(macOS)
         .inspector(isPresented: Binding(get: { router.showChatInspector }, set: { router.showChatInspector = $0 })) {
             macChatInspectorPanel

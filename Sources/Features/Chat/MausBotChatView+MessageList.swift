@@ -125,9 +125,9 @@ extension LunaMausBotChatView {
                 .frame(width: 320, height: 420)
             }
 
-            // 2. 紧凑网络红绿灯
+            // 2. 紧凑网络红绿灯（主会话与子机器人会话统一）
             if embedded {
-                LunaNetworkTrafficLightButton()
+                LunaNetworkTrafficLightButton(style: .toolbarItem)
             }
 
             // 3. 通知铃铛 + 右侧双栏开关
@@ -176,10 +176,8 @@ extension LunaMausBotChatView {
                     }
                     .buttonStyle(LunaTactileButtonStyle(scale: 0.93))
                     .accessibilityLabel("切换主助手形象")
-                } else if embedded {
-                    LunaMausBotAvatar(bot: bot, size: 30)
                 } else {
-                    Circle().fill(maus.connectionHealth == .green ? LunaColors.success : LunaColors.warning).frame(width: 7, height: 7)
+                    LunaMausBotAvatar(bot: bot, size: 30)
                 }
 
                 Button { LunaHaptics.selection(); showThreadSwitcherSheet = true } label: {

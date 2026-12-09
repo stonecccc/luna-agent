@@ -105,7 +105,7 @@ struct LunaInboxView: View {
 
     private func botDirectorySidebar(selectedId: String) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack { Text("全部助手").font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText); Spacer(); LunaConnectionStatusLight() }
+            HStack { Text("全部助手").font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText); Spacer(); LunaNetworkTrafficLightButton() }
                 .padding(.horizontal, 14).padding(.vertical, 12)
             Divider().overlay(LunaColors.separator)
             ScrollView(.vertical, showsIndicators: false) {
