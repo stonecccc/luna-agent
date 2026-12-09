@@ -296,7 +296,7 @@ struct LunaWBModelPolicy: Codable, Equatable {
     var roles: [LunaWBModelRole], localProbes: [LunaWBModelProbe], alerts: [LunaWBModelAlert]
 
     init(
-        schemaVersion: Int = 2, sourceOfTruth: String = "piweb", canonicalYaml: String = "08-设备与服务/data/models-in-use.yaml",
+        schemaVersion: Int = 2, sourceOfTruth: String = "luna-agent", canonicalYaml: String = "08-设备与服务/data/models-in-use.yaml",
         updatedAt: String = "", defaultRef: String = "", defaultProvider: String = "", defaultModel: String = "",
         defaultThinking: String = "medium", roles: [LunaWBModelRole] = [], localProbes: [LunaWBModelProbe] = [], alerts: [LunaWBModelAlert] = []
     ) {

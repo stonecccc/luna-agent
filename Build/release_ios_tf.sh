@@ -32,8 +32,8 @@ xcodebuild -project PiLink.xcodeproj \
   archive > "$OUT_DIR/archive-${BUILD_NUM}.log" 2>&1
 
 echo "[2/6] Embed Phone.entitlements & Watch.entitlements into xcarchive before exportArchive..."
-WATCH_APP="$ARCHIVE_PATH/Products/Applications/Pi Link.app/Watch/LunaWatch.app"
-PHONE_APP="$ARCHIVE_PATH/Products/Applications/Pi Link.app"
+WATCH_APP="$ARCHIVE_PATH/Products/Applications/Luna Agent.app/Watch/LunaWatch.app"
+PHONE_APP="$ARCHIVE_PATH/Products/Applications/Luna Agent.app"
 if [ -d "$WATCH_APP" ]; then
   codesign --force --sign - --entitlements Info/Watch.entitlements "$WATCH_APP"
 fi
@@ -50,7 +50,7 @@ echo "[4/6] Verify exported IPA codesign entitlements (com.apple.developer.healt
 TMP_VERIFY="$(mktemp -d)"
 trap 'rm -rf "$TMP_VERIFY"' EXIT
 unzip -q "$IPA_PATH" -d "$TMP_VERIFY"
-ENTITLEMENTS_OUT="$(codesign -d --entitlements - --xml "$TMP_VERIFY/Payload/Pi Link.app" 2>&1)"
+ENTITLEMENTS_OUT="$(codesign -d --entitlements - --xml "$TMP_VERIFY/Payload/Luna Agent.app" 2>&1)"
 echo "$ENTITLEMENTS_OUT"
 if ! echo "$ENTITLEMENTS_OUT" | grep -q "com.apple.developer.healthkit"; then
   echo "ERROR: Exported IPA is missing com.apple.developer.healthkit entitlement! Aborting upload." >&2
@@ -60,15 +60,15 @@ if ! echo "$ENTITLEMENTS_OUT" | grep -q "com.apple.developer.ubiquity-kvstore-id
   echo "ERROR: Exported IPA is missing com.apple.developer.ubiquity-kvstore-identifier entitlement! Aborting upload." >&2
   exit 1
 fi
-if ! plutil -p "$TMP_VERIFY/Payload/Pi Link.app/Info.plist" | grep -q "NSHealthShareUsageDescription"; then
+if ! plutil -p "$TMP_VERIFY/Payload/Luna Agent.app/Info.plist" | grep -q "NSHealthShareUsageDescription"; then
   echo "ERROR: Exported IPA Info.plist is missing NSHealthShareUsageDescription! Aborting upload." >&2
   exit 1
 fi
-if ! plutil -p "$TMP_VERIFY/Payload/Pi Link.app/Info.plist" | grep -Eq '"NSSupportsLiveActivities" => (1|true)'; then
+if ! plutil -p "$TMP_VERIFY/Payload/Luna Agent.app/Info.plist" | grep -Eq '"NSSupportsLiveActivities" => (1|true)'; then
   echo "ERROR: Exported IPA Info.plist is missing NSSupportsLiveActivities=YES! Aborting upload." >&2
   exit 1
 fi
-if [ ! -d "$TMP_VERIFY/Payload/Pi Link.app/PlugIns/LunaLiveActivity.appex" ]; then
+if [ ! -d "$TMP_VERIFY/Payload/Luna Agent.app/PlugIns/LunaLiveActivity.appex" ]; then
   echo "ERROR: Exported IPA is missing PlugIns/LunaLiveActivity.appex! Aborting upload." >&2
   exit 1
 fi
