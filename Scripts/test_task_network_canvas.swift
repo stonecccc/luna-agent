@@ -106,7 +106,7 @@ let macChat = read("Sources/MacUI/Chat/MacChatCanvasView.swift")
 let botModelsSrc = read("Sources/Domain/BotModels.swift")
 expect(!macChat.contains(".contentMargins(.bottom, 132") && !macChat.contains(".offset(y: -36)") && !macChat.contains(".padding(.bottom, 110)"), "MacChatCanvasView 已彻底清除硬编码底距 132、外溢渐变偏移 -36 与欢迎页硬编码底距")
 expect(macChat.contains(".safeAreaInset(edge: .top") && macChat.contains(".safeAreaInset(edge: .bottom"), "MacChatCanvasView 全面改用上下双端原生 .safeAreaInset 防遮挡")
-expect(macChat.contains(".id(currentThreadId)") && macChat.contains("ScrollPosition(edge: .bottom)") && macChat.contains("for: .sizeChanges") && macChat.contains("isHydratingThread") && macChat.contains(".geometryGroup()"), "MacChatCanvasView 具备切话题重建、ScrollPosition 锚底、sizeChanges 锚底与水合期防误脱锁保护")
+expect((macChat.contains(".id(currentThreadId)") || macChat.contains(".id(\"mac-chat-scroll-\\(currentThreadId)\")")) && macChat.contains("ScrollPosition(edge: .bottom)") && macChat.contains("for: .sizeChanges") && macChat.contains("isHydratingThread") && macChat.contains(".geometryGroup()"), "MacChatCanvasView 具备切话题重建、ScrollPosition 锚底、sizeChanges 锚底与水合期防误脱锁保护")
 expect(botModelsSrc.contains("let closedIds = Set") && botModelsSrc.contains("!closedIds.contains(cur)"), "LunaMacThreadSelectionPolicy 自动跳过已归档/关闭的历史老话题")
 
 print("\nSummary: \(passed) passed, \(failed) failed")
