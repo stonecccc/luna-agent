@@ -611,16 +611,64 @@ public extension LunaMausBotStore {
         guard isConfigured, let bot = bots.first(where: { $0.id == botId }) else { return nil }
         let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveTitle = trimmedTitle.isEmpty ? String(trimmedText.prefix(24)) : trimmedTitle
         var targetThreadId: String?
-        if let (data, http) = try? await APIClient.shared.send(baseURL: baseURL, token: resolvedToken, path: "/api/bots/\(botId)/tasks", method: "POST", jsonBody: ["title": trimmedTitle.isEmpty ? String(trimmedText.prefix(24)) : trimmedTitle], timeout: 20),
+        if let (data, http) = try? await APIClient.shared.send(baseURL: baseURL, token: resolvedToken, path: "/api/bots/\(botId)/tasks", method: "POST", jsonBody: ["title": effectiveTitle], timeout: 20),
            (200...299).contains(http.statusCode) {
             targetThreadId = await Task.detached(priority: .userInitiated) {
                 guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-                return (obj["task"] as? [String: Any])?["threadId"] as? String ?? (obj["threadId"] as? String)
+                return (obj["task"] as? [String: Any])?["threadId"] as? String
+                    ?? (obj["threadId"] as? String)
+                    ?? (obj["task"] as? [String: Any])?["id"] as? String
             }.value
         }
         let finalTid = targetThreadId ?? bot.activeThreadId
-        return await sendMessage(to: bot, threadId: finalTid, text: trimmedText.isEmpty ? trimmedTitle : trimmedText) ? finalTid : nil
+        if let createdTid = targetThreadId?.trimmingCharacters(in: .whitespacesAndNewlines), !createdTid.isEmpty {
+            registerCreatedTaskLocally(botId: botId, threadId: createdTid, title: effectiveTitle)
+        }
+        let updatedBot = bots.first(where: { $0.id == botId }) ?? bot
+        return await sendMessage(to: updatedBot, threadId: finalTid, text: trimmedText.isEmpty ? trimmedTitle : trimmedText) ? finalTid : nil
+    }
+
+    private func registerCreatedTaskLocally(botId: String, threadId: String, title: String) {
+        guard let idx = bots.firstIndex(where: { $0.id == botId }) else { return }
+        var updatedBot = bots[idx]
+        var tasks = updatedBot.tasks ?? []
+        if !tasks.contains(where: { $0.threadId == threadId }) {
+            let nowMs = Date().timeIntervalSince1970 * 1000.0
+            let localTask = LunaMausTask(
+                threadId: threadId,
+                title: title.isEmpty ? nil : title,
+                createdAt: nowMs,
+                updatedAt: nowMs,
+                archivedAt: nil,
+                closedAt: nil,
+                closedBy: nil,
+                unread: false,
+                usage: nil,
+                busy: true,
+                activity: "working",
+                waitingForTeammates: nil,
+                delegatedByBotId: nil,
+                delegatedByName: nil,
+                parentThreadId: nil,
+                assignmentId: nil,
+                handoffState: nil,
+                userInstruction: nil,
+                delegatedInstruction: nil,
+                plan: nil,
+                planSteps: nil,
+                thinking: nil,
+                reasoning: nil,
+                thinkingSummary: nil,
+                resultSummary: nil,
+                deliverableSummary: nil,
+                toolSteps: nil
+            )
+            tasks.insert(localTask, at: 0)
+            updatedBot.tasks = tasks
+            bots[idx] = updatedBot
+        }
     }
 
     @discardableResult
