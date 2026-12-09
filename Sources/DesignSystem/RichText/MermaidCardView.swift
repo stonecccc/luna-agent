@@ -1,9 +1,12 @@
 import SwiftUI
 import WebKit
+import CryptoKit
 #if os(iOS)
 import UIKit
+typealias LunaMermaidPlatformImage = UIImage
 #elseif os(macOS)
 import AppKit
+typealias LunaMermaidPlatformImage = NSImage
 #endif
 
 // MARK: - 1. 离线 Mermaid 引擎资源缓存（全局仅读取一次 Bundle，零网络延迟、离线可用）
@@ -50,6 +53,8 @@ enum LunaMermaidOfflineEngine {
 final class LunaMermaidWebController {
     var relativeZoom: CGFloat = 1.0
     var isExportingImage = false
+    var showSource = false
+    var isWideDiagram = false
     fileprivate weak var webView: WKWebView?
     fileprivate var exportCompletion: ((Data?) -> Void)?
 
@@ -116,7 +121,225 @@ final class LunaMermaidWebController {
     }
 }
 
-// MARK: - 3. Mermaid 流程图卡片视图（默认自动渲染 + 点击任意区域或右上角按钮直达全屏）
+// MARK: - 2.5 全局单例离屏 Mermaid 渲染池 + NSCache 快照缓存（列表滚动 0 WebView 重建、零闪烁）
+
+final class LunaMermaidSnapshot: NSObject {
+    let image: LunaMermaidPlatformImage
+    let naturalSize: CGSize
+    let isWide: Bool
+    let costBytes: Int
+
+    init(image: LunaMermaidPlatformImage, naturalSize: CGSize, costBytes: Int) {
+        self.image = image
+        self.naturalSize = naturalSize
+        self.isWide = naturalSize.width / max(1, naturalSize.height) > 1.45
+        self.costBytes = costBytes
+    }
+}
+
+enum LunaMermaidPoolRenderResult {
+    case snapshot(LunaMermaidSnapshot)
+    case failed(String)
+}
+
+@MainActor
+final class LunaMermaidRenderPool: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+    static let shared = LunaMermaidRenderPool()
+
+    private let snapshotCache: NSCache<NSString, LunaMermaidSnapshot> = {
+        let c = NSCache<NSString, LunaMermaidSnapshot>()
+        c.countLimit = 48
+        c.totalCostLimit = 24 * 1024 * 1024
+        LunaCacheRegistry.shared.register(id: "markdown.mermaidSnapshot", cache: c)
+        return c
+    }()
+
+    private struct PendingJob {
+        let reqId: Int
+        let cacheKey: String
+        let code: String
+        let isDark: Bool
+        var retriedAfterTerminate: Bool = false
+    }
+
+    private var webView: WKWebView?
+    private var isHostReady = false
+    private var nextReqId = 1
+    private var activeJob: PendingJob?
+    private var activeTimeoutTask: Task<Void, Never>?
+    private var pendingQueue: [PendingJob] = []
+    private var waiters: [String: [CheckedContinuation<LunaMermaidPoolRenderResult, Never>]] = [:]
+
+    static func cacheKey(code: String, isDark: Bool) -> String {
+        let payload = "\(isDark ? "D" : "L")|\(code)"
+        let digest = SHA256.hash(data: Data(payload.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    func cachedSnapshot(for code: String, isDark: Bool) -> LunaMermaidSnapshot? {
+        let key = Self.cacheKey(code: code, isDark: isDark)
+        return snapshotCache.object(forKey: key as NSString)
+    }
+
+    func invalidate(code: String, isDark: Bool) {
+        let key = Self.cacheKey(code: code, isDark: isDark)
+        snapshotCache.removeObject(forKey: key as NSString)
+    }
+
+    func render(code: String, isDark: Bool, forceRefresh: Bool = false) async -> LunaMermaidPoolRenderResult {
+        let key = Self.cacheKey(code: code, isDark: isDark)
+        if !forceRefresh, let hit = snapshotCache.object(forKey: key as NSString) {
+            return .snapshot(hit)
+        }
+        if forceRefresh {
+            snapshotCache.removeObject(forKey: key as NSString)
+        }
+
+        return await withCheckedContinuation { continuation in
+            let alreadyQueued = waiters[key] != nil
+            waiters[key, default: []].append(continuation)
+            if !alreadyQueued {
+                let reqId = nextReqId
+                nextReqId += 1
+                pendingQueue.append(PendingJob(reqId: reqId, cacheKey: key, code: code, isDark: isDark))
+                ensureWebViewReady()
+                pumpNextIfNeeded()
+            }
+        }
+    }
+
+    private func ensureWebViewReady() {
+        guard webView == nil else { return }
+        isHostReady = false
+        let cfg = WKWebViewConfiguration()
+        cfg.processPool = LunaSharedWebProcessPool.shared
+        cfg.websiteDataStore = .nonPersistent()
+        cfg.userContentController.add(self, name: "lunaMermaidPool")
+        if let script = LunaMermaidOfflineEngine.userScript() {
+            cfg.userContentController.addUserScript(script)
+        }
+        let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 1200, height: 900), configuration: cfg)
+        wv.navigationDelegate = self
+        self.webView = wv
+        let html = LunaMermaidHTMLBuilder.buildPoolHostHTML(
+            hasOfflineBundle: LunaMermaidOfflineEngine.isOfflineBundleAvailable
+        )
+        wv.loadHTMLString(html, baseURL: nil)
+    }
+
+    private func teardownWebView() {
+        if let wv = webView {
+            wv.stopLoading()
+            wv.navigationDelegate = nil
+            wv.configuration.userContentController.removeAllScriptMessageHandlers()
+            wv.configuration.userContentController.removeAllUserScripts()
+        }
+        webView = nil
+        isHostReady = false
+    }
+
+    private func pumpNextIfNeeded() {
+        guard isHostReady, activeJob == nil, !pendingQueue.isEmpty, let wv = webView else { return }
+        let job = pendingQueue.removeFirst()
+        activeJob = job
+        activeTimeoutTask?.cancel()
+        activeTimeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            guard !Task.isCancelled, let self, self.activeJob?.reqId == job.reqId else { return }
+            self.finishActiveJob(with: .failed("流程图绘制超时，已为你保留原文"))
+        }
+
+        let jsCode = LunaMermaidHTMLBuilder.jsonEncodedString(job.code)
+        let call = "window.__lunaPoolRender && window.__lunaPoolRender(\(job.reqId), \(jsCode), \(job.isDark ? "true" : "false"));"
+        wv.evaluateJavaScript(call) { [weak self] _, err in
+            if err != nil {
+                Task { @MainActor [weak self] in
+                    guard let self, self.activeJob?.reqId == job.reqId else { return }
+                    self.finishActiveJob(with: .failed("这张流程图暂时画不出来，已为你保留原文"))
+                }
+            }
+        }
+    }
+
+    private func finishActiveJob(with result: LunaMermaidPoolRenderResult) {
+        activeTimeoutTask?.cancel()
+        activeTimeoutTask = nil
+        guard let job = activeJob else { return }
+        activeJob = nil
+        if case .snapshot(let snap) = result {
+            snapshotCache.setObject(snap, forKey: job.cacheKey as NSString, cost: snap.costBytes)
+        }
+        let callbacks = waiters.removeValue(forKey: job.cacheKey) ?? []
+        for cb in callbacks {
+            cb.resume(returning: result)
+        }
+        pumpNextIfNeeded()
+    }
+
+    nonisolated func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
+        let reqId = (body["id"] as? NSNumber)?.intValue ?? -1
+        let width = (body["width"] as? NSNumber)?.doubleValue ?? 600
+        let height = (body["height"] as? NSNumber)?.doubleValue ?? 360
+        let dataUrl = body["dataUrl"] as? String
+        let reason = body["reason"] as? String
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            switch type {
+            case "poolHostReady":
+                self.isHostReady = true
+                self.pumpNextIfNeeded()
+            case "poolDone":
+                guard self.activeJob?.reqId == reqId else { return }
+                if let dataUrl,
+                   let comma = dataUrl.firstIndex(of: ","),
+                   let pngData = Data(base64Encoded: String(dataUrl[dataUrl.index(after: comma)...])),
+                   let image = LunaMermaidPlatformImage(data: pngData) {
+                    let snap = LunaMermaidSnapshot(
+                        image: image,
+                        naturalSize: CGSize(width: max(80, width), height: max(60, height)),
+                        costBytes: max(1024, pngData.count * 4)
+                    )
+                    self.finishActiveJob(with: .snapshot(snap))
+                } else {
+                    self.finishActiveJob(with: .failed("这张流程图暂时画不出来，已为你保留原文"))
+                }
+            case "poolError":
+                guard self.activeJob?.reqId == reqId else { return }
+                self.finishActiveJob(with: .failed(reason ?? "这张流程图暂时画不出来，已为你保留原文"))
+            default:
+                break
+            }
+        }
+    }
+
+    nonisolated func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.teardownWebView()
+            if var current = self.activeJob {
+                self.activeTimeoutTask?.cancel()
+                self.activeTimeoutTask = nil
+                self.activeJob = nil
+                if !current.retriedAfterTerminate {
+                    current.retriedAfterTerminate = true
+                    self.pendingQueue.insert(current, at: 0)
+                } else {
+                    let callbacks = self.waiters.removeValue(forKey: current.cacheKey) ?? []
+                    for cb in callbacks {
+                        cb.resume(returning: .failed("这张流程图暂时画不出来，已为你保留原文"))
+                    }
+                }
+            }
+            if !self.pendingQueue.isEmpty {
+                self.ensureWebViewReady()
+            }
+        }
+    }
+}
+
+// MARK: - 3. Mermaid 流程图卡片视图（列表内联走单例离屏缓存零白屏 + 全屏单实例 6x 矢量画布）
 
 struct LunaMermaidCardView: View {
     let code: String
@@ -130,10 +353,19 @@ struct LunaMermaidCardView: View {
     @State private var showSource = false
     @State private var isRendering = true
     @State private var renderFailed = false
+    @State private var errorReason: String = "这张流程图暂时画不出来，已为你保留原文"
     @State private var isLargeDiagram = false
-    @State private var contentHeight: CGFloat = 240
+    @State private var contentHeight: CGFloat = 220
     @State private var reloadNonce = 0
     @State private var isHovered = false
+    @State private var inlineSnapshot: LunaMermaidSnapshot? = nil
+
+    private var effectiveShowSource: Bool {
+        if isFullScreen, let ctrl = externalController {
+            return ctrl.showSource
+        }
+        return showSource
+    }
 
     private func openFullScreen() {
         LunaHaptics.light()
@@ -149,10 +381,12 @@ struct LunaMermaidCardView: View {
                 Divider().overlay(LunaColors.separator.opacity(0.55))
             }
 
-            if showSource || renderFailed {
+            if effectiveShowSource || renderFailed {
                 sourceOrErrorView
+            } else if isFullScreen {
+                fullScreenVectorCanvasView
             } else {
-                diagramCanvasView
+                inlineSnapshotCanvasView
             }
         }
         .background(
@@ -226,36 +460,139 @@ struct LunaMermaidCardView: View {
         .background(LunaColors.surfacePrimary)
     }
 
+    private func inlineTargetHeight(for snapshot: LunaMermaidSnapshot, availableWidth: CGFloat) -> CGFloat {
+        let usableW = max(200, availableWidth - 20)
+        let ratio = snapshot.naturalSize.height / max(1, snapshot.naturalSize.width)
+        let ideal = ceil(usableW * ratio) + 20
+        return min(max(ideal, 100), 420)
+    }
+
     @ViewBuilder
-    private var diagramCanvasView: some View {
+    private var inlineSnapshotCanvasView: some View {
+        let isDark = colorScheme == .dark
+        let cached = inlineSnapshot ?? LunaMermaidRenderPool.shared.cachedSnapshot(for: code, isDark: isDark)
+        let taskKey = "\(isDark)|\(reloadNonce)|\(code)"
+
+        Group {
+            if let snap = cached {
+                let estimatedH = inlineTargetHeight(for: snap, availableWidth: 340)
+                ZStack {
+                    #if os(iOS)
+                    Image(uiImage: snap.image)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fit)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding(8)
+                    #elseif os(macOS)
+                    Image(nsImage: snap.image)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fit)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding(8)
+                    #endif
+
+                    // 内联预览层叠加透明点击热区：外层文档丝滑滑动零冲突，轻点任意位置立刻进全屏矢量画布
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            openFullScreen()
+                        }
+                        #if os(macOS)
+                        .onHover { hovering in
+                            isHovered = hovering
+                        }
+                        #endif
+                        .overlay(alignment: .bottomTrailing) {
+                            if snap.isWide || snap.naturalSize.width > 520 || isHovered {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                        .font(.system(size: 10, weight: .semibold))
+                                    Text(snap.isWide || snap.naturalSize.width > 520 ? "轻点放大看全图" : "查看全图")
+                                        .font(.caption2.weight(.medium))
+                                }
+                                .foregroundStyle(LunaColors.primaryText)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(.regularMaterial, in: Capsule())
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(LunaColors.separator.opacity(0.6), lineWidth: 0.5)
+                                )
+                                .padding(10)
+                                .allowsHitTesting(false)
+                            }
+                        }
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: estimatedH)
+            } else {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("正在绘制流程图…")
+                        .font(.caption)
+                        .foregroundStyle(LunaColors.secondaryText)
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: 150)
+            }
+        }
+        .task(id: taskKey) {
+            let force = reloadNonce > 0
+            if !force, let hit = LunaMermaidRenderPool.shared.cachedSnapshot(for: code, isDark: isDark) {
+                inlineSnapshot = hit
+                isRendering = false
+                renderFailed = false
+                isLargeDiagram = hit.isWide || hit.naturalSize.width > 520
+                return
+            }
+            isRendering = true
+            let result = await LunaMermaidRenderPool.shared.render(code: code, isDark: isDark, forceRefresh: force)
+            guard !Task.isCancelled else { return }
+            switch result {
+            case .snapshot(let snap):
+                inlineSnapshot = snap
+                isRendering = false
+                renderFailed = false
+                isLargeDiagram = snap.isWide || snap.naturalSize.width > 520
+            case .failed(let reason):
+                isRendering = false
+                renderFailed = true
+                errorReason = reason
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var fullScreenVectorCanvasView: some View {
         let html = LunaMermaidHTMLBuilder.buildHTML(
             code: code,
             isDark: colorScheme == .dark,
-            isFullScreen: isFullScreen,
+            isFullScreen: true,
             hasOfflineBundle: LunaMermaidOfflineEngine.isOfflineBundleAvailable
         )
-        let cacheKey = "\(colorScheme == .dark)|\(isFullScreen)|\(reloadNonce)|\(code)"
+        let cacheKey = "\(colorScheme == .dark)|true|\(reloadNonce)|\(code)"
 
         ZStack {
             LunaMermaidWebView(
                 documentHTML: html,
                 cacheKey: cacheKey,
-                isFullScreen: isFullScreen,
+                isFullScreen: true,
                 controller: externalController,
-                onReady: { height, isLarge in
+                onReady: { _, isLarge, isWide in
                     isRendering = false
                     renderFailed = false
                     isLargeDiagram = isLarge
-                    if !isFullScreen, height > 60 {
-                        let clamped = min(max(height, 180), 440)
-                        if abs(contentHeight - clamped) > 4 {
-                            contentHeight = clamped
-                        }
-                    }
+                    externalController?.isWideDiagram = isWide
                 },
-                onError: {
+                onError: { reason in
                     isRendering = false
                     renderFailed = true
+                    if let reason, !reason.isEmpty {
+                        errorReason = reason
+                    }
                 }
             )
             .opacity(isRendering ? 0.01 : 1.0)
@@ -271,43 +608,8 @@ struct LunaMermaidCardView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-
-            if !isFullScreen && !isRendering {
-                // 内联预览层叠加透明点击热区：既保证外层文档丝滑滑动不冲突，又实现点任意位置立刻看全图
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        openFullScreen()
-                    }
-                    #if os(macOS)
-                    .onHover { hovering in
-                        isHovered = hovering
-                    }
-                    #endif
-                    .overlay(alignment: .bottomTrailing) {
-                        if isLargeDiagram || isHovered {
-                            HStack(spacing: 4) {
-                                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                    .font(.system(size: 10, weight: .semibold))
-                                Text(isLargeDiagram ? "轻点放大看全图" : "查看全图")
-                                    .font(.caption2.weight(.medium))
-                            }
-                            .foregroundStyle(LunaColors.primaryText)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(.regularMaterial, in: Capsule())
-                            .overlay(
-                                Capsule()
-                                    .strokeBorder(LunaColors.separator.opacity(0.6), lineWidth: 0.5)
-                            )
-                            .padding(10)
-                            .allowsHitTesting(false)
-                        }
-                    }
-            }
         }
-        .frame(maxWidth: .infinity, maxHeight: isFullScreen ? .infinity : nil)
-        .frame(height: isFullScreen ? nil : min(max(contentHeight, 180), 440))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var sourceOrErrorView: some View {
@@ -317,7 +619,7 @@ struct LunaMermaidCardView: View {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.caption)
                         .foregroundStyle(LunaColors.warning)
-                    Text("这张流程图暂时画不出来，已为你保留原文")
+                    Text(errorReason)
                         .font(.caption)
                         .foregroundStyle(LunaColors.secondaryText)
                         .lineLimit(2)
@@ -326,7 +628,9 @@ struct LunaMermaidCardView: View {
                         LunaHaptics.light()
                         renderFailed = false
                         showSource = false
+                        externalController?.showSource = false
                         isRendering = true
+                        inlineSnapshot = nil
                         reloadNonce += 1
                     }
                     .font(.caption.weight(.semibold))
@@ -376,22 +680,28 @@ struct LunaMermaidCardView: View {
 
 enum LunaMermaidHTMLBuilder {
     static func jsonEncodedString(_ raw: String) -> String {
-        if let data = try? JSONSerialization.data(withJSONObject: [raw], options: [.withoutEscapingSlashes]),
+        let base: String
+        if let data = try? JSONSerialization.data(withJSONObject: [raw], options: []),
            let str = String(data: data, encoding: .utf8),
            str.count >= 2 {
             // 去掉外层 [ ]，得到标准双引号转义 JS 字符串字面量
-            return String(str.dropFirst().dropLast())
+            base = String(str.dropFirst().dropLast())
+        } else {
+            let escaped = raw
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "\"", with: "\\\"")
+                .replacingOccurrences(of: "\n", with: "\\n")
+                .replacingOccurrences(of: "\r", with: "\\r")
+            base = "\"\(escaped)\""
         }
-        let escaped = raw
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
-            .replacingOccurrences(of: "\n", with: "\\n")
-            .replacingOccurrences(of: "\r", with: "\\r")
-        return "\"\(escaped)\""
+        // 堵死 </script> 提前闭合脚本标签及 JS 行分隔符语法错误
+        return base
+            .replacingOccurrences(of: "</", with: "<\\/")
+            .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+            .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
     }
 
-    static func buildHTML(code: String, isDark: Bool, isFullScreen: Bool, hasOfflineBundle: Bool) -> String {
-        let jsCodeLiteral = jsonEncodedString(code)
+    static func themeConfigJS(isDark: Bool) -> String {
         let bg = isDark ? "#1C1C1E" : "#FFFFFF"
         let fg = isDark ? "#F2F2F7" : "#111827"
         let nodeFill = isDark ? "#2C2C2E" : "#F3F6FA"
@@ -404,6 +714,112 @@ enum LunaMermaidHTMLBuilder {
         let edgeLabelBg = isDark ? "#1C1C1E" : "#FFFFFF"
         let noteBg = isDark ? "#3A311D" : "#FEF9C3"
         let noteBorder = isDark ? "#CA8A04" : "#EAB308"
+        return """
+        {
+          startOnLoad: false,
+          securityLevel: 'strict',
+          htmlLabels: false,
+          theme: 'base',
+          themeVariables: {
+            fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif',
+            fontSize: '14px',
+            background: '\(bg)',
+            mainBkg: '\(nodeFill)',
+            primaryColor: '\(nodeFill)',
+            primaryTextColor: '\(fg)',
+            primaryBorderColor: '\(nodeBorder)',
+            secondaryColor: '\(secondaryFill)',
+            secondaryTextColor: '\(fg)',
+            secondaryBorderColor: '\(nodeBorder)',
+            tertiaryColor: '\(tertiaryFill)',
+            tertiaryTextColor: '\(fg)',
+            tertiaryBorderColor: '\(clusterBorder)',
+            lineColor: '\(lineColor)',
+            textColor: '\(fg)',
+            clusterBkg: '\(clusterBg)',
+            clusterBorder: '\(clusterBorder)',
+            edgeLabelBackground: '\(edgeLabelBg)',
+            actorBkg: '\(nodeFill)',
+            actorBorder: '\(nodeBorder)',
+            actorTextColor: '\(fg)',
+            actorLineColor: '\(lineColor)',
+            signalColor: '\(lineColor)',
+            signalTextColor: '\(fg)',
+            noteBkgColor: '\(noteBg)',
+            noteBorderColor: '\(noteBorder)',
+            noteTextColor: '\(fg)'
+          },
+          flowchart: { htmlLabels: false, curve: 'basis', padding: 14, nodeSpacing: 34, rankSpacing: 42, useMaxWidth: false },
+          sequence: { useMaxWidth: false, actorMargin: 40, messageMargin: 32 },
+          gantt: { useMaxWidth: false }
+        }
+        """
+    }
+
+    static var sharedSanitizeAndErrorJS: String {
+        """
+          function sanitizeCode(src) {
+            let s = String(src || '')
+              .replace(/^\\uFEFF/, '')
+              .replace(/\\r\\n/g, '\\n')
+              .replace(/\\r/g, '\\n')
+              .trim();
+            // 剥离残留的 YAML frontmatter
+            s = s.replace(/^---\\s*\\n[\\s\\S]*?\\n---\\s*\\n/, '').trim();
+            // 剥离外层或孤立的 Markdown 代码围栏
+            s = s.replace(/^```(?:mermaid)?\\s*\\n?/i, '').replace(/\\n?```\\s*$/, '').trim();
+            // 修复常见中文标点与误用箭头
+            s = s
+              .replace(/——>/g, '-->')
+              .replace(/—>/g, '-->')
+              .replace(/→/g, '-->')
+              .replace(/；/g, ';')
+              .replace(/\\u3000/g, ' ')
+              .replace(/\\\\+\\n/g, '\\n')
+              .replace(/<br\\s*\\/?>/gi, '<br/>');
+            // 自动给未加引号、但内部含特殊字符 ( ) : / & < > " 的方括号节点加双引号
+            s = s.replace(/([A-Za-z0-9_\\u4e00-\\u9fa5-]+)\\[([^\\]\\n]+)\\]/g, function(full, id, inner, offset, whole) {
+              const prev = offset > 0 ? whole[offset - 1] : '';
+              const next = whole[offset + full.length] || '';
+              if (prev === '[' || next === ']') return full;
+              const trimmed = inner.trim();
+              if (!trimmed) return full;
+              if ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
+                return full;
+              }
+              // 保留 Mermaid 梯形/平行四边形/圆柱等特殊图形语法
+              if ((trimmed.startsWith('/') && trimmed.endsWith('/')) ||
+                  (trimmed.startsWith('\\\\') && trimmed.endsWith('\\\\')) ||
+                  (trimmed.startsWith('/') && trimmed.endsWith('\\\\')) ||
+                  (trimmed.startsWith('\\\\') && trimmed.endsWith('/')) ||
+                  (trimmed.startsWith('(') && trimmed.endsWith(')'))) {
+                return full;
+              }
+              if (/[():\\/&<>"]/.test(trimmed)) {
+                const safeInner = trimmed.replace(/"/g, "'");
+                return id + '["' + safeInner + '"]';
+              }
+              return full;
+            });
+            return s;
+          }
+
+          function formatFriendlyError(err) {
+            const raw = String((err && (err.message || err.str)) || err || '');
+            const lineMatch = raw.match(/line\\s+(\\d+)/i);
+            if (lineMatch) {
+              return '第 ' + lineMatch[1] + ' 行内容格式有冲突，已为你保留原文';
+            }
+            return '这张流程图暂时画不出来，已为你保留原文';
+          }
+        """
+    }
+
+    static func buildHTML(code: String, isDark: Bool, isFullScreen: Bool, hasOfflineBundle: Bool) -> String {
+        let jsCodeLiteral = jsonEncodedString(code)
+        let bg = isDark ? "#1C1C1E" : "#FFFFFF"
+        let fg = isDark ? "#F2F2F7" : "#111827"
+        let themeJS = themeConfigJS(isDark: isDark)
 
         let cdnFallbackTag = hasOfflineBundle
             ? ""
@@ -440,13 +856,13 @@ enum LunaMermaidHTMLBuilder {
             width: 100%;
             height: 100%;
             overflow: hidden;
-            display: flex;
-            align-items: center;
-            justify-content: center;
             \(isFullScreen ? "cursor: grab;" : "cursor: pointer;")
           }
           #viewport.dragging { cursor: grabbing; }
           #stage {
+            position: absolute;
+            top: 0;
+            left: 0;
             transform-origin: 0 0;
             will-change: transform;
             display: inline-block;
@@ -456,6 +872,7 @@ enum LunaMermaidHTMLBuilder {
             overflow: visible;
           }
           #stage svg text,
+          #stage svg tspan,
           #stage svg .nodeLabel,
           #stage svg .edgeLabel,
           #stage svg .label {
@@ -478,17 +895,7 @@ enum LunaMermaidHTMLBuilder {
             try { window.webkit?.messageHandlers?.lunaMermaid?.postMessage(payload); } catch (_) {}
           }
 
-          function sanitizeCode(src) {
-            let s = String(src || '')
-              .replace(/^\\uFEFF/, '')
-              .replace(/\\r\\n/g, '\\n')
-              .replace(/\\r/g, '\\n')
-              .trim();
-            s = s.replace(/^```(?:mermaid)?\\s*/i, '').replace(/```\\s*$/, '').trim();
-            // 修复常见全角分号与行尾孤立反斜杠
-            s = s.replace(/；/g, ';').replace(/\\\\+\\n/g, '\\n');
-            return s;
-          }
+        \(sharedSanitizeAndErrorJS)
 
           let naturalW = 600;
           let naturalH = 360;
@@ -528,7 +935,7 @@ enum LunaMermaidHTMLBuilder {
           function fitToViewport(animated) {
             const vw = Math.max(160, viewport.clientWidth || window.innerWidth || 320);
             const vh = Math.max(160, viewport.clientHeight || window.innerHeight || 240);
-            const pad = IS_FULLSCREEN ? 28 : 16;
+            const pad = IS_FULLSCREEN ? 24 : 16;
             const availW = Math.max(80, vw - pad * 2);
             const availH = Math.max(80, vh - pad * 2);
 
@@ -542,7 +949,7 @@ enum LunaMermaidHTMLBuilder {
             } else {
               const inlineScale = Math.min(availW / naturalW, 1.0);
               const fittedH = Math.ceil(naturalH * inlineScale + pad * 2);
-              const targetBoxH = Math.min(Math.max(fittedH, 180), 440);
+              const targetBoxH = Math.min(Math.max(fittedH, 100), 420);
               const finalScale = Math.min(availW / naturalW, (targetBoxH - pad * 2) / naturalH, 1.0);
               fitScale = finalScale;
               currentScale = finalScale;
@@ -553,7 +960,8 @@ enum LunaMermaidHTMLBuilder {
                 type: 'ready',
                 height: fittedH,
                 width: naturalW,
-                isLarge: finalScale < 0.72
+                isLarge: finalScale < 0.72,
+                isWide: (naturalW / Math.max(1, naturalH)) > 1.45
               });
             }
           }
@@ -780,70 +1188,38 @@ enum LunaMermaidHTMLBuilder {
 
           async function renderDiagram() {
             const timeoutId = setTimeout(function() {
-              if (!stage.querySelector('svg')) post({ type: 'error', reason: 'timeout' });
+              if (!stage.querySelector('svg')) post({ type: 'error', reason: '流程图绘制超时，已为你保留原文' });
             }, 8000);
             try {
               if (!window.mermaid) {
                 clearTimeout(timeoutId);
-                post({ type: 'error', reason: 'no_engine' });
+                post({ type: 'error', reason: '绘图组件暂未就绪，已为你保留原文' });
                 return;
               }
-              mermaid.initialize({
-                startOnLoad: false,
-                securityLevel: 'strict',
-                theme: 'base',
-                themeVariables: {
-                  fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif',
-                  fontSize: '14px',
-                  background: BG_COLOR,
-                  mainBkg: '\(nodeFill)',
-                  primaryColor: '\(nodeFill)',
-                  primaryTextColor: '\(fg)',
-                  primaryBorderColor: '\(nodeBorder)',
-                  secondaryColor: '\(secondaryFill)',
-                  secondaryTextColor: '\(fg)',
-                  secondaryBorderColor: '\(nodeBorder)',
-                  tertiaryColor: '\(tertiaryFill)',
-                  tertiaryTextColor: '\(fg)',
-                  tertiaryBorderColor: '\(clusterBorder)',
-                  lineColor: '\(lineColor)',
-                  textColor: '\(fg)',
-                  clusterBkg: '\(clusterBg)',
-                  clusterBorder: '\(clusterBorder)',
-                  edgeLabelBackground: '\(edgeLabelBg)',
-                  actorBkg: '\(nodeFill)',
-                  actorBorder: '\(nodeBorder)',
-                  actorTextColor: '\(fg)',
-                  actorLineColor: '\(lineColor)',
-                  signalColor: '\(lineColor)',
-                  signalTextColor: '\(fg)',
-                  noteBkgColor: '\(noteBg)',
-                  noteBorderColor: '\(noteBorder)',
-                  noteTextColor: '\(fg)'
-                },
-                flowchart: { htmlLabels: true, curve: 'basis', padding: 14, nodeSpacing: 34, rankSpacing: 42, useMaxWidth: false },
-                sequence: { useMaxWidth: false, actorMargin: 40, messageMargin: 32 },
-                gantt: { useMaxWidth: false }
-              });
+              mermaid.initialize(\(themeJS));
 
               let rendered = null;
               try {
                 rendered = await mermaid.render('luna-mermaid-svg', RAW_CODE);
-              } catch (_) {
+              } catch (firstErr) {
                 const cleaned = sanitizeCode(RAW_CODE);
-                rendered = await mermaid.render('luna-mermaid-svg-fallback', cleaned);
+                try {
+                  rendered = await mermaid.render('luna-mermaid-svg-fallback', cleaned);
+                } catch (secondErr) {
+                  throw secondErr || firstErr;
+                }
               }
 
               clearTimeout(timeoutId);
               if (!rendered || !rendered.svg) {
-                post({ type: 'error', reason: 'empty' });
+                post({ type: 'error', reason: '这张流程图暂时画不出来，已为你保留原文' });
                 return;
               }
 
               stage.innerHTML = rendered.svg;
               const svg = stage.querySelector('svg');
               if (!svg) {
-                post({ type: 'error', reason: 'no_svg' });
+                post({ type: 'error', reason: '这张流程图暂时画不出来，已为你保留原文' });
                 return;
               }
 
@@ -861,15 +1237,22 @@ enum LunaMermaidHTMLBuilder {
               svg.setAttribute('width', String(Math.ceil(naturalW)));
               svg.setAttribute('height', String(Math.ceil(naturalH)));
 
-              requestAnimationFrame(function() {
-                fitToViewport(false);
-                if (IS_FULLSCREEN) {
-                  post({ type: 'ready', height: naturalH, width: naturalW, isLarge: false });
-                }
-              });
+              fitToViewport(false);
+              if (IS_FULLSCREEN) {
+                post({
+                  type: 'ready',
+                  height: naturalH,
+                  width: naturalW,
+                  isLarge: false,
+                  isWide: (naturalW / Math.max(1, naturalH)) > 1.45
+                });
+              }
+              setTimeout(function() {
+                if (naturalW > 0 && naturalH > 0) fitToViewport(false);
+              }, 60);
             } catch (err) {
               clearTimeout(timeoutId);
-              post({ type: 'error', reason: 'render_failed' });
+              post({ type: 'error', reason: formatFriendlyError(err) });
             }
           }
 
@@ -884,13 +1267,159 @@ enum LunaMermaidHTMLBuilder {
         </html>
         """
     }
+
+    static func buildPoolHostHTML(hasOfflineBundle: Bool) -> String {
+        let lightThemeJS = themeConfigJS(isDark: false)
+        let darkThemeJS = themeConfigJS(isDark: true)
+        let cdnFallbackTag = hasOfflineBundle
+            ? ""
+            : "<script src=\"https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js\"></script>"
+        let csp = hasOfflineBundle
+            ? "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;"
+            : "default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;"
+
+        return """
+        <!doctype html>
+        <html>
+        <head>
+        <meta charset="utf-8" />
+        <meta http-equiv="Content-Security-Policy" content="\(csp)" />
+        <style>
+          html, body {
+            margin: 0;
+            padding: 0;
+            background: transparent;
+            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif;
+          }
+          #pool-stage {
+            position: absolute;
+            top: 0;
+            left: 0;
+            visibility: hidden;
+          }
+          #pool-stage svg text,
+          #pool-stage svg tspan,
+          #pool-stage svg .nodeLabel,
+          #pool-stage svg .edgeLabel,
+          #pool-stage svg .label {
+            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif !important;
+          }
+        </style>
+        </head>
+        <body>
+        <div id="pool-stage"></div>
+        \(cdnFallbackTag)
+        <script>
+        (function() {
+          const LIGHT_CFG = \(lightThemeJS);
+          const DARK_CFG = \(darkThemeJS);
+          const stage = document.getElementById('pool-stage');
+
+          function post(payload) {
+            try { window.webkit?.messageHandlers?.lunaMermaidPool?.postMessage(payload); } catch (_) {}
+          }
+
+        \(sharedSanitizeAndErrorJS)
+
+          window.__lunaPoolRender = async function(reqId, rawCode, isDark) {
+            try {
+              if (!window.mermaid) {
+                post({ type: 'poolError', id: reqId, reason: '绘图组件暂未就绪，已为你保留原文' });
+                return;
+              }
+              const bg = isDark ? '#1C1C1E' : '#FFFFFF';
+              mermaid.initialize(isDark ? DARK_CFG : LIGHT_CFG);
+
+              let rendered = null;
+              try {
+                rendered = await mermaid.render('luna-pool-svg-' + reqId, rawCode);
+              } catch (firstErr) {
+                const cleaned = sanitizeCode(rawCode);
+                try {
+                  rendered = await mermaid.render('luna-pool-svg-fb-' + reqId, cleaned);
+                } catch (secondErr) {
+                  throw secondErr || firstErr;
+                }
+              }
+
+              if (!rendered || !rendered.svg) {
+                post({ type: 'poolError', id: reqId, reason: '这张流程图暂时画不出来，已为你保留原文' });
+                return;
+              }
+
+              stage.innerHTML = rendered.svg;
+              const svg = stage.querySelector('svg');
+              if (!svg) {
+                post({ type: 'poolError', id: reqId, reason: '这张流程图暂时画不出来，已为你保留原文' });
+                return;
+              }
+
+              svg.removeAttribute('style');
+              let naturalW = 600;
+              let naturalH = 360;
+              const vb = svg.viewBox && svg.viewBox.baseVal;
+              if (vb && vb.width > 0 && vb.height > 0) {
+                naturalW = vb.width;
+                naturalH = vb.height;
+              } else {
+                const box = svg.getBBox ? svg.getBBox() : { x: 0, y: 0, width: 600, height: 360 };
+                naturalW = Math.max(120, box.width + 20);
+                naturalH = Math.max(80, box.height + 20);
+                svg.setAttribute('viewBox', (box.x - 10) + ' ' + (box.y - 10) + ' ' + naturalW + ' ' + naturalH);
+              }
+              svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+              svg.setAttribute('width', String(Math.ceil(naturalW)));
+              svg.setAttribute('height', String(Math.ceil(naturalH)));
+
+              const pad = 16;
+              const outW = Math.ceil(naturalW + pad * 2);
+              const outH = Math.ceil(naturalH + pad * 2);
+              const scale = Math.min(3, Math.max(1.5, Math.floor(2400 / Math.max(outW, outH)) || 2));
+              const serializer = new XMLSerializer();
+              const svgStr = serializer.serializeToString(svg);
+              stage.innerHTML = '';
+
+              const img = new Image();
+              img.onload = function() {
+                try {
+                  const canvas = document.createElement('canvas');
+                  canvas.width = Math.ceil(outW * scale);
+                  canvas.height = Math.ceil(outH * scale);
+                  const ctx = canvas.getContext('2d');
+                  ctx.fillStyle = bg;
+                  ctx.fillRect(0, 0, canvas.width, canvas.height);
+                  ctx.scale(scale, scale);
+                  ctx.drawImage(img, pad, pad, naturalW, naturalH);
+                  const dataUrl = canvas.toDataURL('image/png');
+                  post({ type: 'poolDone', id: reqId, width: naturalW, height: naturalH, dataUrl: dataUrl });
+                } catch (e) {
+                  post({ type: 'poolError', id: reqId, reason: '这张流程图暂时画不出来，已为你保留原文' });
+                }
+              };
+              img.onerror = function() {
+                post({ type: 'poolError', id: reqId, reason: '这张流程图暂时画不出来，已为你保留原文' });
+              };
+              img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgStr);
+            } catch (err) {
+              stage.innerHTML = '';
+              post({ type: 'poolError', id: reqId, reason: formatFriendlyError(err) });
+            }
+          };
+
+          post({ type: 'poolHostReady' });
+        })();
+        </script>
+        </body>
+        </html>
+        """
+    }
 }
 
 // MARK: - 5. 跨平台 Mermaid 专属 WKWebView（注入离线 UserScript + 双向通信）
 
 private final class LunaMermaidWebCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
-    var onReady: (CGFloat, Bool) -> Void
-    var onError: () -> Void
+    var onReady: (CGFloat, Bool, Bool) -> Void
+    var onError: (String?) -> Void
     weak var controller: LunaMermaidWebController?
     var lastKey = ""
     var lastHTML = ""
@@ -898,8 +1427,8 @@ private final class LunaMermaidWebCoordinator: NSObject, WKScriptMessageHandler,
 
     init(
         controller: LunaMermaidWebController?,
-        onReady: @escaping (CGFloat, Bool) -> Void,
-        onError: @escaping () -> Void
+        onReady: @escaping (CGFloat, Bool, Bool) -> Void,
+        onError: @escaping (String?) -> Void
     ) {
         self.controller = controller
         self.onReady = onReady
@@ -910,15 +1439,17 @@ private final class LunaMermaidWebCoordinator: NSObject, WKScriptMessageHandler,
         guard let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
         let height = (body["height"] as? NSNumber)?.doubleValue ?? 0
         let isLarge = (body["isLarge"] as? Bool) ?? false
+        let isWide = (body["isWide"] as? Bool) ?? false
         let scale = (body["scale"] as? NSNumber)?.doubleValue
         let dataUrl = body["dataUrl"] as? String
+        let reason = body["reason"] as? String
 
         Task { @MainActor [weak self] in
             guard let self else { return }
             switch type {
             case "ready":
                 self.recoveryAttempts = 0
-                self.onReady(CGFloat(height), isLarge)
+                self.onReady(CGFloat(height), isLarge, isWide)
             case "zoom":
                 if let scale, let ctrl = self.controller {
                     let next = CGFloat(scale)
@@ -938,7 +1469,7 @@ private final class LunaMermaidWebCoordinator: NSObject, WKScriptMessageHandler,
             case "exportFallback":
                 self.controller?.exportCompletion?(nil)
             case "error":
-                self.onError()
+                self.onError(reason)
             default:
                 break
             }
@@ -946,7 +1477,7 @@ private final class LunaMermaidWebCoordinator: NSObject, WKScriptMessageHandler,
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        Task { @MainActor [weak self] in self?.onError() }
+        Task { @MainActor [weak self] in self?.onError(nil) }
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -956,7 +1487,7 @@ private final class LunaMermaidWebCoordinator: NSObject, WKScriptMessageHandler,
                 self.recoveryAttempts += 1
                 webView.loadHTMLString(self.lastHTML, baseURL: nil)
             } else {
-                self.onError()
+                self.onError(nil)
             }
         }
     }
@@ -976,8 +1507,8 @@ private struct LunaMermaidWebView: UIViewRepresentable {
     let cacheKey: String
     let isFullScreen: Bool
     let controller: LunaMermaidWebController?
-    let onReady: (CGFloat, Bool) -> Void
-    let onError: () -> Void
+    let onReady: (CGFloat, Bool, Bool) -> Void
+    let onError: (String?) -> Void
 
     func makeCoordinator() -> LunaMermaidWebCoordinator {
         LunaMermaidWebCoordinator(controller: controller, onReady: onReady, onError: onError)
@@ -1051,8 +1582,8 @@ private struct LunaMermaidWebView: NSViewRepresentable {
     let cacheKey: String
     let isFullScreen: Bool
     let controller: LunaMermaidWebController?
-    let onReady: (CGFloat, Bool) -> Void
-    let onError: () -> Void
+    let onReady: (CGFloat, Bool, Bool) -> Void
+    let onError: (String?) -> Void
 
     func makeCoordinator() -> LunaMermaidWebCoordinator {
         LunaMermaidWebCoordinator(controller: controller, onReady: onReady, onError: onError)

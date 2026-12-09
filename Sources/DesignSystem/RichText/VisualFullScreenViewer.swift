@@ -364,42 +364,61 @@ struct LunaVisualFullScreenView: View {
 
             if isMermaid {
                 Button {
-                    LunaHaptics.light()
-                    Task {
-                        if let pngData = await mermaidController.exportPNGData() {
-                            LunaIOSVisualFullScreenPresenter.shared.presentShareSheet(
-                                pngData: pngData,
-                                filename: "流程图.png"
-                            )
-                        } else {
-                            showToast("导出失败，请稍后重试")
-                        }
-                    }
+                    LunaHaptics.selection()
+                    mermaidController.showSource.toggle()
                 } label: {
-                    if mermaidController.isExportingImage {
-                        ProgressView()
-                            .controlSize(.small)
-                            .frame(width: 32, height: 32)
-                            .background(LunaColors.surfaceElevated, in: Circle())
-                    } else {
-                        Image(systemName: "square.and.arrow.up")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(LunaColors.primaryText)
-                            .frame(width: 32, height: 32)
-                            .background(LunaColors.surfaceElevated, in: Circle())
-                    }
+                    Text(mermaidController.showSource ? "看图" : "原文")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(mermaidController.showSource ? LunaColors.accent : LunaColors.primaryText)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(mermaidController.showSource ? LunaColors.accentSoft : LunaColors.surfaceElevated, in: Capsule())
                 }
                 .buttonStyle(.plain)
-                .disabled(mermaidController.isExportingImage)
-                .accessibilityLabel("保存或分享流程图图片")
+                .accessibilityLabel(mermaidController.showSource ? "切回流程图" : "查看流程图原文")
+
+                if !mermaidController.showSource {
+                    Button {
+                        LunaHaptics.light()
+                        Task {
+                            if let pngData = await mermaidController.exportPNGData() {
+                                LunaIOSVisualFullScreenPresenter.shared.presentShareSheet(
+                                    pngData: pngData,
+                                    filename: "流程图.png"
+                                )
+                            } else {
+                                showToast("导出失败，请稍后重试")
+                            }
+                        }
+                    } label: {
+                        if mermaidController.isExportingImage {
+                            ProgressView()
+                                .controlSize(.small)
+                                .frame(width: 32, height: 32)
+                                .background(LunaColors.surfaceElevated, in: Circle())
+                        } else {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(LunaColors.primaryText)
+                                .frame(width: 32, height: 32)
+                                .background(LunaColors.surfaceElevated, in: Circle())
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(mermaidController.isExportingImage)
+                    .accessibilityLabel("保存或分享流程图图片")
+                }
             }
 
             Button {
                 LunaHaptics.selection()
                 orientationManager.toggleLandscape()
             } label: {
+                let landscapeLabel = orientationManager.isLandscape
+                    ? "竖屏"
+                    : (isMermaid && mermaidController.isWideDiagram ? "横屏查看" : "横屏")
                 Label(
-                    orientationManager.isLandscape ? "竖屏" : "横屏",
+                    landscapeLabel,
                     systemImage: orientationManager.isLandscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate"
                 )
                 .font(.subheadline.weight(.semibold))
@@ -448,6 +467,19 @@ struct LunaVisualFullScreenView: View {
 
             if isMermaid {
                 HStack(spacing: 4) {
+                    Button {
+                        mermaidController.showSource.toggle()
+                    } label: {
+                        Label(mermaidController.showSource ? "看图" : "原文", systemImage: mermaidController.showSource ? "point.3.connected.trianglepath.dotted" : "doc.plaintext")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(mermaidController.showSource ? LunaColors.accent : LunaColors.primaryText)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(mermaidController.showSource ? LunaColors.accentSoft : LunaColors.surfaceElevated, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    if !mermaidController.showSource {
                     Button {
                         Task {
                             if let data = await mermaidController.exportPNGData(),
@@ -500,6 +532,7 @@ struct LunaVisualFullScreenView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(mermaidController.isExportingImage)
+                    }
                 }
             }
 

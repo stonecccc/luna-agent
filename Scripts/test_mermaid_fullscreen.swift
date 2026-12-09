@@ -21,6 +21,7 @@ let fullScreenViewer = readFile("Sources/DesignSystem/RichText/VisualFullScreenV
 let macMarkdown = readFile("Sources/MacUI/Chat/MacMarkdownView.swift")
 let iosMarkdown = readFile("Sources/Features/Chat/LunaMarkdownView.swift")
 let collectionView = readFile("Sources/DesignSystem/RichText/LunaMarkdownCollectionView.swift")
+let docReader = readFile("Sources/DesignSystem/RichText/LunaMarkdownDocumentReader.swift")
 let pbxproj = readFile("PiLink.xcodeproj/project.pbxproj")
 
 var passed = 0
@@ -62,7 +63,7 @@ expect(
     "开箱即看: 已移除默认折叠灰卡，直接自动渲染并展示清晰加载提示"
 )
 expect(
-    mermaidCard.contains(".onTapGesture {\n                        openFullScreen()\n                    }")
+    mermaidCard.contains(".onTapGesture {\n                            openFullScreen()\n                        }")
         && mermaidCard.contains("Text(\"全屏查看\")"),
     "双入口全屏: 支持点击流程图任意区域及右上角显眼「全屏查看」按钮进入全屏"
 )
@@ -114,27 +115,71 @@ expect(
     "iOS 阅读器布局: UICollectionView 对 Mermaid 块预估高度已匹配自动展开高度（260pt）"
 )
 
-// 5. 运行时 JSON 字符串安全编码验证（含中文、引号、换行、箭头、HTML 标签）
+expect(
+    !mermaidCard.contains("display: flex;\n            align-items: center;\n            justify-content: center;")
+        && mermaidCard.contains("position: absolute;\n            top: 0;\n            left: 0;"),
+    "P0-1 坐标系根治: #viewport 已移除 Flexbox 居中，#stage 采用绝对原点 (0,0)"
+)
+expect(
+    mermaidCard.contains("htmlLabels: false")
+        && !mermaidCard.contains("htmlLabels: true"),
+    "P0-2 矢量清晰与导出: 已关闭 htmlLabels，消除 foreignObject 放大发糊与画布污染"
+)
+expect(
+    mermaidCard.contains(".replacingOccurrences(of: \"</\", with: \"<\\\\/\")")
+        && !mermaidCard.contains(".withoutEscapingSlashes"),
+    "P0-3 防注入截断: JSON 转义已移除 withoutEscapingSlashes 并强制转义 </ 防止 </script> 截断"
+)
+expect(
+    mermaidCard.contains("final class LunaMermaidRenderPool")
+        && mermaidCard.contains("LunaCacheRegistry.shared.register(id: \"markdown.mermaidSnapshot\"")
+        && mermaidCard.contains("inlineSnapshotCanvasView"),
+    "P1-1 单例离屏渲染池: 内联列表走全局单例 WKWebView + NSCache 快照缓存，滚动零白屏"
+)
+expect(
+    fullScreenViewer.contains("mermaidController.showSource.toggle()")
+        && fullScreenViewer.contains("mermaidController.isWideDiagram ? \"横屏查看\" : \"横屏\""),
+    "P1-2 全屏体验增强: 全屏顶部栏支持「原文/看图」切换，宽图高亮提示「横屏查看」"
+)
+expect(
+    docReader.contains("let mermaidCount: Int")
+        && docReader.contains("含 \\(entry.mermaidCount) 张流程图 · 点此全屏查看"),
+    "P1-3 预览条提示: 回复下方 .md 预览条含流程图时展示「含 N 张流程图」提示胶囊"
+)
+
+// 5. 运行时 JSON 字符串安全编码验证（含中文、引号、换行、箭头、</script>、HTML 标签）
 func jsonEncoded(_ raw: String) -> String {
-    let data = try! JSONSerialization.data(withJSONObject: [raw], options: [.withoutEscapingSlashes])
+    let data = try! JSONSerialization.data(withJSONObject: [raw], options: [])
     let str = String(data: data, encoding: .utf8)!
     return String(str.dropFirst().dropLast())
+        .replacingOccurrences(of: "</", with: "<\\/")
+        .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+        .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
 }
 
 let sampleDiagram = """
 flowchart TD
     A["看门狗主循环<br/>(每 30 秒巡检)"] --> B{服务是否健康?}
-    B -->|是| C["记录日志 \"OK\""]
+    B -->|是| C["记录日志 \"OK\" </script>"]
     B -->|否| D["触发自愈 & 通知老板"]
 """
 let encoded = jsonEncoded(sampleDiagram)
 expect(
     encoded.hasPrefix("\"") && encoded.hasSuffix("\"")
         && encoded.contains("\\\"OK\\\"")
-        && encoded.contains("<br/>")
+        && !encoded.contains("</script>")
         && !encoded.contains("\n"),
-    "运行时验证: 复杂中文 Mermaid 代码经 JSON 安全编码后无未转义引号与裸换行"
+    "运行时验证: 复杂中文与 </script> 代码经 JSON 安全编码后无未转义引号、无裸换行且不闭合脚本标签"
 )
+
+// 6. 联动运行真实 WebKit 几何/导出/离屏池回归单测
+let webkitTestURL = rootURL.appendingPathComponent("Scripts/test_mermaid_webkit_regression.swift")
+let webkitProc = Process()
+webkitProc.executableURL = URL(fileURLWithPath: "/usr/bin/swift")
+webkitProc.arguments = [webkitTestURL.path]
+try! webkitProc.run()
+webkitProc.waitUntilExit()
+expect(webkitProc.terminationStatus == 0, "真实 WebKit 几何/导出/离屏池回归单测全绿")
 
 print("\n==============================")
 print("Mermaid 流程图与全屏看图验收结果: \(passed) 通过, \(failed) 失败")

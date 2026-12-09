@@ -1140,11 +1140,13 @@ final class LunaInlineMarkdownPreviewCache: @unchecked Sendable {
         let previewBlocks: [LunaRichBlock]
         let localFileURL: URL?
         let hasMoreContent: Bool
-        init(rawText: String, previewBlocks: [LunaRichBlock], localFileURL: URL?, hasMoreContent: Bool) {
+        let mermaidCount: Int
+        init(rawText: String, previewBlocks: [LunaRichBlock], localFileURL: URL?, hasMoreContent: Bool, mermaidCount: Int = 0) {
             self.rawText = rawText
             self.previewBlocks = previewBlocks
             self.localFileURL = localFileURL
             self.hasMoreContent = hasMoreContent
+            self.mermaidCount = mermaidCount
         }
     }
 
@@ -1358,19 +1360,32 @@ public struct LunaInlineMarkdownPreviewStrip: View, Equatable {
                         .frame(maxWidth: .infinity, minHeight: fixedHeight, maxHeight: fixedHeight, alignment: .topLeading)
                         .clipped()
 
-                        if entry.hasMoreContent {
+                        if entry.hasMoreContent || entry.mermaidCount > 0 {
                             LinearGradient(
                                 colors: [LunaColors.surfacePrimary.opacity(0), LunaColors.surfacePrimary.opacity(0.92), LunaColors.surfacePrimary],
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
-                            .frame(height: 52)
+                            .frame(height: 54)
                             .overlay(alignment: .bottom) {
-                                HStack(spacing: 4) {
-                                    Text("点此全屏阅读完整文档")
-                                        .font(.caption2.weight(.semibold))
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption2.weight(.semibold))
+                                HStack(spacing: 6) {
+                                    if entry.mermaidCount > 0 {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "point.3.connected.trianglepath.dotted")
+                                                .font(.caption2.weight(.semibold))
+                                            Text("含 \(entry.mermaidCount) 张流程图 · 点此全屏查看")
+                                                .font(.caption2.weight(.semibold))
+                                        }
+                                        .foregroundStyle(LunaColors.accent)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 4)
+                                        .background(LunaColors.accentSoft, in: Capsule())
+                                    } else {
+                                        Text("点此全屏阅读完整文档")
+                                            .font(.caption2.weight(.semibold))
+                                        Image(systemName: "chevron.right")
+                                            .font(.caption2.weight(.semibold))
+                                    }
                                 }
                                 .foregroundStyle(LunaColors.accent)
                                 .padding(.bottom, 8)
@@ -1516,9 +1531,13 @@ public struct LunaInlineMarkdownPreviewStrip: View, Equatable {
                 var lightweight: [LunaRichBlock] = []
                 lightweight.reserveCapacity(maxPreviewBlocks)
                 var skippedHeavy = false
+                var mermaidCount = 0
                 for block in allBlocks {
                     switch block {
-                    case .htmlView, .mermaid, .chart:
+                    case .mermaid:
+                        mermaidCount += 1
+                        skippedHeavy = true
+                    case .htmlView, .chart:
                         skippedHeavy = true
                     default:
                         if lightweight.count < maxPreviewBlocks {
@@ -1531,7 +1550,8 @@ public struct LunaInlineMarkdownPreviewStrip: View, Equatable {
                     rawText: rawText,
                     previewBlocks: lightweight,
                     localFileURL: localURL,
-                    hasMoreContent: hasMore
+                    hasMoreContent: hasMore,
+                    mermaidCount: mermaidCount
                 )
                 return (entry, precompiled)
             }
