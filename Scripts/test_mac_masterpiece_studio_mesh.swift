@@ -105,4 +105,35 @@ let appleDevScore = appleStudioScore(name: "苹果开发助手", title: "iOS / m
 assertTrue(healthScore < 0, "Apple Health bot must receive negative score, got \(healthScore)")
 assertTrue(appleDevScore > 0 && appleDevScore > healthScore, "Apple Dev bot must win over Health bot")
 
+// 6. Mac 输入舱 AppKit NSTextView 粘贴图片/文件/拖拽与对话流 4 项桌面短板回归检查
+let composerTVSrc = (try? String(contentsOfFile: "Sources/MacUI/Chat/MacComposerTextView.swift", encoding: .utf8)) ?? ""
+assertTrue(composerTVSrc.contains("final class ComposerNSTextView: NSTextView"), "MacComposerTextView must subclass AppKit NSTextView")
+assertTrue(composerTVSrc.contains("override func paste(_ sender: Any?)"), "ComposerNSTextView must override paste(_:)")
+if let urlRange = composerTVSrc.range(of: ".urlReadingFileURLsOnly: true"),
+   let pngRange = composerTVSrc.range(of: "pb.data(forType: .png)") {
+    assertTrue(urlRange.lowerBound < pngRange.lowerBound, "paste(_:) must check fileURL BEFORE png/tiff so PDF file icons are not misread as images")
+} else {
+    assertTrue(false, "paste(_:) must handle both fileURL and png image data")
+}
+assertTrue(composerTVSrc.contains("super.pasteAsPlainText(sender)"), "Text paste must strip rich-text formatting via pasteAsPlainText")
+assertTrue(composerTVSrc.contains("textView.hasMarkedText()"), "Return key handler must guard Chinese IME marked text")
+assertTrue(composerTVSrc.contains("override func performDragOperation"), "ComposerNSTextView must support drag & drop")
+
+let dockSrc = (try? String(contentsOfFile: "Sources/MacUI/Chat/MacFloatingComposerDock.swift", encoding: .utf8)) ?? ""
+assertTrue(dockSrc.contains("MacComposerTextView("), "MacFloatingComposerDock must use MacComposerTextView")
+assertTrue(!dockSrc.contains("TextField(placeholder, text: $draftText"), "MacFloatingComposerDock must not fall back to SwiftUI TextField")
+assertTrue(dockSrc.contains(".onDrop(of: [.fileURL, .image, .png, .tiff]"), "MacFloatingComposerDock must accept fileURL and image drops")
+assertTrue(dockSrc.contains("enqueuePastedPayload"), "MacFloatingComposerDock must unify paste and drop attachment pipeline")
+
+let canvasSrc = (try? String(contentsOfFile: "Sources/MacUI/Chat/MacChatCanvasView.swift", encoding: .utf8)) ?? ""
+assertTrue(canvasSrc.contains("LunaPendingUploadBubbleView("), "MacChatCanvasView must render upload progress bubble")
+assertTrue(canvasSrc.contains("handleDraftTextChanged("), "MacChatCanvasView must wire @ auto-mention trigger")
+assertTrue(canvasSrc.contains("onEditAndResend:"), "MacChatCanvasView must wire edit-and-resend callback")
+assertTrue(canvasSrc.contains("onRegenerate:"), "MacChatCanvasView must wire regenerate callback")
+assertTrue(canvasSrc.contains(".onDrop(of: [.fileURL, .image, .png, .tiff]"), "MacChatCanvasView must support window-wide image/file drag & drop")
+
+let rowSrc = (try? String(contentsOfFile: "Sources/MacUI/Chat/MacMessageRowView.swift", encoding: .utf8)) ?? ""
+assertTrue(rowSrc.contains("isLongUserText") && rowSrc.contains("展开全文") && rowSrc.contains("收起"), "MacMessageRowView must collapse overly long user messages with expand/collapse toggle")
+assertTrue(rowSrc.contains("编辑并重发") && rowSrc.contains("重新生成"), "MacMessageRowView hover bar must expose edit-and-resend and regenerate actions")
+
 print("ALL_MAC_MASTERPIECE_STUDIO_MESH_TESTS_PASSED")

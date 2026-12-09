@@ -1,5 +1,6 @@
 #if os(macOS)
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - ChatGPT Mac 级纯净对话画布（720pt 黄金列宽 + 零外框欢迎舞台 + 底部羽化渐隐 + 悬浮玻璃输入舱）
 
@@ -19,6 +20,10 @@ struct MacChatCanvasView: View {
     @State private var pendingQuote: LunaChatQuoteDraft? = nil
     @State private var composerFocusToken = 0
     @State private var composerTextInjection: LunaComposerTextInjection? = nil
+    @State private var composerDraftReplacement: LunaComposerTextInjection? = nil
+    @State private var externalDrop: MacComposerExternalDrop? = nil
+    @State private var isCanvasDropTargeted = false
+    @State private var lastDraftEndedWithAt = false
     @State private var showThreadSwitcher = false
     @State private var showQuickModelPicker = false
     @State private var showModelEditor = false
@@ -228,7 +233,10 @@ struct MacChatCanvasView: View {
 
     var body: some View {
         let core = Group {
-            if messages.isEmpty && !threadState.activeStreamBubble.hasVisibleStreamingText && effectiveLiveActivity == nil {
+            if messages.isEmpty
+                && !threadState.activeStreamBubble.hasVisibleStreamingText
+                && effectiveLiveActivity == nil
+                && threadState.pendingUploadBatch == nil {
                 ScrollView(.vertical) {
                     emptyWelcomeStage
                 }
@@ -239,6 +247,26 @@ struct MacChatCanvasView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(MacNativeColors.canvasBackground.ignoresSafeArea())
+        .overlay {
+            if isCanvasDropTargeted {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Color.accentColor.opacity(0.65), style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
+                    .background(Color.accentColor.opacity(0.05), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .padding(12)
+                    .overlay {
+                        Label("松开即可添加图片或文件到输入框", systemImage: "arrow.down.doc.fill")
+                            .font(MacTypography.controlLabel.weight(.medium))
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .background(.regularMaterial, in: Capsule())
+                    }
+                    .allowsHitTesting(false)
+            }
+        }
+        .onDrop(of: [.fileURL, .image, .png, .tiff], isTargeted: $isCanvasDropTargeted) { providers in
+            handleCanvasDroppedProviders(providers)
+        }
         // 顶部悬浮微胶囊：原生 safeAreaInset 动态撑开顶部安全区，绝不遮挡「加载更早消息」与首条消息
         .safeAreaInset(edge: .top, spacing: 0) {
             if hasAnyTopFloatingPill {
@@ -265,6 +293,11 @@ struct MacChatCanvasView: View {
                     focusRequestToken: composerFocusToken,
                     pendingQuote: $pendingQuote,
                     textInjection: composerTextInjection,
+                    draftReplacement: composerDraftReplacement,
+                    externalDrop: externalDrop,
+                    onDraftTextChanged: { newText in
+                        handleDraftTextChanged(newText)
+                    },
                     onMentionTriggerTap: maus.bots.count > 1 ? { showMentionPicker = true } : nil,
                     onStartVoiceCall: LunaGeminiLiveSession.isVoiceCallAvailable ? { showGeminiLiveCall = true } : nil,
                     onInterrupt: {
@@ -561,6 +594,22 @@ struct MacChatCanvasView: View {
                         .padding(.top, 16)
                     }
 
+                    if let pending = threadState.pendingUploadBatch {
+                        LunaPendingUploadBubbleView(
+                            batch: pending,
+                            onRetry: {
+                                let tb = bot
+                                let tid = currentThreadId
+                                Task { _ = await maus.retryPendingUpload(to: tb, threadId: tid) }
+                            },
+                            onCancel: {
+                                maus.cancelPendingUpload(threadId: currentThreadId)
+                            }
+                        )
+                        .id("mac-pending-upload-\(pending.id)")
+                        .padding(.top, 12)
+                    }
+
                     Color.clear
                         .frame(height: 1)
                         .id("mac-chat-bottom-anchor")
@@ -714,7 +763,14 @@ struct MacChatCanvasView: View {
                     senderLabel: msg.isUser ? "我" : botDisplayName,
                     rawText: msg.displayText
                 )
-            }
+            },
+            onEditAndResend: msg.isUser ? {
+                composerDraftReplacement = LunaComposerTextInjection(text: msg.displayText, replaceTrailingAt: false)
+                composerFocusToken &+= 1
+            } : nil,
+            onRegenerate: !msg.isUser ? {
+                regenerateReply(forAssistantMessageId: msg.id)
+            } : nil
         )
     }
 
@@ -1011,6 +1067,89 @@ struct MacChatCanvasView: View {
     }
 
     // MARK: - Actions
+
+    private func handleDraftTextChanged(_ newText: String) {
+        let endsWithAt = newText.hasSuffix("@")
+        defer { lastDraftEndedWithAt = endsWithAt }
+        guard maus.bots.count > 1, endsWithAt, !lastDraftEndedWithAt else { return }
+        // 仅在行首或空白后输入 @ 时自动弹出点名面板，避免输入邮箱地址误触
+        let prefixBeforeAt = newText.dropLast()
+        if let prevChar = prefixBeforeAt.last, !prevChar.isWhitespace && !prevChar.isNewline {
+            return
+        }
+        showMentionPicker = true
+    }
+
+    private func regenerateReply(forAssistantMessageId assistantMsgId: String) {
+        guard let idx = messages.firstIndex(where: { $0.id == assistantMsgId }) else { return }
+        let precedingUserText = messages[..<idx]
+            .last(where: { $0.isUser && !$0.displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?
+            .displayText
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let prompt = precedingUserText, !prompt.isEmpty else {
+            showToast("未找到对应的上一条提问，无法重新生成", isError: true)
+            return
+        }
+        showToast("正在重新生成回复…", isError: false)
+        Task {
+            _ = await performSend(text: prompt, images: [], files: [])
+        }
+    }
+
+    private func handleCanvasDroppedProviders(_ providers: [NSItemProvider]) -> Bool {
+        let accepted = providers.filter { provider in
+            provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+                || provider.hasItemConformingToTypeIdentifier(UTType.png.identifier)
+                || provider.hasItemConformingToTypeIdentifier(UTType.tiff.identifier)
+                || provider.hasItemConformingToTypeIdentifier(UTType.image.identifier)
+        }
+        guard !accepted.isEmpty else { return false }
+        Task {
+            var collectedURLs: [URL] = []
+            for provider in accepted {
+                if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                    let url: URL? = await withCheckedContinuation { continuation in
+                        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                            if let data = item as? Data, let decoded = URL(dataRepresentation: data, relativeTo: nil) {
+                                continuation.resume(returning: decoded)
+                            } else if let direct = item as? URL {
+                                continuation.resume(returning: direct)
+                            } else {
+                                continuation.resume(returning: nil)
+                            }
+                        }
+                    }
+                    if let url {
+                        collectedURLs.append(url)
+                        continue
+                    }
+                }
+                let imageTypeId: String? = {
+                    if provider.hasItemConformingToTypeIdentifier(UTType.png.identifier) { return UTType.png.identifier }
+                    if provider.hasItemConformingToTypeIdentifier(UTType.tiff.identifier) { return UTType.tiff.identifier }
+                    if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) { return UTType.image.identifier }
+                    return nil
+                }()
+                if let typeId = imageTypeId {
+                    let data: Data? = await withCheckedContinuation { continuation in
+                        provider.loadDataRepresentation(forTypeIdentifier: typeId) { data, _ in
+                            continuation.resume(returning: data)
+                        }
+                    }
+                    if let data, !data.isEmpty {
+                        let ext = (typeId == UTType.png.identifier) ? "png" : "tiff"
+                        externalDrop = MacComposerExternalDrop(
+                            payload: .imageData(data, suggestedName: "dropped_\(Int(Date().timeIntervalSince1970)).\(ext)")
+                        )
+                    }
+                }
+            }
+            if !collectedURLs.isEmpty {
+                externalDrop = MacComposerExternalDrop(payload: .fileURLs(collectedURLs))
+            }
+        }
+        return true
+    }
 
     private func performSend(
         text: String,

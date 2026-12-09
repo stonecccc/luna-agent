@@ -17,10 +17,19 @@ struct MacMessageRowView: View {
     let fontScale: Double
     let onCopy: () -> Void
     let onQuote: () -> Void
+    var onEditAndResend: (() -> Void)? = nil
+    var onRegenerate: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
+    @State private var isUserTextExpanded = false
+
+    private var isLongUserText: Bool {
+        guard message.isUser else { return false }
+        if cleanedText.count > 600 { return true }
+        return cleanedText.split(separator: "\n", omittingEmptySubsequences: false).count > 10
+    }
 
     private var extractedAttachments: (cleanText: String, images: [LunaChatAttachmentItem], files: [LunaChatAttachmentItem]) {
         let base = LunaMessageAttachmentsExtractor.extract(from: message)
@@ -124,18 +133,41 @@ struct MacMessageRowView: View {
                     .equatable()
             }
             if hasText {
-                Text(cleanedText)
-                    .font(MacTypography.body)
-                    .lineSpacing(5.5)
-                    .foregroundStyle(MacNativeColors.label)
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9.5)
-                    .background(
-                        MacNativeColors.userBubbleFill(scheme),
-                        in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    )
-                    .frame(maxWidth: 520, alignment: .trailing)
+                VStack(alignment: .trailing, spacing: 6) {
+                    Text(cleanedText)
+                        .font(MacTypography.body)
+                        .lineSpacing(5.5)
+                        .foregroundStyle(MacNativeColors.label)
+                        .lineLimit(isLongUserText && !isUserTextExpanded ? 8 : nil)
+                        .textSelection(.enabled)
+
+                    if isLongUserText {
+                        Button {
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                isUserTextExpanded.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(isUserTextExpanded ? "收起" : "展开全文")
+                                    .font(MacTypography.metadataMedium)
+                                Image(systemName: isUserTextExpanded ? "chevron.up" : "chevron.down")
+                                    .font(.system(size: 11, weight: .semibold))
+                            }
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9.5)
+                .background(
+                    MacNativeColors.userBubbleFill(scheme),
+                    in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                )
+                .frame(maxWidth: 520, alignment: .trailing)
             }
 
             LunaOutboundStatusBadgeView(botId: bot.id, threadId: threadId, messageId: message.id)
@@ -223,6 +255,30 @@ struct MacMessageRowView: View {
                 }
                 .buttonStyle(.plain)
                 .help("引用此消息")
+
+                if message.isUser, let onEditAndResend {
+                    Button(action: onEditAndResend) {
+                        Image(systemName: "square.and.pencil")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(MacNativeColors.secondaryLabel)
+                            .frame(width: 26, height: 26)
+                            .macNativeHover(cornerRadius: 6)
+                    }
+                    .buttonStyle(.plain)
+                    .help("编辑并重发")
+                }
+
+                if !message.isUser, !message.id.hasPrefix("stream-"), let onRegenerate {
+                    Button(action: onRegenerate) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(MacNativeColors.secondaryLabel)
+                            .frame(width: 26, height: 26)
+                            .macNativeHover(cornerRadius: 6)
+                    }
+                    .buttonStyle(.plain)
+                    .help("重新生成")
+                }
             }
 
             if !formattedTime.isEmpty {

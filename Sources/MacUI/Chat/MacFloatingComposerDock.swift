@@ -6,6 +6,11 @@ import UniformTypeIdentifiers
 
 // MARK: - 唯一视觉签名：双层光学悬浮输入舱（macOS 26 Liquid Glass / 14-15 .regularMaterial，零常驻快捷键废话）
 
+struct MacComposerExternalDrop: Identifiable {
+    let id = UUID()
+    let payload: MacComposerPastedPayload
+}
+
 struct MacFloatingComposerDock: View {
     let placeholder: String
     let isBusy: Bool
@@ -13,6 +18,8 @@ struct MacFloatingComposerDock: View {
     var focusRequestToken: Int = 0
     @Binding var pendingQuote: LunaChatQuoteDraft?
     var textInjection: LunaComposerTextInjection? = nil
+    var draftReplacement: LunaComposerTextInjection? = nil
+    var externalDrop: MacComposerExternalDrop? = nil
     var onDraftTextChanged: ((String) -> Void)? = nil
     var onMentionTriggerTap: (() -> Void)? = nil
     var onStartVoiceCall: (() -> Void)? = nil
@@ -23,6 +30,7 @@ struct MacFloatingComposerDock: View {
     private var router = AppRouter.shared
 
     @State private var draftText = ""
+    @State private var editorHeight: CGFloat = 36
     @State private var pendingImages: [LunaPendingChatImage] = []
     @State private var pendingFiles: [LunaPendingChatFile] = []
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
@@ -32,11 +40,11 @@ struct MacFloatingComposerDock: View {
     @State private var isPreparingAttachment = false
     @State private var attachmentNotice: String? = nil
     @State private var isDropTargeted = false
-    @FocusState private var composerFocused: Bool
+    @State private var composerFocused = false
+    @State private var internalFocusToken = 0
 
-    private var isIMEMarkedTextActive: Bool {
-        guard let responder = NSApp.keyWindow?.firstResponder as? NSTextInputClient else { return false }
-        return responder.hasMarkedText()
+    private var composerNSFont: NSFont {
+        NSFont.systemFont(ofSize: max(12, 15 * CGFloat(router.macFontScale)), weight: .regular)
     }
 
     private var hasDraftContent: Bool {
@@ -98,34 +106,32 @@ struct MacFloatingComposerDock: View {
 
                 LunaPendingAttachmentsStrip(images: $pendingImages, files: $pendingFiles)
 
-                // 上层：纯净无干扰多行输入区（1–7 行自适应）
-                TextField(placeholder, text: $draftText, axis: .vertical)
-                    .lineLimit(1...7)
-                    .textFieldStyle(.plain)
-                    .font(MacTypography.body)
-                    .foregroundStyle(MacNativeColors.label)
-                    .focused($composerFocused)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 14)
-                    .padding(.bottom, 8)
-                    .onKeyPress(keys: [.return]) { press in
-                        guard !isIMEMarkedTextActive else { return .ignored }
-                        if router.macReturnSendsMessage {
-                            if press.modifiers.contains(.shift) {
-                                return .ignored
-                            }
-                            if press.modifiers.isEmpty || press.modifiers.contains(.command) {
-                                guard canSend else { return .handled }
-                                sendNow()
-                                return .handled
-                            }
-                        } else if press.modifiers.contains(.command) {
-                            guard canSend else { return .handled }
-                            sendNow()
-                            return .handled
-                        }
-                        return .ignored
+                // 上层：AppKit NSTextView 原生输入区（支持 Cmd+V 粘贴截屏/网页图/Finder 文件、拖拽、中文 IME 防误发、1–7 行平滑增高）
+                MacComposerTextView(
+                    text: $draftText,
+                    measuredHeight: $editorHeight,
+                    isFocused: $composerFocused,
+                    placeholder: placeholder,
+                    font: composerNSFont,
+                    minHeight: 36,
+                    maxHeight: 168,
+                    returnSendsMessage: router.macReturnSendsMessage,
+                    focusRequestToken: focusRequestToken &+ internalFocusToken,
+                    onSubmit: {
+                        guard canSend else { return }
+                        sendNow()
+                    },
+                    onPastePayload: { payload in
+                        enqueuePastedPayload(payload)
+                    },
+                    onDropTargetedChanged: { targeted in
+                        isDropTargeted = targeted
                     }
+                )
+                .frame(height: editorHeight)
+                .padding(.horizontal, 14)
+                .padding(.top, 10)
+                .padding(.bottom, 6)
 
                 // 下层：对称圆形控制条（左侧「+」附件与右侧「↑」发送键 30×30 等大、边距与圆角同心对齐）
                 HStack(alignment: .center, spacing: 6) {
@@ -194,7 +200,7 @@ struct MacFloatingComposerDock: View {
                         .allowsHitTesting(false)
                 }
             }
-            .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+            .onDrop(of: [.fileURL, .image, .png, .tiff], isTargeted: $isDropTargeted) { providers in
                 handleDroppedProviders(providers)
             }
         }
@@ -204,11 +210,8 @@ struct MacFloatingComposerDock: View {
         .onChange(of: draftText) { _, newValue in
             onDraftTextChanged?(newValue)
         }
-        .onChange(of: focusRequestToken) { _, _ in
-            composerFocused = true
-        }
         .onChange(of: pendingQuote?.id) { _, newId in
-            if newId != nil { composerFocused = true }
+            if newId != nil { internalFocusToken &+= 1 }
         }
         .onChange(of: textInjection?.id) { _, _ in
             guard let injection = textInjection else { return }
@@ -217,7 +220,16 @@ struct MacFloatingComposerDock: View {
             } else {
                 draftText += injection.text
             }
-            composerFocused = true
+            internalFocusToken &+= 1
+        }
+        .onChange(of: draftReplacement?.id) { _, _ in
+            guard let replacement = draftReplacement else { return }
+            draftText = replacement.text
+            internalFocusToken &+= 1
+        }
+        .onChange(of: externalDrop?.id) { _, _ in
+            guard let dropped = externalDrop else { return }
+            enqueuePastedPayload(dropped.payload)
         }
         .photosPicker(isPresented: $showPhotoPicker, selection: $selectedPhotoItems, maxSelectionCount: 6, matching: .any(of: [.images, .videos]))
         .onChange(of: selectedPhotoItems) { _, items in
@@ -245,7 +257,7 @@ struct MacFloatingComposerDock: View {
                 }
                 selectedPhotoItems = []
                 if let failedNote { attachmentNotice = failedNote }
-                if added { composerFocused = true }
+                if added { internalFocusToken &+= 1 }
             }
         }
         .fileImporter(
@@ -254,24 +266,7 @@ struct MacFloatingComposerDock: View {
             allowsMultipleSelection: true
         ) { result in
             if case .success(let urls) = result, !urls.isEmpty {
-                Task {
-                    isPreparingAttachment = true
-                    attachmentNotice = nil
-                    defer { isPreparingAttachment = false }
-                    var added = false
-                    var failedNote: String? = nil
-                    for url in urls {
-                        switch await LunaPendingChatFile.fromSecurityScopedURLAsync(url) {
-                        case .success(let file):
-                            pendingFiles.append(file)
-                            added = true
-                        case .failure(let err):
-                            failedNote = APIClient.friendlyErrorMessage(err, fallback: "附件处理失败，请重新选择。")
-                        }
-                    }
-                    if let failedNote { attachmentNotice = failedNote }
-                    if added { composerFocused = true }
-                }
+                enqueuePastedPayload(.fileURLs(urls))
             }
         }
     }
@@ -323,7 +318,6 @@ struct MacFloatingComposerDock: View {
             }
             .buttonStyle(.plain)
             .disabled(!canSend)
-            .keyboardShortcut(.return, modifiers: .command)
             .help(router.macReturnSendsMessage ? "发送 (↩) · 换行 (⇧↩)" : "发送 (⌘↩)")
             .accessibilityLabel("发送消息")
         }
@@ -352,74 +346,124 @@ struct MacFloatingComposerDock: View {
         }
     }
 
-    private func handleDroppedProviders(_ providers: [NSItemProvider]) -> Bool {
-        let validProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
-        guard !validProviders.isEmpty else { return false }
+    private func enqueuePastedPayload(_ payload: MacComposerPastedPayload) {
         Task {
             isPreparingAttachment = true
             attachmentNotice = nil
             defer { isPreparingAttachment = false }
             var added = false
             var failedNote: String? = nil
-            for provider in validProviders {
-                let url: URL? = await withCheckedContinuation { continuation in
-                    provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                        if let data = item as? Data, let decoded = URL(dataRepresentation: data, relativeTo: nil) {
-                            continuation.resume(returning: decoded)
-                        } else if let direct = item as? URL {
-                            continuation.resume(returning: direct)
-                        } else {
-                            continuation.resume(returning: nil)
-                        }
-                    }
-                }
-                guard let url else { continue }
-                let ext = url.pathExtension.lowercased()
-                let isImageExt = ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif"].contains(ext)
-                if isImageExt {
-                    let maxImageBytes = LunaPendingChatFile.maxAttachmentBytes
-                    let loadResult: Result<LunaPendingChatImage, LunaPendingChatFile.LoadError> = await Task.detached(priority: .userInitiated) {
-                        let accessed = url.startAccessingSecurityScopedResource()
-                        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                        let filename = url.lastPathComponent
-                        if let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue,
-                           size > maxImageBytes {
-                            return .failure(.tooLarge(filename: filename, maxMB: maxImageBytes / (1024 * 1024)))
-                        }
-                        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), !data.isEmpty else {
-                            return .failure(.unreadable(filename))
-                        }
-                        if data.count > maxImageBytes {
-                            return .failure(.tooLarge(filename: filename, maxMB: maxImageBytes / (1024 * 1024)))
-                        }
-                        if let thumb = LunaChatImageMemoryCache.downsampledThumbnail(from: data, maxPixelSize: 1600),
-                           let img = LunaPendingChatImage.from(image: thumb) {
-                            return .success(img)
-                        }
-                        if let fallback = UIImage(data: data).flatMap({ LunaPendingChatImage.from(image: $0) }) {
-                            return .success(fallback)
-                        }
-                        return .failure(.unreadable(filename))
-                    }.value
-                    switch loadResult {
-                    case .success(let pending):
-                        pendingImages.append(pending)
-                        added = true
-                    case .failure(let err):
-                        failedNote = APIClient.friendlyErrorMessage(err, fallback: "拖入的图片暂时无法读取，请改用附件按钮选择。")
-                    }
+
+            switch payload {
+            case .imageData(let data, let suggestedName):
+                let maxImageBytes = LunaPendingChatFile.maxAttachmentBytes
+                if data.count > maxImageBytes {
+                    failedNote = "图片超过大小上限（\(maxImageBytes / (1024 * 1024))MB），请压缩后再发。"
+                } else if let pending = await LunaPendingChatImage.fromDataAsync(data, filename: suggestedName) {
+                    pendingImages.append(pending)
+                    added = true
                 } else {
-                    switch await LunaPendingChatFile.fromSecurityScopedURLAsync(url) {
-                    case .success(let file):
-                        pendingFiles.append(file)
-                        added = true
-                    case .failure(let err):
-                        failedNote = APIClient.friendlyErrorMessage(err, fallback: "拖入的文件暂时无法读取，请改用附件按钮选择。")
+                    failedNote = "剪贴板里的图片暂时无法读取，请保存为文件后重试。"
+                }
+            case .fileURLs(let urls):
+                let imageExts: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tiff", "tif", "bmp"]
+                let maxImageBytes = LunaPendingChatFile.maxAttachmentBytes
+                for url in urls {
+                    let ext = url.pathExtension.lowercased()
+                    if imageExts.contains(ext) {
+                        let loadResult: Result<LunaPendingChatImage, LunaPendingChatFile.LoadError> = await Task.detached(priority: .userInitiated) {
+                            let accessed = url.startAccessingSecurityScopedResource()
+                            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                            let filename = url.lastPathComponent
+                            if let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue,
+                               size > maxImageBytes {
+                                return .failure(.tooLarge(filename: filename, maxMB: maxImageBytes / (1024 * 1024)))
+                            }
+                            guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), !data.isEmpty else {
+                                return .failure(.unreadable(filename))
+                            }
+                            if data.count > maxImageBytes {
+                                return .failure(.tooLarge(filename: filename, maxMB: maxImageBytes / (1024 * 1024)))
+                            }
+                            if let pending = await LunaPendingChatImage.fromDataAsync(data, filename: filename) {
+                                return .success(pending)
+                            }
+                            return .failure(.unreadable(filename))
+                        }.value
+                        switch loadResult {
+                        case .success(let pending):
+                            pendingImages.append(pending)
+                            added = true
+                        case .failure(let err):
+                            failedNote = APIClient.friendlyErrorMessage(err, fallback: "图片暂时无法读取，请改用附件按钮选择。")
+                        }
+                    } else {
+                        switch await LunaPendingChatFile.fromSecurityScopedURLAsync(url) {
+                        case .success(let file):
+                            pendingFiles.append(file)
+                            added = true
+                        case .failure(let err):
+                            failedNote = APIClient.friendlyErrorMessage(err, fallback: "文件暂时无法读取，请改用附件按钮选择。")
+                        }
                     }
                 }
             }
+
             if let failedNote { attachmentNotice = failedNote }
-            if added { composerFocused = true }
+            if added { internalFocusToken &+= 1 }
+        }
+    }
+
+    private func handleDroppedProviders(_ providers: [NSItemProvider]) -> Bool {
+        let accepted = providers.filter { provider in
+            provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+                || provider.hasItemConformingToTypeIdentifier(UTType.png.identifier)
+                || provider.hasItemConformingToTypeIdentifier(UTType.tiff.identifier)
+                || provider.hasItemConformingToTypeIdentifier(UTType.image.identifier)
+        }
+        guard !accepted.isEmpty else { return false }
+        Task {
+            var collectedURLs: [URL] = []
+            for provider in accepted {
+                if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                    let url: URL? = await withCheckedContinuation { continuation in
+                        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                            if let data = item as? Data, let decoded = URL(dataRepresentation: data, relativeTo: nil) {
+                                continuation.resume(returning: decoded)
+                            } else if let direct = item as? URL {
+                                continuation.resume(returning: direct)
+                            } else {
+                                continuation.resume(returning: nil)
+                            }
+                        }
+                    }
+                    if let url {
+                        collectedURLs.append(url)
+                        continue
+                    }
+                }
+
+                let imageTypeId: String? = {
+                    if provider.hasItemConformingToTypeIdentifier(UTType.png.identifier) { return UTType.png.identifier }
+                    if provider.hasItemConformingToTypeIdentifier(UTType.tiff.identifier) { return UTType.tiff.identifier }
+                    if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) { return UTType.image.identifier }
+                    return nil
+                }()
+                if let typeId = imageTypeId {
+                    let data: Data? = await withCheckedContinuation { continuation in
+                        provider.loadDataRepresentation(forTypeIdentifier: typeId) { data, _ in
+                            continuation.resume(returning: data)
+                        }
+                    }
+                    if let data, !data.isEmpty {
+                        let ext = (typeId == UTType.png.identifier) ? "png" : "tiff"
+                        enqueuePastedPayload(.imageData(data, suggestedName: "dropped_\(Int(Date().timeIntervalSince1970)).\(ext)"))
+                    }
+                }
+            }
+            if !collectedURLs.isEmpty {
+                enqueuePastedPayload(.fileURLs(collectedURLs))
+            }
         }
         return true
     }
