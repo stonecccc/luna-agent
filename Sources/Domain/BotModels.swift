@@ -248,11 +248,11 @@ public enum LunaMacThreadSelectionPolicy {
     }
 
     public static func preferredLatestThreadId(for bot: LunaMausBot) -> String {
-        if let main = bot.mainThreadId?.trimmingCharacters(in: .whitespacesAndNewlines), !main.isEmpty {
-            return main
-        }
         if let newestActive = bot.sortedTasks.first(where: { !$0.isArchivedOrClosed && !$0.threadId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?.threadId {
             return newestActive
+        }
+        if let main = bot.mainThreadId?.trimmingCharacters(in: .whitespacesAndNewlines), !main.isEmpty {
+            return main
         }
         if let newestAny = bot.sortedTasks.first(where: { !$0.threadId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?.threadId {
             return newestAny
@@ -271,9 +271,15 @@ public enum LunaMacThreadSelectionPolicy {
            known.contains(req) {
             return req
         }
+        let closedIds = Set(
+            (bot.tasks ?? [])
+                .filter(\.isArchivedOrClosed)
+                .map { $0.threadId.trimmingCharacters(in: .whitespacesAndNewlines) }
+        )
         if let cur = currentSelectedThreadId?.trimmingCharacters(in: .whitespacesAndNewlines),
            !cur.isEmpty,
-           known.contains(cur) {
+           known.contains(cur),
+           !closedIds.contains(cur) {
             return cur
         }
         return preferredLatestThreadId(for: bot)

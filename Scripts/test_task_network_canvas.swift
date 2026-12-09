@@ -101,5 +101,13 @@ expect(macPanel.contains("RegisterEventHotKey") && macPanel.contains("NSPanel") 
 expect(widgetSrc.contains("LunaTaskStatusHomeWidget") && widgetSrc.contains(".accessoryRectangular") && widgetSrc.contains(".systemMedium"), "Top 4：复用 Widget Extension 落地桌面小/中号与锁屏信息小组件")
 expect(composer.contains("VNDocumentCameraViewController") && composer.contains("扫描文档") && imgViewer.contains("ImageAnalysisInteraction") && imgViewer.contains("ImageAnalyzer"), "Top 5：聊天主输入栏接入 VisionKit 文档扫描，看图支持系统长按取字 Live Text")
 
+print("▶ 10. Mac 聊天跳顶 4 根因与对话框 4 处遮挡根治门禁")
+let macChat = read("Sources/MacUI/Chat/MacChatCanvasView.swift")
+let botModelsSrc = read("Sources/Domain/BotModels.swift")
+expect(!macChat.contains(".contentMargins(.bottom, 132") && !macChat.contains(".offset(y: -36)") && !macChat.contains(".padding(.bottom, 110)"), "MacChatCanvasView 已彻底清除硬编码底距 132、外溢渐变偏移 -36 与欢迎页硬编码底距")
+expect(macChat.contains(".safeAreaInset(edge: .top") && macChat.contains(".safeAreaInset(edge: .bottom"), "MacChatCanvasView 全面改用上下双端原生 .safeAreaInset 防遮挡")
+expect(macChat.contains(".id(currentThreadId)") && macChat.contains("ScrollPosition(edge: .bottom)") && macChat.contains("for: .sizeChanges") && macChat.contains("isHydratingThread") && macChat.contains(".geometryGroup()"), "MacChatCanvasView 具备切话题重建、ScrollPosition 锚底、sizeChanges 锚底与水合期防误脱锁保护")
+expect(botModelsSrc.contains("let closedIds = Set") && botModelsSrc.contains("!closedIds.contains(cur)"), "LunaMacThreadSelectionPolicy 自动跳过已归档/关闭的历史老话题")
+
 print("\nSummary: \(passed) passed, \(failed) failed")
 if failed > 0 { exit(1) }
