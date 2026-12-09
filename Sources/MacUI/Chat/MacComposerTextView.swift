@@ -65,7 +65,9 @@ struct MacComposerTextView: NSViewRepresentable {
         textView.onDropTargetedChanged = { targeted in
             context.coordinator.parent.onDropTargetedChanged(targeted)
         }
-        textView.registerForDraggedTypes([.fileURL, .png, .tiff])
+        textView.registerForDraggedTypes(
+            [.fileURL, ComposerNSTextView.legacyFilenamesType] + ComposerNSTextView.supportedImagePasteboardTypes
+        )
 
         scrollView.documentView = textView
         context.coordinator.textView = textView
@@ -187,9 +189,54 @@ struct MacComposerTextView: NSViewRepresentable {
 }
 
 final class ComposerNSTextView: NSTextView {
+    static let jpegType = NSPasteboard.PasteboardType("public.jpeg")
+    static let heicType = NSPasteboard.PasteboardType("public.heic")
+    static let heifType = NSPasteboard.PasteboardType("public.heif")
+    static let webpType = NSPasteboard.PasteboardType("org.webmproject.webp")
+    static let gifType = NSPasteboard.PasteboardType("com.compuserve.gif")
+    static let legacyFilenamesType = NSPasteboard.PasteboardType("NSFilenamesPboardType")
+
+    static let supportedImagePasteboardTypes: [NSPasteboard.PasteboardType] = [
+        .png,
+        jpegType,
+        heicType,
+        heifType,
+        webpType,
+        gifType,
+        .tiff
+    ]
+
     var placeholderText: String = ""
     var onPastePayload: ((MacComposerPastedPayload) -> Void)?
     var onDropTargetedChanged: ((Bool) -> Void)?
+
+    /// 关键修复：纯文本模式下（isRichText=false, importsGraphics=false）必须显式声明支持图片与文件 URL，
+    /// 否则 AppKit 默认会灰掉 Edit → Paste 菜单项并在按 Cmd+V 时直接吞掉事件，根本不触发 paste(_:)。
+    override var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
+        super.readablePasteboardTypes + [.fileURL, Self.legacyFilenamesType] + Self.supportedImagePasteboardTypes
+    }
+
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(paste(_:)) || item.action == #selector(pasteAsPlainText(_:)) {
+            if canAcceptPasteboard(.general) {
+                return true
+            }
+        }
+        return super.validateUserInterfaceItem(item)
+    }
+
+    /// 兜底拦截 Cmd+V：即使 SwiftUI 菜单栏尚未刷新校验状态，只要当前输入框是第一响应者且剪贴板有图/文件，立刻放行粘贴
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if window?.firstResponder === self,
+           event.type == .keyDown,
+           event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+           event.charactersIgnoringModifiers?.lowercased() == "v" {
+            if handleAttachmentPaste(from: .general) {
+                return true
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
@@ -207,32 +254,66 @@ final class ComposerNSTextView: NSTextView {
 
     /// 覆写粘贴：严格按「文件 URL → 原始图片数据 → 纯文本」分流，杜绝 PDF/文档文件图标被误当成图片
     override func paste(_ sender: Any?) {
-        let pb = NSPasteboard.general
+        if handleAttachmentPaste(from: .general) {
+            return
+        }
+        super.pasteAsPlainText(sender)
+    }
 
-        // 1. 优先识别 Finder 复制的文件 URL（带 .urlReadingFileURLsOnly 过滤）
+    override func pasteAsPlainText(_ sender: Any?) {
+        if handleAttachmentPaste(from: .general) {
+            return
+        }
+        super.pasteAsPlainText(sender)
+    }
+
+    @discardableResult
+    func handleAttachmentPaste(from pb: NSPasteboard, prefix: String = "pasted") -> Bool {
+        // 1. 优先识别 Finder 复制的文件 URL（带 .urlReadingFileURLsOnly 过滤，兼容老式 NSFilenamesPboardType）
         let urlOptions: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
         if let urls = pb.readObjects(forClasses: [NSURL.self], options: urlOptions) as? [URL], !urls.isEmpty {
-            onPastePayload?(.fileURLs(urls))
-            return
+            dispatchPayload(.fileURLs(urls))
+            return true
+        }
+        if let paths = pb.propertyList(forType: Self.legacyFilenamesType) as? [String], !paths.isEmpty {
+            let urls = paths.map { URL(fileURLWithPath: $0) }
+            dispatchPayload(.fileURLs(urls))
+            return true
         }
 
-        // 2. 识别系统截屏（Cmd+Ctrl+Shift+4）或浏览器右键「复制图像」产生的图片数据
+        // 2. 识别系统截屏（Cmd+Ctrl+Shift+4）、微信/QQ 截图或浏览器右键「复制图像」产生的图片数据
         let ts = Int(Date().timeIntervalSince1970)
-        if let png = pb.data(forType: .png), !png.isEmpty {
-            onPastePayload?(.imageData(png, suggestedName: "pasted_\(ts).png"))
-            return
-        }
-        if let tiff = pb.data(forType: .tiff), !tiff.isEmpty {
-            onPastePayload?(.imageData(tiff, suggestedName: "pasted_\(ts).tiff"))
-            return
+        let typedCandidates: [(NSPasteboard.PasteboardType, String)] = [
+            (.png, "png"),
+            (Self.jpegType, "jpg"),
+            (Self.heicType, "heic"),
+            (Self.heifType, "heif"),
+            (Self.webpType, "webp"),
+            (Self.gifType, "gif"),
+            (.tiff, "tiff")
+        ]
+        for (pbType, ext) in typedCandidates {
+            if let data = pb.data(forType: pbType), !data.isEmpty {
+                dispatchPayload(.imageData(data, suggestedName: "\(prefix)_\(ts).\(ext)"))
+                return true
+            }
         }
         if let img = NSImage(pasteboard: pb), let tiff = img.tiffRepresentation, !tiff.isEmpty {
-            onPastePayload?(.imageData(tiff, suggestedName: "pasted_\(ts).tiff"))
-            return
+            dispatchPayload(.imageData(tiff, suggestedName: "\(prefix)_\(ts).tiff"))
+            return true
         }
 
-        // 3. 其余内容统一按纯文本粘贴，避免网页富文本样式污染
-        super.pasteAsPlainText(sender)
+        return false
+    }
+
+    private func dispatchPayload(_ payload: MacComposerPastedPayload) {
+        if Thread.isMainThread {
+            onPastePayload?(payload)
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                self?.onPastePayload?(payload)
+            }
+        }
     }
 
     // MARK: - Drag & Drop
@@ -257,28 +338,20 @@ final class ComposerNSTextView: NSTextView {
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         onDropTargetedChanged?(false)
-        let pb = sender.draggingPasteboard
-
-        let urlOptions: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
-        if let urls = pb.readObjects(forClasses: [NSURL.self], options: urlOptions) as? [URL], !urls.isEmpty {
-            onPastePayload?(.fileURLs(urls))
-            return true
-        }
-        let ts = Int(Date().timeIntervalSince1970)
-        if let png = pb.data(forType: .png), !png.isEmpty {
-            onPastePayload?(.imageData(png, suggestedName: "dropped_\(ts).png"))
-            return true
-        }
-        if let tiff = pb.data(forType: .tiff), !tiff.isEmpty {
-            onPastePayload?(.imageData(tiff, suggestedName: "dropped_\(ts).tiff"))
+        if handleAttachmentPaste(from: sender.draggingPasteboard, prefix: "dropped") {
             return true
         }
         return super.performDragOperation(sender)
     }
 
-    private func canAcceptPasteboard(_ pb: NSPasteboard) -> Bool {
-        pb.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
-            || pb.availableType(from: [.png, .tiff]) != nil
+    func canAcceptPasteboard(_ pb: NSPasteboard) -> Bool {
+        if pb.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) {
+            return true
+        }
+        if pb.availableType(from: [Self.legacyFilenamesType] + Self.supportedImagePasteboardTypes) != nil {
+            return true
+        }
+        return NSImage.canInit(with: pb)
     }
 }
 #endif

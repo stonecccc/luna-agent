@@ -110,11 +110,14 @@ let composerTVSrc = (try? String(contentsOfFile: "Sources/MacUI/Chat/MacComposer
 assertTrue(composerTVSrc.contains("final class ComposerNSTextView: NSTextView"), "MacComposerTextView must subclass AppKit NSTextView")
 assertTrue(composerTVSrc.contains("override func paste(_ sender: Any?)"), "ComposerNSTextView must override paste(_:)")
 if let urlRange = composerTVSrc.range(of: ".urlReadingFileURLsOnly: true"),
-   let pngRange = composerTVSrc.range(of: "pb.data(forType: .png)") {
+   let pngRange = composerTVSrc.range(of: "(.png, \"png\")") {
     assertTrue(urlRange.lowerBound < pngRange.lowerBound, "paste(_:) must check fileURL BEFORE png/tiff so PDF file icons are not misread as images")
 } else {
     assertTrue(false, "paste(_:) must handle both fileURL and png image data")
 }
+assertTrue(composerTVSrc.contains("override var readablePasteboardTypes"), "ComposerNSTextView must expose image/file types in readablePasteboardTypes")
+assertTrue(composerTVSrc.contains("override func validateUserInterfaceItem("), "ComposerNSTextView must enable Edit -> Paste for image-only clipboard")
+assertTrue(composerTVSrc.contains("override func performKeyEquivalent("), "ComposerNSTextView must handle Cmd+V fallback cleanly")
 assertTrue(composerTVSrc.contains("super.pasteAsPlainText(sender)"), "Text paste must strip rich-text formatting via pasteAsPlainText")
 assertTrue(composerTVSrc.contains("textView.hasMarkedText()"), "Return key handler must guard Chinese IME marked text")
 assertTrue(composerTVSrc.contains("override func performDragOperation"), "ComposerNSTextView must support drag & drop")
