@@ -332,7 +332,7 @@ struct LunaTaskNetworkCanvasView: View {
             AppRouter.shared.openTaskRoute(
                 botId: botId,
                 threadId: item.threadId,
-                isPrimary: item.bot?.isPrimary == true,
+                isPrimary: botId == LunaMausBotStore.shared.primaryBot?.id,
                 store: appStore
             )
             AppRouter.shared.selectedTab = .inbox
