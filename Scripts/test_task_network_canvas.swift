@@ -85,5 +85,21 @@ expect(keychain.contains("kSecUseDataProtectionKeychain") && keychain.contains("
 expect(mesh.contains("selfHealNodeCredentialsFromActiveSession") && mesh.contains("probeBestReachableURL"), "多节点协调器具备同 Apple ID 有效会话凭证自愈与多链路 /api/health 并行探活")
 expect(groupBoard.contains("isUnsupportedOptionalEndpoint") && groupBoard.contains("selfHealNodeCredentialsFromActiveSession"), "在线设备列表不再因可选接口 404 误报连接失效，遇鉴权失效自动触发自愈并给大白话恢复提示")
 
+print("▶ 9. 苹果原生能力 Top 5 门禁（通知拍板 / Share Extension / Mac 悬浮热键 / 桌面锁屏小组件 / VisionKit 扫文档取字）")
+let notif = read("Sources/Features/PersonalAssistant/Services/LunaNotificationManager.swift")
+let appEntry = read("Sources/App/LunaAgentApp.swift")
+let shareVC = read("ShareExtension/LunaShareViewController.swift")
+let sharePlist = read("Info/ShareExtension.plist")
+let macPanel = read("Sources/MacUI/Shared/MacGlobalQuickDispatchPanel.swift")
+let widgetSrc = read("LiveActivity/LunaLiveActivityWidget.swift")
+let composer = read("Sources/Features/Chat/ChatComposerBar.swift")
+let imgViewer = read("Sources/Features/Chat/ChatImageBubbleAndViewer.swift")
+
+expect(notif.contains("LUNA_DECISION_ACTION") && notif.contains("UNTextInputNotificationAction") && appEntry.contains("onDecisionQuickAction"), "Top 1：待拍板通知挂载快捷拍板与直接回复文本框并接通后台派发")
+expect(shareVC.contains("LunaShareViewController") && sharePlist.contains("com.apple.share-services") && appEntry.contains("host == \"share\"") && pbx.contains("PiLinkShareExtension"), "Top 2：系统 Share Extension 扩展与 luna-agent://share 回调闭环已注册")
+expect(macPanel.contains("RegisterEventHotKey") && macPanel.contains("NSPanel") && macPanel.contains("kVK_Space") && appEntry.contains("registerGlobalHotKeyIfNeeded"), "Top 3：macOS ⌥ Space 全局热键悬浮派活框已注册并兼容沙盒")
+expect(widgetSrc.contains("LunaTaskStatusHomeWidget") && widgetSrc.contains(".accessoryRectangular") && widgetSrc.contains(".systemMedium"), "Top 4：复用 Widget Extension 落地桌面小/中号与锁屏信息小组件")
+expect(composer.contains("VNDocumentCameraViewController") && composer.contains("扫描文档") && imgViewer.contains("ImageAnalysisInteraction") && imgViewer.contains("ImageAnalyzer"), "Top 5：聊天主输入栏接入 VisionKit 文档扫描，看图支持系统长按取字 Live Text")
+
 print("\nSummary: \(passed) passed, \(failed) failed")
 if failed > 0 { exit(1) }

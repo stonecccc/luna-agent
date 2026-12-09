@@ -328,6 +328,7 @@
 		AF6AB5258B1BDC1EA4FAE3D3 /* MacUI/Board/MacBoardTaskDetailPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F374FA6340BEF7A7644AF7CD /* MacUI/Board/MacBoardTaskDetailPanel.swift */; };
 		3A3F3937473ACD002E7B04A5 /* MacUI/Board/MacBoardWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11591378BB76749C891E49C3 /* MacUI/Board/MacBoardWorkspaceView.swift */; };
 		63E1C8940046EAAF28840F80 /* MacUI/Board/MacBoardWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11591378BB76749C891E49C3 /* MacUI/Board/MacBoardWorkspaceView.swift */; };
+		FCC4ED54C3266C81A57FF6C9 /* MacUI/Shared/MacGlobalQuickDispatchPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DAE5459D221A04C90C34B42 /* MacUI/Shared/MacGlobalQuickDispatchPanel.swift */; };
 		F0D027B31F7D75DB1AE5139D /* MacUI/Board/MacCreateVideoProjectSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F75CA3BB1CD6F79FCC0BCEC /* MacUI/Board/MacCreateVideoProjectSheet.swift */; };
 		90F77F0EFC3E337B6A376062 /* MacUI/Board/MacCreateVideoProjectSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F75CA3BB1CD6F79FCC0BCEC /* MacUI/Board/MacCreateVideoProjectSheet.swift */; };
 		A2EEB4BC37DB668ACB32BA63 /* MacUI/Board/MacVideoStudioWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 659D58C74E94B99359DCDD34 /* MacUI/Board/MacVideoStudioWorkspaceView.swift */; };
@@ -405,6 +406,16 @@
 			isa = PBXBuildFile;
 			fileRef = 51D5A9A73310BBDFFE1FE07C /* Assets.xcassets */;
 		};
+		B91000000000000000000001 /* LunaShareExtension.appex in Embed App Extensions */ = {
+			isa = PBXBuildFile;
+			fileRef = B92000000000000000000002 /* LunaShareExtension.appex */;
+			settings = {
+				ATTRIBUTES = (
+					RemoveHeadersOnCopy,
+				);
+			};
+		};
+		B91000000000000000000002 /* LunaShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B92000000000000000000003 /* LunaShareViewController.swift */; };
 		A91000000000000000000001 /* LunaLiveActivity.appex in Embed App Extensions */ = {
 			isa = PBXBuildFile;
 			fileRef = A92000000000000000000002 /* LunaLiveActivity.appex */;
@@ -443,6 +454,13 @@
 			remoteGlobalIDString = A95000000000000000000001;
 			remoteInfo = PiLinkLiveActivity;
 		};
+		B97000000000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 52C0F5BC65DF8B3EBF216EC2 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = B95000000000000000000001;
+			remoteInfo = PiLinkShareExtension;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -464,6 +482,7 @@
 			dstSubfolderSpec = 13;
 			files = (
 				A91000000000000000000001 /* LunaLiveActivity.appex in Embed App Extensions */,
+				B91000000000000000000001 /* LunaShareExtension.appex in Embed App Extensions */,
 			);
 			name = "Embed App Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -631,6 +650,7 @@
 		DB0FC9A83EF589C533DA258D /* MacUI/Board/MacBoardColumnView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Board/MacBoardColumnView.swift"; sourceTree = "<group>"; };
 		F374FA6340BEF7A7644AF7CD /* MacUI/Board/MacBoardTaskDetailPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Board/MacBoardTaskDetailPanel.swift"; sourceTree = "<group>"; };
 		11591378BB76749C891E49C3 /* MacUI/Board/MacBoardWorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Board/MacBoardWorkspaceView.swift"; sourceTree = "<group>"; };
+		5DAE5459D221A04C90C34B42 /* MacUI/Shared/MacGlobalQuickDispatchPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Shared/MacGlobalQuickDispatchPanel.swift"; sourceTree = "<group>"; };
 		5F75CA3BB1CD6F79FCC0BCEC /* MacUI/Board/MacCreateVideoProjectSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Board/MacCreateVideoProjectSheet.swift"; sourceTree = "<group>"; };
 		659D58C74E94B99359DCDD34 /* MacUI/Board/MacVideoStudioWorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Board/MacVideoStudioWorkspaceView.swift"; sourceTree = "<group>"; };
 		D884F2EBC4DBF57CA94C24C2 /* MacUI/Bot/MacCreateBotSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Bot/MacCreateBotSheet.swift"; sourceTree = "<group>"; };
@@ -746,6 +766,9 @@
 			path = "Sources/DesignSystem/RichText/Resources/mermaid.min.js";
 			sourceTree = SOURCE_ROOT;
 		};
+		B92000000000000000000001 /* ShareExtension.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = ShareExtension.plist; sourceTree = "<group>"; };
+		B92000000000000000000002 /* LunaShareExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = LunaShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		B92000000000000000000003 /* LunaShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ShareExtension/LunaShareViewController.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -777,6 +800,13 @@
 			buildActionMask = 2147483647;
 			files = (
 				LUNA00000000000000000023 /* LunaCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B93000000000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -965,6 +995,7 @@
 				DB0FC9A83EF589C533DA258D /* MacUI/Board/MacBoardColumnView.swift */,
 				F374FA6340BEF7A7644AF7CD /* MacUI/Board/MacBoardTaskDetailPanel.swift */,
 				11591378BB76749C891E49C3 /* MacUI/Board/MacBoardWorkspaceView.swift */,
+				5DAE5459D221A04C90C34B42 /* MacUI/Shared/MacGlobalQuickDispatchPanel.swift */,
 				5F75CA3BB1CD6F79FCC0BCEC /* MacUI/Board/MacCreateVideoProjectSheet.swift */,
 				659D58C74E94B99359DCDD34 /* MacUI/Board/MacVideoStudioWorkspaceView.swift */,
 				D884F2EBC4DBF57CA94C24C2 /* MacUI/Bot/MacCreateBotSheet.swift */,
@@ -1044,6 +1075,7 @@
 				F20000000000000000000001 /* Watch.plist */,
 				D30000000000000000000001 /* Mac.plist */,
 				A92000000000000000000001 /* LiveActivity.plist */,
+				B92000000000000000000001 /* ShareExtension.plist */,
 			);
 			path = Info;
 			sourceTree = "<group>";
@@ -1055,6 +1087,7 @@
 				F20000000000000000000002 /* LunaWatch.app */,
 				D30000000000000000000002 /* Luna Agent.app */,
 				A92000000000000000000002 /* LunaLiveActivity.appex */,
+				B92000000000000000000002 /* LunaShareExtension.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -1093,6 +1126,7 @@
 			dependencies = (
 				F80000000000000000000001 /* PBXTargetDependency */,
 				A98000000000000000000001 /* PBXTargetDependency */,
+				B98000000000000000000001 /* PBXTargetDependency */,
 			);
 			name = PiLinkPhone;
 			packageProductDependencies = (
@@ -1159,6 +1193,23 @@
 			productReference = A92000000000000000000002 /* LunaLiveActivity.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		B95000000000000000000001 /* PiLinkShareExtension */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B99000000000000000000001 /* Build configuration list for PiLinkShareExtension */;
+			buildPhases = (
+				B95100000000000000000001 /* Sources */,
+				B93000000000000000000001 /* Frameworks */,
+				B95200000000000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = PiLinkShareExtension;
+			productName = LunaShareExtension;
+			productReference = B92000000000000000000002 /* LunaShareExtension.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -1188,6 +1239,7 @@
 				1F00699989B4BC2DFF11983A /* PiLinkPhone */,
 				F50000000000000000000001 /* PiLinkWatch */,
 				A95000000000000000000001 /* PiLinkLiveActivity */,
+				B95000000000000000000001 /* PiLinkShareExtension */,
 				D10000000000000000000001 /* PiLinkMac */,
 			);
 		};
@@ -1230,6 +1282,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		A95200000000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B95200000000000000000001 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -1611,6 +1670,7 @@
 				873DCA2A08E104C8C924CDB9 /* MacUI/Board/MacBoardColumnView.swift in Sources */,
 				AF6AB5258B1BDC1EA4FAE3D3 /* MacUI/Board/MacBoardTaskDetailPanel.swift in Sources */,
 				63E1C8940046EAAF28840F80 /* MacUI/Board/MacBoardWorkspaceView.swift in Sources */,
+				FCC4ED54C3266C81A57FF6C9 /* MacUI/Shared/MacGlobalQuickDispatchPanel.swift in Sources */,
 				90F77F0EFC3E337B6A376062 /* MacUI/Board/MacCreateVideoProjectSheet.swift in Sources */,
 				86AAE03E2880B01AF9AA93E5 /* MacUI/Board/MacVideoStudioWorkspaceView.swift in Sources */,
 				47DF1BAFE264272E88491383 /* MacUI/Bot/MacCreateBotSheet.swift in Sources */,
@@ -1652,6 +1712,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		B95100000000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B91000000000000000000002 /* LunaShareViewController.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -1664,6 +1732,11 @@
 			isa = PBXTargetDependency;
 			target = A95000000000000000000001 /* PiLinkLiveActivity */;
 			targetProxy = A96000000000000000000001 /* PBXContainerItemProxy */;
+		};
+		B98000000000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = B95000000000000000000001 /* PiLinkShareExtension */;
+			targetProxy = B97000000000000000000001 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -1812,6 +1885,44 @@
 			};
 			name = Release;
 		};
+		B99100000000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				ASSETCATALOG_COMPILER_APPICON_NAME = "";
+				INFOPLIST_FILE = Info/ShareExtension.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = ai.llmrelay.pilink.ios.share;
+				PRODUCT_MODULE_NAME = PiLinkShareExtension;
+				PRODUCT_NAME = LunaShareExtension;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		B99200000000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				ASSETCATALOG_COMPILER_APPICON_NAME = "";
+				INFOPLIST_FILE = Info/ShareExtension.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = ai.llmrelay.pilink.ios.share;
+				PRODUCT_MODULE_NAME = PiLinkShareExtension;
+				PRODUCT_NAME = LunaShareExtension;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 		D0838E7F456F461EFA9EB4DF /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -1914,6 +2025,15 @@
 			buildConfigurations = (
 				D0838E7F456F461EFA9EB4DF /* Debug */,
 				ED1F33BE1F65F877E458DB50 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		B99000000000000000000001 /* Build configuration list for PiLinkShareExtension */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B99100000000000000000001 /* Debug */,
+				B99200000000000000000001 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

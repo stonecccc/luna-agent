@@ -108,6 +108,7 @@ struct LunaAgentApp: App {
                 Button("通知中心") { AppRouter.shared.toggleNotificationCenter() }.keyboardShortcut("4", modifiers: .command)
                 Divider()
                 Button("快速跳转…") { AppRouter.shared.showQuickSwitcher.toggle() }.keyboardShortcut("k", modifiers: .command)
+                Button("悬浮快速派活 (⌥ Space)") { LunaMacQuickDispatchController.shared.togglePanel() }
                 Button("搜索看板任务…") {
                     store.selectedTab = .board
                     AppRouter.shared.selectedTab = .board
@@ -226,7 +227,29 @@ struct LunaAgentApp: App {
             let sent = await maus.sendMessage(to: primary, threadId: nil, text: prompt)
             return sent ? (isFix ? "已派给 \(primary.name) 立即修复" : "已派给 \(primary.name) 探明原因") : "发送失败，请检查 Luna Agent 连接状态"
         }
+        LunaNotificationManager.shared.onDecisionQuickAction = { action, replyText, botId, threadId in
+            let maus = LunaMausBotStore.shared
+            let targetBot = maus.bots.first(where: { $0.id == botId }) ?? maus.primaryBot
+            guard let bot = targetBot else { return false }
+            let messageText: String = {
+                switch action {
+                case "approve": return "按推荐执行"
+                case "pause": return "先暂停，等我确认后再继续"
+                default:
+                    let clean = (replyText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    return clean.isEmpty ? "收到，请继续" : clean
+                }
+            }()
+            return await maus.sendMessage(
+                to: bot,
+                threadId: threadId.isEmpty ? nil : threadId,
+                text: messageText
+            )
+        }
         AppRouter.shared.bind(store: store)
+        #if os(macOS)
+        LunaMacQuickDispatchController.shared.registerGlobalHotKeyIfNeeded()
+        #endif
         LunaAppShortcutsProvider.updateAppShortcutParameters()
         LunaNotificationManager.shared.onOpenTaskNotification = { [store] botId, threadId, isPrimary in
             AppRouter.shared.openTaskRoute(botId: botId, threadId: threadId.isEmpty ? nil : threadId, isPrimary: isPrimary, store: store)
@@ -558,6 +581,31 @@ struct LunaRootTabView: View {
     }
 
     private func handleIncomingDeepLink(_ url: URL) {
+        if url.scheme?.lowercased() == "luna-agent" {
+            let host = url.host?.lowercased() ?? ""
+            if host == "share" {
+                let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+                let sharedText = comps?.queryItems?.first(where: { $0.name == "text" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let autoSend = comps?.queryItems?.first(where: { $0.name == "autoSend" })?.value == "1"
+                store.selectedTab = .inbox
+                AppRouter.shared.selectedTab = .inbox
+                if !sharedText.isEmpty {
+                    if autoSend, let primary = LunaMausBotStore.shared.primaryBot {
+                        Task {
+                            _ = await LunaMausBotStore.shared.sendMessage(to: primary, threadId: nil, text: sharedText)
+                        }
+                    } else {
+                        AppRouter.shared.pendingComposerPrefillText = sharedText
+                    }
+                }
+                return
+            }
+            if host == "action" && url.path.lowercased().contains("board") {
+                store.selectedTab = .board
+                AppRouter.shared.selectedTab = .board
+                return
+            }
+        }
         if let intentRoute = LunaAppIntentURLCodec.parse(url) {
             AppRouter.shared.applyIntentRoute(intentRoute, store: store)
             return

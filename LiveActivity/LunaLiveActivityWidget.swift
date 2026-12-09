@@ -9,9 +9,195 @@ import WidgetKit
 struct LunaLiveActivityWidgetBundle: WidgetBundle {
     var body: some Widget {
         LunaTaskLiveActivityWidget()
+        LunaTaskStatusHomeWidget()
         if #available(iOS 18.0, *) {
             LunaAskControlWidget()
             LunaVoiceDiaryControlWidget()
+        }
+    }
+}
+
+// MARK: - 桌面 & 锁屏信息小组件（复用现有 Widget Extension，一眼看清在跑 / 待拍板任务）
+
+struct LunaHomeWidgetSnapshot: Codable, Sendable {
+    var runningCount: Int
+    var pendingDecisionCount: Int
+    var topTaskTitle: String
+    var topBotName: String
+    var updatedAt: TimeInterval
+
+    static let suiteName = "group.ai.llmrelay.pilink.shared"
+    static let storageKey = "luna.widget.task_status.v1"
+
+    static var placeholder: LunaHomeWidgetSnapshot {
+        LunaHomeWidgetSnapshot(
+            runningCount: 0,
+            pendingDecisionCount: 0,
+            topTaskTitle: "点此查看任务看板与实时进展",
+            topBotName: "Luna Agent",
+            updatedAt: Date().timeIntervalSince1970
+        )
+    }
+
+    static func loadLatest() -> LunaHomeWidgetSnapshot {
+        if let defaults = UserDefaults(suiteName: suiteName),
+           let data = defaults.data(forKey: storageKey),
+           let decoded = try? JSONDecoder().decode(LunaHomeWidgetSnapshot.self, from: data) {
+            return decoded
+        }
+        return .placeholder
+    }
+}
+
+struct LunaTaskStatusEntry: TimelineEntry {
+    let date: Date
+    let snapshot: LunaHomeWidgetSnapshot
+}
+
+struct LunaTaskStatusProvider: TimelineProvider {
+    func placeholder(in context: Context) -> LunaTaskStatusEntry {
+        LunaTaskStatusEntry(date: Date(), snapshot: .placeholder)
+    }
+
+    func getSnapshot(in context: Context, completion: @escaping (LunaTaskStatusEntry) -> Void) {
+        completion(LunaTaskStatusEntry(date: Date(), snapshot: LunaHomeWidgetSnapshot.loadLatest()))
+    }
+
+    func getTimeline(in context: Context, completion: @escaping (Timeline<LunaTaskStatusEntry>) -> Void) {
+        let entry = LunaTaskStatusEntry(date: Date(), snapshot: LunaHomeWidgetSnapshot.loadLatest())
+        let nextRefresh = Calendar.current.date(byAdding: .minute, value: 15, to: Date()) ?? Date().addingTimeInterval(900)
+        completion(Timeline(entries: [entry], policy: .after(nextRefresh)))
+    }
+}
+
+struct LunaTaskStatusHomeWidget: Widget {
+    static let kind = "LunaTaskStatusHomeWidget"
+
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: Self.kind, provider: LunaTaskStatusProvider()) { entry in
+            LunaTaskStatusHomeWidgetView(entry: entry)
+                .containerBackground(.fill.tertiary, for: .widget)
+        }
+        .configurationDisplayName("Luna 任务进展")
+        .description("在桌面与锁屏一眼看清在跑与待拍板任务数，点一下直达看板。")
+        .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular, .accessoryCircular])
+    }
+}
+
+private struct LunaTaskStatusHomeWidgetView: View {
+    @Environment(\.widgetFamily) private var family
+    let entry: LunaTaskStatusEntry
+
+    private var snap: LunaHomeWidgetSnapshot { entry.snapshot }
+    private var boardURL: URL { URL(string: "luna-agent://action/board")! }
+    private var askURL: URL { URL(string: "luna-agent://action/ask")! }
+
+    var body: some View {
+        switch family {
+        case .accessoryCircular:
+            ZStack {
+                AccessoryWidgetBackground()
+                VStack(spacing: 1) {
+                    Image(systemName: snap.pendingDecisionCount > 0 ? "hand.raised.fill" : "moon.stars.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text("\(snap.pendingDecisionCount > 0 ? snap.pendingDecisionCount : snap.runningCount)")
+                        .font(.system(size: 14, weight: .bold).monospacedDigit())
+                }
+            }
+            .widgetURL(boardURL)
+
+        case .accessoryRectangular:
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 4) {
+                    Image(systemName: "moon.stars.fill").font(.caption2)
+                    Text(snap.pendingDecisionCount > 0 ? "等你拍板 \(snap.pendingDecisionCount) 项" : "进行中 \(snap.runningCount) 项")
+                        .font(.caption.weight(.bold))
+                        .lineLimit(1)
+                }
+                Text(snap.topTaskTitle)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+            .widgetURL(boardURL)
+
+        case .systemMedium:
+            HStack(spacing: 14) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("Luna Agent", systemImage: "moon.stars.fill")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.blue)
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(snap.pendingDecisionCount)")
+                                .font(.title2.weight(.bold).monospacedDigit())
+                                .foregroundStyle(snap.pendingDecisionCount > 0 ? .orange : .primary)
+                            Text("等你拍板")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(snap.runningCount)")
+                                .font(.title2.weight(.bold).monospacedDigit())
+                                .foregroundStyle(.blue)
+                            Text("进行中")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(snap.topBotName)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Text(snap.topTaskTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(2)
+                    Spacer(minLength: 0)
+                    Link(destination: askURL) {
+                        Label("问一下 Luna", systemImage: "bubble.left.fill")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(.blue, in: Capsule())
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(2)
+            .widgetURL(boardURL)
+
+        default:
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Image(systemName: "moon.stars.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.blue)
+                    Spacer()
+                    if snap.pendingDecisionCount > 0 {
+                        Text("待拍板 \(snap.pendingDecisionCount)")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(.orange, in: Capsule())
+                    }
+                }
+                Text("在跑 \(snap.runningCount) 项")
+                    .font(.headline.weight(.bold).monospacedDigit())
+                Text(snap.topTaskTitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .widgetURL(boardURL)
         }
     }
 }
