@@ -22,11 +22,15 @@ public struct LunaPendingChatImage: Identifiable {
         return .init(filename: filename ?? "photo_\(Int(Date().timeIntervalSince1970))_\(Int.random(in: 100...999)).jpg", jpegData: data, previewImage: resized)
     }
 
-    /// 后台线程 ImageIO 下采样 + JPEG 编码，确保主线程 0 ms 阻塞。
+    /// 后台线程 ImageIO 下采样 + JPEG 编码，确保主线程 0 ms 阻塞；兼容 macOS 剪贴板 PNG/TIFF 兜底解码。
     public static func fromDataAsync(_ rawData: Data, filename: String? = nil, maxDimension: CGFloat = 1600) async -> LunaPendingChatImage? {
         await Task.detached(priority: .userInitiated) {
-            guard let thumb = LunaChatImageMemoryCache.downsampledThumbnail(from: rawData, maxPixelSize: maxDimension) else { return nil }
-            return Self.from(image: thumb, filename: filename)
+            if let thumb = LunaChatImageMemoryCache.downsampledThumbnail(from: rawData, maxPixelSize: maxDimension),
+               let img = Self.from(image: thumb, filename: filename) {
+                return img
+            }
+            guard let fallback = UIImage(data: rawData) else { return nil }
+            return Self.from(image: fallback, filename: filename)
         }.value
     }
 

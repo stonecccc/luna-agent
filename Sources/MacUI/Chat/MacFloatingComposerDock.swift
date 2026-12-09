@@ -347,7 +347,7 @@ struct MacFloatingComposerDock: View {
     }
 
     private func enqueuePastedPayload(_ payload: MacComposerPastedPayload) {
-        Task {
+        Task { @MainActor in
             isPreparingAttachment = true
             attachmentNotice = nil
             defer { isPreparingAttachment = false }
