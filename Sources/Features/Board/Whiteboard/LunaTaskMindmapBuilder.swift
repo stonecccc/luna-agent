@@ -1,93 +1,63 @@
 import Foundation
 
-// MARK: - 方案 B：融合自适应思维导图任务看板 · 数据模型与纯 Swift 构建器（零隐私，可单测）
+// MARK: - 老板视角思维导图任务白板 · 数据模型与纯 Swift 构建器（按项目 / 按时间 + 只看等我拍板，零隐私，可单测）
 
-public enum LunaMindmapTimeWindow: String, CaseIterable, Identifiable, Sendable {
+public enum LunaMindmapGroupingMode: String, CaseIterable, Identifiable, Sendable {
+    case byProject
+    case byTime
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .byProject: return "按项目"
+        case .byTime: return "按时间"
+        }
+    }
+
+    public var shortToggleTitle: String { title }
+
+    public var overviewTitle: String {
+        switch self {
+        case .byProject: return "项目总览"
+        case .byTime: return "时间总览"
+        }
+    }
+
+    public var toggled: LunaMindmapGroupingMode {
+        self == .byProject ? .byTime : .byProject
+    }
+}
+
+public enum LunaMindmapTimeBucket: String, CaseIterable, Identifiable, Sendable {
     case today
-    case last3Days
+    case yesterday
     case thisWeek
+    case earlier
 
     public var id: String { rawValue }
 
     public var title: String {
         switch self {
         case .today: return "今天"
-        case .last3Days: return "近 3 天"
+        case .yesterday: return "昨天"
         case .thisWeek: return "本周"
+        case .earlier: return "更早"
         }
-    }
-
-    public var overviewPrefix: String {
-        switch self {
-        case .today: return "今天工作总览"
-        case .last3Days: return "近 3 天工作总览"
-        case .thisWeek: return "本周工作总览"
-        }
-    }
-
-    public func cutoffMs(from now: Date, calendar: Calendar = .current) -> Double {
-        switch self {
-        case .today:
-            return calendar.startOfDay(for: now).timeIntervalSince1970 * 1000.0
-        case .last3Days:
-            return now.addingTimeInterval(-3 * 24 * 3600).timeIntervalSince1970 * 1000.0
-        case .thisWeek:
-            return now.addingTimeInterval(-7 * 24 * 3600).timeIntervalSince1970 * 1000.0
-        }
-    }
-}
-
-public enum LunaMindmapGroupingMode: String, CaseIterable, Identifiable, Sendable {
-    case byStatus
-    case byProject
-
-    public var id: String { rawValue }
-
-    public var title: String {
-        switch self {
-        case .byStatus: return "按状态看卡点"
-        case .byProject: return "按项目看脉络"
-        }
-    }
-
-    public var shortToggleTitle: String {
-        switch self {
-        case .byStatus: return "按状态"
-        case .byProject: return "按项目"
-        }
-    }
-
-    public var toggled: LunaMindmapGroupingMode {
-        self == .byStatus ? .byProject : .byStatus
     }
 }
 
 public enum LunaMindmapBranchKind: String, CaseIterable, Identifiable, Sendable {
     case blocked
-    case inProgress
-    case blackboard
-    case issues
-    case completed
     case project
+    case timeBucket
+    case completed
 
     public var id: String { rawValue }
 
-    public var title: String {
-        switch self {
-        case .blocked: return "卡住了 / 等你拍板"
-        case .inProgress: return "正在推进"
-        case .blackboard: return "团队协同黑板"
-        case .issues: return "遗留问题 / 静默超时"
-        case .completed: return "已完成战果"
-        case .project: return "项目脉络"
-        }
-    }
-
     public var defaultExpanded: Bool {
         switch self {
-        case .blocked, .inProgress, .blackboard, .project:
-            return true
-        case .issues:
+        case .blocked, .project, .timeBucket:
             return true
         case .completed:
             return false
@@ -96,12 +66,10 @@ public enum LunaMindmapBranchKind: String, CaseIterable, Identifiable, Sendable 
 
     public var toneHex: String {
         switch self {
-        case .blocked: return "#FF3B30"
-        case .inProgress: return "#007AFF"
-        case .blackboard: return "#5856D6"
-        case .issues: return "#D97706"
-        case .completed: return "#34C759"
+        case .blocked: return "#FF9500"
         case .project: return "#007AFF"
+        case .timeBucket: return "#5856D6"
+        case .completed: return "#34C759"
         }
     }
 }
@@ -117,8 +85,8 @@ public enum LunaMindmapNodeStatus: String, Sendable {
     public var label: String {
         switch self {
         case .decision: return "等你拍板"
-        case .interrupted: return "卡住了"
-        case .working: return "推进中"
+        case .interrupted: return "受阻"
+        case .working: return "进行中"
         case .issue: return "有风险"
         case .todo: return "待开始"
         case .done: return "已完成"
@@ -136,10 +104,12 @@ public enum LunaMindmapNodeStatus: String, Sendable {
         }
     }
 
+    /// 需要用户拍板或受阻卡住的节点（「只看等我拍板」开关筛选依据）
     public var isBlockedGroup: Bool {
         self == .decision || self == .interrupted
     }
 
+    /// 语义色点/徽章颜色：橙点=等你拍板、蓝点=进行中、绿勾=已完成、红点=受阻
     public var accentHex: String {
         switch self {
         case .decision: return "#FF9500"
@@ -182,6 +152,8 @@ public struct LunaMindmapTaskNode: Identifiable, Hashable, Sendable {
     public let threadId: String
     public let botId: String
     public let title: String
+    public let projectName: String
+    public let timeBucket: LunaMindmapTimeBucket
     public let botName: String
     public let botInitial: String
     public let avatarColorHex: String
@@ -208,21 +180,24 @@ public struct LunaMindmapBranch: Identifiable, Hashable, Sendable {
     public let kind: LunaMindmapBranchKind
     public let title: String
     public let subtitle: String
+    public let completedCount: Int
+    public let pendingDecisionCount: Int
+    public let activeCount: Int
     public let defaultExpanded: Bool
     public let tasks: [LunaMindmapTaskNode]
 
     public var count: Int { tasks.count }
+    public var isAllCompleted: Bool { !tasks.isEmpty && completedCount == tasks.count }
+    public var progressText: String { "\(completedCount)/\(tasks.count)" }
 }
 
 public struct LunaMindmapTree: Sendable {
-    public let requestedWindow: LunaMindmapTimeWindow
-    public let effectiveWindow: LunaMindmapTimeWindow
-    public let didAutoFallbackWindow: Bool
-    public let autoFallbackNotice: String?
     public let groupingMode: LunaMindmapGroupingMode
+    public let onlyBlocked: Bool
     public let rootTitle: String
     public let rootSummary: String
     public let totalTaskCount: Int
+    public let visibleTaskCount: Int
     public let blockedCount: Int
     public let inProgressCount: Int
     public let issuesCount: Int
@@ -241,12 +216,143 @@ public struct LunaMindmapGraphPayload {
 // MARK: - 构建器核心实现
 
 public enum LunaTaskMindmapBuilder {
-    /// 静默超时判定阈值（分钟）：非已完成任务超过 30 分钟无推进归入「遗留问题 / 静默超时」
+    /// 未标明项目来源的默认归类枝干（零硬编码个人项目名）
+    public static let defaultProjectBucketTitle: String = "日常与零散"
+
+    /// 静默超时判定阈值（分钟）：非已完成任务超过 30 分钟无推进判为有风险
     public static let silentTimeoutThresholdMinutes: Int = 30
 
     private static let issueKeywords: [String] = [
         "风险", "未验证", "超时", "延期", "失败", "警告", "异常", "重试", "需观察", "部分完成", "待排查", "未通过"
     ]
+
+    private static let genericWorkspaceDirNames: Set<String> = [
+        "", "/", "~", ".", "..",
+        "tmp", "var", "etc", "usr", "opt", "home", "users", "root",
+        "desktop", "documents", "downloads", "workspace", "workspaces",
+        "default", "shared", "dev", "projects", "repos", "code"
+    ]
+
+    private static let technicalTagPrefixes: [String] = [
+        "thread:", "tool:", "id:", "err:", "code:", "api:", "bot:", "step ", "step:", "http"
+    ]
+
+    // MARK: - 通用项目归类规则（零硬编码个人项目名）
+
+    /// 优先级：1) 标题 `[项目短名]` / `【项目短名】` 前缀 → 2) 协同黑板 `project` 字段 → 3) 关联工作区目录名 → 4) 「日常与零散」
+    public static func extractProjectName(
+        title: String,
+        blackboardProject: String? = nil,
+        workspacePath: String? = nil
+    ) -> String {
+        // 1. 读取标题前缀 [项目短名] 或 【项目短名】
+        if let bracketName = extractBracketPrefix(from: title) {
+            return bracketName
+        }
+
+        // 2. 读取协同黑板 project 字段
+        if let bbProj = normalizeProjectCandidate(blackboardProject) {
+            return bbProj
+        }
+
+        // 3. 读取关联工作区目录名（排除系统通用目录名与 UUID 哈希目录）
+        if let wsName = extractWorkspaceName(from: workspacePath) {
+            return wsName
+        }
+
+        // 4. 兜底归入「日常与零散」
+        return defaultProjectBucketTitle
+    }
+
+    private static func extractBracketPrefix(from rawTitle: String) -> String? {
+        let trimmed = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let pairs: [(Character, Character)] = [("[", "]"), ("【", "】")]
+        for (open, close) in pairs {
+            guard trimmed.first == open else { continue }
+            let afterOpen = trimmed.index(after: trimmed.startIndex)
+            guard let closeIdx = trimmed[afterOpen...].firstIndex(of: close) else { continue }
+            let inner = String(trimmed[afterOpen..<closeIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if let valid = normalizeProjectCandidate(inner) {
+                return valid
+            }
+        }
+        return nil
+    }
+
+    private static func extractWorkspaceName(from rawPath: String?) -> String? {
+        guard let raw = rawPath?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        let cleaned = raw.trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
+        guard !cleaned.isEmpty else { return nil }
+        let lastComponent = (cleaned as NSString).lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !lastComponent.isEmpty else { return nil }
+        if genericWorkspaceDirNames.contains(lastComponent.lowercased()) {
+            return nil
+        }
+        if isUUIDOrHashLike(lastComponent) {
+            return nil
+        }
+        return normalizeProjectCandidate(lastComponent)
+    }
+
+    private static func normalizeProjectCandidate(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let cleaned = raw
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+        let lower = cleaned.lowercased()
+        if technicalTagPrefixes.contains(where: { lower.hasPrefix($0) }) {
+            return nil
+        }
+        if isUUIDOrHashLike(cleaned) {
+            return nil
+        }
+        // 排除纯数字或纯符号
+        let meaningful = cleaned.unicodeScalars.contains { CharacterSet.letters.contains($0) || (0x4E00...0x9FFF).contains($0.value) }
+        guard meaningful else { return nil }
+        if cleaned.count > 18 {
+            return String(cleaned.prefix(18))
+        }
+        return cleaned
+    }
+
+    private static func isUUIDOrHashLike(_ value: String) -> Bool {
+        let lower = value.lowercased()
+        let hexAndDash = CharacterSet(charactersIn: "0123456789abcdef-")
+        if lower.count >= 16, lower.unicodeScalars.allSatisfy({ hexAndDash.contains($0) }) {
+            return true
+        }
+        return false
+    }
+
+    // MARK: - 按时间分组规则（今天 / 昨天 / 本周 / 更早）
+
+    public static func classifyTimeBucket(
+        updatedAtMs: Double,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> LunaMindmapTimeBucket {
+        guard updatedAtMs > 0 else { return .earlier }
+        let date = Date(timeIntervalSince1970: updatedAtMs / 1000.0)
+        let startOfToday = calendar.startOfDay(for: now)
+        if date >= startOfToday {
+            return .today
+        }
+        if let startOfYesterday = calendar.date(byAdding: .day, value: -1, to: startOfToday),
+           date >= startOfYesterday {
+            return .yesterday
+        }
+        if let startOfWeekWindow = calendar.date(byAdding: .day, value: -6, to: startOfToday),
+           date >= startOfWeekWindow {
+            return .thisWeek
+        }
+        return .earlier
+    }
 
     // MARK: - 去技术黑话大白话清洗器
 
@@ -254,16 +360,14 @@ public enum LunaTaskMindmapBuilder {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty { return fallback }
 
-        // 剥离常见换行与多余空白
         text = text.replacingOccurrences(of: "\n", with: " ")
         text = text.replacingOccurrences(of: "\r", with: " ")
 
-        // 替换常见技术状态词与工程词为大白话
         let replacements: [(String, String)] = [
             ("pending_approval", "等你拍板"),
             ("awaiting_confirmation", "等你确认"),
-            ("interrupted", "任务暂停待续"),
-            ("blocked", "被卡住了"),
+            ("interrupted", "任务受阻待续"),
+            ("blocked", "已受阻"),
             ("timeout", "等待超时"),
             ("timed out", "等待超时"),
             ("HTTP 500", "服务暂时开小差"),
@@ -283,19 +387,16 @@ public enum LunaTaskMindmapBuilder {
             text = text.replacingOccurrences(of: tech, with: plain, options: .caseInsensitive)
         }
 
-        // 剥离方括号技术标签如 [thread:xxx] / [tool:xxx] / [step 1]
         if let regex = try? NSRegularExpression(pattern: "\\[(?:thread|tool|id|err|code|api)[^\\]]*\\]", options: .caseInsensitive) {
             let range = NSRange(text.startIndex..., in: text)
             text = regex.stringByReplacingMatches(in: text, range: range, withTemplate: "")
         }
 
-        // 剥离绝对文件路径片段
         if let pathRegex = try? NSRegularExpression(pattern: "(?:/[A-Za-z0-9._-]+){2,}", options: []) {
             let range = NSRange(text.startIndex..., in: text)
             text = pathRegex.stringByReplacingMatches(in: text, range: range, withTemplate: "相关文件")
         }
 
-        // 压缩连续空格
         while text.contains("  ") {
             text = text.replacingOccurrences(of: "  ", with: " ")
         }
@@ -339,7 +440,7 @@ public enum LunaTaskMindmapBuilder {
         }
     }
 
-    // MARK: - 状态与遗留问题判定
+    // MARK: - 节点语义状态判定（状态落在节点色点/徽章，不再当一级主干）
 
     public static func classifyNodeStatus(
         item: LunaMausUnifiedBoardItem,
@@ -366,75 +467,50 @@ public enum LunaTaskMindmapBuilder {
         return .todo
     }
 
-    public static func branchKind(for status: LunaMindmapNodeStatus) -> LunaMindmapBranchKind {
-        switch status {
-        case .decision, .interrupted:
-            return .blocked
-        case .working, .todo:
-            return .inProgress
-        case .issue:
-            return .issues
-        case .done:
-            return .completed
-        }
-    }
-
-    // MARK: - 构建 4 层语义树
+    // MARK: - 构建老板视角业务维导图树（默认按项目，一键切按时间 + 只看等我拍板）
 
     public static func buildTree(
         boardItems: [LunaMausUnifiedBoardItem],
         collabGroups: [LunaBoardCollabGroup],
         collabContexts: [String: LunaTaskNetworkCollabContext] = [:],
         blackboards: [LunaCollabBlackboardDTO] = [],
-        requestedWindow: LunaMindmapTimeWindow = .today,
-        groupingMode: LunaMindmapGroupingMode = .byStatus,
+        groupingMode: LunaMindmapGroupingMode = .byProject,
         onlyBlocked: Bool = false,
         now: Date = Date(),
         calendar: Calendar = .current
     ) -> LunaMindmapTree {
-        // 1. 解析有效时间窗口（若「今天」无任务则自动平滑回退到「近 3 天」或「本周」，永不无故空屏）
-        let (effectiveWindow, didFallback, fallbackNotice) = resolveEffectiveWindow(
-            requested: requestedWindow,
-            boardItems: boardItems,
-            collabGroups: collabGroups,
-            now: now,
-            calendar: calendar
-        )
-        let cutoffMs = effectiveWindow.cutoffMs(from: now, calendar: calendar)
-
-        // 2. 将多 Bot 协同组与独立单人任务归一化为统一任务节点列表
+        // 1. 归一化协同任务组、独立任务与独立协同黑板为统一任务节点列表
         var groupedItemIds = Set<String>()
         var allTasks: [LunaMindmapTaskNode] = []
+        var representedCollabDirs = Set<String>()
 
         for group in collabGroups {
-            let groupLatestMs = max(
-                group.updatedAtMs,
-                group.members.map(\.item.updatedAtMs).max() ?? 0
-            )
-            // 记录所有成员 ID，防止被重复当成独立单人任务
             for m in group.members {
                 groupedItemIds.insert(m.item.id)
             }
-
-            // 如果整组在时间窗内活跃，或有正在进行/卡住的成员（卡点永不因时间窗被静默漏掉）
-            let hasActiveOrBlockedMember = group.members.contains { m in
-                m.isInterrupted || m.item.needsAttention || m.item.isWorking || m.item.column == .inReview
-            }
-            guard groupLatestMs >= cutoffMs || hasActiveOrBlockedMember else { continue }
-
             let context = collabContexts[group.id] ?? LunaTaskNetworkCollabContext()
-            let taskNode = buildTaskNode(from: group, context: context, now: now)
+            if let dir = context.collabDir?.trimmingCharacters(in: .whitespacesAndNewlines), !dir.isEmpty {
+                representedCollabDirs.insert(dir.lowercased())
+            }
+            let taskNode = buildTaskNode(from: group, context: context, now: now, calendar: calendar)
             allTasks.append(taskNode)
         }
 
         for item in boardItems where !groupedItemIds.contains(item.id) {
-            let isUrgent = item.needsAttention || item.isWorking || item.column == .inReview
-            guard item.updatedAtMs >= cutoffMs || isUrgent else { continue }
-            let taskNode = buildTaskNode(from: item, now: now)
+            let taskNode = buildTaskNode(from: item, now: now, calendar: calendar)
             allTasks.append(taskNode)
         }
 
-        // 统一排序：卡点优先 → 推进中 → 遗留问题 → 已完成，同级按最新活跃时间倒序
+        // 融合全局协同黑板（去重：避免与已拉取黑板目录的协同组重复出现）
+        let blackboardNodes = buildBlackboardTaskNodes(
+            from: blackboards,
+            representedDirs: representedCollabDirs,
+            now: now,
+            calendar: calendar
+        )
+        allTasks.append(contentsOf: blackboardNodes)
+
+        // 统一节点内排序：等你拍板 / 受阻优先 → 进行中 → 待开始 → 有风险 → 已完成，同级按最新活跃倒序
         allTasks.sort { a, b in
             let pa = sortPriority(for: a.status)
             let pb = sortPriority(for: b.status)
@@ -443,190 +519,58 @@ public enum LunaTaskMindmapBuilder {
             return a.id < b.id
         }
 
-        // 3. 统计 4 态总数（用于根节点与顶部「只看卡点」徽标）
-        let blockedTasks = allTasks.filter { branchKind(for: $0.status) == .blocked }
-        let inProgressTasks = allTasks.filter { branchKind(for: $0.status) == .inProgress }
-        let issueTasks = allTasks.filter { branchKind(for: $0.status) == .issues }
-        let completedTasks = allTasks.filter { branchKind(for: $0.status) == .completed }
-
+        // 2. 全量状态统计（用于顶栏「只看等我拍板」徽标与根节点总览）
         let totalCount = allTasks.count
-        let blockedCount = blockedTasks.count
-        let inProgressCount = inProgressTasks.count
-        let issuesCount = issueTasks.count
-        let completedCount = completedTasks.count
+        let blockedCount = allTasks.filter { $0.status.isBlockedGroup }.count
+        let inProgressCount = allTasks.filter { $0.status == .working || $0.status == .todo }.count
+        let issuesCount = allTasks.filter { $0.status == .issue }.count
+        let completedCount = allTasks.filter { $0.status == .done }.count
 
-        // 3.5 构建团队协同黑板节点（无数据时静默隐藏，100% 向后兼容）
-        let blackboardNodes: [LunaMindmapTaskNode] = buildBlackboardTaskNodes(
-            from: blackboards,
-            cutoffMs: cutoffMs,
-            onlyBlocked: onlyBlocked,
-            now: now
-        )
+        // 3. 「只看等我拍板」过滤：仅保留需要用户拍板或受阻卡住的节点
+        let visibleTasks: [LunaMindmapTaskNode] = onlyBlocked
+            ? allTasks.filter { $0.status.isBlockedGroup }
+            : allTasks
 
-        // 4. 构造分支（按状态看卡点 vs 按项目看脉络）
-        var branches: [LunaMindmapBranch] = []
-        if onlyBlocked {
-            if !blockedTasks.isEmpty {
-                branches.append(LunaMindmapBranch(
-                    id: "branch-blocked",
-                    kind: .blocked,
-                    title: LunaMindmapBranchKind.blocked.title,
-                    subtitle: "\(blockedTasks.count) 处需你拍板或处理",
-                    defaultExpanded: true,
-                    tasks: blockedTasks
-                ))
-            }
-            if !blackboardNodes.isEmpty {
-                branches.append(LunaMindmapBranch(
-                    id: "branch-blackboards",
-                    kind: .blackboard,
-                    title: LunaMindmapBranchKind.blackboard.title,
-                    subtitle: "\(blackboardNodes.count) 处黑板卡点待处理",
-                    defaultExpanded: true,
-                    tasks: blackboardNodes
-                ))
-            }
-            if !issueTasks.isEmpty {
-                branches.append(LunaMindmapBranch(
-                    id: "branch-issues",
-                    kind: .issues,
-                    title: LunaMindmapBranchKind.issues.title,
-                    subtitle: "\(issueTasks.count) 项待观察",
-                    defaultExpanded: true,
-                    tasks: issueTasks
-                ))
-            }
-        } else if groupingMode == .byStatus {
-            if !blockedTasks.isEmpty {
-                branches.append(LunaMindmapBranch(
-                    id: "branch-blocked",
-                    kind: .blocked,
-                    title: LunaMindmapBranchKind.blocked.title,
-                    subtitle: "\(blockedTasks.count) 处需你处理",
-                    defaultExpanded: true,
-                    tasks: blockedTasks
-                ))
-            }
-            if !inProgressTasks.isEmpty {
-                branches.append(LunaMindmapBranch(
-                    id: "branch-inProgress",
-                    kind: .inProgress,
-                    title: LunaMindmapBranchKind.inProgress.title,
-                    subtitle: "\(inProgressTasks.count) 项推进中",
-                    defaultExpanded: true,
-                    tasks: inProgressTasks
-                ))
-            }
-            if !blackboardNodes.isEmpty {
-                let bbBlocked = blackboardNodes.filter { $0.status.isBlockedGroup }.count
-                let bbSubtitle = bbBlocked > 0
-                    ? "\(bbBlocked) 项卡住 · 共 \(blackboardNodes.count) 个协作项目"
-                    : "\(blackboardNodes.count) 个协作项目黑板"
-                branches.append(LunaMindmapBranch(
-                    id: "branch-blackboards",
-                    kind: .blackboard,
-                    title: LunaMindmapBranchKind.blackboard.title,
-                    subtitle: bbSubtitle,
-                    defaultExpanded: true,
-                    tasks: blackboardNodes
-                ))
-            }
-            if !issueTasks.isEmpty {
-                branches.append(LunaMindmapBranch(
-                    id: "branch-issues",
-                    kind: .issues,
-                    title: LunaMindmapBranchKind.issues.title,
-                    subtitle: "\(issueTasks.count) 项需观察",
-                    defaultExpanded: true,
-                    tasks: issueTasks
-                ))
-            }
-            if !completedTasks.isEmpty {
-                branches.append(LunaMindmapBranch(
-                    id: "branch-completed",
-                    kind: .completed,
-                    title: LunaMindmapBranchKind.completed.title,
-                    subtitle: "点开看今日成果",
-                    defaultExpanded: false,
-                    tasks: completedTasks
-                ))
-            }
-        } else {
-            if !blackboardNodes.isEmpty {
-                branches.append(LunaMindmapBranch(
-                    id: "branch-blackboards",
-                    kind: .blackboard,
-                    title: LunaMindmapBranchKind.blackboard.title,
-                    subtitle: "\(blackboardNodes.count) 个协作项目黑板",
-                    defaultExpanded: true,
-                    tasks: blackboardNodes
-                ))
-            }
-            // 按项目/专员脉络分组
-            let grouped = Dictionary(grouping: allTasks) { task -> String in
-                if task.isMultiBotCollab {
-                    return task.title
-                }
-                let trimmedBot = task.botName.trimmingCharacters(in: .whitespacesAndNewlines)
-                return trimmedBot.isEmpty ? "日常任务" : "\(trimmedBot)负责"
-            }
-            let sortedKeys = grouped.keys.sorted { lhs, rhs in
-                let lt = grouped[lhs] ?? []
-                let rt = grouped[rhs] ?? []
-                let lBlocked = lt.filter { $0.status.isBlockedGroup }.count
-                let rBlocked = rt.filter { $0.status.isBlockedGroup }.count
-                if lBlocked != rBlocked { return lBlocked > rBlocked }
-                let lTime = lt.map(\.updatedAtMs).max() ?? 0
-                let rTime = rt.map(\.updatedAtMs).max() ?? 0
-                if lTime != rTime { return lTime > rTime }
-                return lhs < rhs
-            }
-            for (idx, key) in sortedKeys.enumerated() {
-                let tasks = grouped[key] ?? []
-                let bCount = tasks.filter { $0.status.isBlockedGroup }.count
-                let dCount = tasks.filter { $0.status == .done }.count
-                let allDone = dCount == tasks.count && !tasks.isEmpty
-                let sub: String = {
-                    if bCount > 0 { return "\(bCount) 处卡住 · 共 \(tasks.count) 项" }
-                    if allDone { return "全部完成（\(dCount) 项）" }
-                    return "\(tasks.count) 项进展中"
-                }()
-                branches.append(LunaMindmapBranch(
-                    id: "branch-proj-\(idx)",
-                    kind: bCount > 0 ? .blocked : (allDone ? .completed : .project),
-                    title: key,
-                    subtitle: sub,
-                    defaultExpanded: !allDone || bCount > 0,
-                    tasks: tasks
-                ))
-            }
+        // 4. 按老板视角业务维度构造一级枝干（按项目 / 按时间）
+        let branches: [LunaMindmapBranch]
+        switch groupingMode {
+        case .byProject:
+            branches = buildProjectBranches(from: visibleTasks, onlyBlocked: onlyBlocked)
+        case .byTime:
+            branches = buildTimeBranches(from: visibleTasks, onlyBlocked: onlyBlocked)
         }
 
         // 5. 生成根节点一句大白话总览
+        let rootTitle = onlyBlocked ? "等你拍板与受阻" : groupingMode.overviewTitle
         let rootSummary: String = {
             if totalCount == 0 {
                 return "暂时还没派任务"
             }
-            var parts: [String] = ["共 \(totalCount) 件事"]
+            if onlyBlocked {
+                return blockedCount == 0
+                    ? "当前没有需要拍板或受阻的任务"
+                    : "\(blockedCount) 项需要你拍板或处理"
+            }
+            var parts: [String] = ["共 \(totalCount) 项"]
             if blockedCount > 0 {
-                parts.append("\(blockedCount) 处需你处理")
-            } else if inProgressCount > 0 {
-                parts.append("\(inProgressCount) 项推进中")
-            } else if completedCount > 0 {
-                parts.append("全部顺利完成")
+                parts.append("\(blockedCount) 项等你拍板")
+            }
+            if inProgressCount > 0 {
+                parts.append("\(inProgressCount) 项进行中")
+            }
+            if completedCount > 0 {
+                parts.append("已完成 \(completedCount)")
             }
             return parts.joined(separator: " · ")
         }()
 
         return LunaMindmapTree(
-            requestedWindow: requestedWindow,
-            effectiveWindow: effectiveWindow,
-            didAutoFallbackWindow: didFallback,
-            autoFallbackNotice: fallbackNotice,
             groupingMode: groupingMode,
-            rootTitle: effectiveWindow.overviewPrefix,
+            onlyBlocked: onlyBlocked,
+            rootTitle: rootTitle,
             rootSummary: rootSummary,
             totalTaskCount: totalCount,
+            visibleTaskCount: visibleTasks.count,
             blockedCount: blockedCount,
             inProgressCount: inProgressCount,
             issuesCount: issuesCount,
@@ -635,7 +579,115 @@ public enum LunaTaskMindmapBuilder {
         )
     }
 
-    // MARK: - 横向 xyflow 思维导图载荷（左根 → 右分支 → 任务线 → 叶子卡点，支持折叠与悬停聚焦）
+    private static func buildProjectBranches(
+        from tasks: [LunaMindmapTaskNode],
+        onlyBlocked: Bool
+    ) -> [LunaMindmapBranch] {
+        guard !tasks.isEmpty else { return [] }
+        let grouped = Dictionary(grouping: tasks, by: \.projectName)
+
+        let sortedKeys = grouped.keys.sorted { lhs, rhs in
+            let lt = grouped[lhs] ?? []
+            let rt = grouped[rhs] ?? []
+            let lPending = lt.filter { $0.status.isBlockedGroup }.count
+            let rPending = rt.filter { $0.status.isBlockedGroup }.count
+            if lPending != rPending { return lPending > rPending }
+
+            let lAllDone = !lt.isEmpty && lt.allSatisfy { $0.status == .done }
+            let rAllDone = !rt.isEmpty && rt.allSatisfy { $0.status == .done }
+            if lAllDone != rAllDone { return !lAllDone }
+
+            // 同级活跃度下，具名项目排在「日常与零散」前面
+            let lIsDefault = (lhs == defaultProjectBucketTitle)
+            let rIsDefault = (rhs == defaultProjectBucketTitle)
+            if lIsDefault != rIsDefault { return !lIsDefault }
+
+            let lLatest = lt.map(\.updatedAtMs).max() ?? 0
+            let rLatest = rt.map(\.updatedAtMs).max() ?? 0
+            if lLatest != rLatest { return lLatest > rLatest }
+            return lhs < rhs
+        }
+
+        return sortedKeys.map { projectName in
+            let list = grouped[projectName] ?? []
+            let doneCount = list.filter { $0.status == .done }.count
+            let pendingCount = list.filter { $0.status.isBlockedGroup }.count
+            let activeCount = list.count - doneCount - pendingCount
+            let allDone = !list.isEmpty && doneCount == list.count
+
+            let subtitle: String = {
+                if onlyBlocked {
+                    return "\(pendingCount) 项等你拍板或受阻"
+                }
+                if pendingCount > 0 {
+                    return "进度 \(doneCount)/\(list.count) · \(pendingCount) 项待拍板"
+                }
+                if allDone {
+                    return "全部完成 · \(doneCount)/\(list.count)"
+                }
+                return "进度 \(doneCount)/\(list.count) · \(max(activeCount, 0)) 项进行中"
+            }()
+
+            let kind: LunaMindmapBranchKind = pendingCount > 0 ? .blocked : (allDone ? .completed : .project)
+            return LunaMindmapBranch(
+                id: "proj-\(projectName)",
+                kind: kind,
+                title: projectName,
+                subtitle: subtitle,
+                completedCount: doneCount,
+                pendingDecisionCount: pendingCount,
+                activeCount: activeCount,
+                defaultExpanded: onlyBlocked ? true : !allDone,
+                tasks: list
+            )
+        }
+    }
+
+    private static func buildTimeBranches(
+        from tasks: [LunaMindmapTaskNode],
+        onlyBlocked: Bool
+    ) -> [LunaMindmapBranch] {
+        guard !tasks.isEmpty else { return [] }
+        let grouped = Dictionary(grouping: tasks, by: \.timeBucket)
+
+        var branches: [LunaMindmapBranch] = []
+        for bucket in LunaMindmapTimeBucket.allCases {
+            guard let list = grouped[bucket], !list.isEmpty else { continue }
+            let doneCount = list.filter { $0.status == .done }.count
+            let pendingCount = list.filter { $0.status.isBlockedGroup }.count
+            let activeCount = list.count - doneCount - pendingCount
+            let allDone = doneCount == list.count
+
+            let subtitle: String = {
+                if onlyBlocked {
+                    return "\(pendingCount) 项等你拍板或受阻"
+                }
+                if pendingCount > 0 {
+                    return "进度 \(doneCount)/\(list.count) · \(pendingCount) 项待拍板"
+                }
+                if allDone {
+                    return "全部完成 · \(doneCount)/\(list.count)"
+                }
+                return "进度 \(doneCount)/\(list.count) · \(max(activeCount, 0)) 项进行中"
+            }()
+
+            let kind: LunaMindmapBranchKind = pendingCount > 0 ? .blocked : (allDone ? .completed : .timeBucket)
+            branches.append(LunaMindmapBranch(
+                id: "time-\(bucket.rawValue)",
+                kind: kind,
+                title: bucket.title,
+                subtitle: subtitle,
+                completedCount: doneCount,
+                pendingDecisionCount: pendingCount,
+                activeCount: activeCount,
+                defaultExpanded: onlyBlocked ? true : !allDone,
+                tasks: list
+            ))
+        }
+        return branches
+    }
+
+    // MARK: - 横向 xyflow 思维导图载荷（左根 → 右项目/时间枝干 → 任务节点[带状态色点/徽章] → 叶子）
 
     public static func buildXYFlowPayload(
         tree: LunaMindmapTree,
@@ -648,11 +700,11 @@ public enum LunaTaskMindmapBuilder {
 
         let rootX: Double = 40
         let branchX: Double = 320
-        let taskX: Double = 610
-        let leafX: Double = 940
+        let taskX: Double = 620
+        let leafX: Double = 950
 
         let rootHeight: Double = 104
-        let branchHeight: Double = 58
+        let branchHeight: Double = 68
         let taskHeight: Double = 108
         let leafHeight: Double = 54
 
@@ -660,7 +712,6 @@ public enum LunaTaskMindmapBuilder {
         let taskGapY: Double = 22
         let branchGapY: Double = 36
 
-        // 预先计算每棵子树（任务 -> 叶子、分支 -> 任务）的高度，实现自底向上对称排版
         struct TaskLayout {
             let task: LunaMindmapTaskNode
             let showLeaves: Bool
@@ -683,7 +734,6 @@ public enum LunaTaskMindmapBuilder {
             }
             var tLayouts: [TaskLayout] = []
             for task in branch.tasks {
-                // 多专员协作或卡点有子叶子时，在右侧展开叶子节点（最多展示 4 条防爆屏）
                 let showLeaves = task.leaves.count >= 2
                 let visibleLeavesCount = showLeaves ? min(task.leaves.count, 4) : 0
                 let leavesTotalH = visibleLeavesCount > 0
@@ -718,7 +768,7 @@ public enum LunaTaskMindmapBuilder {
             ]
         ])
 
-        // 2. 分支节点 + 任务节点 + 叶子节点
+        // 2. 一级业务枝干（项目 / 时间） + 任务节点（带语义状态色点） + 叶子节点
         var cursorY: Double = 40.0
         for bl in branchLayouts {
             let branch = bl.branch
@@ -736,6 +786,9 @@ public enum LunaTaskMindmapBuilder {
                     "kind": branch.kind.rawValue,
                     "title": branch.title,
                     "subtitle": branch.subtitle,
+                    "progressText": branch.progressText,
+                    "completedCount": branch.completedCount,
+                    "pendingDecisionCount": branch.pendingDecisionCount,
                     "count": branch.count,
                     "expanded": bl.isExpanded,
                     "toneHex": branchColor
@@ -747,11 +800,11 @@ public enum LunaTaskMindmapBuilder {
                 "source": rootId,
                 "target": branchId,
                 "type": "default",
-                "animated": branch.kind == .blocked || branch.kind == .inProgress,
+                "animated": branch.pendingDecisionCount > 0,
                 "data": ["branchKey": branch.id],
                 "style": [
                     "stroke": branchColor,
-                    "strokeWidth": branch.kind == .blocked ? 2.6 : 2.0
+                    "strokeWidth": branch.pendingDecisionCount > 0 ? 2.6 : 2.0
                 ]
             ])
 
@@ -773,6 +826,7 @@ public enum LunaTaskMindmapBuilder {
                             "botId": task.botId,
                             "branchKey": branch.id,
                             "title": task.title,
+                            "projectName": task.projectName,
                             "botName": task.botName,
                             "botInitial": task.botInitial,
                             "avatarColor": task.avatarColorHex,
@@ -871,38 +925,6 @@ public enum LunaTaskMindmapBuilder {
 
     // MARK: - 内部辅助方法
 
-    private static func resolveEffectiveWindow(
-        requested: LunaMindmapTimeWindow,
-        boardItems: [LunaMausUnifiedBoardItem],
-        collabGroups: [LunaBoardCollabGroup],
-        now: Date,
-        calendar: Calendar
-    ) -> (LunaMindmapTimeWindow, Bool, String?) {
-        func hasAny(in window: LunaMindmapTimeWindow) -> Bool {
-            let cutoff = window.cutoffMs(from: now, calendar: calendar)
-            if boardItems.contains(where: { $0.updatedAtMs >= cutoff || $0.needsAttention || $0.isWorking || $0.column == .inReview }) {
-                return true
-            }
-            if collabGroups.contains(where: { $0.updatedAtMs >= cutoff || $0.attentionCount > 0 || $0.interruptedCount > 0 || $0.workingCount > 0 }) {
-                return true
-            }
-            return false
-        }
-
-        if hasAny(in: requested) {
-            return (requested, false, nil)
-        }
-        if requested == .today {
-            if hasAny(in: .last3Days) {
-                return (.last3Days, true, "今天暂无任务，已自动展示近 3 天进展")
-            }
-            if hasAny(in: .thisWeek) {
-                return (.thisWeek, true, "近 3 天暂无任务，已自动展示本周进展")
-            }
-        }
-        return (requested, false, nil)
-    }
-
     private static func sortPriority(for status: LunaMindmapNodeStatus) -> Int {
         switch status {
         case .interrupted: return 0
@@ -917,9 +939,9 @@ public enum LunaTaskMindmapBuilder {
     private static func buildTaskNode(
         from group: LunaBoardCollabGroup,
         context: LunaTaskNetworkCollabContext,
-        now: Date
+        now: Date,
+        calendar: Calendar
     ) -> LunaMindmapTaskNode {
-        // 挑出最需要老板关注的代表成员
         let leadMember = group.members.sorted { a, b in
             let sa = sortPriority(for: classifyNodeStatus(item: a.item, isInterrupted: a.isInterrupted, isStalled: a.isStalled, silentMinutes: a.silentMinutes, interruptionReason: a.interruptionReason))
             let sb = sortPriority(for: classifyNodeStatus(item: b.item, isInterrupted: b.isInterrupted, isStalled: b.isStalled, silentMinutes: b.silentMinutes, interruptionReason: b.interruptionReason))
@@ -964,7 +986,7 @@ public enum LunaTaskMindmapBuilder {
         let fallbackSummary: String = {
             switch overallStatus {
             case .decision: return "等你确认下一步方案"
-            case .interrupted: return "任务意外暂停，点此一键续跑"
+            case .interrupted: return "任务受阻暂停，点此一键续跑"
             case .working: return "\(group.distinctSpecialistCount) 位专员正在协作推进"
             case .issue: return "长时间无更新，建议查看"
             case .todo: return "已排入队列等待启动"
@@ -974,11 +996,16 @@ public enum LunaTaskMindmapBuilder {
 
         let plainSummary = sanitizePlainLanguage(rawReason, fallback: fallbackSummary)
 
+        let latestMs = max(
+            group.updatedAtMs,
+            group.members.map(\.item.updatedAtMs).max() ?? 0
+        )
+
         let durationText: String? = {
             guard overallStatus.isBlockedGroup || overallStatus == .issue else { return nil }
             let silentMin = leadMember?.silentMinutes ?? 0
-            let prefix = overallStatus == .decision ? "已等" : (overallStatus == .interrupted ? "已卡" : "已静默")
-            return formatDurationText(silentMinutes: silentMin, updatedAtMs: leadItem?.updatedAtMs ?? group.updatedAtMs, now: now, prefix: prefix)
+            let prefix = overallStatus == .decision ? "已等" : (overallStatus == .interrupted ? "已受阻" : "已静默")
+            return formatDurationText(silentMinutes: silentMin, updatedAtMs: leadItem?.updatedAtMs ?? latestMs, now: now, prefix: prefix)
         }()
 
         let leaves: [LunaMindmapLeafNode] = group.members.map { member in
@@ -992,7 +1019,7 @@ public enum LunaTaskMindmapBuilder {
             let rawLeaf = (member.interruptionReason?.isEmpty == false ? member.interruptionReason! : member.item.subtitle)
             let leafText = sanitizePlainLanguage(rawLeaf, fallback: st.label, maxLength: 24)
             let leafDur = (st.isBlockedGroup || st == .issue)
-                ? formatDurationText(silentMinutes: member.silentMinutes, updatedAtMs: member.item.updatedAtMs, now: now, prefix: st == .decision ? "已等" : "已卡")
+                ? formatDurationText(silentMinutes: member.silentMinutes, updatedAtMs: member.item.updatedAtMs, now: now, prefix: st == .decision ? "已等" : "已受阻")
                 : nil
             return LunaMindmapLeafNode(
                 id: "leaf-\(member.item.id)",
@@ -1061,6 +1088,14 @@ public enum LunaTaskMindmapBuilder {
             }
         }()
 
+        let workspacePath = leadItem?.bot?.cwd ?? group.members.compactMap { $0.item.bot?.cwd }.first(where: { !$0.isEmpty })
+        let projectName = extractProjectName(
+            title: group.title,
+            blackboardProject: context.projectName,
+            workspacePath: workspacePath
+        )
+        let timeBucket = classifyTimeBucket(updatedAtMs: latestMs, now: now, calendar: calendar)
+
         let leadBotName = leadMember?.botName ?? "协同助手"
         return LunaMindmapTaskNode(
             id: "grp-\(group.id)",
@@ -1069,6 +1104,8 @@ public enum LunaTaskMindmapBuilder {
             threadId: leadItem?.threadId ?? "",
             botId: leadItem?.bot?.id ?? "",
             title: sanitizePlainLanguage(group.title, fallback: "协同任务", maxLength: 32),
+            projectName: projectName,
+            timeBucket: timeBucket,
             botName: leadBotName,
             botInitial: LunaTaskNetworkGraphBuilder.botInitial(for: leadBotName),
             avatarColorHex: LunaTaskNetworkGraphBuilder.avatarColorHex(for: leadBotName),
@@ -1086,19 +1123,19 @@ public enum LunaTaskMindmapBuilder {
             isMultiBotCollab: group.isMultiBotCollab,
             specialistCount: group.distinctSpecialistCount,
             isInterrupted: group.interruptedCount > 0,
-            updatedAtMs: group.updatedAtMs,
+            updatedAtMs: latestMs,
             leaves: leaves
         )
     }
 
     private static func buildTaskNode(
         from item: LunaMausUnifiedBoardItem,
-        now: Date
+        now: Date,
+        calendar: Calendar
     ) -> LunaMindmapTaskNode {
         let elapsedMin = item.updatedAtMs > 0
             ? max(0, Int((now.timeIntervalSince1970 - item.updatedAtMs / 1000.0) / 60.0))
             : 0
-        // 单人任务仅在「进行中但非活跃工作」且超过阈值时判为静默超时
         let effectiveSilent = (item.column == .inProgress && !item.isWorking && !item.needsAttention) ? elapsedMin : 0
         let status = classifyNodeStatus(
             item: item,
@@ -1111,7 +1148,7 @@ public enum LunaTaskMindmapBuilder {
         let fallbackSummary: String = {
             switch status {
             case .decision: return "等你确认后继续"
-            case .interrupted: return "任务暂停，点击查看处理"
+            case .interrupted: return "任务受阻，点击查看处理"
             case .working: return "正在后台稳步推进"
             case .issue: return "较长时间未更新，建议看一眼"
             case .todo: return "已排入待办队列"
@@ -1122,7 +1159,7 @@ public enum LunaTaskMindmapBuilder {
         let plainSummary = sanitizePlainLanguage(item.subtitle, fallback: fallbackSummary)
         let durationText: String? = {
             guard status.isBlockedGroup || status == .issue else { return nil }
-            let prefix = status == .decision ? "已等" : (status == .interrupted ? "已卡" : "已静默")
+            let prefix = status == .decision ? "已等" : (status == .interrupted ? "已受阻" : "已静默")
             return formatDurationText(silentMinutes: effectiveSilent, updatedAtMs: item.updatedAtMs, now: now, prefix: prefix)
         }()
 
@@ -1140,6 +1177,13 @@ public enum LunaTaskMindmapBuilder {
             isInterrupted: false
         )
 
+        let projectName = extractProjectName(
+            title: item.title,
+            blackboardProject: nil,
+            workspacePath: item.bot?.cwd
+        )
+        let timeBucket = classifyTimeBucket(updatedAtMs: item.updatedAtMs, now: now, calendar: calendar)
+
         return LunaMindmapTaskNode(
             id: "item-\(item.id)",
             itemId: item.id,
@@ -1147,6 +1191,8 @@ public enum LunaTaskMindmapBuilder {
             threadId: item.threadId ?? "",
             botId: item.bot?.id ?? "",
             title: sanitizePlainLanguage(item.title, fallback: "未命名任务", maxLength: 32),
+            projectName: projectName,
+            timeBucket: timeBucket,
             botName: botName,
             botInitial: LunaTaskNetworkGraphBuilder.botInitial(for: botName),
             avatarColorHex: LunaTaskNetworkGraphBuilder.avatarColorHex(for: botName),
@@ -1171,9 +1217,9 @@ public enum LunaTaskMindmapBuilder {
 
     private static func buildBlackboardTaskNodes(
         from blackboards: [LunaCollabBlackboardDTO],
-        cutoffMs: Double,
-        onlyBlocked: Bool,
-        now: Date
+        representedDirs: Set<String>,
+        now: Date,
+        calendar: Calendar
     ) -> [LunaMindmapTaskNode] {
         guard !blackboards.isEmpty else { return [] }
 
@@ -1196,14 +1242,14 @@ public enum LunaTaskMindmapBuilder {
         for bb in blackboards {
             let tid = bb.resolvedTaskId
             guard !tid.isEmpty else { continue }
-            let st = mapStatus(bb.status)
-            let isUrgent = st.isBlockedGroup || st == .working
-            if onlyBlocked && !st.isBlockedGroup { continue }
-            // 结构化黑板或活跃黑板优先展示；历史非结构化黑板按时间窗收敛
-            let updatedMs = bb.updatedAtMs
-            if !isUrgent && bb.hasStateJson != true && updatedMs > 0 && updatedMs < cutoffMs {
+            if let dir = bb.dirName?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !dir.isEmpty,
+               representedDirs.contains(dir.lowercased()) {
                 continue
             }
+
+            let st = mapStatus(bb.status)
+            let updatedMs = bb.updatedAtMs
 
             let steps = bb.steps ?? []
             let totalSteps = bb.resolvedTotalSteps
@@ -1269,8 +1315,15 @@ public enum LunaTaskMindmapBuilder {
             let distinctSpecialists = max(1, Set(members.map(\.botName)).count)
             let durationText: String? = {
                 guard st.isBlockedGroup, updatedMs > 0 else { return nil }
-                return formatDurationText(silentMinutes: 0, updatedAtMs: updatedMs, now: now, prefix: st == .decision ? "已等" : "已卡")
+                return formatDurationText(silentMinutes: 0, updatedAtMs: updatedMs, now: now, prefix: st == .decision ? "已等" : "已受阻")
             }()
+
+            let projectName = extractProjectName(
+                title: bb.resolvedTitle,
+                blackboardProject: bb.project,
+                workspacePath: nil
+            )
+            let timeBucket = classifyTimeBucket(updatedAtMs: updatedMs, now: now, calendar: calendar)
 
             nodes.append(LunaMindmapTaskNode(
                 id: "bb-\(tid)",
@@ -1279,6 +1332,8 @@ public enum LunaTaskMindmapBuilder {
                 threadId: "",
                 botId: "",
                 title: sanitizePlainLanguage(bb.resolvedTitle, fallback: "协同黑板", maxLength: 32),
+                projectName: projectName,
+                timeBucket: timeBucket,
                 botName: ownerName,
                 botInitial: LunaTaskNetworkGraphBuilder.botInitial(for: ownerName),
                 avatarColorHex: LunaTaskNetworkGraphBuilder.avatarColorHex(for: ownerName),
@@ -1310,6 +1365,6 @@ public enum LunaTaskMindmapBuilder {
             if a.updatedAtMs != b.updatedAtMs { return a.updatedAtMs > b.updatedAtMs }
             return a.id < b.id
         }
-        return Array(nodes.prefix(8))
+        return Array(nodes.prefix(12))
     }
 }

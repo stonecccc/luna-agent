@@ -290,6 +290,7 @@ public struct LunaCollabBlackboardCountsDTO: Codable, Hashable, Sendable {
 public struct LunaCollabBlackboardDTO: Codable, Hashable, Sendable, Identifiable {
     public var taskId: String?
     public var dirName: String?
+    public var project: String?
     public var goal: String?
     public var owner: String?
     public var status: String?

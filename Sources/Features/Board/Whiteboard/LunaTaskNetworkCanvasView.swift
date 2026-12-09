@@ -25,11 +25,10 @@ struct LunaTaskNetworkCanvasView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
 
-    // 核心状态（方案 B：时间切片 + 只看卡点 + 分组维度 + 默认折叠已完成）
-    @State private var timeWindow: LunaMindmapTimeWindow = .today
-    @State private var groupingMode: LunaMindmapGroupingMode = .byStatus
+    // 核心状态（老板视角：默认按项目 / 一键切按时间 + 只看等我拍板 + 活跃展开/已完成折叠）
+    @State private var groupingMode: LunaMindmapGroupingMode = .byProject
     @State private var onlyBlocked: Bool = false
-    @State private var collapsedBranchIds: Set<String> = ["branch-completed"]
+    @State private var branchExpandOverrides: [String: Bool] = [:]
 
     // iPhone 竖屏默认原生树，可主动切全景导图；Mac/iPad 默认横向导图，异常 1 秒自动降级原生树
     @State private var preferPanoramicCanvasOnCompact: Bool = false
@@ -121,23 +120,35 @@ struct LunaTaskNetworkCanvasView: View {
             collabGroups: collabGroups,
             collabContexts: collabContexts,
             blackboards: blackboardAuthRejected ? [] : liveBlackboards,
-            requestedWindow: timeWindow,
             groupingMode: groupingMode,
             onlyBlocked: onlyBlocked
         )
     }
 
-    private var mindmapGraphPayload: LunaMindmapGraphPayload {
+    private func effectiveCollapsedBranchIds(for tree: LunaMindmapTree) -> Set<String> {
+        var collapsed = Set<String>()
+        for branch in tree.branches {
+            let expanded = onlyBlocked
+                ? true
+                : (branchExpandOverrides[branch.id] ?? branch.defaultExpanded)
+            if !expanded {
+                collapsed.insert(branch.id)
+            }
+        }
+        return collapsed
+    }
+
+    private func mindmapGraphPayload(for tree: LunaMindmapTree) -> LunaMindmapGraphPayload {
         LunaTaskMindmapBuilder.buildXYFlowPayload(
-            tree: mindmapTree,
-            collapsedBranchIds: collapsedBranchIds,
+            tree: tree,
+            collapsedBranchIds: effectiveCollapsedBranchIds(for: tree),
             isDark: colorScheme == .dark,
             showMiniMap: showMiniMap
         )
     }
 
-    private var payloadJSON: String {
-        guard let data = try? JSONSerialization.data(withJSONObject: mindmapGraphPayload.payload),
+    private func payloadJSON(for tree: LunaMindmapTree) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: mindmapGraphPayload(for: tree).payload),
               let str = String(data: data, encoding: .utf8) else {
             return "{\"nodes\":[],\"edges\":[]}"
         }
@@ -155,7 +166,7 @@ struct LunaTaskNetworkCanvasView: View {
                 } else {
                     ZStack(alignment: .topLeading) {
                         LunaTaskNetworkWebViewRepresentable(
-                            payloadJSON: payloadJSON,
+                            payloadJSON: payloadJSON(for: tree),
                             fitRequestToken: fitRequestToken,
                             reloadToken: reloadToken,
                             onReady: {
@@ -164,7 +175,7 @@ struct LunaTaskNetworkCanvasView: View {
                                 canvasWatchdogTask = nil
                             },
                             onToggleBranch: { branchId in
-                                toggleBranch(branchId)
+                                toggleBranch(branchId, in: tree)
                             },
                             onSelectTaskNode: { itemId, groupId in
                                 handleSelectTaskNode(itemId: itemId, groupId: groupId, tree: tree)
@@ -180,21 +191,6 @@ struct LunaTaskNetworkCanvasView: View {
                             }
                         )
                         .ignoresSafeArea(edges: .bottom)
-
-                        // 画布左下/左上极简提示条（如自动回退时间窗或分组维度快切）
-                        VStack(alignment: .leading, spacing: 6) {
-                            if let notice = tree.autoFallbackNotice {
-                                Text(notice)
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(LunaColors.secondaryText)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(.regularMaterial, in: Capsule())
-                                    .overlay(Capsule().strokeBorder(LunaColors.separator.opacity(0.55), lineWidth: 0.5))
-                            }
-                        }
-                        .padding(.leading, 14)
-                        .padding(.top, 60)
                     }
                     .onAppear {
                         startCanvasWatchdogIfNeeded()
@@ -347,23 +343,25 @@ struct LunaTaskNetworkCanvasView: View {
         }
     }
 
-    /// 顶部时间范围分段胶囊（今天 | 近 3 天 | 本周）
+    /// 顶部双视角极简分段器（按项目 | 按时间）
     private func threeStateFilterCapsule(tree: LunaMindmapTree) -> some View {
         HStack(spacing: 2) {
-            ForEach(LunaMindmapTimeWindow.allCases) { window in
-                let isSelected = timeWindow == window
+            ForEach(LunaMindmapGroupingMode.allCases) { mode in
+                let isSelected = groupingMode == mode
                 Button {
+                    guard groupingMode != mode else { return }
                     LunaHaptics.selection()
                     withAnimation(LunaMotion.snappy) {
-                        timeWindow = window
+                        groupingMode = mode
+                        branchExpandOverrides.removeAll()
                     }
                     fitRequestToken &+= 1
                 } label: {
-                    Text(window.title)
+                    Text(mode.title)
                         .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
                         .lineLimit(1)
                         .foregroundStyle(isSelected ? Color.white : LunaColors.primaryText)
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, 14)
                         .padding(.vertical, 6)
                         .background(
                             isSelected ? LunaColors.accent : Color.clear,
@@ -377,11 +375,12 @@ struct LunaTaskNetworkCanvasView: View {
         .padding(3)
         .background(.regularMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(LunaColors.separator.opacity(0.6), lineWidth: 0.6))
+        .accessibilityLabel("切换分组视角，当前为\(groupingMode.title)")
     }
 
     private func rightUtilityControls(tree: LunaMindmapTree) -> some View {
         HStack(spacing: 6) {
-            // 主控 2：只看卡点（一键聚焦红/黄问题）
+            // 主控 2：只看等我拍板（开启后跨项目/时间只显示等你拍板或受阻节点）
             Button {
                 LunaHaptics.selection()
                 withAnimation(LunaMotion.snappy) {
@@ -391,15 +390,15 @@ struct LunaTaskNetworkCanvasView: View {
             } label: {
                 HStack(spacing: 4) {
                     Circle()
-                        .fill(onlyBlocked ? Color.white : (tree.blockedCount > 0 ? LunaColors.danger : LunaColors.secondaryText))
+                        .fill(onlyBlocked ? Color.white : (tree.blockedCount > 0 ? LunaColors.warning : LunaColors.secondaryText))
                         .frame(width: 6, height: 6)
-                    Text("只看卡点")
+                    Text("只看等我拍板")
                         .font(.system(size: 12.5, weight: .semibold))
                         .lineLimit(1)
                     if tree.blockedCount > 0 {
                         Text("\(tree.blockedCount)")
                             .font(.system(size: 11, weight: .bold).monospacedDigit())
-                            .opacity(onlyBlocked ? 0.92 : 0.78)
+                            .opacity(onlyBlocked ? 0.92 : 0.85)
                     }
                 }
                 .foregroundStyle(onlyBlocked ? Color.white : LunaColors.primaryText)
@@ -407,7 +406,7 @@ struct LunaTaskNetworkCanvasView: View {
                 .padding(.vertical, 7)
                 .background(
                     onlyBlocked
-                        ? AnyShapeStyle(LunaColors.danger)
+                        ? AnyShapeStyle(LunaColors.warning)
                         : AnyShapeStyle(.regularMaterial),
                     in: Capsule()
                 )
@@ -419,7 +418,7 @@ struct LunaTaskNetworkCanvasView: View {
                 )
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(onlyBlocked ? "关闭只看卡点" : "开启只看卡点")
+            .accessibilityLabel(onlyBlocked ? "关闭只看等我拍板" : "开启只看等我拍板")
 
             // 主控 3：Mac/画布态为一键居中（Cmd+0），否则收进 ··· 菜单保持首屏主控 ≤ 3
             if shouldRenderPanoramicCanvas {
@@ -441,19 +440,6 @@ struct LunaTaskNetworkCanvasView: View {
 
             // 低频操作折叠进 ··· 菜单
             Menu {
-                Button {
-                    LunaHaptics.selection()
-                    withAnimation(LunaMotion.snappy) {
-                        groupingMode = groupingMode.toggled
-                    }
-                    fitRequestToken &+= 1
-                } label: {
-                    Label(
-                        groupingMode == .byStatus ? "切换为「按项目看脉络」" : "切换为「按状态看卡点」",
-                        systemImage: groupingMode == .byStatus ? "folder" : "line.3.horizontal.decrease.circle"
-                    )
-                }
-
                 Button {
                     LunaHaptics.selection()
                     withAnimation(LunaMotion.snappy) {
@@ -560,15 +546,13 @@ struct LunaTaskNetworkCanvasView: View {
 
     // MARK: - 分支折叠与节点点击处理
 
-    private func toggleBranch(_ branchId: String) {
+    private func toggleBranch(_ branchId: String, in tree: LunaMindmapTree) {
         guard !branchId.isEmpty else { return }
         LunaHaptics.selection()
+        let defaultExp = tree.branches.first(where: { $0.id == branchId })?.defaultExpanded ?? true
+        let currentlyExpanded = branchExpandOverrides[branchId] ?? defaultExp
         withAnimation(LunaMotion.snappy) {
-            if collapsedBranchIds.contains(branchId) {
-                collapsedBranchIds.remove(branchId)
-            } else {
-                collapsedBranchIds.insert(branchId)
-            }
+            branchExpandOverrides[branchId] = !currentlyExpanded
         }
         fitRequestToken &+= 1
     }
@@ -1094,13 +1078,13 @@ struct LunaTaskNetworkCanvasView: View {
     private func emptyFilterStateView(tree: LunaMindmapTree) -> some View {
         VStack(spacing: 14) {
             Spacer()
-            Image(systemName: onlyBlocked ? "checkmark.seal.fill" : "calendar.badge.clock")
+            Image(systemName: onlyBlocked ? "checkmark.seal.fill" : "point.3.connected.trianglepath.dotted")
                 .font(.system(size: 36, weight: .light))
                 .foregroundStyle(onlyBlocked ? LunaColors.success : LunaColors.tertiaryText)
-            Text(onlyBlocked ? "暂时没有卡住或等你拍板的任务" : "\(timeWindow.title)暂时还没派任务")
+            Text(onlyBlocked ? "暂时没有等你拍板或受阻的任务" : "暂时还没派任务")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(LunaColors.primaryText)
-            Text(onlyBlocked ? "所有任务都在顺利推进中，点下方可查看全部工作进展。" : "可以切到「近 3 天」或「本周」回顾近期进展。")
+            Text(onlyBlocked ? "所有任务都在顺利推进中，点下方可查看全部工作进展。" : "在对话中交代任务后，这里会自动按项目或时间整理成导图。")
                 .font(.system(size: 13.5))
                 .foregroundStyle(LunaColors.secondaryText)
                 .multilineTextAlignment(.center)
@@ -1109,20 +1093,6 @@ struct LunaTaskNetworkCanvasView: View {
                 Button("查看全部任务") {
                     withAnimation(LunaMotion.snappy) {
                         onlyBlocked = false
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-            } else if timeWindow == .today {
-                Button("看最近 3 天") {
-                    withAnimation(LunaMotion.snappy) {
-                        timeWindow = .last3Days
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-            } else if timeWindow == .last3Days {
-                Button("看本周任务") {
-                    withAnimation(LunaMotion.snappy) {
-                        timeWindow = .thisWeek
                     }
                 }
                 .buttonStyle(.borderedProminent)
@@ -1135,10 +1105,12 @@ struct LunaTaskNetworkCanvasView: View {
     private func nativeFallbackListView(tree: LunaMindmapTree) -> some View {
         LunaMindmapTreeView(
             tree: tree,
-            collapsedBranchIds: $collapsedBranchIds,
+            collapsedBranchIds: effectiveCollapsedBranchIds(for: tree),
+            onToggleBranch: { branchId in
+                toggleBranch(branchId, in: tree)
+            },
             groupingMode: $groupingMode,
             onlyBlocked: $onlyBlocked,
-            timeWindow: $timeWindow,
             fallbackReasonBanner: webViewFailed ? (fallbackNoticeText ?? "全景图加载慢了，已切到简洁树视图") : nil,
             onRetryCanvas: webViewFailed ? { retryPanoramicCanvas() } : nil,
             onSelectTask: { task in
