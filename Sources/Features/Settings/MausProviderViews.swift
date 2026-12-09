@@ -1572,8 +1572,9 @@ public struct LunaTeamAssistantsView: View {
     public init() {}
 
     private var filteredBots: [LunaMausBot] {
+        let visible = maus.visibleBots
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return q.isEmpty ? maus.bots : maus.bots.filter { $0.name.lowercased().contains(q) || $0.roleSummary.lowercased().contains(q) || $0.modelDisplayText.lowercased().contains(q) }
+        return q.isEmpty ? visible : visible.filter { $0.name.lowercased().contains(q) || $0.roleSummary.lowercased().contains(q) || $0.modelDisplayText.lowercased().contains(q) }
     }
 
     public var body: some View {
@@ -1586,7 +1587,7 @@ public struct LunaTeamAssistantsView: View {
                     LunaNoticeBanner(title: "还没连上电脑端", message: "请先在「设置」里扫码连接电脑，连接后即可查看和管理所有助手。", tone: .warning)
                         .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0)).listRowBackground(Color.clear)
                 }
-            } else if maus.bots.isEmpty {
+            } else if maus.visibleBots.isEmpty {
                 Section {
                     if maus.isLoadingBots { HStack(spacing: 8) { ProgressView().controlSize(.small); Text("正在加载助手团队…").font(.caption).foregroundStyle(.secondary) } }
                     else {
@@ -1662,7 +1663,7 @@ public struct LunaTeamAssistantsView: View {
 public struct LunaMausBotModelEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
     private var maus = LunaMausBotStore.shared; private var avatarStore = LunaBotAvatarStore.shared; private var configStore = AppConfigStore.shared
-    public let bot: LunaMausBot; public var onSaved: ((String) -> Void)? = nil
+    public let bot: LunaMausBot; public var onSaved: ((String) -> Void)? = nil; public var onDeleted: ((String) -> Void)? = nil
 
     private enum AvatarTab: String, CaseIterable, Identifiable { case appleStyle = "苹果风", symbol = "图标", emoji = "表情"; var id: String { rawValue } }
     @State private var nameText = ""; @State private var titleText = ""; @State private var descriptionText = ""
@@ -1671,11 +1672,15 @@ public struct LunaMausBotModelEditorSheet: View {
     @State private var showQuickModelSheet = false; @State private var showAdvancedSettings = false
     @State private var selectedInstanceId = ""; @State private var modelText = ""; @State private var selectedEffort = ""
     @State private var isSaving = false; @State private var statusMessage: String?; @State private var statusIsError = false
+    @State private var showDeleteConfirm = false; @State private var isRemoving = false; @State private var removeErrorMessage: String? = nil
     @State private var botSkills: [LunaMausBotSkill] = []; @State private var isLoadingSkills = false; @State private var skillsErrorMessage: String?
     @State private var togglingSkillNames: Set<String> = []; @State private var showProjectSkills = false
     @State private var skillFeedbackMessage: String?; @State private var skillFeedbackIsError = false; @State private var lastFailedSkillToggle: (name: String, targetEnabled: Bool)?
 
     private var liveBot: LunaMausBot { maus.bots.first(where: { $0.id == bot.id }) ?? bot }
+    private var removalAction: LunaBotRemovalAction {
+        LunaBotRemovalPolicy.action(for: liveBot, isPrimaryBot: maus.isPrimaryBot(liveBot))
+    }
     private var configuredSkills: [LunaMausBotSkill] { botSkills.filter { !$0.isProjectSkill } }
     private var projectSkills: [LunaMausBotSkill] { botSkills.filter(\.isProjectSkill) }
     private var availableInstances: [LunaMausInstance] { maus.instances.filter { !LunaDeprecatedProviderFilter.isDeprecated(id: $0.id, label: $0.label, provider: $0.provider) } }
@@ -1683,7 +1688,9 @@ public struct LunaMausBotModelEditorSheet: View {
     private var syncedFolderOptions: [String] { Array(Set(configStore.knowledgeDirs + configStore.projectDirs)).sorted() }
     private let avatarGridColumns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 4)
 
-    public init(bot: LunaMausBot, onSaved: ((String) -> Void)? = nil) { self.bot = bot; self.onSaved = onSaved }
+    public init(bot: LunaMausBot, onSaved: ((String) -> Void)? = nil, onDeleted: ((String) -> Void)? = nil) {
+        self.bot = bot; self.onSaved = onSaved; self.onDeleted = onDeleted
+    }
 
     public var body: some View {
         NavigationStack {
@@ -1764,14 +1771,22 @@ public struct LunaMausBotModelEditorSheet: View {
                         }
                     }
                 }
+
+                dangerZoneSection
             }
             .navigationTitle("编辑助手").navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) { Button(isSaving ? "保存中…" : "保存") { Task { await saveAllChanges() } }.disabled(isSaving || nameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(isRemoving) }
+                ToolbarItem(placement: .confirmationAction) { Button(isSaving ? "保存中…" : "保存") { Task { await saveAllChanges() } }.disabled(isSaving || isRemoving || nameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
             }
             .onAppear(perform: hydrateInitialFields)
             .task { async let d: Void = loadFullDetailsIfNeeded(); async let s: Void = loadBotSkills(); _ = await (d, s) }
+            .alert(deleteConfirmTitle, isPresented: $showDeleteConfirm) {
+                Button("取消", role: .cancel) {}
+                Button("确认删除", role: .destructive) { Task { await performDeleteBot() } }
+            } message: {
+                Text(deleteConfirmMessage)
+            }
             .sheet(isPresented: $showQuickModelSheet) {
                 LunaQuickModelPickerSheet(bot: liveBot) { msg in
                     if let u = maus.bots.first(where: { $0.id == bot.id }) {
@@ -1941,5 +1956,123 @@ public struct LunaMausBotModelEditorSheet: View {
         )
         isSaving = false; statusIsError = !res.ok; statusMessage = res.message
         if res.ok { LunaHaptics.success(); onSaved?(res.message); dismiss() }
+    }
+
+    private var deleteConfirmTitle: String {
+        if case .deleteCustomBot(let title, _) = removalAction { return title }
+        return "确认删除机器人吗？"
+    }
+
+    private var deleteConfirmMessage: String {
+        if case .deleteCustomBot(_, let message) = removalAction { return message }
+        return "删除后将无法恢复。"
+    }
+
+    @ViewBuilder private var dangerZoneSection: some View {
+        switch removalAction {
+        case .protectedPrimary(let reason):
+            Section {
+                HStack(spacing: 8) {
+                    Image(systemName: "shield.lefthalf.filled")
+                        .foregroundStyle(LunaColors.secondaryText)
+                    Text("删除机器人")
+                        .foregroundStyle(LunaColors.secondaryText)
+                    Spacer()
+                    Text("主助手受保护")
+                        .font(.caption)
+                        .foregroundStyle(LunaColors.secondaryText)
+                }
+                .accessibilityIdentifier("botEditor.deleteProtected")
+            } footer: {
+                Text(reason)
+            }
+
+        case .hideBuiltInHelper(let reason, let isAlreadyHidden):
+            Section {
+                Button {
+                    Task { await performHideBuiltInBot() }
+                } label: {
+                    HStack(spacing: 8) {
+                        if isRemoving {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "eye.slash")
+                        }
+                        Text(isAlreadyHidden ? "已从列表隐藏" : (isRemoving ? "正在隐藏…" : "从列表隐藏"))
+                    }
+                    .frame(maxWidth: .infinity, alignment: .center)
+                }
+                .disabled(isSaving || isRemoving || isAlreadyHidden)
+                .accessibilityIdentifier("botEditor.hideBuiltInButton")
+
+                if let err = removeErrorMessage, !err.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(err).font(.footnote).foregroundStyle(LunaColors.danger)
+                        Button("重试隐藏") { Task { await performHideBuiltInBot() } }
+                            .buttonStyle(.bordered).controlSize(.small)
+                    }
+                }
+            } footer: {
+                Text(reason)
+            }
+
+        case .deleteCustomBot:
+            Section {
+                Button(role: .destructive) {
+                    removeErrorMessage = nil
+                    showDeleteConfirm = true
+                } label: {
+                    HStack(spacing: 8) {
+                        if isRemoving {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "trash")
+                        }
+                        Text(isRemoving ? "正在删除…" : "删除机器人")
+                    }
+                    .frame(maxWidth: .infinity, alignment: .center)
+                }
+                .disabled(isSaving || isRemoving)
+                .accessibilityIdentifier("botEditor.deleteButton")
+
+                if let err = removeErrorMessage, !err.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(err).font(.footnote).foregroundStyle(LunaColors.danger)
+                        Button("重试删除") { Task { await performDeleteBot() } }
+                            .buttonStyle(.bordered).controlSize(.small)
+                    }
+                }
+            } footer: {
+                Text("删除后会移除该机器人的配置与对话入口，操作无法撤销。")
+            }
+        }
+    }
+
+    private func performDeleteBot() async {
+        guard !isRemoving else { return }
+        isRemoving = true; removeErrorMessage = nil
+        let res = await maus.deleteBot(botId: bot.id)
+        isRemoving = false
+        if res.ok {
+            LunaHaptics.success()
+            (onDeleted ?? onSaved)?(res.message)
+            dismiss()
+        } else {
+            removeErrorMessage = res.message
+        }
+    }
+
+    private func performHideBuiltInBot() async {
+        guard !isRemoving else { return }
+        isRemoving = true; removeErrorMessage = nil
+        let res = await maus.hideBuiltInBotFromSidebar(botId: bot.id)
+        isRemoving = false
+        if res.ok {
+            LunaHaptics.success()
+            (onDeleted ?? onSaved)?(res.message)
+            dismiss()
+        } else {
+            removeErrorMessage = res.message
+        }
     }
 }

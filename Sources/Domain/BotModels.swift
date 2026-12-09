@@ -186,7 +186,121 @@ public struct LunaMausBot: Identifiable, Codable, Hashable {
     public var id: String, threadId: String?, mainThreadId: String?, name: String
     public var title: String?, description: String?, soul: String?, avatarUrl: String?, color: String?
     public var busy: Bool?, activity: String?, unread: Bool?, cwd: String?, chiefOfStaff: Bool?
+    public var isDefaultBot: Bool?, sidebarHidden: Bool?, hidden: Bool?
     public var modelSelection: LunaMausBotModelSelection?, tasks: [LunaMausTask]?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, threadId, mainThreadId, name, title, description, soul, avatarUrl, color
+        case busy, activity, unread, cwd, chiefOfStaff
+        case defaultBot, sidebarHidden, hidden
+        case modelSelection, tasks
+    }
+
+    public init(
+        id: String,
+        threadId: String? = nil,
+        mainThreadId: String? = nil,
+        name: String,
+        title: String? = nil,
+        description: String? = nil,
+        soul: String? = nil,
+        avatarUrl: String? = nil,
+        color: String? = nil,
+        busy: Bool? = nil,
+        activity: String? = nil,
+        unread: Bool? = nil,
+        cwd: String? = nil,
+        chiefOfStaff: Bool? = nil,
+        isDefaultBot: Bool? = nil,
+        sidebarHidden: Bool? = nil,
+        hidden: Bool? = nil,
+        modelSelection: LunaMausBotModelSelection? = nil,
+        tasks: [LunaMausTask]? = nil
+    ) {
+        self.id = id
+        self.threadId = threadId
+        self.mainThreadId = mainThreadId
+        self.name = name
+        self.title = title
+        self.description = description
+        self.soul = soul
+        self.avatarUrl = avatarUrl
+        self.color = color
+        self.busy = busy
+        self.activity = activity
+        self.unread = unread
+        self.cwd = cwd
+        self.chiefOfStaff = chiefOfStaff
+        self.isDefaultBot = isDefaultBot
+        self.sidebarHidden = sidebarHidden
+        self.hidden = hidden
+        self.modelSelection = modelSelection
+        self.tasks = tasks
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        threadId = try c.decodeIfPresent(String.self, forKey: .threadId)
+        mainThreadId = try c.decodeIfPresent(String.self, forKey: .mainThreadId)
+        name = try c.decode(String.self, forKey: .name)
+        title = try c.decodeIfPresent(String.self, forKey: .title)
+        description = try c.decodeIfPresent(String.self, forKey: .description)
+        soul = try c.decodeIfPresent(String.self, forKey: .soul)
+        avatarUrl = try c.decodeIfPresent(String.self, forKey: .avatarUrl)
+        color = try c.decodeIfPresent(String.self, forKey: .color)
+        busy = try c.decodeIfPresent(Bool.self, forKey: .busy)
+        activity = try c.decodeIfPresent(String.self, forKey: .activity)
+        unread = try c.decodeIfPresent(Bool.self, forKey: .unread)
+        cwd = try c.decodeIfPresent(String.self, forKey: .cwd)
+        chiefOfStaff = try c.decodeIfPresent(Bool.self, forKey: .chiefOfStaff)
+        if let boolFlag = try? c.decodeIfPresent(Bool.self, forKey: .defaultBot) {
+            isDefaultBot = boolFlag
+        } else if c.contains(.defaultBot), (try? c.decodeNil(forKey: .defaultBot)) == false {
+            isDefaultBot = true
+        } else {
+            isDefaultBot = nil
+        }
+        sidebarHidden = try c.decodeIfPresent(Bool.self, forKey: .sidebarHidden)
+        hidden = try c.decodeIfPresent(Bool.self, forKey: .hidden)
+        modelSelection = try c.decodeIfPresent(LunaMausBotModelSelection.self, forKey: .modelSelection)
+        tasks = try c.decodeIfPresent([LunaMausTask].self, forKey: .tasks)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encodeIfPresent(threadId, forKey: .threadId)
+        try c.encodeIfPresent(mainThreadId, forKey: .mainThreadId)
+        try c.encode(name, forKey: .name)
+        try c.encodeIfPresent(title, forKey: .title)
+        try c.encodeIfPresent(description, forKey: .description)
+        try c.encodeIfPresent(soul, forKey: .soul)
+        try c.encodeIfPresent(avatarUrl, forKey: .avatarUrl)
+        try c.encodeIfPresent(color, forKey: .color)
+        try c.encodeIfPresent(busy, forKey: .busy)
+        try c.encodeIfPresent(activity, forKey: .activity)
+        try c.encodeIfPresent(unread, forKey: .unread)
+        try c.encodeIfPresent(cwd, forKey: .cwd)
+        try c.encodeIfPresent(chiefOfStaff, forKey: .chiefOfStaff)
+        try c.encodeIfPresent(isDefaultBot, forKey: .defaultBot)
+        try c.encodeIfPresent(sidebarHidden, forKey: .sidebarHidden)
+        try c.encodeIfPresent(hidden, forKey: .hidden)
+        try c.encodeIfPresent(modelSelection, forKey: .modelSelection)
+        try c.encodeIfPresent(tasks, forKey: .tasks)
+    }
+
+    /// 系统内置不可删助手（后端 `defaultBot` 标记；旧版兼容兜底识别默认内置 MausBot）。
+    public var isBuiltInHelperBot: Bool {
+        if let isDefaultBot { return isDefaultBot }
+        return chiefOfStaff != true
+            && name.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare("mausbot") == .orderedSame
+    }
+
+    /// 是否应在侧边栏与机器人列表中默认隐藏（兼容 `sidebar.showHelper = false` 对应的 `sidebarHidden` 及已归档 `hidden`）。
+    public var isHiddenFromLists: Bool {
+        sidebarHidden == true || hidden == true
+    }
 
     public var activeThreadId: String {
         if let m = mainThreadId, !m.isEmpty { return m }
@@ -231,6 +345,42 @@ public struct LunaMausBot: Identifiable, Codable, Hashable {
         }
     }
     public var avatarSymbol: String { chiefOfStaff == true ? "sparkles" : "cpu.fill" }
+}
+
+/// 机器人删除与系统内置助手隐藏策略（跨平台纯逻辑可单测）：
+/// - 主助手（总管）默认受保护，防止误把自己主入口删空；
+/// - 系统内置助手（如 `defaultBot` / `MausBot`）不允许删除，仅支持从列表隐藏（对应后端 `sidebar.showHelper = false` -> `sidebarHidden = true`）；
+/// - 普通自定义机器人允许走二次确认后彻底删除。
+public enum LunaBotRemovalAction: Equatable, Sendable {
+    case protectedPrimary(reason: String)
+    case hideBuiltInHelper(reason: String, isAlreadyHidden: Bool)
+    case deleteCustomBot(confirmTitle: String, confirmMessage: String)
+}
+
+public enum LunaBotRemovalPolicy {
+    public static func visibleBots(from bots: [LunaMausBot]) -> [LunaMausBot] {
+        bots.filter { !$0.isHiddenFromLists }
+    }
+
+    public static func action(for bot: LunaMausBot, isPrimaryBot: Bool) -> LunaBotRemovalAction {
+        let displayName = bot.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let safeName = displayName.isEmpty ? "该机器人" : displayName
+        if isPrimaryBot || bot.chiefOfStaff == true {
+            return .protectedPrimary(
+                reason: "「\(safeName)」是当前主助手（总管），为防止误删导致主入口不可用，不支持直接删除。"
+            )
+        }
+        if bot.isBuiltInHelperBot {
+            return .hideBuiltInHelper(
+                reason: "「\(safeName)」是系统内置助手，不支持彻底删除；你可以将它从列表隐藏，隐藏后仍可在后台正常工作。",
+                isAlreadyHidden: bot.sidebarHidden == true
+            )
+        }
+        return .deleteCustomBot(
+            confirmTitle: "确认删除「\(safeName)」吗？",
+            confirmMessage: "删除后将无法恢复，该机器人的配置与对话入口也会一并移除。"
+        )
+    }
 }
 
 /// Mac 端会话默认选中与防回跳策略（跨平台可单测）：默认锁定主会话或按最新更新时间倒序的活跃会话，刷新列表绝不踢回最老会话。
