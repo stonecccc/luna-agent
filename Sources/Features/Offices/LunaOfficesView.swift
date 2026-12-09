@@ -253,7 +253,11 @@ struct LunaWorkbenchDevicesSection: View {
             }.padding(.vertical, 2)
             VStack(alignment: .leading, spacing: 4) {
                 Text(office.name).font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
-                LunaDeviceRoleBadgesView(presentation: rolePresentation, compact: true)
+                LunaDeviceRoleBadgesView(
+                    presentation: rolePresentation,
+                    botNames: isPrimary && maus.isConnected ? maus.bots.map(\.name) : [],
+                    compact: true
+                )
             }
         }
         .frame(maxWidth: .infinity, minHeight: 158, alignment: .topLeading).padding(14)

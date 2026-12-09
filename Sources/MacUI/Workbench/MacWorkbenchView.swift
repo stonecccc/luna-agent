@@ -184,8 +184,8 @@ struct MacWorkbenchView: View {
                             } label: {
                                 workbenchTile(
                                     icon: "desktopcomputer",
-                                    title: "在线设备与集群",
-                                    subtitle: "查看每台设备主控/被控角色与在线机器人数",
+                                    title: "在线机器人主机",
+                                    subtitle: "查看每台在线主机与上面运行的在线机器人",
                                     footer: "\(onlineDevicesText) · \(maus.bots.count) 个机器人在线"
                                 )
                             }
