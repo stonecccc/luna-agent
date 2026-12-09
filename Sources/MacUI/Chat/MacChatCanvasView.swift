@@ -31,12 +31,16 @@ struct MacChatCanvasView: View {
     @State private var toastDismissTask: Task<Void, Never>? = nil
     @State private var focusState: LunaChatScrollFocusState = .followingBottom
     @State private var isUserScrolling = false
+    @State private var isHydratingThread = false
     @State private var lastDistanceFromBottom: CGFloat = 0
     @State private var unreadBelowCount = 0
     @State private var knownMessageIds: [String] = []
     @State private var lastStreamAutoScrollAt: Date = .distantPast
     @State private var programmaticScrollUntil: Date = .distantPast
     @State private var pendingScrollCommand: MacChatScrollCommand? = nil
+    @State private var pinToBottomNonce: Int = 0
+    @State private var pinToBottomAnimated: Bool = false
+    @State private var trailingPinTask: Task<Void, Never>? = nil
     @State private var highlightedWidgetId: String? = nil
     @State private var widgetHighlightTask: Task<Void, Never>? = nil
     @State private var workingStartedAt: Date? = nil
@@ -194,30 +198,63 @@ struct MacChatCanvasView: View {
         ]
     }
 
-    var body: some View {
-        let core = ZStack(alignment: .bottom) {
-            MacNativeColors.canvasBackground
-                .ignoresSafeArea()
+    private var hasAnyTopFloatingPill: Bool {
+        if activeInFlightCount > 0 { return true }
+        if pendingWidgets.last != nil { return true }
+        if !interruptedItems.isEmpty {
+            let sig = interruptedItems.map(\.id).joined(separator: ",")
+            if dismissedInterruptedSignature != sig { return true }
+        }
+        if sendErrorNotice != nil || toastNotice != nil { return true }
+        return false
+    }
 
+    private func pinToBottom(animated: Bool, withTrailingSettle: Bool = false) {
+        programmaticScrollUntil = Date().addingTimeInterval(animated ? 0.42 : 0.28)
+        pinToBottomAnimated = animated
+        pinToBottomNonce &+= 1
+        guard withTrailingSettle else { return }
+        trailingPinTask?.cancel()
+        trailingPinTask = Task { @MainActor in
+            for delayMs in [60, 180] {
+                try? await Task.sleep(for: .milliseconds(delayMs))
+                guard !Task.isCancelled, focusState == .followingBottom, !isUserScrolling else { return }
+                programmaticScrollUntil = Date().addingTimeInterval(0.20)
+                pinToBottomAnimated = false
+                pinToBottomNonce &+= 1
+            }
+        }
+    }
+
+    var body: some View {
+        let core = Group {
             if messages.isEmpty && !threadState.activeStreamBubble.hasVisibleStreamingText && effectiveLiveActivity == nil {
-                emptyWelcomeStage
+                ScrollView(.vertical) {
+                    emptyWelcomeStage
+                }
+                .defaultScrollAnchor(.center)
             } else {
                 conversationScrollView
             }
-
-            // 顶部悬浮微胶囊（后台并行 / 断线续跑 / 待确认 / 轻量 Toast）
-            VStack(spacing: 6) {
-                topFloatingPills
-                Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(MacNativeColors.canvasBackground.ignoresSafeArea())
+        // 顶部悬浮微胶囊：原生 safeAreaInset 动态撑开顶部安全区，绝不遮挡「加载更早消息」与首条消息
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if hasAnyTopFloatingPill {
+                VStack(spacing: 6) {
+                    topFloatingPills
+                }
+                .padding(.top, 10)
+                .padding(.bottom, 6)
+                .frame(maxWidth: .infinity)
             }
-            .padding(.top, 10)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-
-            // 底部 36pt 羽化渐隐遮罩 + 居中悬浮光学输入舱
-            VStack(spacing: 0) {
+        }
+        // 底部悬浮输入舱：原生 safeAreaInset 动态撑开底部安全区，无论 1 行/7 行/引用/附件/回底按钮均 0 遮挡
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 8) {
                 if focusState != .followingBottom && !messages.isEmpty {
                     scrollToBottomButton
-                        .padding(.bottom, 10)
                         .transition(.opacity.combined(with: .scale(scale: 0.92)))
                 }
 
@@ -238,33 +275,40 @@ struct MacChatCanvasView: View {
                     }
                 )
             }
-            .background(alignment: .top) {
+            .padding(.top, 6)
+            .frame(maxWidth: .infinity)
+            .background(
                 LinearGradient(
                     colors: [
                         MacNativeColors.canvasBackground.opacity(0),
-                        MacNativeColors.canvasBackground.opacity(0.86),
+                        MacNativeColors.canvasBackground.opacity(0.92),
                         MacNativeColors.canvasBackground
                     ],
                     startPoint: .top,
                     endPoint: .bottom
                 )
-                .frame(height: 54)
-                .offset(y: -36)
                 .allowsHitTesting(false)
-            }
+            )
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: "\(bot.id)|\(currentThreadId)") {
+            trailingPinTask?.cancel()
+            isHydratingThread = true
             router.rememberMacThread(currentThreadId, for: bot.id)
             focusState = .followingBottom
             unreadBelowCount = 0
             visibleWindowSize = LunaChatPaginationPolicy.defaultPageSize
             knownMessageIds = messages.map(\.id)
+            pinToBottom(animated: false, withTrailingSettle: true)
             await maus.loadMessages(threadId: currentThreadId, limit: visibleWindowSize)
-            if focusState == .followingBottom {
-                pendingScrollCommand = MacChatScrollCommand(target: .bottom(animated: false))
+            if focusState == .followingBottom && !isUserScrolling {
+                pinToBottom(animated: false, withTrailingSettle: true)
             }
+            try? await Task.sleep(for: .milliseconds(220))
+            isHydratingThread = false
             maus.startEventStreamIfNeeded()
+        }
+        .onDisappear {
+            trailingPinTask?.cancel()
         }
         .onChange(of: selectedThreadId) { _, newTid in
             router.rememberMacThread(newTid, for: bot.id)
@@ -418,9 +462,8 @@ struct MacChatCanvasView: View {
             .frame(maxWidth: 660)
         }
         .padding(.horizontal, MacTypography.readingHorizontalPadding)
-        .padding(.bottom, 110)
-        .offset(y: -20)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.vertical, 32)
+        .frame(maxWidth: .infinity)
     }
 
     // MARK: - 720pt 黄金列宽对话流
@@ -468,6 +511,7 @@ struct MacChatCanvasView: View {
                             allowPureEnglish: allowEnglishMap[item.row.message.id] ?? false,
                             supersededIds: supersededIds
                         )
+                        .geometryGroup()
                         .id(item.id)
                         .padding(.top, item.topSpacing)
                     }
@@ -521,17 +565,22 @@ struct MacChatCanvasView: View {
                         .frame(height: 1)
                         .id("mac-chat-bottom-anchor")
                 }
+                .scrollTargetLayout()
                 .frame(maxWidth: MacTypography.readingColumnMaxWidth)
                 .padding(.horizontal, MacTypography.readingHorizontalPadding)
+                .padding(.bottom, 16)
                 .frame(maxWidth: .infinity)
             }
-            .contentMargins(.bottom, 132, for: .scrollContent)
+            .id(currentThreadId)
             .modifier(
                 MacScrollFocusObserverModifier(
                     focusState: $focusState,
                     isUserScrolling: $isUserScrolling,
+                    isHydratingThread: isHydratingThread,
                     lastDistanceFromBottom: $lastDistanceFromBottom,
                     programmaticScrollUntil: programmaticScrollUntil,
+                    pinToBottomNonce: pinToBottomNonce,
+                    pinToBottomAnimated: pinToBottomAnimated,
                     onReattachedToBottom: {
                         unreadBelowCount = 0
                         if visibleWindowSize > LunaChatPaginationPolicy.defaultPageSize {
@@ -550,13 +599,7 @@ struct MacChatCanvasView: View {
                 knownMessageIds = newIds
 
                 if isInitialHydration && focusState == .followingBottom {
-                    programmaticScrollUntil = Date().addingTimeInterval(0.35)
-                    proxy.scrollTo("mac-chat-bottom-anchor", anchor: .bottom)
-                    DispatchQueue.main.async {
-                        guard focusState == .followingBottom, !isUserScrolling else { return }
-                        programmaticScrollUntil = Date().addingTimeInterval(0.25)
-                        proxy.scrollTo("mac-chat-bottom-anchor", anchor: .bottom)
-                    }
+                    pinToBottom(animated: false, withTrailingSettle: true)
                     return
                 }
 
@@ -575,10 +618,7 @@ struct MacChatCanvasView: View {
                     focusState: focusState,
                     isUserInteracting: isUserScrolling
                 ) {
-                    programmaticScrollUntil = Date().addingTimeInterval(0.28)
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        proxy.scrollTo("mac-chat-bottom-anchor", anchor: .bottom)
-                    }
+                    pinToBottom(animated: true, withTrailingSettle: true)
                 }
             }
             .onChange(of: threadState.activeStreamBubble.displayedCharCount) { _, _ in
@@ -589,14 +629,12 @@ struct MacChatCanvasView: View {
                 let now = Date()
                 guard now.timeIntervalSince(lastStreamAutoScrollAt) >= 0.12 else { return }
                 lastStreamAutoScrollAt = now
-                programmaticScrollUntil = now.addingTimeInterval(0.14)
-                proxy.scrollTo("mac-chat-bottom-anchor", anchor: .bottom)
+                pinToBottom(animated: false, withTrailingSettle: false)
             }
             .onAppear {
                 knownMessageIds = messages.map(\.id)
                 if focusState == .followingBottom {
-                    programmaticScrollUntil = Date().addingTimeInterval(0.25)
-                    proxy.scrollTo("mac-chat-bottom-anchor", anchor: .bottom)
+                    pinToBottom(animated: false, withTrailingSettle: true)
                 }
             }
             .onChange(of: pendingScrollCommand) { _, cmd in
@@ -605,14 +643,7 @@ struct MacChatCanvasView: View {
                 case .bottom(let animated):
                     focusState = LunaChatCollectionAnchorPolicy.nextFocusStateOnUserSendOrJumpBottom()
                     unreadBelowCount = 0
-                    programmaticScrollUntil = Date().addingTimeInterval(animated ? 0.35 : 0.18)
-                    if animated {
-                        withAnimation(.easeOut(duration: 0.2)) {
-                            proxy.scrollTo("mac-chat-bottom-anchor", anchor: .bottom)
-                        }
-                    } else {
-                        proxy.scrollTo("mac-chat-bottom-anchor", anchor: .bottom)
-                    }
+                    pinToBottom(animated: animated, withTrailingSettle: true)
                 case .message(let targetId, let anchor, let animated):
                     programmaticScrollUntil = Date().addingTimeInterval(animated ? 0.35 : 0.18)
                     if animated {
@@ -1081,58 +1112,73 @@ private struct MacScrollMetrics: Equatable {
 private struct MacScrollFocusObserverModifier: ViewModifier {
     @Binding var focusState: LunaChatScrollFocusState
     @Binding var isUserScrolling: Bool
+    let isHydratingThread: Bool
     @Binding var lastDistanceFromBottom: CGFloat
     let programmaticScrollUntil: Date
+    let pinToBottomNonce: Int
+    let pinToBottomAnimated: Bool
     let onReattachedToBottom: () -> Void
 
     func body(content: Content) -> some View {
         if #available(macOS 15.0, *) {
+            content.modifier(
+                MacOS15ScrollPositionObserverModifier(
+                    focusState: $focusState,
+                    isUserScrolling: $isUserScrolling,
+                    isHydratingThread: isHydratingThread,
+                    lastDistanceFromBottom: $lastDistanceFromBottom,
+                    programmaticScrollUntil: programmaticScrollUntil,
+                    pinToBottomNonce: pinToBottomNonce,
+                    pinToBottomAnimated: pinToBottomAnimated,
+                    onReattachedToBottom: onReattachedToBottom
+                )
+            )
+        } else {
             content
-                .defaultScrollAnchor(.bottom, for: .initialOffset)
-                .onScrollPhaseChange { _, newPhase in
-                    let active = (newPhase == .tracking || newPhase == .interacting || newPhase == .decelerating)
-                    isUserScrolling = active
-                    if newPhase == .idle, Date() >= programmaticScrollUntil {
-                        let next = LunaChatCollectionAnchorPolicy.nextFocusStateOnUserScroll(
-                            current: focusState,
-                            distanceFromBottom: lastDistanceFromBottom,
-                            upwardDelta: 0,
-                            isUserInteracting: false,
-                            isSettled: true
-                        )
-                        if next != focusState {
-                            focusState = next
-                            if next == .followingBottom {
-                                onReattachedToBottom()
-                            }
-                        }
+                .defaultScrollAnchor(.bottom)
+        }
+    }
+}
+
+@available(macOS 15.0, *)
+private struct MacOS15ScrollPositionObserverModifier: ViewModifier {
+    @Binding var focusState: LunaChatScrollFocusState
+    @Binding var isUserScrolling: Bool
+    let isHydratingThread: Bool
+    @Binding var lastDistanceFromBottom: CGFloat
+    let programmaticScrollUntil: Date
+    let pinToBottomNonce: Int
+    let pinToBottomAnimated: Bool
+    let onReattachedToBottom: () -> Void
+
+    @State private var scrollPosition = ScrollPosition(edge: .bottom)
+
+    func body(content: Content) -> some View {
+        content
+            .scrollPosition($scrollPosition)
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(focusState == .followingBottom ? .bottom : nil, for: .sizeChanges)
+            .onChange(of: pinToBottomNonce) { _, _ in
+                if pinToBottomAnimated {
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        scrollPosition.scrollTo(edge: .bottom)
                     }
+                } else {
+                    scrollPosition.scrollTo(edge: .bottom)
                 }
-                .onScrollGeometryChange(for: MacScrollMetrics.self) { geo in
-                    let distance = LunaChatCollectionAnchorPolicy.distanceFromBottom(
-                        contentHeight: geo.contentSize.height,
-                        contentOffsetY: geo.contentOffset.y,
-                        viewportHeight: geo.containerSize.height,
-                        bottomInset: geo.contentInsets.bottom
-                    )
-                    return MacScrollMetrics(
-                        offsetY: geo.contentOffset.y,
-                        distanceFromBottom: distance
-                    )
-                } action: { old, new in
-                    lastDistanceFromBottom = new.distanceFromBottom
-                    guard Date() >= programmaticScrollUntil else { return }
-                    // 仅内容/容器高度变化（图片异步撑高、流式吐字）而视口未滚动时，不误判为用户上滑脱锁
-                    if !isUserScrolling && abs(new.offsetY - old.offsetY) < 0.5 { return }
-                    let upwardDelta = max(0, old.offsetY - new.offsetY)
-                    // 涵盖触控板拖拽与离散鼠标滚轮上滚
-                    let effectiveUserScrolling = isUserScrolling || upwardDelta > LunaChatCollectionAnchorPolicy.leaveBottomUpwardDelta
+            }
+            .onScrollPhaseChange { _, newPhase in
+                let active = (newPhase == .tracking || newPhase == .interacting || newPhase == .decelerating)
+                isUserScrolling = active
+                // 首屏水合或程序回底期间绝不将 focusState 误降级为 .readingHistory
+                guard !isHydratingThread, Date() >= programmaticScrollUntil else { return }
+                if newPhase == .idle {
                     let next = LunaChatCollectionAnchorPolicy.nextFocusStateOnUserScroll(
                         current: focusState,
-                        distanceFromBottom: new.distanceFromBottom,
-                        upwardDelta: upwardDelta,
-                        isUserInteracting: effectiveUserScrolling,
-                        isSettled: !effectiveUserScrolling
+                        distanceFromBottom: lastDistanceFromBottom,
+                        upwardDelta: 0,
+                        isUserInteracting: false,
+                        isSettled: true
                     )
                     if next != focusState {
                         focusState = next
@@ -1141,10 +1187,41 @@ private struct MacScrollFocusObserverModifier: ViewModifier {
                         }
                     }
                 }
-        } else {
-            content
-                .defaultScrollAnchor(.bottom)
-        }
+            }
+            .onScrollGeometryChange(for: MacScrollMetrics.self) { geo in
+                let distance = LunaChatCollectionAnchorPolicy.distanceFromBottom(
+                    contentHeight: geo.contentSize.height,
+                    contentOffsetY: geo.contentOffset.y,
+                    viewportHeight: geo.containerSize.height,
+                    bottomInset: geo.contentInsets.bottom
+                )
+                return MacScrollMetrics(
+                    offsetY: geo.contentOffset.y,
+                    distanceFromBottom: distance
+                )
+            } action: { old, new in
+                lastDistanceFromBottom = new.distanceFromBottom
+                guard !isHydratingThread, Date() >= programmaticScrollUntil else { return }
+                // 仅内容/容器高度变化（图片异步撑高、流式吐字）而视口未滚动时，不误判为用户上滑脱锁
+                if !isUserScrolling && abs(new.offsetY - old.offsetY) < 0.5 { return }
+                let upwardDelta = max(0, old.offsetY - new.offsetY)
+                // 仅当检测到真实用户滚动手势或显著向上滚轮时才允许脱锁进入 .readingHistory
+                let effectiveUserScrolling = isUserScrolling || upwardDelta > LunaChatCollectionAnchorPolicy.leaveBottomUpwardDelta
+                guard effectiveUserScrolling || focusState != .followingBottom else { return }
+                let next = LunaChatCollectionAnchorPolicy.nextFocusStateOnUserScroll(
+                    current: focusState,
+                    distanceFromBottom: new.distanceFromBottom,
+                    upwardDelta: upwardDelta,
+                    isUserInteracting: effectiveUserScrolling,
+                    isSettled: !effectiveUserScrolling
+                )
+                if next != focusState {
+                    focusState = next
+                    if next == .followingBottom {
+                        onReattachedToBottom()
+                    }
+                }
+            }
     }
 }
 #endif
