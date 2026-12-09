@@ -224,7 +224,7 @@ struct MacChatCanvasView: View {
                     pendingQuote: $pendingQuote,
                     textInjection: composerTextInjection,
                     onMentionTriggerTap: maus.bots.count > 1 ? { showMentionPicker = true } : nil,
-                    onStartVoiceCall: isPrimaryBot ? { showGeminiLiveCall = true } : nil,
+                    onStartVoiceCall: LunaGeminiLiveSession.isVoiceCallAvailable ? { showGeminiLiveCall = true } : nil,
                     onInterrupt: {
                         Task { await maus.interrupt(bot: bot, threadId: currentThreadId) }
                     },

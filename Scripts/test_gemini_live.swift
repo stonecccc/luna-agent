@@ -218,6 +218,84 @@ struct GeminiLiveTests {
         let boolDecoded = try? JSONDecoder().decode(CapEnvelope.self, from: Data(boolCapJSON.utf8))
         expect(boolDecoded?.capabilities?.geminiLive?.enabled == false, "布尔简写 false 兼容解码")
 
+        print("▶ 6. 双通道路由择优（网关代理优先，本机 Keychain 密钥直连兜底）")
+        expect(
+            LunaGeminiLiveRouteResolver.resolve(serverSupportsGateway: true, gatewayBaseURL: "https://demo.example.com", hasDirectGoogleKey: true) == .gatewayProxy,
+            "网关与直连同时就绪时优先走网关代理（支持工具派活与摘要回写）"
+        )
+        expect(
+            LunaGeminiLiveRouteResolver.resolve(serverSupportsGateway: false, gatewayBaseURL: "https://demo.example.com", hasDirectGoogleKey: true) == .directGoogleAPI,
+            "无网关扩展但有本机密钥时自动切 Google Live API 直连"
+        )
+        expect(
+            LunaGeminiLiveRouteResolver.resolve(serverSupportsGateway: true, gatewayBaseURL: "", hasDirectGoogleKey: true) == .directGoogleAPI,
+            "网关地址为空但有本机密钥时兜底直连"
+        )
+        expect(
+            LunaGeminiLiveRouteResolver.resolve(serverSupportsGateway: false, gatewayBaseURL: "", hasDirectGoogleKey: false) == .unavailable,
+            "两者均未配置时返回 unavailable 并引导一键填密钥"
+        )
+
+        print("▶ 7. Google Live API 官方直连协议编解码（v1beta BidiGenerateContent）")
+        let directReq = LunaGoogleLiveDirectProtocol.makeWebSocketRequest(apiKey: "test-key-placeholder")
+        expect(directReq?.url?.scheme == "wss", "直连协议强制 wss 加密通道")
+        expect(directReq?.url?.host == "generativelanguage.googleapis.com", "直连目标域名准确")
+        expect(directReq?.value(forHTTPHeaderField: "x-goog-api-key") == "test-key-placeholder", "密钥走 x-goog-api-key 请求头")
+        expect(directReq?.url?.query == nil, "密钥绝不拼进 URL Query")
+        expect(LunaGoogleLiveDirectProtocol.makeWebSocketRequest(apiKey: "   ") == nil, "空白密钥拒绝建连")
+
+        let setupText = LunaGoogleLiveDirectProtocol.setupJSON(botDisplayName: "小助手") ?? ""
+        expect(setupText.contains("models/gemini-2.5-flash-native-audio-preview-12-2025"), "setup 首帧携带标准 models/ 路径")
+        expect(setupText.contains("AUDIO"), "setup 首帧启用 AUDIO 模态")
+        expect(setupText.contains("inputAudioTranscription") && setupText.contains("outputAudioTranscription"), "setup 首帧开启双端实时字幕")
+
+        let realtimeText = LunaGoogleLiveDirectProtocol.realtimeAudioJSON(pcm16kData: samplePCM) ?? ""
+        expect(realtimeText.contains("realtimeInput") && realtimeText.contains("audio/pcm;rate=16000"), "realtimeInput 上行 16kHz PCM 帧格式正确")
+        expect(LunaGoogleLiveDirectProtocol.audioStreamEndJSON() == #"{"realtimeInput":{"audioStreamEnd":true}}"#, "直连静音结束帧格式精确")
+
+        let directReadyEvts = LunaGoogleLiveDirectProtocol.parseServerEvents(from: Data(#"{"setupComplete":{}}"#.utf8))
+        expect(directReadyEvts.count == 1, "解析 setupComplete")
+        var directState = LunaGeminiLiveSessionSnapshot()
+        directState.activeMode = .directGoogleAPI
+        if let first = directReadyEvts.first {
+            _ = LunaGeminiLiveReducer.apply(event: first, to: &directState)
+        }
+        expect(directState.phase == .listening && directState.binaryAudio == false, "直连 setupComplete 进入 listening 且使用 JSON 音频通道")
+
+        let directSampleB64 = samplePCM.base64EncodedString()
+        let directTurnJSON = """
+        {"serverContent":{"inputTranscription":{"text":"你好"},"outputTranscription":{"text":"我在听"},"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"\(directSampleB64)"}}]}}}
+        """
+        let directTurnEvts = LunaGoogleLiveDirectProtocol.parseServerEvents(from: Data(directTurnJSON.utf8))
+        var gotPCM = false
+        for e in directTurnEvts {
+            let fx = LunaGeminiLiveReducer.apply(event: e, to: &directState)
+            if fx.decodedAudioPCM24k == samplePCM { gotPCM = true }
+        }
+        expect(gotPCM, "直连 serverContent 下行 24kHz PCM 解码准确")
+        expect(directState.transcripts.count == 2, "直连双端字幕均已写入状态机")
+
+        let directInterruptEvts = LunaGoogleLiveDirectProtocol.parseServerEvents(from: Data(#"{"serverContent":{"interrupted":true}}"#.utf8))
+        var flushedOnInterrupt = false
+        for e in directInterruptEvts {
+            let fx = LunaGeminiLiveReducer.apply(event: e, to: &directState)
+            if fx.shouldFlushPlaybackQueue { flushedOnInterrupt = true }
+        }
+        expect(flushedOnInterrupt && directState.phase == .listening, "直连 interrupted 立即清空播放队列并回到 listening")
+
+        let directAuthErrEvts = LunaGoogleLiveDirectProtocol.parseServerEvents(from: Data(#"{"error":{"code":401,"status":"UNAUTHENTICATED","message":"API key not valid"}}"#.utf8))
+        var stoppedOnAuthErr = false
+        for e in directAuthErrEvts {
+            let fx = LunaGeminiLiveReducer.apply(event: e, to: &directState)
+            if fx.shouldStopAudioEngine { stoppedOnAuthErr = true }
+        }
+        expect(stoppedOnAuthErr, "直连 401 鉴权失败立即停止音频引擎，绝不降级")
+        if case .failed(let msg) = directState.phase {
+            expect(!msg.contains("401") && !msg.contains("UNAUTHENTICATED") && !msg.contains("API"), "直连鉴权失败报错为纯中文人话，零技术码")
+        } else {
+            expect(false, "直连鉴权失败应进入 failed 状态")
+        }
+
         print("\n=== Gemini Live 回归测试完成：\(passed) 通过，\(failed) 失败 ===")
         if failed > 0 { exit(1) }
     }

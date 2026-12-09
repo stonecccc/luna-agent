@@ -39,6 +39,9 @@ struct LunaSettingsView: View {
     @State private var showAvatarSkinPicker = false; @State private var showQRScanner = false; @State private var showManualConnectSheet = false; @State private var showPairQRCode = false; @State private var showPastePairKeySheet = false
     @State private var showAdvancedOptions = false; @State private var isManualSyncing = false
     @State private var syncResultMessage: String? = nil; @State private var syncResultIsError = false
+    @State private var showDirectVoiceKeySheet = false
+    @State private var directVoiceKeyDraft = ""
+    @State private var hasDirectVoiceKey = LunaKeychain.hasGoogleLiveAPIKey
 
     private var isUnifiedPaired: Bool { mausBot.isConfigured }
     private var isAnySyncing: Bool { isManualSyncing || remoteSync.isSyncing || archiveSync.isSyncing }
@@ -69,6 +72,45 @@ struct LunaSettingsView: View {
                     .accessibilityIdentifier("settings.pastePairKey")
 
                     if isUnifiedPaired && directConnectSettings.isSupported {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 10) {
+                                Label {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("实时语音直连密钥")
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(LunaColors.primaryText)
+                                        Text(ServerCapabilitiesStore.shared.supportsGeminiLive
+                                             ? "当前已由电脑端自动接通，无需额外填写。"
+                                             : (hasDirectVoiceKey ? "已保存在本机钥匙串，可在任意会话一键开启实时语音。" : "无电脑端语音通道时，可填入你自己的 Google 语音密钥直接通话。"))
+                                            .font(.caption)
+                                            .foregroundStyle(LunaColors.secondaryText)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                } icon: {
+                                    Image(systemName: "waveform.circle")
+                                        .foregroundStyle(LunaGeminiLiveSession.isVoiceCallAvailable ? LunaColors.accent : LunaColors.secondaryText)
+                                }
+                                Spacer(minLength: 8)
+                                Button(hasDirectVoiceKey ? "更换" : "填写") {
+                                    directVoiceKeyDraft = ""
+                                    showDirectVoiceKeySheet = true
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                            if hasDirectVoiceKey {
+                                Button(role: .destructive) {
+                                    LunaKeychain.deleteGoogleLiveAPIKey()
+                                    hasDirectVoiceKey = false
+                                } label: {
+                                    Text("清除本机语音密钥")
+                                        .font(.caption)
+                                }
+                                .padding(.leading, 28)
+                            }
+                        }
+                        .padding(.vertical, 4)
+
                         VStack(alignment: .leading, spacing: 6) {
                             Toggle(isOn: Binding(
                                 get: { directConnectSettings.ipv6DirectEnabled },
@@ -237,6 +279,45 @@ struct LunaSettingsView: View {
                         }.padding(.vertical, 4)
 
                         VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 10) {
+                                Label {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("实时语音直连密钥")
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(LunaColors.primaryText)
+                                        Text(ServerCapabilitiesStore.shared.supportsGeminiLive
+                                             ? "当前已由电脑端自动接通，无需额外填写。"
+                                             : (hasDirectVoiceKey ? "已保存在本机钥匙串，可在任意会话一键开启实时语音。" : "无电脑端语音通道时，可填入你自己的 Google 语音密钥直接通话。"))
+                                            .font(.caption)
+                                            .foregroundStyle(LunaColors.secondaryText)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                } icon: {
+                                    Image(systemName: "waveform.circle")
+                                        .foregroundStyle(LunaGeminiLiveSession.isVoiceCallAvailable ? LunaColors.accent : LunaColors.secondaryText)
+                                }
+                                Spacer(minLength: 8)
+                                Button(hasDirectVoiceKey ? "更换" : "填写") {
+                                    directVoiceKeyDraft = ""
+                                    showDirectVoiceKeySheet = true
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                            if hasDirectVoiceKey {
+                                Button(role: .destructive) {
+                                    LunaKeychain.deleteGoogleLiveAPIKey()
+                                    hasDirectVoiceKey = false
+                                } label: {
+                                    Text("清除本机语音密钥")
+                                        .font(.caption)
+                                }
+                                .padding(.leading, 28)
+                            }
+                        }
+                        .padding(.vertical, 4)
+
+                        VStack(alignment: .leading, spacing: 6) {
                             Toggle(isOn: Binding(
                                 get: { diagnosticsBridge.isEnabled },
                                 set: { next in
@@ -283,6 +364,50 @@ struct LunaSettingsView: View {
                         HStack { Label("关于与版本", systemImage: "info.circle"); Spacer(); Text("v\(LunaAnnouncementCenter.shared.currentAppVersion)").font(.caption).foregroundStyle(LunaColors.secondaryText) }
                     }
                 }
+            }
+            .sheet(isPresented: $showDirectVoiceKeySheet) {
+                NavigationStack {
+                    Form {
+                        Section {
+                            SecureField("粘贴你的 Google 语音密钥", text: $directVoiceKeyDraft)
+                                .textContentType(.password)
+                                #if os(iOS)
+                                .autocorrectionDisabled()
+                                .textInputAutocapitalization(.never)
+                                #endif
+                        } header: {
+                            Text("Google 实时语音密钥")
+                        } footer: {
+                            Text("仅加密保存在本机钥匙串，不上传服务器，随时可清除。")
+                        }
+                        Section {
+                            Button {
+                                let cleaned = directVoiceKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard !cleaned.isEmpty else { return }
+                                LunaKeychain.saveGoogleLiveAPIKey(cleaned)
+                                hasDirectVoiceKey = LunaKeychain.hasGoogleLiveAPIKey
+                                showDirectVoiceKeySheet = false
+                            } label: {
+                                Text("保存密钥")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .disabled(directVoiceKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    }
+                    .navigationTitle("实时语音密钥")
+                    #if os(iOS)
+                    .navigationBarTitleDisplayMode(.inline)
+                    #endif
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("取消") { showDirectVoiceKeySheet = false }
+                        }
+                    }
+                }
+                #if os(macOS)
+                .frame(minWidth: 360, idealWidth: 400, minHeight: 240, idealHeight: 260)
+                #endif
             }
             .refreshable { await runManualSync() }
             .lunaReadableWidth(780).navigationTitle("设置").navigationBarTitleDisplayMode(.inline)

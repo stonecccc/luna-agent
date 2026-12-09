@@ -11,6 +11,8 @@ public struct LunaGeminiLiveCallView: View {
 
     @State private var session: LunaGeminiLiveSession
     @State private var pulsePhase = false
+    @State private var showDirectKeySheet = false
+    @State private var directKeyDraft = ""
 
     public init(
         botDisplayName: String,
@@ -25,6 +27,7 @@ public struct LunaGeminiLiveCallView: View {
         self.onRefreshChatThread = onRefreshChatThread
         self.onDismiss = onDismiss
         self._session = State(initialValue: LunaGeminiLiveSession(
+            botDisplayName: botDisplayName,
             threadId: threadId,
             botId: botId,
             onRefreshChatThread: onRefreshChatThread
@@ -115,6 +118,12 @@ public struct LunaGeminiLiveCallView: View {
         .onDisappear {
             session.cleanupOnDismiss()
         }
+        .sheet(isPresented: $showDirectKeySheet) {
+            directKeyConfigSheet
+        }
+        #if os(macOS)
+        .frame(minWidth: 420, idealWidth: 460, minHeight: 560, idealHeight: 620)
+        #endif
     }
 
     // MARK: - 顶部状态栏
@@ -353,18 +362,34 @@ public struct LunaGeminiLiveCallView: View {
             switch session.snapshot.phase {
             case .failed, .sleeping, .ended:
                 HStack(spacing: 14) {
-                    Button {
-                        LunaHaptics.light()
-                        Task { await session.reconnect() }
-                    } label: {
-                        Label(session.snapshot.phase == .sleeping ? "继续通话" : "重新连接", systemImage: "arrow.clockwise")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 14)
-                            .background(LunaColors.accent, in: Capsule())
+                    if case .failed = session.snapshot.phase, session.needsDirectKeyConfiguration {
+                        Button {
+                            LunaHaptics.light()
+                            directKeyDraft = ""
+                            showDirectKeySheet = true
+                        } label: {
+                            Label("填写语音密钥", systemImage: "key.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 14)
+                                .background(LunaColors.accent, in: Capsule())
+                        }
+                        .buttonStyle(LunaTactileButtonStyle(scale: 0.96))
+                    } else {
+                        Button {
+                            LunaHaptics.light()
+                            Task { await session.reconnect() }
+                        } label: {
+                            Label(session.snapshot.phase == .sleeping ? "继续通话" : "重新连接", systemImage: "arrow.clockwise")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 14)
+                                .background(LunaColors.accent, in: Capsule())
+                        }
+                        .buttonStyle(LunaTactileButtonStyle(scale: 0.96))
                     }
-                    .buttonStyle(LunaTactileButtonStyle(scale: 0.96))
 
                     Button {
                         LunaHaptics.light()
@@ -440,6 +465,52 @@ public struct LunaGeminiLiveCallView: View {
                 }
             }
         }
+    }
+    private var directKeyConfigSheet: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    SecureField("粘贴你的 Google 语音密钥", text: $directKeyDraft)
+                        .textContentType(.password)
+                        #if os(iOS)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        #endif
+                } header: {
+                    Text("实时语音密钥")
+                } footer: {
+                    Text("仅保存在本机钥匙串中，用于直接接通实时语音通话，不会上传或分享给第三方。")
+                }
+
+                Section {
+                    Button {
+                        let key = directKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !key.isEmpty else { return }
+                        showDirectKeySheet = false
+                        Task {
+                            await session.saveDirectGoogleKeyAndReconnect(key)
+                        }
+                    } label: {
+                        Text("保存并开始通话")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .disabled(directKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .navigationTitle("配置实时语音")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { showDirectKeySheet = false }
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 360, idealWidth: 400, minHeight: 240, idealHeight: 260)
+        #endif
     }
 }
 

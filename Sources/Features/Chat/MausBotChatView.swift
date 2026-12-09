@@ -740,7 +740,7 @@ public struct LunaMausBotChatView: View {
                     focusRequestToken: composerFocusRequestToken,
                     pendingQuote: $pendingQuote,
                     textInjection: composerTextInjection,
-                    onStartVoiceCall: ServerCapabilitiesStore.shared.supportsGeminiLive ? { showGeminiLiveCall = true } : nil,
+                    onStartVoiceCall: LunaGeminiLiveSession.isVoiceCallAvailable ? { showGeminiLiveCall = true } : nil,
                     onInterrupt: { LunaHaptics.light(); Task { await maus.interrupt(bot: bot, threadId: currentThreadId) } },
                     onSend: { text, imagesToSend, filesToSend in
                         let finalText = text
@@ -1016,7 +1016,7 @@ public struct LunaMausBotChatView: View {
     private func consumePendingIntentVoiceAction() {
         guard router.pendingVoiceCallNonce > 0 else { return }
         router.pendingVoiceCallNonce = 0
-        if ServerCapabilitiesStore.shared.supportsGeminiLive {
+        if LunaGeminiLiveSession.isVoiceCallAvailable {
             showGeminiLiveCall = true
         } else {
             composerFocusRequestToken &+= 1

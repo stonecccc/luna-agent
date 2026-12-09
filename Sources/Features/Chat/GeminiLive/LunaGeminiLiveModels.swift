@@ -323,7 +323,7 @@ public enum LunaGeminiLiveOutbound {
     }
 
     private static func serializeJSON(_ object: [String: Any]) -> String? {
-        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else {
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]) else {
             return nil
         }
         return String(data: data, encoding: .utf8)
@@ -505,6 +505,10 @@ public enum LunaGeminiLiveErrorTranslator {
             return "刚才的语音指令没传过去，可以继续说话或重连试试。"
         case "UNAUTHORIZED", "AUTH_FAILED":
             return "连接口令已失效，请回到设置重新扫码连接电脑。"
+        case "DIRECT_KEY_MISSING":
+            return "还没有配置实时语音密钥，点下方按钮填好就能开始通话。"
+        case "DIRECT_AUTH_FAILED", "UNAUTHENTICATED", "PERMISSION_DENIED":
+            return "语音密钥无效或没有开通实时语音权限，请检查并重新填写。"
         default:
             let cleaned = serverMessage.trimmingCharacters(in: .whitespacesAndNewlines)
             if !cleaned.isEmpty && !containsTechnicalJargon(cleaned) {
@@ -542,6 +546,7 @@ public enum LunaGeminiLiveErrorTranslator {
 // MARK: - 确定性状态机（供 Session 与回归单测共同使用）
 
 public struct LunaGeminiLiveSessionSnapshot: Equatable, Sendable {
+    public var activeMode: LunaGeminiLiveTransportMode = .gatewayProxy
     public var phase: LunaGeminiLivePhase = .idle
     public var sessionId: String = ""
     public var model: String = "gemini-4-live"
@@ -795,5 +800,205 @@ public enum LunaPCM16Codec {
             }
         }
         return out
+    }
+}
+
+// MARK: - 双通道传输模式与路由择优（网关代理优先，用户自有 Keychain 密钥直连兜底）
+
+public enum LunaGeminiLiveTransportMode: String, Equatable, Sendable {
+    /// 经已配对电脑/网关扩展服务代理（支持后台派活工具与挂断摘要回写，客户端零密钥）
+    case gatewayProxy
+    /// 用户自有密钥直连 Google Live 实时语音服务（公测/独立模式开箱即用，密钥仅存本机 Keychain）
+    case directGoogleAPI
+}
+
+public enum LunaGeminiLiveRouteResolution: Equatable, Sendable {
+    case gatewayProxy
+    case directGoogleAPI
+    case unavailable
+}
+
+public enum LunaGeminiLiveRouteResolver {
+    public static func resolve(
+        serverSupportsGateway: Bool,
+        gatewayBaseURL: String,
+        hasDirectGoogleKey: Bool
+    ) -> LunaGeminiLiveRouteResolution {
+        let trimmedBase = gatewayBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if serverSupportsGateway && !trimmedBase.isEmpty {
+            return .gatewayProxy
+        }
+        if hasDirectGoogleKey {
+            return .directGoogleAPI
+        }
+        return .unavailable
+    }
+}
+
+// MARK: - Google Live API 官方直连协议编解码（v1beta BidiGenerateContent）
+
+public enum LunaGoogleLiveDirectProtocol {
+    public static let endpointURLString =
+        "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+
+    public static let defaultDirectModel = "gemini-2.5-flash-native-audio-preview-12-2025"
+
+    /// 构造带 Header 鉴权的直连请求（密钥走 x-goog-api-key 请求头，绝不拼进 URL Query）
+    public static func makeWebSocketRequest(apiKey: String, timeout: TimeInterval = 20) -> URLRequest? {
+        let cleaned = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, let url = URL(string: endpointURLString) else { return nil }
+        var req = URLRequest(url: url, timeoutInterval: timeout)
+        req.setValue(cleaned, forHTTPHeaderField: "x-goog-api-key")
+        return req
+    }
+
+    public static func normalizedModelPath(_ rawModel: String) -> String {
+        let cleaned = LunaGeminiLiveURLBuilder.sanitizeModel(rawModel)
+        let effective = cleaned.isEmpty ? defaultDirectModel : cleaned
+        return effective.hasPrefix("models/") ? effective : "models/\(effective)"
+    }
+
+    /// 构造官方 BidiGenerateContent 首帧 setup JSON
+    public static func setupJSON(
+        model: String = defaultDirectModel,
+        voice: String = "Aoede",
+        botDisplayName: String = ""
+    ) -> String? {
+        let cleanVoice = voice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Aoede" : voice
+        let personaName = botDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let roleHint = personaName.isEmpty ? "你是用户的贴心实时语音助手。" : "你是「\(personaName)」，用户的贴心实时语音助手。"
+        let systemText = "\(roleHint) 请用自然、简短、口语化的中文回复，像真人面对面聊天一样直接给结论；用户随时可以打断插话，被打断时顺着新问题继续聊。"
+
+        let payload: [String: Any] = [
+            "setup": [
+                "model": normalizedModelPath(model),
+                "generationConfig": [
+                    "responseModalities": ["AUDIO"],
+                    "speechConfig": [
+                        "voiceConfig": [
+                            "prebuiltVoiceConfig": [
+                                "voiceName": cleanVoice
+                            ]
+                        ]
+                    ]
+                ],
+                "inputAudioTranscription": [:] as [String: Any],
+                "outputAudioTranscription": [:] as [String: Any],
+                "systemInstruction": [
+                    "parts": [
+                        ["text": systemText]
+                    ]
+                ]
+            ]
+        ]
+        return serializeJSON(payload)
+    }
+
+    /// 构造上行 16kHz PCM16LE 实时音频帧
+    public static func realtimeAudioJSON(pcm16kData: Data) -> String? {
+        guard !pcm16kData.isEmpty else { return nil }
+        let payload: [String: Any] = [
+            "realtimeInput": [
+                "mediaChunks": [
+                    [
+                        "mimeType": "audio/pcm;rate=16000",
+                        "data": pcm16kData.base64EncodedString()
+                    ]
+                ]
+            ]
+        ]
+        return serializeJSON(payload)
+    }
+
+    /// 构造静音/闭麦结束通知帧
+    public static func audioStreamEndJSON() -> String {
+        #"{"realtimeInput":{"audioStreamEnd":true}}"#
+    }
+
+    /// 将官方下行 JSON 翻译为统一的 LunaGeminiLiveServerEvent 列表，直接复用同一套状态机
+    public static func parseServerEvents(
+        from data: Data,
+        model: String = defaultDirectModel,
+        voice: String = "Aoede"
+    ) -> [LunaGeminiLiveServerEvent] {
+        guard let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return []
+        }
+
+        var events: [LunaGeminiLiveServerEvent] = []
+
+        if raw["setupComplete"] != nil {
+            events.append(.sessionReady(
+                sessionId: "direct-\(UUID().uuidString.prefix(8))",
+                model: model,
+                voice: voice,
+                binaryAudio: false,
+                resumed: false,
+                idleSleepSeconds: 90,
+                tools: []
+            ))
+        }
+
+        if let errObj = raw["error"] as? [String: Any] {
+            let status = (errObj["status"] as? String) ?? ""
+            let codeNum = errObj["code"] as? Int
+            let msg = (errObj["message"] as? String) ?? ""
+            let mappedCode: String
+            if codeNum == 401 || codeNum == 403 || status == "UNAUTHENTICATED" || status == "PERMISSION_DENIED" {
+                mappedCode = "DIRECT_AUTH_FAILED"
+            } else {
+                mappedCode = status.isEmpty ? "UPSTREAM_CLOSED" : status
+            }
+            events.append(.error(code: mappedCode, message: msg, recoverable: false))
+        }
+
+        if raw["goAway"] != nil {
+            events.append(.sessionResuming(reason: "go_away", attempt: 1))
+        }
+
+        if let serverContent = raw["serverContent"] as? [String: Any] {
+            if (serverContent["interrupted"] as? Bool) == true {
+                events.append(.interrupted)
+            }
+
+            if let inputTrans = serverContent["inputTranscription"] as? [String: Any],
+               let text = inputTrans["text"] as? String,
+               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                events.append(.transcript(role: .user, text: text, isFinal: false, ts: nil))
+            }
+
+            if let outputTrans = serverContent["outputTranscription"] as? [String: Any],
+               let text = outputTrans["text"] as? String,
+               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                events.append(.transcript(role: .assistant, text: text, isFinal: false, ts: nil))
+            }
+
+            if let modelTurn = serverContent["modelTurn"] as? [String: Any],
+               let parts = modelTurn["parts"] as? [[String: Any]] {
+                for part in parts {
+                    if let inline = part["inlineData"] as? [String: Any],
+                       let b64 = inline["data"] as? String,
+                       !b64.isEmpty {
+                        let mime = (inline["mimeType"] as? String) ?? "audio/pcm;rate=24000"
+                        if mime.lowercased().hasPrefix("audio/pcm") {
+                            events.append(.audioChunk(base64Data: b64, mimeType: mime))
+                        }
+                    }
+                }
+            }
+
+            if (serverContent["turnComplete"] as? Bool) == true {
+                events.append(.turnComplete)
+            }
+        }
+
+        return events
+    }
+
+    private static func serializeJSON(_ object: [String: Any]) -> String? {
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]) else {
+            return nil
+        }
+        return String(data: data, encoding: .utf8)
     }
 }

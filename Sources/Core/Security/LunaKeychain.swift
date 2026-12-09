@@ -15,6 +15,7 @@ enum LunaKeychain {
     private static let e2eePeerPublicKeyAccount = "e2ee-peer-public-key-v1"
     private static let e2eeRelayRoomIDAccount = "e2ee-relay-room-id-v1"
     private static let e2eeRelayWSURLAccount = "e2ee-relay-ws-url-v1"
+    private static let googleLiveAPIKeyAccount = "google-live-api-key-v1"
 
     private static let cacheLock = NSLock()
     private static var cache: [String: String?] = [:]
@@ -181,6 +182,16 @@ enum LunaKeychain {
     static func saveMeshRosterKey(_ base64: String) { saveSecret(base64, account: meshRosterKeyAccount) }
     static func loadMeshRosterKey() -> String? { loadSecret(account: meshRosterKeyAccount) }
     static func deleteMeshRosterKey() { deleteSecret(account: meshRosterKeyAccount) }
+
+    // MARK: - Google Live API Direct Key (BYOK, Keychain-only, never persisted to UserDefaults)
+
+    static func loadGoogleLiveAPIKey() -> String? { loadSecret(account: googleLiveAPIKeyAccount) }
+    static func saveGoogleLiveAPIKey(_ apiKey: String) { saveSecret(apiKey, account: googleLiveAPIKeyAccount) }
+    static func deleteGoogleLiveAPIKey() { deleteSecret(account: googleLiveAPIKeyAccount) }
+    static var hasGoogleLiveAPIKey: Bool {
+        guard let key = loadGoogleLiveAPIKey()?.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
+        return !key.isEmpty
+    }
 
     private static func baseQuery(account: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]

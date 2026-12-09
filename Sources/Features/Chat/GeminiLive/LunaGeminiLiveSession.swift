@@ -14,7 +14,17 @@ public final class LunaGeminiLiveSession {
     public private(set) var callDurationSeconds: Int = 0
     public private(set) var isEnding: Bool = false
     public private(set) var didRequestThreadRefresh: Bool = false
+    public private(set) var needsDirectKeyConfiguration: Bool = false
 
+    public static var hasDirectGoogleKey: Bool {
+        LunaKeychain.hasGoogleLiveAPIKey
+    }
+
+    public static var isVoiceCallAvailable: Bool {
+        ServerCapabilitiesStore.shared.supportsGeminiLive || LunaKeychain.hasGoogleLiveAPIKey
+    }
+
+    @ObservationIgnored private let botDisplayName: String
     @ObservationIgnored private let threadId: String
     @ObservationIgnored private let botId: String
     @ObservationIgnored private let onRefreshChatThread: (@MainActor () async -> Void)?
@@ -28,10 +38,12 @@ public final class LunaGeminiLiveSession {
     @ObservationIgnored private var isClosedIntentionally = false
 
     public init(
+        botDisplayName: String = "",
         threadId: String,
         botId: String,
         onRefreshChatThread: (@MainActor () async -> Void)? = nil
     ) {
+        self.botDisplayName = botDisplayName
         self.threadId = threadId
         self.botId = botId
         self.onRefreshChatThread = onRefreshChatThread
@@ -55,9 +67,24 @@ public final class LunaGeminiLiveSession {
         outputLevel = 0
         callDurationSeconds = 0
         didRequestThreadRefresh = false
+        needsDirectKeyConfiguration = false
 
         snapshot = LunaGeminiLiveSessionSnapshot()
         snapshot.phase = .connecting
+
+        let maus = LunaMausBotStore.shared
+        let baseURL = APIClient.trimBaseURL(maus.baseURL)
+        let route = LunaGeminiLiveRouteResolver.resolve(
+            serverSupportsGateway: ServerCapabilitiesStore.shared.supportsGeminiLive,
+            gatewayBaseURL: baseURL,
+            hasDirectGoogleKey: LunaKeychain.hasGoogleLiveAPIKey
+        )
+
+        if route == .unavailable {
+            needsDirectKeyConfiguration = true
+            snapshot.phase = .failed(LunaGeminiLiveErrorTranslator.friendlyMessage(code: "DIRECT_KEY_MISSING", serverMessage: ""))
+            return
+        }
 
         let granted = await requestMicrophonePermission()
         guard granted else {
@@ -65,9 +92,19 @@ public final class LunaGeminiLiveSession {
             return
         }
 
-        let maus = LunaMausBotStore.shared
-        let baseURL = APIClient.trimBaseURL(maus.baseURL)
-        let token = maus.resolvedToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch route {
+        case .gatewayProxy:
+            await startGatewayProxyCall(baseURL: baseURL, token: maus.resolvedToken.trimmingCharacters(in: .whitespacesAndNewlines))
+        case .directGoogleAPI:
+            await startDirectGoogleLiveCall()
+        case .unavailable:
+            needsDirectKeyConfiguration = true
+            snapshot.phase = .failed(LunaGeminiLiveErrorTranslator.friendlyMessage(code: "DIRECT_KEY_MISSING", serverMessage: ""))
+        }
+    }
+
+    private func startGatewayProxyCall(baseURL: String, token: String) async {
+        snapshot.activeMode = .gatewayProxy
         let cap = ServerCapabilitiesStore.shared.geminiLiveCapability
         let wsPath = cap?.resolvedWSPath ?? "/api/ext/gemini-live/ws"
         let model = cap?.resolvedDefaultModel ?? "gemini-4-live"
@@ -139,13 +176,70 @@ public final class LunaGeminiLiveSession {
         startDurationTimer()
     }
 
+    private func startDirectGoogleLiveCall() async {
+        snapshot.activeMode = .directGoogleAPI
+        snapshot.binaryAudio = false
+        snapshot.model = LunaGoogleLiveDirectProtocol.defaultDirectModel
+
+        guard let apiKey = LunaKeychain.loadGoogleLiveAPIKey()?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !apiKey.isEmpty,
+              let request = LunaGoogleLiveDirectProtocol.makeWebSocketRequest(apiKey: apiKey) else {
+            needsDirectKeyConfiguration = true
+            snapshot.phase = .failed(LunaGeminiLiveErrorTranslator.friendlyMessage(code: "DIRECT_KEY_MISSING", serverMessage: ""))
+            return
+        }
+
+        let task = LunaNetworkTransport.shared.webSocketTask(with: request)
+        self.wsTask = task
+        task.resume()
+
+        if let setupText = LunaGoogleLiveDirectProtocol.setupJSON(
+            model: LunaGoogleLiveDirectProtocol.defaultDirectModel,
+            voice: "Aoede",
+            botDisplayName: botDisplayName
+        ) {
+            do {
+                try await task.send(.string(setupText))
+            } catch {
+                teardownTransportAndAudio()
+                snapshot.phase = .failed(LunaGeminiLiveErrorTranslator.friendlyNetworkError(error))
+                return
+            }
+        }
+
+        do {
+            try audioEngine.start()
+            audioEngine.setMuted(false)
+        } catch {
+            teardownTransportAndAudio()
+            snapshot.phase = .failed(APIClient.friendlyErrorMessage(error, fallback: "语音通话连接失败，请检查网络后重试。"))
+            return
+        }
+
+        startReceiveLoop(task: task)
+        startDurationTimer()
+    }
+
+    public func saveDirectGoogleKeyAndReconnect(_ rawKey: String) async {
+        let cleaned = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        LunaKeychain.saveGoogleLiveAPIKey(cleaned)
+        needsDirectKeyConfiguration = false
+        await reconnect()
+    }
+
     public func toggleMute() {
         guard snapshot.phase.isActive else { return }
         isMuted.toggle()
         audioEngine.setMuted(isMuted)
         if isMuted {
             inputLevel = 0
-            sendTextFrame(LunaGeminiLiveOutbound.audioStreamEndJSON())
+            switch snapshot.activeMode {
+            case .gatewayProxy:
+                sendTextFrame(LunaGeminiLiveOutbound.audioStreamEndJSON())
+            case .directGoogleAPI:
+                sendTextFrame(LunaGoogleLiveDirectProtocol.audioStreamEndJSON())
+            }
         }
     }
 
@@ -160,7 +254,8 @@ public final class LunaGeminiLiveSession {
         inputLevel = 0
         outputLevel = 0
 
-        if let task = wsTask, task.state == .running,
+        if snapshot.activeMode == .gatewayProxy,
+           let task = wsTask, task.state == .running,
            let endJSON = LunaGeminiLiveOutbound.sessionEndJSON(writeSummary: true) {
             try? await task.send(.string(endJSON))
             // 最多等待 1.8 秒让网关完成 summary_saved 回写，不卡住用户返回
@@ -231,10 +326,19 @@ public final class LunaGeminiLiveSession {
 
     private func sendAudioChunk(_ pcm16k: Data) {
         guard let task = wsTask, task.state == .running else { return }
-        if snapshot.binaryAudio {
-            task.send(.data(pcm16k)) { _ in }
-        } else if let jsonText = LunaGeminiLiveOutbound.audioChunkJSON(pcm16kData: pcm16k) {
-            task.send(.string(jsonText)) { _ in }
+        switch snapshot.activeMode {
+        case .gatewayProxy:
+            if snapshot.binaryAudio {
+                task.send(.data(pcm16k)) { _ in }
+            } else if let jsonText = LunaGeminiLiveOutbound.audioChunkJSON(pcm16kData: pcm16k) {
+                task.send(.string(jsonText)) { _ in }
+            }
+        case .directGoogleAPI:
+            // 直连 Google Live API 需待 setupComplete（进入 listening/speaking）后再发音频帧
+            guard snapshot.phase == .listening || snapshot.phase == .speaking else { return }
+            if let jsonText = LunaGoogleLiveDirectProtocol.realtimeAudioJSON(pcm16kData: pcm16k) {
+                task.send(.string(jsonText)) { _ in }
+            }
         }
     }
 
@@ -251,17 +355,26 @@ public final class LunaGeminiLiveSession {
                     let message = try await task.receive()
                     guard let self else { return }
                     switch message {
-                    case .data(let pcm24k):
-                        if !pcm24k.isEmpty {
+                    case .data(let rawData):
+                        if self.snapshot.activeMode == .directGoogleAPI {
+                            // Google Live API 官方常以 UTF-8 JSON 二进制帧下发 serverContent / setupComplete
+                            self.handleDirectGooglePayload(rawData)
+                        } else if !rawData.isEmpty {
                             if self.snapshot.phase == .listening || self.snapshot.phase == .connecting {
                                 self.snapshot.phase = .speaking
                             }
                             self.snapshot.idleWarningMessage = nil
                             self.snapshot.idleRemainingSeconds = nil
-                            self.audioEngine.enqueuePCM24k(pcm24k)
+                            self.audioEngine.enqueuePCM24k(rawData)
                         }
                     case .string(let text):
-                        self.handleServerTextMessage(text)
+                        if self.snapshot.activeMode == .directGoogleAPI {
+                            if let data = text.data(using: .utf8) {
+                                self.handleDirectGooglePayload(data)
+                            }
+                        } else {
+                            self.handleServerTextMessage(text)
+                        }
                     @unknown default:
                         break
                     }
@@ -285,6 +398,25 @@ public final class LunaGeminiLiveSession {
 
     private func handleServerTextMessage(_ text: String) {
         guard let event = LunaGeminiLiveServerEvent.parse(text: text) else { return }
+        applyServerEvent(event)
+    }
+
+    private func handleDirectGooglePayload(_ data: Data) {
+        let events = LunaGoogleLiveDirectProtocol.parseServerEvents(
+            from: data,
+            model: snapshot.model,
+            voice: snapshot.voice
+        )
+        for event in events {
+            if case let .error(code, _, _) = event,
+               code == "DIRECT_AUTH_FAILED" || code == "UNAUTHENTICATED" || code == "PERMISSION_DENIED" {
+                needsDirectKeyConfiguration = true
+            }
+            applyServerEvent(event)
+        }
+    }
+
+    private func applyServerEvent(_ event: LunaGeminiLiveServerEvent) {
         let effects = LunaGeminiLiveReducer.apply(event: event, to: &snapshot)
 
         if effects.shouldFlushPlaybackQueue {
