@@ -23,8 +23,12 @@ struct MacBoardTaskDetailPanel: View {
     @State private var isThinkingSectionExpanded: Bool
     @State private var hasUserToggledThinking = false
     @State private var isShowingAllThinkingHistory = false
+    @State private var isShowingAllPlanSteps = false
+    @State private var isPlanRevisionsExpanded = false
     @State private var isDeliverableDetailExpanded = false
+    @State private var isDeliverableRevisionsExpanded = false
     @State private var expandedThinkingIds: Set<String> = []
+    @State private var expandedHistoricalRoundIds: Set<String> = []
     @State private var sendErrorNotice: String? = nil
     @State private var lastFailedFollowUpText: String? = nil
     @State private var contextToast: LunaContextActionFeedback? = nil
@@ -172,6 +176,10 @@ struct MacBoardTaskDetailPanel: View {
                         planSection
                         thinkingSection
                         deliverableSection
+
+                        if !derivedSnapshot.historicalRounds.isEmpty {
+                            historicalRoundsSection(rounds: derivedSnapshot.historicalRounds)
+                        }
 
                         if !relatedSubBotItems.isEmpty {
                             relatedSubTasksSection(items: relatedSubBotItems)
@@ -565,47 +573,113 @@ struct MacBoardTaskDetailPanel: View {
     }
 
     private var planSection: some View {
-        let doneCount = planSteps.filter(\.isDone).count
+        let trackedSteps = derivedSnapshot.trackedPlanSteps
+        let activeSteps = trackedSteps.filter { !$0.isRemoved }
+        let doneCount = activeSteps.filter(\.isDone).count
+        let totalRounds = derivedSnapshot.sessionLedger.rounds.count
+        let planRevisions = derivedSnapshot.planRevisions
+        let visibleTrackedSteps = (isShowingAllPlanSteps || trackedSteps.count <= 8) ? trackedSteps : Array(trackedSteps.prefix(8))
+        let hiddenPlanCount = max(trackedSteps.count - visibleTrackedSteps.count, 0)
         let isPreparing = !derivedSnapshot.isReady && (!messages.isEmpty || threadState?.isLoading == true)
 
         return VStack(alignment: .leading, spacing: 8) {
             numberedSectionHeader("01", "计划") {
-                if !planSteps.isEmpty {
-                    Text("\(doneCount) / \(planSteps.count) 完成")
+                if !activeSteps.isEmpty {
+                    let roundPrefix = totalRounds > 1 ? "第 \(totalRounds) 轮 · " : ""
+                    Text("\(roundPrefix)\(doneCount) / \(activeSteps.count) 完成")
                         .font(.system(size: 12.5, weight: .medium).monospacedDigit())
                         .foregroundStyle(MacNativeColors.secondaryLabel)
                 }
             }
 
-            if planSteps.isEmpty {
+            if trackedSteps.isEmpty {
                 Text(isPreparing ? "正在整理任务计划…" : "等待拆解步骤")
                     .font(.system(size: 12.5))
                     .foregroundStyle(MacNativeColors.secondaryLabel)
             } else {
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(planSteps.prefix(8).enumerated()), id: \.element.id) { idx, step in
-                        let isCurrent = isWorking && idx == doneCount
+                    ForEach(Array(visibleTrackedSteps.enumerated()), id: \.element.id) { idx, step in
+                        let isCurrent = isWorking && !step.isRemoved && !step.isDone && idx == doneCount
                         HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: step.isDone ? "checkmark.circle.fill" : (isCurrent ? "circle.dashed" : "circle"))
+                            Image(systemName: step.isRemoved ? "minus.circle" : (step.isDone ? "checkmark.circle.fill" : (isCurrent ? "circle.dashed" : "circle")))
                                 .font(.system(size: 12.5, weight: .medium))
                                 .foregroundStyle(
-                                    step.isDone
-                                        ? MacNativeColors.systemGreen
-                                        : (isCurrent ? Color.accentColor : MacNativeColors.tertiaryLabel)
+                                    step.isRemoved
+                                        ? MacNativeColors.tertiaryLabel
+                                        : (step.isDone ? MacNativeColors.systemGreen : (isCurrent ? Color.accentColor : MacNativeColors.tertiaryLabel))
                                 )
                                 .padding(.top, 2)
-                            Text(LunaBoardInlineTextRenderer.formattedPlanStepText(index: idx + 1, title: step.title))
-                                .font(.system(size: 13, weight: step.isDone ? .regular : .medium))
-                                .foregroundStyle(step.isDone ? MacNativeColors.secondaryLabel : MacNativeColors.label)
-                                .fixedSize(horizontal: false, vertical: true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                    Text(LunaBoardInlineTextRenderer.formattedPlanStepText(index: idx + 1, title: step.title))
+                                        .font(.system(size: 13, weight: (step.isDone || step.isRemoved) ? .regular : .medium))
+                                        .foregroundStyle(step.isRemoved ? MacNativeColors.tertiaryLabel : (step.isDone ? MacNativeColors.secondaryLabel : MacNativeColors.label))
+                                        .strikethrough(step.isRemoved, color: MacNativeColors.tertiaryLabel)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    if let kind = step.changeKind, kind != .statusChanged {
+                                        macPlanChangeBadge(kind)
+                                    }
+                                }
+                                if let prev = step.previousTitle, !prev.isEmpty, prev != step.title {
+                                    Text("原：\(LunaBoardInlineTextRenderer.plainText(for: prev))")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(MacNativeColors.tertiaryLabel)
+                                        .strikethrough(true, color: MacNativeColors.tertiaryLabel)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
                         }
                         .padding(.vertical, 7)
 
-                        if idx < min(planSteps.count, 8) - 1 {
+                        if idx < visibleTrackedSteps.count - 1 {
                             Rectangle()
                                 .fill(MacNativeColors.separator.opacity(0.45))
                                 .frame(height: 0.5)
                         }
+                    }
+                }
+
+                if hiddenPlanCount > 0 || (isShowingAllPlanSteps && trackedSteps.count > 8) {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.16)) { isShowingAllPlanSteps.toggle() }
+                    } label: {
+                        Text(hiddenPlanCount > 0 ? "展开全部 \(trackedSteps.count) 项计划（还有 \(hiddenPlanCount) 项）" : "收起较后计划")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if !planRevisions.isEmpty {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.16)) { isPlanRevisionsExpanded.toggle() }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "clock.arrow.circlepath").font(.system(size: 11))
+                            Text(isPlanRevisionsExpanded ? "收起改动记录" : "改动记录（\(planRevisions.count) 处）")
+                                .font(.system(size: 12, weight: .medium))
+                            Image(systemName: isPlanRevisionsExpanded ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .foregroundStyle(MacNativeColors.secondaryLabel)
+                    }
+                    .buttonStyle(.plain)
+
+                    if isPlanRevisionsExpanded {
+                        VStack(alignment: .leading, spacing: 5) {
+                            ForEach(planRevisions.reversed()) { rev in
+                                HStack(alignment: .top, spacing: 6) {
+                                    macPlanChangeBadge(rev.kind)
+                                    Text(rev.summary)
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(MacNativeColors.secondaryLabel)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        }
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(MacNativeColors.codeSurfaceFill(scheme)))
                     }
                 }
             }
@@ -614,6 +688,23 @@ struct MacBoardTaskDetailPanel: View {
         .overlay(alignment: .bottom) {
             Rectangle().fill(MacNativeColors.separator.opacity(0.4)).frame(height: 0.5)
         }
+    }
+
+    private func macPlanChangeBadge(_ kind: LunaBoardPlanChangeKind) -> some View {
+        let tint: Color = {
+            switch kind {
+            case .added: return MacNativeColors.systemGreen
+            case .modified: return .orange
+            case .statusChanged: return Color.accentColor
+            case .removed: return MacNativeColors.tertiaryLabel
+            }
+        }()
+        return Text(kind.badgeText)
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1.5)
+            .background(tint.opacity(0.14), in: Capsule())
     }
 
     private var thinkingSection: some View {
@@ -842,6 +933,159 @@ struct MacBoardTaskDetailPanel: View {
                     .font(.system(size: 12.5))
                     .foregroundStyle(MacNativeColors.secondaryLabel)
             }
+
+            let previousDeliverables = derivedSnapshot.deliverableRevisions
+            if !previousDeliverables.isEmpty {
+                Button {
+                    withAnimation(.easeOut(duration: 0.16)) { isDeliverableRevisionsExpanded.toggle() }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "clock.arrow.circlepath").font(.system(size: 11))
+                        Text(isDeliverableRevisionsExpanded ? "收起之前版本" : "已修订 · 查看之前版本（\(previousDeliverables.count) 版）")
+                            .font(.system(size: 12, weight: .medium))
+                        Image(systemName: isDeliverableRevisionsExpanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 10.5, weight: .semibold))
+                    }
+                    .foregroundStyle(MacNativeColors.secondaryLabel)
+                }
+                .buttonStyle(.plain)
+
+                if isDeliverableRevisionsExpanded {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(previousDeliverables.reversed()) { rev in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("第 \(rev.versionNumber) 版")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(MacNativeColors.tertiaryLabel)
+                                Text(LunaBoardInlineTextRenderer.plainText(for: rev.content))
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(MacNativeColors.secondaryLabel)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(MacNativeColors.codeSurfaceFill(scheme)))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func historicalRoundsSection(rounds: [LunaBoardTaskRoundRecord]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "clock.arrow.trianglehead.counterclockwise.rotate.90")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                Text("历史任务记录")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(MacNativeColors.label)
+                Spacer()
+                Text("保留 \(rounds.count) 轮")
+                    .font(.system(size: 12).monospacedDigit())
+                    .foregroundStyle(MacNativeColors.secondaryLabel)
+            }
+
+            ForEach(rounds) { round in
+                let isExpanded = expandedHistoricalRoundIds.contains(round.id)
+                VStack(alignment: .leading, spacing: 6) {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            if isExpanded { expandedHistoricalRoundIds.remove(round.id) }
+                            else { expandedHistoricalRoundIds.insert(round.id) }
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Text("第 \(round.roundNumber) 轮")
+                                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(Color.accentColor)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.accentColor.opacity(0.12), in: Capsule())
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(round.title)
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(MacNativeColors.label)
+                                    .lineLimit(isExpanded ? nil : 1)
+                                Text("计划 \(round.donePlanCount)/\(round.activePlanSteps.count) · 思考 \(round.totalThinkingSteps) 步" + (round.planRevisions.isEmpty ? "" : " · \(round.planRevisions.count) 处改动"))
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(MacNativeColors.secondaryLabel)
+                            }
+                            Spacer(minLength: 4)
+                            Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(MacNativeColors.tertiaryLabel)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    if isExpanded {
+                        VStack(alignment: .leading, spacing: 8) {
+                            if !round.planSteps.isEmpty {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("计划").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(MacNativeColors.secondaryLabel)
+                                    ForEach(Array(round.planSteps.enumerated()), id: \.element.id) { idx, step in
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            HStack(spacing: 5) {
+                                                Image(systemName: step.isRemoved ? "minus.circle" : (step.isDone ? "checkmark.circle.fill" : "circle"))
+                                                    .font(.system(size: 11))
+                                                    .foregroundStyle(step.isRemoved ? MacNativeColors.tertiaryLabel : (step.isDone ? MacNativeColors.systemGreen : MacNativeColors.tertiaryLabel))
+                                                Text("\(idx + 1). \(LunaBoardInlineTextRenderer.plainText(for: step.title))")
+                                                    .font(.system(size: 12))
+                                                    .foregroundStyle(step.isRemoved ? MacNativeColors.tertiaryLabel : MacNativeColors.label)
+                                                    .strikethrough(step.isRemoved, color: MacNativeColors.tertiaryLabel)
+                                                if let kind = step.changeKind, kind != .statusChanged {
+                                                    macPlanChangeBadge(kind)
+                                                }
+                                            }
+                                            if let prev = step.previousTitle, !prev.isEmpty, prev != step.title {
+                                                Text("原：\(LunaBoardInlineTextRenderer.plainText(for: prev))")
+                                                    .font(.system(size: 11))
+                                                    .foregroundStyle(MacNativeColors.tertiaryLabel)
+                                                    .strikethrough(true, color: MacNativeColors.tertiaryLabel)
+                                                    .padding(.leading, 16)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if !round.thinkingEntries.isEmpty {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("思考与追踪（\(round.thinkingEntries.count) 条）")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(MacNativeColors.secondaryLabel)
+                                    ForEach(round.thinkingEntries) { entry in
+                                        Text("• \(entry.title)")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(MacNativeColors.secondaryLabel)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
+                            }
+
+                            if let deliv = round.deliverableText, !deliv.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("交付成果").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(MacNativeColors.secondaryLabel)
+                                    Text(LunaBoardInlineTextRenderer.plainText(for: deliv))
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(MacNativeColors.label)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        }
+                        .padding(.top, 4)
+                    }
+                }
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(MacNativeColors.codeSurfaceFill(scheme)))
+            }
+        }
+        .padding(.bottom, 8)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(MacNativeColors.separator.opacity(0.4)).frame(height: 0.5)
         }
     }
 
@@ -1060,6 +1304,8 @@ struct MacBoardTaskDetailPanel: View {
             threadState?.syncFallbackConfirmLatch(cached.fallbackConfirmResolution.nextLatch)
             return
         }
+        let tid = threadId ?? item.id
+        let existingLedger = maus.sessionLedger(for: tid)
         let msgs = messages
         let visMsgs = visibleMessages
         let summary = boardSummary
@@ -1080,6 +1326,8 @@ struct MacBoardTaskDetailPanel: View {
 
         let computed = await Task.detached(priority: .userInitiated) {
             LunaBoardDetailDerivedSnapshot.compute(
+                threadId: tid,
+                existingLedger: existingLedger,
                 messages: msgs,
                 visibleMessages: visMsgs,
                 boardSummary: summary,
@@ -1098,6 +1346,9 @@ struct MacBoardTaskDetailPanel: View {
         }.value
 
         guard !Task.isCancelled else { return }
+        if !computed.sessionLedger.rounds.isEmpty, let liveTid = threadId, !liveTid.isEmpty {
+            maus.setThreadSessionLedger(computed.sessionLedger, for: liveTid)
+        }
         LunaBoardDetailSnapshotCache.shared.store(computed, forKey: key)
         derivedSnapshot = computed
         threadState?.syncFallbackConfirmLatch(computed.fallbackConfirmResolution.nextLatch)

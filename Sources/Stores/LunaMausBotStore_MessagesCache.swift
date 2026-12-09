@@ -203,7 +203,7 @@ extension LunaMausBotStore {
                 setThreadMessages(mergedVisible, for: threadId, precomputed: pre)
             }
             if msgsChanged || digestsChanged || summaryChanged || !hadCached {
-                localCache.saveThreadAsync(threadId: threadId, messages: mergedVisible, digests: digestsByTurnId, boardSummary: _boardSummaryByThread[threadId])
+                localCache.saveThreadAsync(threadId: threadId, messages: mergedVisible, digests: digestsByTurnId, boardSummary: _boardSummaryByThread[threadId], sessionLedger: _sessionLedgerByThread[threadId])
             }
             let prefetchImages: [LunaChatAttachmentItem] = mergedVisible.suffix(12).flatMap { LunaMessageAttachmentsExtractor.extract(from: $0).images }
             if !prefetchImages.isEmpty {
@@ -387,7 +387,7 @@ extension LunaMausBotStore {
                 if mergeResult.addedCount > 0 {
                     totalAdded += mergeResult.addedCount
                     setThreadMessages(mergeResult.merged, for: threadId)
-                    localCache.saveThreadAsync(threadId: threadId, messages: mergeResult.merged, digests: digestsByTurnId, boardSummary: _boardSummaryByThread[threadId])
+                    localCache.saveThreadAsync(threadId: threadId, messages: mergeResult.merged, digests: digestsByTurnId, boardSummary: _boardSummaryByThread[threadId], sessionLedger: _sessionLedgerByThread[threadId])
                     break
                 }
 
