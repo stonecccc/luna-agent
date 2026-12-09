@@ -7,7 +7,19 @@ import SwiftUI
 public struct GroupBoardDevice: Identifiable, Codable, Hashable, Sendable {
     public let id, name, subtitle, onlineLabel, statusText, lastSeenAt: String
     public let online: Bool; public let openTasks, blockedTasks: Int
-    enum CodingKeys: String, CodingKey { case id, name, subtitle, online, onlineLabel = "online_label", statusText = "status_text", lastSeenAt = "last_seen_at", openTasks = "open_tasks", blockedTasks = "blocked_tasks" }
+    public let isController: Bool?
+    public let isControlled: Bool?
+    public let roles: [String]
+    public let onlineBotCount: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, subtitle, online, roles, role
+        case onlineLabel = "online_label", statusText = "status_text", lastSeenAt = "last_seen_at"
+        case openTasks = "open_tasks", blockedTasks = "blocked_tasks"
+        case isController = "is_controller", isControlled = "is_controlled"
+        case onlineBotCount = "online_bot_count", onlineBots = "online_bots", botCount = "bot_count"
+    }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id); name = try c.decodeIfPresent(String.self, forKey: .name) ?? id
@@ -15,6 +27,133 @@ public struct GroupBoardDevice: Identifiable, Codable, Hashable, Sendable {
         onlineLabel = try c.decodeIfPresent(String.self, forKey: .onlineLabel) ?? (online ? "在线" : "待联机")
         statusText = try c.decodeIfPresent(String.self, forKey: .statusText) ?? ""; lastSeenAt = try c.decodeIfPresent(String.self, forKey: .lastSeenAt) ?? ""
         openTasks = try c.decodeIfPresent(Int.self, forKey: .openTasks) ?? 0; blockedTasks = try c.decodeIfPresent(Int.self, forKey: .blockedTasks) ?? 0
+        isController = try c.decodeIfPresent(Bool.self, forKey: .isController)
+        isControlled = try c.decodeIfPresent(Bool.self, forKey: .isControlled)
+        let decodedRoles = (try? c.decodeIfPresent([String].self, forKey: .roles)) ?? []
+        let singleRole = (try? c.decodeIfPresent(String.self, forKey: .role)) ?? ""
+        roles = decodedRoles.isEmpty && !singleRole.isEmpty ? [singleRole] : decodedRoles
+        onlineBotCount = (try? c.decodeIfPresent(Int.self, forKey: .onlineBotCount))
+            ?? (try? c.decodeIfPresent(Int.self, forKey: .onlineBots))
+            ?? (try? c.decodeIfPresent(Int.self, forKey: .botCount))
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id); try c.encode(name, forKey: .name); try c.encode(subtitle, forKey: .subtitle)
+        try c.encode(online, forKey: .online); try c.encode(onlineLabel, forKey: .onlineLabel)
+        try c.encode(statusText, forKey: .statusText); try c.encode(lastSeenAt, forKey: .lastSeenAt)
+        try c.encode(openTasks, forKey: .openTasks); try c.encode(blockedTasks, forKey: .blockedTasks)
+        try c.encodeIfPresent(isController, forKey: .isController)
+        try c.encodeIfPresent(isControlled, forKey: .isControlled)
+        if !roles.isEmpty { try c.encode(roles, forKey: .roles) }
+        try c.encodeIfPresent(onlineBotCount, forKey: .onlineBotCount)
+    }
+}
+
+// MARK: - 设备主控/被控（可共存）角色与在线机器人数解析与统一徽章
+
+public struct LunaDeviceRolePresentation: Equatable, Sendable {
+    public let isController: Bool
+    public let isControlled: Bool
+    public let onlineBotCount: Int?
+
+    public var roleTags: [String] {
+        var tags: [String] = []
+        if isController { tags.append("主控") }
+        if isControlled { tags.append("被控") }
+        return tags
+    }
+
+    public var combinedRoleText: String {
+        if isController && isControlled { return "主控 + 被控" }
+        if isController { return "主控" }
+        if isControlled { return "被控" }
+        return "设备"
+    }
+
+    public var botCountText: String? {
+        guard let count = onlineBotCount, count >= 0 else { return nil }
+        return "\(count) 个机器人在线"
+    }
+
+    /// 统一解析设备角色（支持主控与被控同时存在）与在线机器人数
+    public static func resolve(
+        name: String,
+        subtitle: String = "",
+        explicitController: Bool? = nil,
+        explicitControlled: Bool? = nil,
+        rawRoles: [String] = [],
+        explicitBotCount: Int? = nil,
+        isCurrentPrimaryHost: Bool = false,
+        currentHostOnlineBots: Int? = nil
+    ) -> LunaDeviceRolePresentation {
+        let joined = ([name, subtitle] + rawRoles).joined(separator: " ").lowercased()
+        let roleBlob = rawRoles.joined(separator: " ").lowercased()
+
+        let hasControllerHint = roleBlob.contains("controller") || roleBlob.contains("master") || roleBlob.contains("主控") || subtitle.contains("主控")
+        let hasControlledHint = roleBlob.contains("controlled") || roleBlob.contains("worker") || roleBlob.contains("agent") || roleBlob.contains("被控") || subtitle.contains("被控")
+        let isMacLike = joined.contains("mac") || joined.contains("imac") || joined.contains("studio") || joined.contains("desktop") || joined.contains("笔记本") || joined.contains("桌面主机")
+        let isPhoneOrPad = joined.contains("iphone") || joined.contains("ipad") || joined.contains("手机") || joined.contains("平板")
+        let isServerLike = joined.contains("server") || joined.contains("linux") || joined.contains("ubuntu") || joined.contains("vps") || joined.contains("服务器")
+
+        let resolvedBotCount: Int? = {
+            if let explicitBotCount { return explicitBotCount }
+            if isCurrentPrimaryHost, let currentHostOnlineBots { return currentHostOnlineBots }
+            return nil
+        }()
+
+        let controller: Bool = {
+            if let explicitController { return explicitController }
+            if hasControllerHint { return true }
+            if isCurrentPrimaryHost || isMacLike || isPhoneOrPad { return true }
+            return false
+        }()
+
+        let controlled: Bool = {
+            if let explicitControlled { return explicitControlled }
+            if hasControlledHint { return true }
+            if (resolvedBotCount ?? 0) > 0 { return true }
+            if isServerLike || isMacLike || isCurrentPrimaryHost { return true }
+            return !controller
+        }()
+
+        return LunaDeviceRolePresentation(
+            isController: controller,
+            isControlled: controlled,
+            onlineBotCount: resolvedBotCount
+        )
+    }
+}
+
+struct LunaDeviceRoleBadgesView: View {
+    let presentation: LunaDeviceRolePresentation
+    var compact: Bool = false
+
+    var body: some View {
+        HStack(spacing: 5) {
+            if presentation.isController {
+                Text("主控")
+                    .font(.system(size: compact ? 11 : 12, weight: .semibold))
+                    .foregroundStyle(LunaColors.accent)
+                    .padding(.horizontal, compact ? 6 : 7)
+                    .padding(.vertical, 2)
+                    .background(LunaColors.accentSoft, in: Capsule())
+            }
+            if presentation.isControlled {
+                Text("被控")
+                    .font(.system(size: compact ? 11 : 12, weight: .semibold))
+                    .foregroundStyle(Color.teal)
+                    .padding(.horizontal, compact ? 6 : 7)
+                    .padding(.vertical, 2)
+                    .background(Color.teal.opacity(0.14), in: Capsule())
+            }
+            if let botText = presentation.botCountText {
+                Text(botText)
+                    .font(.system(size: compact ? 11 : 12, weight: .medium).monospacedDigit())
+                    .foregroundStyle(LunaColors.secondaryText)
+                    .lineLimit(1)
+            }
+        }
     }
 }
 
@@ -297,19 +436,44 @@ struct LunaGroupBoardDetailView: View {
     }
 
     private var announcementsBody: some View {
-        ScrollView {
+        let mesh = LunaICloudMeshCoordinator.shared
+        let maus = LunaMausBotStore.shared
+        let mergedOnlineDevices = buildMergedOnlineDevices(boardDevices: board.devices, meshNodes: mesh.syncedNodes, activeNodeId: mesh.activeNodeId, maus: maus)
+
+        return ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
                 if let err = board.lastError, !err.isEmpty { LunaNoticeBanner(title: "同步提示", message: err, tone: .warning) }
-                if !board.devices.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(board.devices) { dev in
-                                HStack(spacing: 6) {
-                                    Circle().fill(dev.online ? LunaColors.success : LunaColors.secondaryText.opacity(0.5)).frame(width: 7, height: 7)
-                                    Text(dev.name).font(.caption.weight(.semibold)).foregroundStyle(LunaColors.primaryText)
-                                    Text(dev.onlineLabel).font(.caption2).foregroundStyle(dev.online ? LunaColors.success : LunaColors.secondaryText)
-                                }.padding(.horizontal, 10).padding(.vertical, 6).background(LunaColors.elevatedCard, in: Capsule()).overlay(Capsule().stroke(LunaColors.cardBorder, lineWidth: 0.8))
+                if !mergedOnlineDevices.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("在线设备（\(mergedOnlineDevices.filter(\.online).count)/\(mergedOnlineDevices.count)）")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(LunaColors.primaryText)
+                            Spacer()
+                        }
+                        ForEach(mergedOnlineDevices) { dev in
+                            HStack(spacing: 10) {
+                                Circle()
+                                    .fill(dev.online ? LunaColors.success : LunaColors.secondaryText.opacity(0.45))
+                                    .frame(width: 8, height: 8)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 6) {
+                                        Text(dev.name)
+                                            .font(.system(size: 14, weight: .semibold))
+                                            .foregroundStyle(LunaColors.primaryText)
+                                            .lineLimit(1)
+                                        Text(dev.onlineLabel)
+                                            .font(.system(size: 12, weight: .medium))
+                                            .foregroundStyle(dev.online ? LunaColors.success : LunaColors.secondaryText)
+                                    }
+                                    LunaDeviceRoleBadgesView(presentation: dev.rolePresentation, compact: false)
+                                }
+                                Spacer(minLength: 4)
                             }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .background(LunaColors.elevatedCard, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(LunaColors.cardBorder, lineWidth: 0.8))
                         }
                     }
                 }
@@ -333,6 +497,61 @@ struct LunaGroupBoardDetailView: View {
                 }
             }.padding(.horizontal, 16).padding(.top, 6).padding(.bottom, 16).lunaReadableWidth(960)
         }.background(LunaColors.groupedBackground.ignoresSafeArea()).refreshable { await board.refresh() }
+    }
+
+    private struct MergedDeviceRow: Identifiable {
+        let id: String
+        let name: String
+        let online: Bool
+        let onlineLabel: String
+        let rolePresentation: LunaDeviceRolePresentation
+    }
+
+    private func buildMergedOnlineDevices(
+        boardDevices: [GroupBoardDevice],
+        meshNodes: [LunaICloudMeshNodeRecord],
+        activeNodeId: String?,
+        maus: LunaMausBotStore
+    ) -> [MergedDeviceRow] {
+        var rows: [MergedDeviceRow] = []
+        var seenNames: Set<String> = []
+
+        for (index, dev) in boardDevices.enumerated() {
+            let isCurrentHost = (index == 0 && maus.isConnected)
+            let matchedMesh = meshNodes.first {
+                $0.nodeId == dev.id || $0.displayName.localizedCaseInsensitiveCompare(dev.name) == .orderedSame
+            }
+            let pres = LunaDeviceRolePresentation.resolve(
+                name: dev.name,
+                subtitle: dev.subtitle,
+                explicitController: dev.isController ?? matchedMesh?.isController,
+                explicitControlled: dev.isControlled ?? matchedMesh?.isControlled,
+                rawRoles: dev.roles,
+                explicitBotCount: dev.onlineBotCount ?? matchedMesh?.onlineBotCount,
+                isCurrentPrimaryHost: isCurrentHost || (matchedMesh?.nodeId == activeNodeId),
+                currentHostOnlineBots: maus.isConnected ? maus.bots.count : nil
+            )
+            seenNames.insert(dev.name.lowercased())
+            rows.append(MergedDeviceRow(id: "board:\(dev.id)", name: dev.name, online: dev.online, onlineLabel: dev.onlineLabel, rolePresentation: pres))
+        }
+
+        for node in meshNodes where !seenNames.contains(node.displayName.lowercased()) {
+            let isCurrent = (node.nodeId == activeNodeId)
+            let online = isCurrent ? maus.isConnected : true
+            let pres = LunaDeviceRolePresentation.resolve(
+                name: node.displayName,
+                subtitle: node.platform,
+                explicitController: node.isController,
+                explicitControlled: node.isControlled,
+                rawRoles: [],
+                explicitBotCount: node.onlineBotCount,
+                isCurrentPrimaryHost: isCurrent,
+                currentHostOnlineBots: (isCurrent && maus.isConnected) ? maus.bots.count : nil
+            )
+            seenNames.insert(node.displayName.lowercased())
+            rows.append(MergedDeviceRow(id: "mesh:\(node.nodeId)", name: node.displayName, online: online, onlineLabel: online ? "在线" : "待联机", rolePresentation: pres))
+        }
+        return rows
     }
 }
 

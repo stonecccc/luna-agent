@@ -147,6 +147,16 @@ struct LunaMeshNodesManagementView: View {
         let hasIPv6 = !node.dynamicIPv6Endpoints.isEmpty
         let hasLAN = !node.lanEndpoints.isEmpty
         let hasKey = (LunaKeychain.loadNodeToken(nodeId: node.nodeId, fallbackToLegacy: node.isPrimary)?.isEmpty == false)
+        let rolePresentation = LunaDeviceRolePresentation.resolve(
+            name: node.displayName,
+            subtitle: node.platform,
+            explicitController: node.isController,
+            explicitControlled: node.isControlled,
+            rawRoles: [],
+            explicitBotCount: node.onlineBotCount,
+            isCurrentPrimaryHost: isActive,
+            currentHostOnlineBots: (isActive && maus.isConnected) ? maus.bots.count : nil
+        )
 
         return HStack(spacing: 12) {
             Image(systemName: node.platform == "macos" ? "desktopcomputer" : "server.rack")
@@ -158,12 +168,12 @@ struct LunaMeshNodesManagementView: View {
                         .fill(isActive ? LunaColors.accentSoft : LunaColors.secondaryBackground)
                 )
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Text(node.displayName)
                         .font(.system(size: 14.5, weight: .semibold))
                     if isActive {
-                        Text("当前主控")
+                        Text("当前连接")
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(LunaColors.accent)
                             .padding(.horizontal, 7)
@@ -171,6 +181,8 @@ struct LunaMeshNodesManagementView: View {
                             .background(LunaColors.accentSoft, in: Capsule())
                     }
                 }
+
+                LunaDeviceRoleBadgesView(presentation: rolePresentation, compact: false)
 
                 HStack(spacing: 8) {
                     Text(hasLAN ? "局域网直连" : "远程线路")

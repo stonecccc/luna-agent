@@ -74,4 +74,10 @@ assertTrue(wbSrc.contains("LunaICloudMeshCoordinator.shared.registerPairedNode("
 let meshSrc = (try? String(contentsOfFile: "Sources/Core/Sync/LunaICloudMeshCoordinator.swift")) ?? ""
 assertTrue(meshSrc.contains("autoBootstrapFromICloudIfUnconfigured"), "New devices under same Apple ID must auto-bootstrap from iCloud")
 
+let gbSrc = (try? String(contentsOfFile: "Sources/Features/Offices/GroupBoardService.swift", encoding: .utf8)) ?? ""
+assertTrue(gbSrc.contains("主控 + 被控"), "Device role presentation must support dual role (controller + controlled)")
+assertTrue(gbSrc.contains("个机器人在线"), "Device role presentation must show online bot count")
+let offSrc = (try? String(contentsOfFile: "Sources/Features/Offices/LunaOfficesView.swift", encoding: .utf8)) ?? ""
+assertTrue(offSrc.contains("LunaDeviceRoleBadgesView"), "Workbench devices card must render role & online bot badges")
+
 print("ALL_MAC_MASTERPIECE_STUDIO_MESH_TESTS_PASSED")
