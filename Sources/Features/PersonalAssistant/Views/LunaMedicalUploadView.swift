@@ -108,7 +108,7 @@ final class LunaHealthMemoryStore {
                 baseURL: maus.baseURL, token: maus.resolvedToken, path: "/api/personal-assistant/health-memory", method: "PUT",
                 jsonBody: ["focusMetrics": copy.focusMetrics, "medications": copy.medications, "doctorNotes": copy.doctorNotes, "lifestyleRules": copy.lifestyleRules, "autoSummary": true], timeout: 20
             )
-            guard (200...299).contains(http.statusCode) else { syncNotice = "已保存在本机缓存，服务端同步返回 HTTP \(http.statusCode)。"; return false }
+            guard (200...299).contains(http.statusCode) else { syncNotice = "已保存在本机，电脑端暂时没同步上，连上网后点这里重试。"; return false }
             if let decoded = Self.decodeServerMemory(from: data) { memory = decoded; saveToLocalCache() }
             lastSyncedAt = Date(); syncNotice = "已同步保存到健康要点记忆卡，将自动反哺每日快模型分析。"
             PersonalAssistantStore.shared.syncOverviewFromManagers(); return true

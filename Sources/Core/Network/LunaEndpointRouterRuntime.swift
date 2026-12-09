@@ -4,6 +4,9 @@ import Observation
 #if canImport(Darwin)
 import Darwin
 #endif
+#if canImport(MetricKit)
+import MetricKit
+#endif
 
 // MARK: - 4. LunaEndpointRouter（双通道竞速兑换 + NWPathMonitor 无感切流 + Mac 本机自动探测）
 
@@ -1735,6 +1738,9 @@ public final class LunaClientDiagnosticsBridge {
     @ObservationIgnored private var lastPassiveReportAt: Date = .distantPast
     @ObservationIgnored private var lastFullProbeReportAt: Date = .distantPast
     @ObservationIgnored private var streamGeneration: UInt64 = 0
+    #if canImport(MetricKit)
+    @ObservationIgnored private var metricKitSubscriber: LunaMetricKitCrashSubscriber? = nil
+    #endif
 
     private init() {
         let defaults = UserDefaults.standard
@@ -1773,9 +1779,53 @@ public final class LunaClientDiagnosticsBridge {
     }
 
     public func startIfEnabled() {
+        startCrashSubscriberIfNeeded()
         guard isEnabled else { return }
         startStreamIfNeeded()
         schedulePassiveReportIfEnabled(reason: "cold-start")
+    }
+
+    public func startCrashSubscriberIfNeeded() {
+        #if canImport(MetricKit)
+        guard metricKitSubscriber == nil else { return }
+        let subscriber = LunaMetricKitCrashSubscriber { [weak self] crashPayloads in
+            Task { @MainActor [weak self] in
+                await self?.uploadCrashPayloads(crashPayloads)
+            }
+        }
+        MXMetricManager.shared.add(subscriber)
+        metricKitSubscriber = subscriber
+        #endif
+    }
+
+    private func uploadCrashPayloads(_ diagnosticJSONs: [Data]) async {
+        guard !diagnosticJSONs.isEmpty else { return }
+        let store = LunaMausBotStore.shared
+        guard store.isConfigured else { return }
+        let baseURL = store.baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let token = store.resolvedToken
+        guard !baseURL.isEmpty,
+              let crashURL = URL(string: baseURL + "/api/client-diagnostics/crash"),
+              APIClient.isSecureBearerDestination(crashURL) else { return }
+
+        let envelope: [String: Any] = [
+            "deviceId": deviceId,
+            "platform": currentPlatform,
+            "appBuild": currentAppBuild,
+            "timestamp": LunaClientDiagnosticsTimestamp.isoNow(),
+            "payloadCount": diagnosticJSONs.count,
+            "payloads": diagnosticJSONs.compactMap { try? JSONSerialization.jsonObject(with: $0) }
+        ]
+        guard let body = try? JSONSerialization.data(withJSONObject: envelope) else { return }
+        let req = APIClient.makeBearerRequest(
+            url: crashURL,
+            method: "POST",
+            token: token,
+            timeout: 8.0,
+            headers: ["Content-Type": "application/json", "Accept": "application/json"],
+            body: body
+        )
+        _ = try? await APIClient.shared.data(for: req)
     }
 
     public func resumeIfEnabled() {
@@ -2092,3 +2142,28 @@ public final class LunaClientDiagnosticsBridge {
         }
     }
 }
+
+#if canImport(MetricKit)
+/// 苹果官方 MetricKit 崩溃与卡顿诊断订阅器：仅提取 crashDiagnostics 与 hangDiagnostics 堆栈，不含任何用户聊天内容。
+private final class LunaMetricKitCrashSubscriber: NSObject, MXMetricManagerSubscriber, @unchecked Sendable {
+    private let onDiagnosticPayloads: @Sendable ([Data]) -> Void
+
+    init(onDiagnosticPayloads: @escaping @Sendable ([Data]) -> Void) {
+        self.onDiagnosticPayloads = onDiagnosticPayloads
+        super.init()
+    }
+
+    func didReceive(_ payloads: [MXDiagnosticPayload]) {
+        var collected: [Data] = []
+        for payload in payloads {
+            let hasCrash = !(payload.crashDiagnostics?.isEmpty ?? true)
+            let hasHang = !(payload.hangDiagnostics?.isEmpty ?? true)
+            guard hasCrash || hasHang else { continue }
+            collected.append(payload.jsonRepresentation())
+        }
+        if !collected.isEmpty {
+            onDiagnosticPayloads(collected)
+        }
+    }
+}
+#endif

@@ -9,16 +9,19 @@ public struct LunaPrimaryBotAvatarView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var idleEnteredAt = Date()
+    @State private var isIdleSleeping = false
 
     public init(skin: BotAvatarSkin = .mochi, state: BotAvatarState = .idle, size: CGFloat = 40, animated: Bool = true, showStatusRing: Bool = true) {
         self.skin = skin; self.state = state; self.size = size; self.animated = animated; self.showStatusRing = showStatusRing
     }
 
-    private var isPaused: Bool { !animated || reduceMotion || scenePhase != .active }
+    private var isPaused: Bool {
+        !animated || reduceMotion || scenePhase != .active || (state == .idle && isIdleSleeping)
+    }
     private var frameInterval: TimeInterval {
         let lp = ProcessInfo.processInfo.isLowPowerModeEnabled
         switch state {
-        case .idle: return (lp || Date().timeIntervalSince(idleEnteredAt) > 15) ? (1.0 / 4.0) : (1.0 / 16.0)
+        case .idle: return lp ? (1.0 / 8.0) : (1.0 / 16.0)
         case .thinking: return lp ? (1.0 / 12.0) : (1.0 / 24.0)
         case .delegating, .working, .done: return lp ? (1.0 / 15.0) : (1.0 / 30.0)
         }
@@ -36,7 +39,18 @@ public struct LunaPrimaryBotAvatarView: View {
                 }
             }
         }
-        .onChange(of: state) { _, next in if next == .idle { idleEnteredAt = Date() } }
+        .task(id: state) {
+            if state == .idle {
+                idleEnteredAt = Date()
+                isIdleSleeping = false
+                try? await Task.sleep(for: .seconds(15))
+                if !Task.isCancelled && state == .idle {
+                    isIdleSleeping = true
+                }
+            } else {
+                isIdleSleeping = false
+            }
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(skin.displayName)，当前\(state.displayName)")
     }

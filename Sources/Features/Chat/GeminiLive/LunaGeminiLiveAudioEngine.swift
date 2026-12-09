@@ -59,6 +59,7 @@ final class LunaGeminiLiveAudioEngine: @unchecked Sendable {
     private var playbackGeneration: UInt64 = 0
     private var consecutiveSpeechFramesWhilePlaying = 0
     private var lastLocalBargeInAt: Date = .distantPast
+    private var configurationChangeObserver: NSObjectProtocol?
     #if os(iOS)
     private var interruptionObserver: NSObjectProtocol?
     #endif
@@ -78,16 +79,21 @@ final class LunaGeminiLiveAudioEngine: @unchecked Sendable {
         }
     }
 
-    func start() throws {
-        var thrownError: Error?
-        audioQueue.sync {
-            do {
-                try self.startLocked()
-            } catch {
-                thrownError = error
+    func start() async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            audioQueue.async { [weak self] in
+                guard let self else {
+                    continuation.resume(throwing: EngineError.startFailed("引擎已释放"))
+                    return
+                }
+                do {
+                    try self.startLocked()
+                    continuation.resume()
+                } catch {
+                    continuation.resume(throwing: error)
+                }
             }
         }
-        if let thrownError { throw thrownError }
     }
 
     func stop() {
@@ -180,16 +186,16 @@ final class LunaGeminiLiveAudioEngine: @unchecked Sendable {
         installInterruptionObserver()
         #endif
 
+        let inputNode = engine.inputNode
+        #if os(macOS)
+        try? inputNode.setVoiceProcessingEnabled(true)
+        #endif
+
         if !isPlayerAttached {
             engine.attach(playerNode)
             engine.connect(playerNode, to: engine.mainMixerNode, format: playbackFormat)
             isPlayerAttached = true
         }
-
-        let inputNode = engine.inputNode
-        #if os(macOS)
-        try? inputNode.setVoiceProcessingEnabled(true)
-        #endif
 
         let hwInputFormat = inputNode.outputFormat(forBus: 0)
         guard hwInputFormat.sampleRate > 0, hwInputFormat.channelCount > 0 else {
@@ -199,15 +205,17 @@ final class LunaGeminiLiveAudioEngine: @unchecked Sendable {
             throw EngineError.converterCreationFailed
         }
 
+        installConfigurationChangeObserverLocked()
+
         captureAccumulator.removeAll(keepingCapacity: true)
         pendingScheduledBuffers = 0
         consecutiveSpeechFramesWhilePlaying = 0
 
         inputNode.removeTap(onBus: 0)
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: hwInputFormat) { [weak self] buffer, _ in
-            guard let self else { return }
+            guard let self, let copied = Self.copyPCMBuffer(buffer) else { return }
             self.audioQueue.async {
-                self.processCapturedBufferLocked(buffer, converter: converter)
+                self.processCapturedBufferLocked(copied, converter: converter)
             }
         }
 
@@ -222,7 +230,88 @@ final class LunaGeminiLiveAudioEngine: @unchecked Sendable {
         }
     }
 
+    /// 在实时音频线程同步深拷贝 AVAudioPCMBuffer，杜绝 CoreAudio 复用缓冲导致的野指针/爆音崩溃。
+    static func copyPCMBuffer(_ source: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+        let frames = source.frameLength
+        guard frames > 0,
+              let copy = AVAudioPCMBuffer(pcmFormat: source.format, frameCapacity: frames) else {
+            return nil
+        }
+        copy.frameLength = frames
+        let srcList = UnsafeMutableAudioBufferListPointer(source.mutableAudioBufferList)
+        let dstList = UnsafeMutableAudioBufferListPointer(copy.mutableAudioBufferList)
+        guard srcList.count == dstList.count else { return nil }
+        for idx in 0..<srcList.count {
+            let byteSize = Int(srcList[idx].mDataByteSize)
+            guard byteSize > 0,
+                  let srcData = srcList[idx].mData,
+                  let dstData = dstList[idx].mData else { continue }
+            memcpy(dstData, srcData, byteSize)
+            dstList[idx].mDataByteSize = srcList[idx].mDataByteSize
+        }
+        return copy
+    }
+
+    private func installConfigurationChangeObserverLocked() {
+        if let obs = configurationChangeObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        configurationChangeObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: engine,
+            queue: nil
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.audioQueue.async {
+                self.handleConfigurationChangeLocked()
+            }
+        }
+    }
+
+    private func handleConfigurationChangeLocked() {
+        guard isStarted else { return }
+        flushPlaybackLocked()
+        engine.inputNode.removeTap(onBus: 0)
+        if engine.isRunning {
+            engine.stop()
+        }
+
+        let inputNode = engine.inputNode
+        #if os(macOS)
+        try? inputNode.setVoiceProcessingEnabled(true)
+        #endif
+        let hwInputFormat = inputNode.outputFormat(forBus: 0)
+        guard hwInputFormat.sampleRate > 0, hwInputFormat.channelCount > 0,
+              let converter = AVAudioConverter(from: hwInputFormat, to: captureTargetFormat) else {
+            return
+        }
+
+        if isPlayerAttached {
+            engine.disconnectNodeOutput(playerNode)
+            engine.connect(playerNode, to: engine.mainMixerNode, format: playbackFormat)
+        }
+
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: hwInputFormat) { [weak self] buffer, _ in
+            guard let self, let copied = Self.copyPCMBuffer(buffer) else { return }
+            self.audioQueue.async {
+                self.processCapturedBufferLocked(copied, converter: converter)
+            }
+        }
+
+        engine.prepare()
+        do {
+            try engine.start()
+            playerNode.play()
+        } catch {
+            inputNode.removeTap(onBus: 0)
+        }
+    }
+
     private func stopLocked() {
+        if let obs = configurationChangeObserver {
+            NotificationCenter.default.removeObserver(obs)
+            configurationChangeObserver = nil
+        }
         #if os(iOS)
         if let obs = interruptionObserver {
             NotificationCenter.default.removeObserver(obs)

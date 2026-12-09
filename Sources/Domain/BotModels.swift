@@ -233,6 +233,53 @@ public struct LunaMausBot: Identifiable, Codable, Hashable {
     public var avatarSymbol: String { chiefOfStaff == true ? "sparkles" : "cpu.fill" }
 }
 
+/// Mac 端会话默认选中与防回跳策略（跨平台可单测）：默认锁定主会话或按最新更新时间倒序的活跃会话，刷新列表绝不踢回最老会话。
+public enum LunaMacThreadSelectionPolicy {
+    public static func ownedThreadIds(for bot: LunaMausBot) -> Set<String> {
+        var ids = Set<String>()
+        if let m = bot.mainThreadId?.trimmingCharacters(in: .whitespacesAndNewlines), !m.isEmpty { ids.insert(m) }
+        if let t = bot.threadId?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty { ids.insert(t) }
+        if !bot.id.isEmpty { ids.insert(bot.id) }
+        for task in bot.tasks ?? [] {
+            let tid = task.threadId.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !tid.isEmpty { ids.insert(tid) }
+        }
+        return ids
+    }
+
+    public static func preferredLatestThreadId(for bot: LunaMausBot) -> String {
+        if let main = bot.mainThreadId?.trimmingCharacters(in: .whitespacesAndNewlines), !main.isEmpty {
+            return main
+        }
+        if let newestActive = bot.sortedTasks.first(where: { !$0.isArchivedOrClosed && !$0.threadId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?.threadId {
+            return newestActive
+        }
+        if let newestAny = bot.sortedTasks.first(where: { !$0.threadId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?.threadId {
+            return newestAny
+        }
+        return bot.activeThreadId
+    }
+
+    public static func resolveThreadId(
+        for bot: LunaMausBot,
+        requestedThreadId: String?,
+        currentSelectedThreadId: String?
+    ) -> String {
+        let known = ownedThreadIds(for: bot)
+        if let req = requestedThreadId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !req.isEmpty,
+           known.contains(req) {
+            return req
+        }
+        if let cur = currentSelectedThreadId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !cur.isEmpty,
+           known.contains(cur) {
+            return cur
+        }
+        return preferredLatestThreadId(for: bot)
+    }
+}
+
 // MARK: - 员工功能头像预设与本地持久化
 
 public struct LunaBotAvatarPreset: Identifiable, Hashable {

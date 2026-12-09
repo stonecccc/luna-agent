@@ -21,9 +21,6 @@ extension LunaMausBotChatView {
     }
 
     func dispatchWorkspaceMessage(text: String, files: [LunaPendingChatFile], errorFallback: String) {
-        guard !isComposerLocked else {
-            showContextToast(.init(message: "助手正在处理中，请稍候或先点停止", isError: false)); return
-        }
         let tb = bot, tid = currentThreadId
         sendErrorNotice = nil
         showNoModelGuideBanner = false
@@ -393,9 +390,10 @@ struct LunaActiveStreamingBubbleRow: View {
                 }
             }
         }
-        // P0-1：24Hz 平滑吐字节流（减少 60-80% UIKit 自撑高失效），切掉同步重入 onStreamingTick
+        // P1：60fps 丝滑流式吐字（低电量模式降 30fps），配合 O(1) UTF-8 偏移推进
         .background {
-            TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: !bubble.needsPacingTick)) { timeline in
+            let interval = ProcessInfo.processInfo.isLowPowerModeEnabled ? (1.0 / 30.0) : (1.0 / 60.0)
+            TimelineView(.animation(minimumInterval: interval, paused: !bubble.needsPacingTick)) { timeline in
                 Color.clear
                     .onChange(of: timeline.date) { _, now in
                         bubble.advancePacing(at: now)

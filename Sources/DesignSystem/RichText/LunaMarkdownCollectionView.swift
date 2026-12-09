@@ -182,6 +182,8 @@ struct LunaMarkdownCollectionView: UIViewRepresentable {
         private var lastScrollNonce: Int = -1
         private var measuredHeights: [Int: CGFloat] = [:]
         private var pendingScrollRefineTask: Task<Void, Never>?
+        private var isApplyingSnapshot: Bool = false
+        private var pendingApply: (UUID, LunaPrecomputedMarkdownDocument, Int?, LunaMarkdownScrollCommand?)? = nil
 
         func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
             guard let itemKey = dataSource?.itemIdentifier(for: indexPath),
@@ -196,6 +198,11 @@ struct LunaMarkdownCollectionView: UIViewRepresentable {
             highlightedBlockId: Int?,
             scrollCommand: LunaMarkdownScrollCommand?
         ) {
+            if isApplyingSnapshot {
+                pendingApply = (documentId, document, highlightedBlockId, scrollCommand)
+                return
+            }
+
             let docChanged = self.documentId != documentId
             let prevHighlight = self.highlightedBlockId
             let revisionChanged = self.appliedRevision != document.revision
@@ -203,6 +210,28 @@ struct LunaMarkdownCollectionView: UIViewRepresentable {
             self.documentId = documentId
             self.document = document
             self.highlightedBlockId = highlightedBlockId
+
+            let pendingCmd: LunaMarkdownScrollCommand? = {
+                if let cmd = scrollCommand, cmd.nonce != lastScrollNonce {
+                    lastScrollNonce = cmd.nonce
+                    return cmd
+                }
+                return nil
+            }()
+
+            let finishApply: () -> Void = { [weak self] in
+                guard let self else { return }
+                self.isApplyingSnapshot = false
+                if let cmd = pendingCmd {
+                    self.performTwoPhaseScroll(toBlockId: cmd.blockId, inDocumentId: documentId)
+                }
+                if let next = self.pendingApply {
+                    self.pendingApply = nil
+                    DispatchQueue.main.async { [weak self] in
+                        self?.apply(documentId: next.0, document: next.1, highlightedBlockId: next.2, scrollCommand: next.3)
+                    }
+                }
+            }
 
             let newKeys = document.blocks.map { BlockItemKey(documentId: documentId, blockId: $0.id) }
             if docChanged || newKeys != appliedItemKeys {
@@ -221,87 +250,92 @@ struct LunaMarkdownCollectionView: UIViewRepresentable {
                 var snapshot = NSDiffableDataSourceSnapshot<Int, BlockItemKey>()
                 snapshot.appendSections([0])
                 snapshot.appendItems(newKeys, toSection: 0)
-                dataSource?.apply(snapshot, animatingDifferences: false)
-
-                if docChanged, let cv = collectionView {
-                    let topOffset = CGPoint(x: 0, y: -cv.adjustedContentInset.top)
-                    cv.setContentOffset(topOffset, animated: false)
-                }
-            } else if revisionChanged {
-                self.appliedRevision = document.revision
-                // 后台补算完剩余块后仅对可见 Cell 刷新配置，零闪烁不重排
-                if let cv = collectionView, let ds = dataSource {
-                    let visibleKeys = cv.indexPathsForVisibleItems.compactMap { ds.itemIdentifier(for: $0) }
-                    if !visibleKeys.isEmpty {
-                        var snapshot = ds.snapshot()
-                        snapshot.reconfigureItems(visibleKeys)
-                        ds.apply(snapshot, animatingDifferences: false)
+                isApplyingSnapshot = true
+                dataSource?.apply(snapshot, animatingDifferences: false) { [weak self] in
+                    if docChanged, let cv = self?.collectionView {
+                        DispatchQueue.main.async {
+                            let topOffset = CGPoint(x: 0, y: -cv.adjustedContentInset.top)
+                            cv.setContentOffset(topOffset, animated: false)
+                        }
                     }
+                    finishApply()
                 }
+                return
             }
 
+            var toReconfigure: [BlockItemKey] = []
+            if revisionChanged, let cv = collectionView, let ds = dataSource {
+                self.appliedRevision = document.revision
+                toReconfigure.append(contentsOf: cv.indexPathsForVisibleItems.compactMap { ds.itemIdentifier(for: $0) })
+            }
             if !docChanged, prevHighlight != highlightedBlockId, let ds = dataSource {
                 let currentSnapshot = ds.snapshot()
-                var toReconfigure: [BlockItemKey] = []
                 if let prev = prevHighlight {
                     let key = BlockItemKey(documentId: documentId, blockId: prev)
-                    if currentSnapshot.indexOfItem(key) != nil { toReconfigure.append(key) }
+                    if currentSnapshot.indexOfItem(key) != nil && !toReconfigure.contains(key) { toReconfigure.append(key) }
                 }
                 if let next = highlightedBlockId, next != prevHighlight {
                     let key = BlockItemKey(documentId: documentId, blockId: next)
-                    if currentSnapshot.indexOfItem(key) != nil { toReconfigure.append(key) }
-                }
-                if !toReconfigure.isEmpty {
-                    var snapshot = currentSnapshot
-                    snapshot.reconfigureItems(toReconfigure)
-                    ds.apply(snapshot, animatingDifferences: false)
+                    if currentSnapshot.indexOfItem(key) != nil && !toReconfigure.contains(key) { toReconfigure.append(key) }
                 }
             }
 
-            if let cmd = scrollCommand, cmd.nonce != lastScrollNonce {
-                lastScrollNonce = cmd.nonce
-                performTwoPhaseScroll(toBlockId: cmd.blockId, inDocumentId: documentId)
+            if !toReconfigure.isEmpty, let ds = dataSource {
+                var snapshot = ds.snapshot()
+                let valid = toReconfigure.filter { snapshot.indexOfItem($0) != nil }
+                if !valid.isEmpty {
+                    snapshot.reconfigureItems(valid)
+                    isApplyingSnapshot = true
+                    ds.apply(snapshot, animatingDifferences: false) {
+                        finishApply()
+                    }
+                    return
+                }
             }
+            finishApply()
         }
 
         /// 先基于实测高度缓存 + 确定性高度估算器快速初定位，再在目录 Sheet 关闭与真实测高完成后二次对齐 `.top`，消除长文档跳转错位。
         private func performTwoPhaseScroll(toBlockId blockId: Int, inDocumentId targetDocId: UUID) {
             let targetKey = BlockItemKey(documentId: targetDocId, blockId: blockId)
-            guard let ds = dataSource,
-                  let indexPath = ds.indexPath(for: targetKey),
-                  let cv = collectionView,
-                  let doc = document else { return }
-
-            let usableWidth = min(760, max(240, cv.bounds.width - 36))
-            var estimatedY: CGFloat = 14 - cv.adjustedContentInset.top
-            for block in doc.blocks {
-                if block.id == blockId { break }
-                let h = measuredHeights[block.id] ?? LunaMarkdownBlockHeightEstimator.estimatedHeight(for: block, contentWidth: usableWidth)
-                estimatedY += h + 11
-            }
-            let minOffsetY = -cv.adjustedContentInset.top
-            let maxOffsetY = max(minOffsetY, cv.contentSize.height - cv.bounds.height + cv.adjustedContentInset.bottom)
-            if maxOffsetY > minOffsetY {
-                let clampedY = min(max(minOffsetY, estimatedY), maxOffsetY)
-                cv.setContentOffset(CGPoint(x: 0, y: clampedY), animated: false)
-                cv.layoutIfNeeded()
-            }
-
-            cv.scrollToItem(at: indexPath, at: .top, animated: false)
-            cv.layoutIfNeeded()
-
             pendingScrollRefineTask?.cancel()
-            pendingScrollRefineTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(180))
-                guard !Task.isCancelled,
-                      let self,
+            DispatchQueue.main.async { [weak self] in
+                guard let self,
                       self.documentId == targetDocId,
-                      let cv = self.collectionView,
-                      !cv.isTracking && !cv.isDragging,
                       let ds = self.dataSource,
-                      let refinedIndexPath = ds.indexPath(for: targetKey) else { return }
-                cv.layoutIfNeeded()
-                cv.scrollToItem(at: refinedIndexPath, at: .top, animated: true)
+                      let indexPath = ds.indexPath(for: targetKey),
+                      let cv = self.collectionView,
+                      cv.window != nil,
+                      let doc = self.document else { return }
+
+                let usableWidth = min(760, max(240, cv.bounds.width - 36))
+                var estimatedY: CGFloat = 14 - cv.adjustedContentInset.top
+                for block in doc.blocks {
+                    if block.id == blockId { break }
+                    let h = self.measuredHeights[block.id] ?? LunaMarkdownBlockHeightEstimator.estimatedHeight(for: block, contentWidth: usableWidth)
+                    estimatedY += h + 11
+                }
+                let minOffsetY = -cv.adjustedContentInset.top
+                let maxOffsetY = max(minOffsetY, cv.contentSize.height - cv.bounds.height + cv.adjustedContentInset.bottom)
+                if maxOffsetY > minOffsetY {
+                    let clampedY = min(max(minOffsetY, estimatedY), maxOffsetY)
+                    cv.setContentOffset(CGPoint(x: 0, y: clampedY), animated: false)
+                }
+
+                cv.scrollToItem(at: indexPath, at: .top, animated: false)
+
+                self.pendingScrollRefineTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(180))
+                    guard !Task.isCancelled,
+                          let self,
+                          self.documentId == targetDocId,
+                          let cv = self.collectionView,
+                          cv.window != nil,
+                          !cv.isTracking && !cv.isDragging,
+                          let ds = self.dataSource,
+                          let refinedIndexPath = ds.indexPath(for: targetKey) else { return }
+                    cv.scrollToItem(at: refinedIndexPath, at: .top, animated: true)
+                }
             }
         }
     }

@@ -340,6 +340,9 @@ public final class LunaMausBotStore {
 
     struct TrackedActiveTask { let botId, botName, threadId, taskTitle: String; let isPrimary: Bool; let startedAt: Date; var didNotifyNeedsInput = false }
     @ObservationIgnored var trackedActiveTasks: [String: TrackedActiveTask] = [:]; @ObservationIgnored var hasPrimedTaskTracker = false
+    @ObservationIgnored let outboxQueue = LunaThreadOutboxQueue()
+    @ObservationIgnored var threadLRUOrder: [String] = []
+    static let maxCachedThreadsInMemory = 12
 
     public var messagesByThread: [String: [LunaMausMessage]] { chat._messagesByThread }
     public var boardSummaryByThread: [String: LunaMausBoardSummary] { chat._boardSummaryByThread }
@@ -351,6 +354,7 @@ public final class LunaMausBotStore {
 
     public func threadState(for threadId: String) -> LunaMausThreadState {
         let key = threadId.isEmpty ? "_empty_" : threadId
+        touchThreadLRU(key)
         if let existing = threadStates[key] { return existing }
         let s = LunaMausThreadState(threadId: key)
         if let m = _messagesByThread[key] {
@@ -360,7 +364,49 @@ public final class LunaMausBotStore {
         if let b = _boardSummaryByThread[key] { s.setBoardSummary(b) }
         if let j = _jobByThread[key] { s.setJob(j) }
         s.isLoading = _loadingThreadIds.contains(key); s.isSending = _sendingThreadIds.contains(key)
-        threadStates[key] = s; return s
+        threadStates[key] = s
+        evictInactiveThreadsIfNeeded(keeping: key)
+        return s
+    }
+
+    func touchThreadLRU(_ threadId: String) {
+        guard !threadId.isEmpty, threadId != "_empty_" else { return }
+        if let idx = threadLRUOrder.firstIndex(of: threadId) {
+            if idx != threadLRUOrder.count - 1 {
+                threadLRUOrder.remove(at: idx)
+                threadLRUOrder.append(threadId)
+            }
+        } else {
+            threadLRUOrder.append(threadId)
+        }
+    }
+
+    /// P1 内存治理：常驻内存最多保留最近 12 个活跃线程的消息与状态，其余仅留磁盘 ChatLocalCache 按需 5ms 热载，防 Jetsam 强杀。
+    func evictInactiveThreadsIfNeeded(keeping protectedThreadId: String? = nil) {
+        guard threadLRUOrder.count > Self.maxCachedThreadsInMemory else { return }
+        var protected: Set<String> = ["_empty_"]
+        if let protectedThreadId, !protectedThreadId.isEmpty { protected.insert(protectedThreadId) }
+        if let activeSSE = activeThreadIdForSSE, !activeSSE.isEmpty { protected.insert(activeSSE) }
+        if let primaryTid = primaryBot?.activeThreadId, !primaryTid.isEmpty { protected.insert(primaryTid) }
+
+        var idx = 0
+        while threadLRUOrder.count > Self.maxCachedThreadsInMemory && idx < threadLRUOrder.count {
+            let candidate = threadLRUOrder[idx]
+            if protected.contains(candidate)
+                || _loadingThreadIds.contains(candidate)
+                || outboxQueue.pendingCount(for: candidate) > 0
+                || threadStates[candidate]?.activeStreamBubble.isActive == true
+                || !(threadStates[candidate]?.outboundStatesByMessageId.isEmpty ?? true) {
+                idx += 1
+                continue
+            }
+            threadLRUOrder.remove(at: idx)
+            threadStates.removeValue(forKey: candidate)
+            _messagesByThread.removeValue(forKey: candidate)
+            _precomputedFilterByThread.removeValue(forKey: candidate)
+            _boardSummaryByThread.removeValue(forKey: candidate)
+            _jobByThread.removeValue(forKey: candidate)
+        }
     }
 
     public func pendingWidgets(for threadId: String) -> [LunaMausMessage] {
@@ -375,8 +421,11 @@ public final class LunaMausBotStore {
         streamIdleSealTasks.removeAll()
         _messagesByThread.removeAll(); _precomputedFilterByThread.removeAll(); pendingWidgetsByThread.removeAll(); pendingWidgetsVersion &+= 1
         _boardSummaryByThread.removeAll(); _jobByThread.removeAll(); _loadingThreadIds.removeAll(); _sendingThreadIds.removeAll()
+        outboxQueue.resetAll()
+        threadLRUOrder.removeAll()
         for s in threadStates.values {
             s.activeStreamBubble.reset(); s.setMessages([]); s.setBoardSummary(nil); s.setJob(nil); s.clearLiveActivity(); s.isLoading = false; s.isSending = false
+            s.outboundStatesByMessageId.removeAll()
             s.hasMoreHistory = true
             s.isLoadingOlderHistory = false
             s.hasLoadedOlderHistory = false

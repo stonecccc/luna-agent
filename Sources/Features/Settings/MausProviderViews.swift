@@ -100,7 +100,7 @@ public struct LunaQuickModelPickerSheet: View {
         NavigationStack {
             List {
                 Section {
-                    Picker("来源类型", selection: $selectedSourceType) { Text("登录账号").tag(LunaModelSourceType.account); Text("API").tag(LunaModelSourceType.api) }
+                    Picker("来源类型", selection: $selectedSourceType) { Text("登录账号").tag(LunaModelSourceType.account); Text("中转密钥").tag(LunaModelSourceType.api) }
                         .pickerStyle(.segmented).listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0)).listRowBackground(Color.clear)
                 }
                 if let err = errorMessage, !err.isEmpty {

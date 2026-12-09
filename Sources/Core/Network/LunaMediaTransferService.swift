@@ -875,6 +875,7 @@ final class LunaRangeChunkStreamDelegate: NSObject, URLSessionDataDelegate, @unc
     private var etag: String?
     private var contentType: String?
     private var pendingError: Error?
+    private var pendingResult: Result<Outcome, Error>?
     private var finished = false
 
     init(
@@ -900,6 +901,17 @@ final class LunaRangeChunkStreamDelegate: NSObject, URLSessionDataDelegate, @unc
 
     func attach(continuation: CheckedContinuation<Outcome, Error>) {
         lock.lock()
+        if finished, let result = pendingResult {
+            pendingResult = nil
+            lock.unlock()
+            switch result {
+            case .success(let outcome):
+                continuation.resume(returning: outcome)
+            case .failure(let err):
+                continuation.resume(throwing: err)
+            }
+            return
+        }
         self.continuation = continuation
         lock.unlock()
     }
@@ -922,12 +934,16 @@ final class LunaRangeChunkStreamDelegate: NSObject, URLSessionDataDelegate, @unc
         closeHandleLocked()
         let cont = continuation
         continuation = nil
+        if cont == nil {
+            pendingResult = result
+        }
         lock.unlock()
+        guard let cont else { return }
         switch result {
         case .success(let outcome):
-            cont?.resume(returning: outcome)
+            cont.resume(returning: outcome)
         case .failure(let err):
-            cont?.resume(throwing: err)
+            cont.resume(throwing: err)
         }
     }
 

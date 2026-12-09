@@ -52,7 +52,11 @@ struct MacChatCanvasView: View {
         self.initialThreadId = threadId
         self.showsToolbar = showsToolbar
         self.onOpenBoardTask = onOpenBoardTask
-        let resolvedTid = (threadId?.isEmpty == false ? threadId! : bot.activeThreadId)
+        let resolvedTid = LunaMacThreadSelectionPolicy.resolveThreadId(
+            for: bot,
+            requestedThreadId: threadId,
+            currentSelectedThreadId: nil
+        )
         self._selectedThreadId = State(initialValue: resolvedTid)
     }
 
@@ -61,7 +65,7 @@ struct MacChatCanvasView: View {
     }
 
     private var currentThreadId: String {
-        selectedThreadId.isEmpty ? bot.activeThreadId : selectedThreadId
+        selectedThreadId.isEmpty ? LunaMacThreadSelectionPolicy.preferredLatestThreadId(for: bot) : selectedThreadId
     }
 
     private var currentTask: LunaMausTask? {
@@ -217,7 +221,7 @@ struct MacChatCanvasView: View {
                 }
 
                 MacFloatingComposerDock(
-                    placeholder: "给 \(botDisplayName) 发消息…",
+                    placeholder: isThreadBusy ? "\(botDisplayName)正在忙，随时可以直接发新消息插话…" : "给 \(botDisplayName) 发消息…",
                     isBusy: isThreadBusy,
                     isSending: threadState.isSending,
                     focusRequestToken: composerFocusToken,
@@ -271,20 +275,24 @@ struct MacChatCanvasView: View {
             composerFocusToken &+= 1
         }
         .onChange(of: router.primaryNavigationNonce) { _, _ in
-            if isPrimaryBot, let tid = router.pendingPrimaryThreadId, !tid.isEmpty {
-                selectedThreadId = tid
-            } else if isPrimaryBot {
-                selectedThreadId = bot.activeThreadId
-            }
+            guard isPrimaryBot else { return }
+            let nextTid = LunaMacThreadSelectionPolicy.resolveThreadId(
+                for: bot,
+                requestedThreadId: router.pendingPrimaryThreadId,
+                currentSelectedThreadId: router.pendingPrimaryThreadId == nil ? nil : selectedThreadId
+            )
+            selectedThreadId = nextTid
+            router.pendingPrimaryThreadId = nil
         }
         .onChange(of: router.macBotSessionNonce) { _, _ in
-            if router.selectedMacBotId == bot.id {
-                if let tid = router.pendingMacBotThreadId, !tid.isEmpty {
-                    selectedThreadId = tid
-                } else {
-                    selectedThreadId = bot.activeThreadId
-                }
-            }
+            guard router.selectedMacBotId == bot.id else { return }
+            let nextTid = LunaMacThreadSelectionPolicy.resolveThreadId(
+                for: bot,
+                requestedThreadId: router.pendingMacBotThreadId,
+                currentSelectedThreadId: router.pendingMacBotThreadId == nil ? nil : selectedThreadId
+            )
+            selectedThreadId = nextTid
+            router.pendingMacBotThreadId = nil
         }
         .sheet(isPresented: $showModelEditor) {
             LunaMausBotModelEditorSheet(bot: bot) { msg in
@@ -523,12 +531,24 @@ struct MacChatCanvasView: View {
                 )
             )
             .onChange(of: messages.map(\.id)) { _, newIds in
+                let oldTotal = knownMessageIds.count
                 let delta = LunaChatCollectionAnchorPolicy.appendedTailMessageCount(
                     oldMessageIds: knownMessageIds,
                     newMessageIds: newIds
                 )
-                let oldTotal = knownMessageIds.count
+                let isInitialHydration = (oldTotal == 0 && !newIds.isEmpty)
                 knownMessageIds = newIds
+
+                if isInitialHydration && focusState == .followingBottom {
+                    programmaticScrollUntil = Date().addingTimeInterval(0.35)
+                    proxy.scrollTo("mac-chat-bottom-anchor", anchor: .bottom)
+                    DispatchQueue.main.async {
+                        guard focusState == .followingBottom, !isUserScrolling else { return }
+                        programmaticScrollUntil = Date().addingTimeInterval(0.25)
+                        proxy.scrollTo("mac-chat-bottom-anchor", anchor: .bottom)
+                    }
+                    return
+                }
 
                 guard delta > 0 else { return }
                 if focusState != .followingBottom {

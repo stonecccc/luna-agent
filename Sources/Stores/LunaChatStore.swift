@@ -3,6 +3,162 @@ import Observation
 import OSLog
 import SwiftUI
 
+// MARK: - 非阻塞发件箱状态机与 202 响应解析（跨平台可单测）
+
+public enum LunaOutboundDeliveryState: Equatable, Hashable, Sendable {
+    case sending
+    case steered
+    case queued(queueId: String)
+    case failed(reason: String)
+
+    /// 凡处于 sending / queued / failed 的本地乐观气泡，不受 45s 过期清理限制，永不被吞。
+    public var preventsExpiryCleanup: Bool {
+        switch self {
+        case .sending, .queued, .failed:
+            return true
+        case .steered:
+            return false
+        }
+    }
+}
+
+public struct LunaOutboundSendResponse: Equatable, Sendable {
+    public let ok: Bool
+    public let steered: Bool
+    public let queued: Bool
+    public let queueId: String?
+    public let serverMessageId: String?
+
+    public init(ok: Bool, steered: Bool, queued: Bool, queueId: String?, serverMessageId: String?) {
+        self.ok = ok
+        self.steered = steered
+        self.queued = queued
+        self.queueId = queueId
+        self.serverMessageId = serverMessageId
+    }
+
+    public static func parse(data: Data) -> LunaOutboundSendResponse {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return LunaOutboundSendResponse(ok: true, steered: false, queued: false, queueId: nil, serverMessageId: nil)
+        }
+        let ok = (obj["ok"] as? Bool) ?? true
+        let steered = (obj["steered"] as? Bool) ?? false
+        let queued = (obj["queued"] as? Bool) ?? false
+        let queueId = (obj["queueId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let msgObj = obj["message"] as? [String: Any]
+        let serverMessageId = (msgObj?["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return LunaOutboundSendResponse(
+            ok: ok,
+            steered: steered,
+            queued: queued,
+            queueId: (queueId?.isEmpty == false) ? queueId : nil,
+            serverMessageId: (serverMessageId?.isEmpty == false) ? serverMessageId : nil
+        )
+    }
+
+    public func resolvedDeliveryState() -> LunaOutboundDeliveryState? {
+        if queued, let qid = queueId, !qid.isEmpty {
+            return .queued(queueId: qid)
+        }
+        if steered {
+            return .steered
+        }
+        return nil
+    }
+}
+
+public struct LunaOutboundQueueEntry: Identifiable, Sendable {
+    public let id: String               // sendId (UUID)，幂等去重键
+    public let localMessageId: String   // "local-\(sendId)"
+    public let botId: String
+    public let threadId: String
+    public let finalText: String
+    public let uploadedAttachments: [LunaUploadedAttachment]
+    public let clientContextJSON: Data?
+
+    public init(
+        sendId: String,
+        botId: String,
+        threadId: String,
+        finalText: String,
+        uploadedAttachments: [LunaUploadedAttachment],
+        clientContextJSON: Data? = nil
+    ) {
+        self.id = sendId
+        self.localMessageId = "local-\(sendId)"
+        self.botId = botId
+        self.threadId = threadId
+        self.finalText = finalText
+        self.uploadedAttachments = uploadedAttachments
+        self.clientContextJSON = clientContextJSON
+    }
+}
+
+/// 按 threadId 隔离的非阻塞保序发件箱：0ms 乐观入队，后台串行按序投递，绝不锁输入框，支持同 sendId 幂等重试。
+@MainActor
+public final class LunaThreadOutboxQueue {
+    private var pendingByThread: [String: [LunaOutboundQueueEntry]] = [:]
+    private var runningThreads: Set<String> = []
+    private var failedEntriesByLocalId: [String: LunaOutboundQueueEntry] = [:]
+
+    public init() {}
+
+    public func enqueue(
+        _ entry: LunaOutboundQueueEntry,
+        deliver: @escaping @MainActor (LunaOutboundQueueEntry) async -> Bool
+    ) {
+        failedEntriesByLocalId.removeValue(forKey: entry.localMessageId)
+        pendingByThread[entry.threadId, default: []].append(entry)
+        drainIfNeeded(threadId: entry.threadId, deliver: deliver)
+    }
+
+    public func recordFailed(_ entry: LunaOutboundQueueEntry) {
+        failedEntriesByLocalId[entry.localMessageId] = entry
+    }
+
+    public func failedEntry(forLocalMessageId localId: String) -> LunaOutboundQueueEntry? {
+        failedEntriesByLocalId[localId]
+    }
+
+    public func removeFailedEntry(forLocalMessageId localId: String) {
+        failedEntriesByLocalId.removeValue(forKey: localId)
+    }
+
+    public func pendingCount(for threadId: String) -> Int {
+        pendingByThread[threadId]?.count ?? 0
+    }
+
+    public func resetAll() {
+        pendingByThread.removeAll()
+        runningThreads.removeAll()
+        failedEntriesByLocalId.removeAll()
+    }
+
+    private func drainIfNeeded(
+        threadId: String,
+        deliver: @escaping @MainActor (LunaOutboundQueueEntry) async -> Bool
+    ) {
+        guard !runningThreads.contains(threadId) else { return }
+        runningThreads.insert(threadId)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.runningThreads.remove(threadId) }
+            while var queue = self.pendingByThread[threadId], !queue.isEmpty {
+                let next = queue.removeFirst()
+                if queue.isEmpty {
+                    self.pendingByThread.removeValue(forKey: threadId)
+                } else {
+                    self.pendingByThread[threadId] = queue
+                }
+                let ok = await deliver(next)
+                if !ok {
+                    self.failedEntriesByLocalId[next.localMessageId] = next
+                }
+            }
+        }
+    }
+}
+
 public struct LunaPendingUploadItemStatus: Identifiable, Equatable, Sendable {
     public enum Phase: Equatable, Sendable {
         case waiting, uploaded
@@ -63,6 +219,8 @@ public final class LunaActiveStreamBubbleState {
     @ObservationIgnored private var lastAllowPureEnglish: Bool = false
     @ObservationIgnored private var lastPacingDate: Date? = nil
     @ObservationIgnored private var pacingFractionalCarry: Double = 0
+    @ObservationIgnored private var displayedUTF8Offset: Int = 0
+    @ObservationIgnored private var isDisplayedPrefixSynced: Bool = true
 
     public init() {}
 
@@ -129,6 +287,8 @@ public final class LunaActiveStreamBubbleState {
             self.lastRevealCount = 0
             self.lastPacingDate = nil
             self.pacingFractionalCarry = 0
+            self.displayedUTF8Offset = 0
+            self.isDisplayedPrefixSynced = true
         }
 
         updateCleanedTarget(allowPureEnglish: allowPureEnglish)
@@ -140,7 +300,7 @@ public final class LunaActiveStreamBubbleState {
         syncNeedsPacingTick()
     }
 
-    /// 60/120Hz 帧同步推进视觉吐字（由 TimelineView 在屏幕刷新时调用）
+    /// 60/120Hz 帧同步推进视觉吐字（O(1) UTF-8 偏移推进，避免万字长文每帧重扫前缀）
     public func advancePacing(at now: Date) {
         guard isActive, displayedCleanedText != cleanedTargetText else {
             lastPacingDate = nil
@@ -148,17 +308,17 @@ public final class LunaActiveStreamBubbleState {
             syncNeedsPacingTick()
             return
         }
-        let dt = lastPacingDate.map { now.timeIntervalSince($0) } ?? (1.0 / 24.0)
+        let dt = lastPacingDate.map { now.timeIntervalSince($0) } ?? (1.0 / 60.0)
         lastPacingDate = now
 
-        guard cleanedTargetText.utf8.starts(with: displayedCleanedText.utf8) else {
+        let utf8 = cleanedTargetText.utf8
+        guard isDisplayedPrefixSynced,
+              displayedUTF8Offset >= 0,
+              displayedUTF8Offset <= utf8.count else {
             snapDisplayedToTarget()
             return
         }
-        let startIdx = cleanedTargetText.utf8.index(
-            cleanedTargetText.utf8.startIndex,
-            offsetBy: displayedCleanedText.utf8.count
-        )
+        let startIdx = utf8.index(utf8.startIndex, offsetBy: displayedUTF8Offset)
         let backlog = cleanedTargetText[startIdx...].count
         let step = LunaStreamPacerPolicy.computeRevealStep(
             backlog: backlog,
@@ -169,11 +329,14 @@ public final class LunaActiveStreamBubbleState {
         let nextEndIdx = cleanedTargetText.index(startIdx, offsetBy: step, limitedBy: cleanedTargetText.endIndex) ?? cleanedTargetText.endIndex
         let nextText = String(cleanedTargetText[..<nextEndIdx])
         if displayedCleanedText != nextText { displayedCleanedText = nextText }
-        let nextCount = nextText.count
-        if displayedCharCount != nextCount { displayedCharCount = nextCount }
+        displayedUTF8Offset = utf8.distance(from: utf8.startIndex, to: nextEndIdx)
+        let nextCount = displayedCharCount + step
+        let clampedCount = min(nextCount, cleanedTargetText.count)
+        if displayedCharCount != clampedCount { displayedCharCount = clampedCount }
         lastRevealCount = step
         lastRevealToken &+= 1
-        if displayedCleanedText == cleanedTargetText {
+        if displayedUTF8Offset >= utf8.count || displayedCleanedText == cleanedTargetText {
+            displayedUTF8Offset = utf8.count
             lastPacingDate = nil
             pacingFractionalCarry = 0
         }
@@ -187,6 +350,8 @@ public final class LunaActiveStreamBubbleState {
     private func snapDisplayedToTarget() {
         let prevCount = displayedCharCount
         if displayedCleanedText != cleanedTargetText { displayedCleanedText = cleanedTargetText }
+        displayedUTF8Offset = cleanedTargetText.utf8.count
+        isDisplayedPrefixSynced = true
         let nextCount = cleanedTargetText.count
         if displayedCharCount != nextCount { displayedCharCount = nextCount }
         lastRevealCount = max(0, displayedCharCount - prevCount)
@@ -203,6 +368,8 @@ public final class LunaActiveStreamBubbleState {
                 displayedCharCount = 0
                 lastRevealCount = 0
             }
+            displayedUTF8Offset = 0
+            isDisplayedPrefixSynced = true
             return
         }
         // 首字立现：刚出现可见文字时立即释放前 2 字，保证首字 0ms 体感延迟
@@ -210,15 +377,20 @@ public final class LunaActiveStreamBubbleState {
             let initialCount = min(2, cleanedTargetText.count)
             let endIdx = cleanedTargetText.index(cleanedTargetText.startIndex, offsetBy: initialCount)
             displayedCleanedText = String(cleanedTargetText[..<endIdx])
+            displayedUTF8Offset = cleanedTargetText.utf8.distance(from: cleanedTargetText.utf8.startIndex, to: endIdx)
+            isDisplayedPrefixSynced = true
             displayedCharCount = initialCount
             lastRevealCount = initialCount
             lastRevealToken &+= 1
             lastPacingDate = Date()
             return
         }
-        // 若噪音清洗导致前缀变化或缩短，立即对齐目标避免越界
-        if !cleanedTargetText.utf8.starts(with: displayedCleanedText.utf8) {
+        // 仅在目标文本变化时校验一次前缀稳定性，后续 60fps 帧推进保持 O(1)
+        if cleanedTargetText.utf8.count < displayedUTF8Offset || !cleanedTargetText.utf8.starts(with: displayedCleanedText.utf8) {
+            isDisplayedPrefixSynced = false
             snapDisplayedToTarget()
+        } else {
+            isDisplayedPrefixSynced = true
         }
     }
 
@@ -341,6 +513,8 @@ public final class LunaActiveStreamBubbleState {
         needsParagraphBreak = false
         stableRawPrefix = ""
         stableCleanedPrefix = ""
+        displayedUTF8Offset = 0
+        isDisplayedPrefixSynced = true
         lastPacingDate = nil
         pacingFractionalCarry = 0
     }
@@ -389,6 +563,7 @@ public final class LunaMausThreadState {
     public var job: LunaMausJobSnapshot? = nil
     public var isLoading = false
     public var isSending = false
+    public var outboundStatesByMessageId: [String: LunaOutboundDeliveryState] = [:]
     public var hasMoreHistory = true
     public var isLoadingOlderHistory = false
     public var hasLoadedOlderHistory = false
@@ -416,6 +591,20 @@ public final class LunaMausThreadState {
     @ObservationIgnored private var cachedLayoutSnapshot: LunaChatLayoutSnapshot? = nil
 
     public init(threadId: String) { self.threadId = threadId }
+
+    public func setOutboundState(_ state: LunaOutboundDeliveryState?, for messageId: String) {
+        if let state {
+            if outboundStatesByMessageId[messageId] != state {
+                outboundStatesByMessageId[messageId] = state
+            }
+        } else {
+            outboundStatesByMessageId.removeValue(forKey: messageId)
+        }
+    }
+
+    public func outboundState(for messageId: String) -> LunaOutboundDeliveryState? {
+        outboundStatesByMessageId[messageId]
+    }
 
     /// 按 (revision, windowSize) 缓存聊天派生布局与语言判定，避免 body 重绘重复扫描。
     public func resolvedChatLayoutSnapshot(windowSize: Int) -> LunaChatLayoutSnapshot {

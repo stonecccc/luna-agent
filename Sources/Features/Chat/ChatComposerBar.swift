@@ -182,7 +182,7 @@ struct LunaChatComposerBar: View {
     private var hasDraftContent: Bool {
         !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingImages.isEmpty || !pendingFiles.isEmpty
     }
-    private var canSend: Bool { hasDraftContent && !isUploading && !isSending }
+    private var canSend: Bool { hasDraftContent }
 
     private var composerButtonSize: CGFloat {
         #if os(macOS)
@@ -340,7 +340,7 @@ struct LunaChatComposerBar: View {
                     .help("实时语音通话")
                 } else {
                     Button(action: sendNow) {
-                        Image(systemName: (isUploading || isSending) ? "hourglass" : "arrow.up")
+                        Image(systemName: "arrow.up")
                             .font(.system(size: composerButtonSize == 36 ? 15.5 : 14, weight: .semibold))
                             .foregroundStyle(canSend ? .white : LunaColors.tertiaryText)
                             .frame(width: composerButtonSize, height: composerButtonSize)
@@ -518,10 +518,9 @@ struct LunaChatComposerBar: View {
         #endif
         composerFocused = false
         draftText = ""; pendingImages = []; pendingFiles = []; pendingQuote = nil
-        isUploading = !imgs.isEmpty || !files.isEmpty
 
+        // 非阻塞发送：立即清空输入框，纯文字与附件上传在后台独立执行，绝不锁死后续输入与连发
         Task {
-            defer { isUploading = false }
             if await onSend(composedText, imgs, files) != nil {
                 if draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { draftText = rawText }
                 if pendingQuote == nil, let quote { pendingQuote = quote }
@@ -607,4 +606,90 @@ struct LunaChatComposerBar: View {
         return true
     }
     #endif
+}
+
+// MARK: - 乐观气泡投递状态微胶囊（已插话 / 排队中·立刻插队·撤回 / 没发出去·重试）
+
+struct LunaOutboundStatusBadgeView: View {
+    let botId: String
+    let threadId: String
+    let messageId: String
+
+    private var maus = LunaMausBotStore.shared
+    private var deliveryState: LunaOutboundDeliveryState? {
+        maus.threadState(for: threadId).outboundState(for: messageId)
+    }
+
+    var body: some View {
+        if let state = deliveryState {
+            HStack(spacing: 6) {
+                switch state {
+                case .sending:
+                    Text("发送中…")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(LunaColors.tertiaryText)
+                case .steered:
+                    Label("已插话", systemImage: "bolt.fill")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(LunaColors.accent)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(LunaColors.accent.opacity(0.12), in: Capsule())
+                case .queued(let queueId):
+                    HStack(spacing: 6) {
+                        Label("已接住 · 排队中", systemImage: "clock.badge.checkmark")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(LunaColors.secondaryText)
+                        Button("立刻插队") {
+                            Task {
+                                await maus.steerQueuedMessage(
+                                    botId: botId,
+                                    threadId: threadId,
+                                    localMessageId: messageId,
+                                    queueId: queueId
+                                )
+                            }
+                        }
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(LunaColors.accent)
+                        .buttonStyle(.plain)
+                        Button("撤回") {
+                            Task {
+                                await maus.cancelQueuedMessage(
+                                    botId: botId,
+                                    threadId: threadId,
+                                    localMessageId: messageId,
+                                    queueId: queueId
+                                )
+                            }
+                        }
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(LunaColors.tertiaryText)
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(LunaColors.surfaceElevated.opacity(0.9), in: Capsule())
+                case .failed:
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(LunaColors.danger)
+                        Text("没发出去")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(LunaColors.danger)
+                        Button("重试") {
+                            maus.retryFailedOutboxMessage(threadId: threadId, localMessageId: messageId)
+                        }
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(LunaColors.accent)
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(LunaColors.danger.opacity(0.10), in: Capsule())
+                }
+            }
+        }
+    }
 }

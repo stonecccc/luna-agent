@@ -513,12 +513,12 @@ private struct LunaFullScreenVideoSheet: View {
 /// 彻底规避 UIHostingConfiguration（UICollectionViewCell）内嵌 UIViewControllerRepresentable 触发系统黄底红禁止符的限制。
 private final class LunaPlayerLayerHostUIView: UIView {
     override class var layerClass: AnyClass { AVPlayerLayer.self }
-    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+    var playerLayer: AVPlayerLayer? { layer as? AVPlayerLayer }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .black
-        playerLayer.videoGravity = .resizeAspect
+        playerLayer?.videoGravity = .resizeAspect
     }
 
     required init?(coder: NSCoder) {
@@ -531,14 +531,125 @@ private struct LunaInlineAVPlayerLayerView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> LunaPlayerLayerHostUIView {
         let view = LunaPlayerLayerHostUIView()
-        view.playerLayer.player = player
+        view.playerLayer?.player = player
         return view
     }
 
     func updateUIView(_ uiView: LunaPlayerLayerHostUIView, context: Context) {
-        if uiView.playerLayer.player !== player {
-            uiView.playerLayer.player = player
+        if uiView.playerLayer?.player !== player {
+            uiView.playerLayer?.player = player
         }
+    }
+}
+
+/// 独立引用型 AVPlayer 观察控制器：所有 KVO / Notification / timeObserver 均弱引用回调并在 deinit 强制解绑，杜绝 UICollectionViewCell 复用悬空崩溃。
+@MainActor
+@Observable
+private final class LunaInlinePlayerObserverController {
+    var isPlaying = false
+    var isMuted = false
+    var currentSeconds: Double = 0
+    var durationSeconds: Double = 0
+    var isScrubbing = false
+
+    @ObservationIgnored private var timeObserver: Any? = nil
+    @ObservationIgnored private weak var observedPlayer: AVPlayer? = nil
+    @ObservationIgnored private var itemStatusObservation: NSKeyValueObservation? = nil
+    @ObservationIgnored private var timeControlObservation: NSKeyValueObservation? = nil
+    @ObservationIgnored private var failedToPlayObserver: NSObjectProtocol? = nil
+    @ObservationIgnored private var onPlaybackFailed: (() -> Void)? = nil
+
+    deinit {
+        itemStatusObservation?.invalidate()
+        timeControlObservation?.invalidate()
+        if let obs = failedToPlayObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        if let obs = timeObserver, let p = observedPlayer {
+            p.removeTimeObserver(obs)
+        }
+    }
+
+    func attach(to target: AVPlayer?, onPlaybackFailed: @escaping () -> Void) {
+        if observedPlayer === target && target != nil {
+            self.onPlaybackFailed = onPlaybackFailed
+            return
+        }
+        detach()
+        self.onPlaybackFailed = onPlaybackFailed
+        guard let target else { return }
+        observedPlayer = target
+        isMuted = target.isMuted
+        isPlaying = target.timeControlStatus == .playing
+        currentSeconds = 0
+        durationSeconds = 0
+
+        if let item = target.currentItem {
+            if item.status == .failed {
+                onPlaybackFailed()
+                return
+            }
+            itemStatusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] observedItem, _ in
+                if observedItem.status == .failed {
+                    Task { @MainActor [weak self] in
+                        self?.onPlaybackFailed?()
+                    }
+                }
+            }
+            failedToPlayObserver = NotificationCenter.default.addObserver(
+                forName: .AVPlayerItemFailedToPlayToEndTime,
+                object: item,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.onPlaybackFailed?()
+                }
+            }
+        }
+        timeControlObservation = target.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] observedPlayer, _ in
+            let playingNow = observedPlayer.timeControlStatus == .playing
+            Task { @MainActor [weak self] in
+                guard let self, self.observedPlayer === observedPlayer else { return }
+                self.isPlaying = playingNow
+            }
+        }
+        let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
+        timeObserver = target.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self, weak target] time in
+            Task { @MainActor [weak self, weak target] in
+                guard let self, let target, self.observedPlayer === target,
+                      let item = target.currentItem else { return }
+                if item.status == .failed {
+                    self.onPlaybackFailed?()
+                    return
+                }
+                let dur = CMTimeGetSeconds(item.duration)
+                if dur.isFinite && dur > 0 {
+                    self.durationSeconds = dur
+                }
+                let sec = CMTimeGetSeconds(time)
+                if !self.isScrubbing && sec.isFinite && sec >= 0 {
+                    self.currentSeconds = sec
+                }
+                self.isPlaying = target.timeControlStatus == .playing
+            }
+        }
+    }
+
+    func detach() {
+        itemStatusObservation?.invalidate()
+        itemStatusObservation = nil
+        timeControlObservation?.invalidate()
+        timeControlObservation = nil
+        if let obs = failedToPlayObserver {
+            NotificationCenter.default.removeObserver(obs)
+            failedToPlayObserver = nil
+        }
+        if let obs = timeObserver, let p = observedPlayer {
+            p.removeTimeObserver(obs)
+        }
+        timeObserver = nil
+        observedPlayer = nil
+        onPlaybackFailed = nil
     }
 }
 
@@ -547,17 +658,8 @@ private struct LunaInlineVideoPlaybackStage: View {
     let onTapFullScreen: () -> Void
     let onPlaybackFailed: () -> Void
 
-    @State private var isPlaying = false
-    @State private var isMuted = false
-    @State private var currentSeconds: Double = 0
-    @State private var durationSeconds: Double = 0
-    @State private var isScrubbing = false
+    @State private var observer = LunaInlinePlayerObserverController()
     @State private var showControls = true
-    @State private var timeObserver: Any? = nil
-    @State private var observedPlayer: AVPlayer? = nil
-    @State private var itemStatusObservation: NSKeyValueObservation? = nil
-    @State private var timeControlObservation: NSKeyValueObservation? = nil
-    @State private var failedToPlayObserver: NSObjectProtocol? = nil
 
     var body: some View {
         ZStack {
@@ -569,24 +671,24 @@ private struct LunaInlineVideoPlaybackStage: View {
                     }
                 }
 
-            if showControls || !isPlaying {
+            if showControls || !observer.isPlaying {
                 VStack(spacing: 0) {
                     HStack {
                         Spacer()
                         Button {
                             guard let player else { return }
                             LunaHaptics.selection()
-                            isMuted.toggle()
-                            player.isMuted = isMuted
+                            observer.isMuted.toggle()
+                            player.isMuted = observer.isMuted
                         } label: {
-                            Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            Image(systemName: observer.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.white)
                                 .frame(width: 28, height: 28)
                                 .background(Color.black.opacity(0.55), in: Circle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(isMuted ? "取消静音" : "静音")
+                        .accessibilityLabel(observer.isMuted ? "取消静音" : "静音")
                     }
                     .padding(8)
 
@@ -595,37 +697,37 @@ private struct LunaInlineVideoPlaybackStage: View {
                     Button {
                         togglePlayPause()
                     } label: {
-                        Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                        Image(systemName: observer.isPlaying ? "pause.fill" : "play.fill")
                             .font(.title3.weight(.semibold))
                             .foregroundStyle(.white)
-                            .offset(x: isPlaying ? 0 : 1.5)
+                            .offset(x: observer.isPlaying ? 0 : 1.5)
                             .frame(width: 44, height: 44)
                             .background(Color.black.opacity(0.55), in: Circle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(isPlaying ? "暂停视频" : "播放视频")
+                    .accessibilityLabel(observer.isPlaying ? "暂停视频" : "播放视频")
 
                     Spacer()
 
                     HStack(spacing: 6) {
-                        Text(LunaAttachmentFormatters.formatDuration(currentSeconds))
+                        Text(LunaAttachmentFormatters.formatDuration(observer.currentSeconds))
                             .font(.caption2.weight(.semibold).monospacedDigit())
                             .foregroundStyle(.white)
                         Slider(
                             value: Binding(
-                                get: { durationSeconds > 0 ? min(max(currentSeconds, 0), durationSeconds) : 0 },
+                                get: { observer.durationSeconds > 0 ? min(max(observer.currentSeconds, 0), observer.durationSeconds) : 0 },
                                 set: { newVal in
-                                    currentSeconds = newVal
+                                    observer.currentSeconds = newVal
                                     seek(to: newVal)
                                 }
                             ),
-                            in: 0...max(durationSeconds, 1),
+                            in: 0...max(observer.durationSeconds, 1),
                             onEditingChanged: { editing in
-                                isScrubbing = editing
+                                observer.isScrubbing = editing
                             }
                         )
                         .tint(.white)
-                        Text(LunaAttachmentFormatters.formatDuration(durationSeconds))
+                        Text(LunaAttachmentFormatters.formatDuration(observer.durationSeconds))
                             .font(.caption2.weight(.medium).monospacedDigit())
                             .foregroundStyle(.white.opacity(0.85))
                         Button {
@@ -652,9 +754,11 @@ private struct LunaInlineVideoPlaybackStage: View {
                 }
             }
         }
-        .onAppear { attachObserver(to: player) }
-        .onChange(of: player != nil) { _, _ in attachObserver(to: player) }
-        .onDisappear { detachObserver() }
+        .onAppear { observer.attach(to: player, onPlaybackFailed: onPlaybackFailed) }
+        .onChange(of: player.map(ObjectIdentifier.init)) { _, _ in
+            observer.attach(to: player, onPlaybackFailed: onPlaybackFailed)
+        }
+        .onDisappear { observer.detach() }
     }
 
     private func togglePlayPause() {
@@ -662,14 +766,14 @@ private struct LunaInlineVideoPlaybackStage: View {
         LunaHaptics.light()
         if player.timeControlStatus == .playing {
             player.pause()
-            isPlaying = false
+            observer.isPlaying = false
         } else {
-            if durationSeconds > 0 && currentSeconds >= durationSeconds - 0.15 {
+            if observer.durationSeconds > 0 && observer.currentSeconds >= observer.durationSeconds - 0.15 {
                 player.seek(to: .zero)
-                currentSeconds = 0
+                observer.currentSeconds = 0
             }
             player.play()
-            isPlaying = true
+            observer.isPlaying = true
         }
     }
 
@@ -677,71 +781,6 @@ private struct LunaInlineVideoPlaybackStage: View {
         guard let player else { return }
         let target = CMTime(seconds: seconds, preferredTimescale: 600)
         player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
-    }
-
-    private func attachObserver(to target: AVPlayer?) {
-        detachObserver()
-        guard let target else { return }
-        observedPlayer = target
-        isMuted = target.isMuted
-        isPlaying = target.timeControlStatus == .playing
-        if let item = target.currentItem {
-            if item.status == .failed {
-                onPlaybackFailed()
-                return
-            }
-            itemStatusObservation = item.observe(\.status, options: [.initial, .new]) { observedItem, _ in
-                if observedItem.status == .failed {
-                    Task { @MainActor in onPlaybackFailed() }
-                }
-            }
-            failedToPlayObserver = NotificationCenter.default.addObserver(
-                forName: .AVPlayerItemFailedToPlayToEndTime,
-                object: item,
-                queue: .main
-            ) { _ in
-                Task { @MainActor in onPlaybackFailed() }
-            }
-        }
-        timeControlObservation = target.observe(\.timeControlStatus, options: [.initial, .new]) { observedPlayer, _ in
-            let playingNow = observedPlayer.timeControlStatus == .playing
-            Task { @MainActor in isPlaying = playingNow }
-        }
-        let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
-        timeObserver = target.addPeriodicTimeObserver(forInterval: interval, queue: .main) { time in
-            Task { @MainActor in
-                guard let item = target.currentItem else { return }
-                if item.status == .failed {
-                    onPlaybackFailed()
-                    return
-                }
-                let dur = CMTimeGetSeconds(item.duration)
-                if dur.isFinite && dur > 0 {
-                    durationSeconds = dur
-                }
-                let sec = CMTimeGetSeconds(time)
-                if !isScrubbing && sec.isFinite && sec >= 0 {
-                    currentSeconds = sec
-                }
-                isPlaying = target.timeControlStatus == .playing
-            }
-        }
-    }
-
-    private func detachObserver() {
-        itemStatusObservation?.invalidate()
-        itemStatusObservation = nil
-        timeControlObservation?.invalidate()
-        timeControlObservation = nil
-        if let obs = failedToPlayObserver {
-            NotificationCenter.default.removeObserver(obs)
-            failedToPlayObserver = nil
-        }
-        if let obs = timeObserver, let p = observedPlayer {
-            p.removeTimeObserver(obs)
-        }
-        timeObserver = nil
-        observedPlayer = nil
     }
 }
 

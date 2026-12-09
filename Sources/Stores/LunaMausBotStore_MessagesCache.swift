@@ -27,7 +27,7 @@ extension LunaMausBotStore {
         isLoadingBots = true; defer { isLoadingBots = false }
         let reqStart = Date()
         do {
-            let res = try await APIClient.shared.getDataWithCache(baseURL: reqBaseURL, token: reqToken, path: "/api/bots?messages=0&compact=1", timeout: 18, coalesce: true)
+            let res = try await APIClient.shared.getDataWithCache(baseURL: reqBaseURL, token: reqToken, path: "/api/bots?messages=0&compact=1", timeout: 8, coalesce: true)
             guard reqEpoch == routeEpoch else { return }
             let elapsedMs = max(1, Int(Date().timeIntervalSince(reqStart) * 1000))
             if res.notModified && !bots.isEmpty {
@@ -103,7 +103,7 @@ extension LunaMausBotStore {
                 baseURL: reqBaseURL,
                 token: reqToken,
                 path: queryPath,
-                timeout: 18,
+                timeout: 8,
                 coalesce: !bypassCoalesce,
                 useETagCache: !(bypassETagCache || hasActiveStreamPlaceholder)
             )
@@ -244,13 +244,22 @@ extension LunaMausBotStore {
 
         let nowMs = Date().timeIntervalSince1970 * 1000.0
         let mergedComparables: [LunaOptimisticMessageComparable] = merged.map { Self.optimisticComparable(for: $0) }
+        let activeOutboxStates = threadStates[threadId]?.outboundStatesByMessageId ?? [:]
         for p in existing where p.id.hasPrefix("local-") {
-            let age = nowMs - (p.at ?? 0)
-            guard sendingThreadIds.contains(threadId) || (age >= -5_000 && age < 45_000) else { continue }
             let localComparable = Self.optimisticComparable(for: p)
-            if !LunaOptimisticMessageMatcher.isPersisted(local: localComparable, in: mergedComparables) {
-                merged.append(p)
+            if LunaOptimisticMessageMatcher.isPersisted(local: localComparable, in: mergedComparables) {
+                threadStates[threadId]?.setOutboundState(nil, for: p.id)
+                outboxQueue.removeFailedEntry(forLocalMessageId: p.id)
+                continue
             }
+            let outboxState = activeOutboxStates[p.id]
+            let protectedByOutbox = outboxState?.preventsExpiryCleanup == true
+            let age = nowMs - (p.at ?? 0)
+            guard protectedByOutbox || sendingThreadIds.contains(threadId) || (age >= -5_000 && age < 45_000) else {
+                threadStates[threadId]?.setOutboundState(nil, for: p.id)
+                continue
+            }
+            merged.append(p)
         }
         let serverSnapshots: [LunaStreamMessageSnapshot] = merged.map {
             LunaStreamMessageSnapshot(
@@ -324,7 +333,7 @@ extension LunaMausBotStore {
                     baseURL: baseURL,
                     token: resolvedToken,
                     path: path,
-                    timeout: 18,
+                    timeout: 8,
                     coalesce: true,
                     useETagCache: false
                 )
@@ -651,9 +660,11 @@ extension LunaMausBotStore {
         let optimisticAtts: [LunaMausAttachment]? = uploadedAttachments.isEmpty ? nil : uploadedAttachments.map {
             LunaMausAttachment(kind: $0.kind, path: $0.path, name: $0.name, mime: $0.mime, mimeType: $0.mime, isImage: $0.kind == "image", size: $0.size, url: $0.url, downloadUrl: $0.url, thumbUrl: $0.thumbUrl)
         }
-        setThreadSending(true, for: tid); bumpMessageGeneration(for: tid)
+        let sendId = UUID().uuidString
+        let localId = "local-\(sendId)"
+        bumpMessageGeneration(for: tid)
         let optimistic = LunaMausMessage(
-            id: "local-\(UUID().uuidString)",
+            id: localId,
             at: Date().timeIntervalSince1970 * 1000.0,
             role: "user",
             kind: "text",
@@ -666,30 +677,158 @@ extension LunaMausBotStore {
             digest: nil
         )
         var existing = _messagesByThread[tid] ?? []; existing.append(optimistic)
-        setThreadMessages(existing, for: tid); localCache.saveThreadAsync(threadId: tid, messages: existing, digests: digestsByTurnId)
-        defer { setThreadSending(false, for: tid) }
+        state.setOutboundState(.sending, for: localId)
+        setThreadMessages(existing, for: tid)
+        localCache.saveThreadAsync(threadId: tid, messages: existing, digests: digestsByTurnId)
 
-        var payload: [String: Any] = ["text": finalText, "threadId": tid]
-        if !uploadedAttachments.isEmpty { payload["attachments"] = uploadedAttachments.map { $0.toMessagePayloadDictionary() } }
-        if let clientContext, !clientContext.isEmpty { payload["clientContext"] = clientContext }
+        let contextJSON: Data? = {
+            guard let clientContext, !clientContext.isEmpty else { return nil }
+            return try? JSONSerialization.data(withJSONObject: clientContext)
+        }()
+        let entry = LunaOutboundQueueEntry(
+            sendId: sendId,
+            botId: bot.id,
+            threadId: tid,
+            finalText: finalText,
+            uploadedAttachments: uploadedAttachments,
+            clientContextJSON: contextJSON
+        )
+
+        // P0-2 非阻塞发件箱：0ms 上屏后立即释放输入框，后台按 threadId 串行保序投递，绝不等待 refreshThreadAfterAction
+        outboxQueue.enqueue(entry) { [weak self] queuedEntry in
+            guard let self else { return false }
+            return await self.deliverOutboxEntry(queuedEntry)
+        }
+        return true
+    }
+
+    private func deliverOutboxEntry(_ entry: LunaOutboundQueueEntry) async -> Bool {
+        let tid = entry.threadId
+        let state = threadState(for: tid)
+        state.setOutboundState(.sending, for: entry.localMessageId)
+
+        var payload: [String: Any] = [
+            "text": entry.finalText,
+            "threadId": tid,
+            "sendId": entry.id
+        ]
+        if !entry.uploadedAttachments.isEmpty {
+            payload["attachments"] = entry.uploadedAttachments.map { $0.toMessagePayloadDictionary() }
+        }
+        if let ctxData = entry.clientContextJSON,
+           let ctxObj = try? JSONSerialization.jsonObject(with: ctxData) as? [String: Any],
+           !ctxObj.isEmpty {
+            payload["clientContext"] = ctxObj
+        }
+
         do {
-            let (respData, http) = try await APIClient.shared.send(baseURL: baseURL, token: resolvedToken, path: "/api/bots/\(bot.id)/messages", method: "POST", jsonBody: payload, timeout: 30)
+            let (respData, http) = try await APIClient.shared.send(
+                baseURL: baseURL,
+                token: resolvedToken,
+                path: "/api/bots/\(entry.botId)/messages",
+                method: "POST",
+                jsonBody: payload,
+                timeout: 30
+            )
             guard (200...299).contains(http.statusCode) else {
-                if var list = _messagesByThread[tid] { list.removeAll { $0.id == optimistic.id }; setThreadMessages(list, for: tid) }
-                let err = LunaFriendlyActionTranslator.translateErrorMessage(Self.extractServerError(from: respData), fallback: "消息没发出去，请点下方重试。")
+                let err = LunaFriendlyActionTranslator.translateErrorMessage(
+                    Self.extractServerError(from: respData),
+                    fallback: "消息没发出去，点气泡旁「重试」即可重发。"
+                )
+                state.setOutboundState(.failed(reason: err), for: entry.localMessageId)
                 let startedAt = state.liveActivity?.startedAt
-                lastError = err; state.markLiveFailed(err)
+                lastError = err
+                state.markLiveFailed(err)
                 syncSystemLiveActivity(terminalThreadId: tid, terminalPhase: .failed, terminalSummary: err, terminalStartedAt: startedAt)
                 return false
             }
-            lastError = nil; state.markLiveProcessing(); syncSystemLiveActivity(); await refreshThreadAfterAction(tid); return true
+
+            let parsed = LunaOutboundSendResponse.parse(data: respData)
+            if let deliveryState = parsed.resolvedDeliveryState() {
+                state.setOutboundState(deliveryState, for: entry.localMessageId)
+            } else {
+                state.setOutboundState(nil, for: entry.localMessageId)
+            }
+            outboxQueue.removeFailedEntry(forLocalMessageId: entry.localMessageId)
+            lastError = nil
+            state.markLiveProcessing()
+            syncSystemLiveActivity()
+            // 后台异步静默刷新，绝不阻塞 Outbox 与发送键
+            Task { @MainActor [weak self] in
+                await self?.refreshThreadAfterAction(tid)
+            }
+            return true
         } catch {
-            if var list = _messagesByThread[tid] { list.removeAll { $0.id == optimistic.id }; setThreadMessages(list, for: tid) }
-            let err = (error as? URLError)?.code == .timedOut ? "请求超时，可能网络较慢，请点重试。" : LunaFriendlyActionTranslator.translateErrorMessage(error.localizedDescription, fallback: "发送失败，请检查网络后点重试。")
+            let err = (error as? URLError)?.code == .timedOut
+                ? "网络有点慢，没能送达，点「重试」再发一次。"
+                : LunaFriendlyActionTranslator.translateErrorMessage(error.localizedDescription, fallback: "没连上电脑，点「重试」再发一次。")
+            state.setOutboundState(.failed(reason: err), for: entry.localMessageId)
             let startedAt = state.liveActivity?.startedAt
-            lastError = err; state.markLiveFailed(err)
+            lastError = err
+            state.markLiveFailed(err)
             syncSystemLiveActivity(terminalThreadId: tid, terminalPhase: .failed, terminalSummary: err, terminalStartedAt: startedAt)
             return false
+        }
+    }
+
+    /// 点击失败气泡旁「重试」：复用原 sendId 幂等重发，绝不重复建消息。
+    public func retryFailedOutboxMessage(threadId: String, localMessageId: String) {
+        guard let entry = outboxQueue.failedEntry(forLocalMessageId: localMessageId) else { return }
+        let state = threadState(for: threadId)
+        state.setOutboundState(.sending, for: localMessageId)
+        outboxQueue.enqueue(entry) { [weak self] queuedEntry in
+            guard let self else { return false }
+            return await self.deliverOutboxEntry(queuedEntry)
+        }
+    }
+
+    /// 排队中的消息一键「立刻插队」：调 OpenMausBot /queue/:queueId/steer。
+    public func steerQueuedMessage(botId: String, threadId: String, localMessageId: String, queueId: String) async {
+        guard isConfigured, !botId.isEmpty, !queueId.isEmpty else { return }
+        let state = threadState(for: threadId)
+        do {
+            let (_, http) = try await APIClient.shared.send(
+                baseURL: baseURL,
+                token: resolvedToken,
+                path: "/api/bots/\(botId)/queue/\(queueId)/steer",
+                method: "POST",
+                jsonBody: [:],
+                timeout: 10
+            )
+            if (200...299).contains(http.statusCode) {
+                state.setOutboundState(.steered, for: localMessageId)
+                Task { @MainActor [weak self] in
+                    await self?.refreshThreadAfterAction(threadId)
+                }
+            }
+        } catch {
+            lastError = "暂时没能插队，消息仍在安全排队中。"
+        }
+    }
+
+    /// 排队中的消息一键「撤回」：调 OpenMausBot DELETE /queue/:queueId。
+    public func cancelQueuedMessage(botId: String, threadId: String, localMessageId: String, queueId: String) async {
+        guard isConfigured, !botId.isEmpty, !queueId.isEmpty else { return }
+        let state = threadState(for: threadId)
+        do {
+            let (_, http) = try await APIClient.shared.send(
+                baseURL: baseURL,
+                token: resolvedToken,
+                path: "/api/bots/\(botId)/queue/\(queueId)",
+                method: "DELETE",
+                timeout: 10
+            )
+            if (200...299).contains(http.statusCode) || http.statusCode == 404 {
+                state.setOutboundState(nil, for: localMessageId)
+                outboxQueue.removeFailedEntry(forLocalMessageId: localMessageId)
+                if var list = _messagesByThread[threadId] {
+                    list.removeAll { $0.id == localMessageId }
+                    setThreadMessages(list, for: threadId, allowEmpty: true)
+                    localCache.saveThreadAsync(threadId: threadId, messages: list, digests: digestsByTurnId)
+                }
+            }
+        } catch {
+            lastError = "撤回没成功，请检查网络后再试。"
         }
     }
 
@@ -727,11 +866,10 @@ extension LunaMausBotStore {
             body["widgetAction"] = actionObj
         }
 
-        // 乐观即时切换为「已选」态，避免等网络返回时与整表刷新叠加引发闪屏
+        // 乐观即时切换为「已选」态，绝不锁底部输入框（随时允许边点卡片边发文字）
         let hadPreviousReceipt = LunaWidgetLocalReceiptStore.shared.receipt(for: messageId) != nil
         LunaWidgetLocalReceiptStore.shared.record(messageId: messageId, label: displayLabel, note: cleanRecorded.isEmpty ? nil : cleanRecorded)
-        state.markLiveProcessing(statusText: "已提交「\(displayLabel)」，正在处理…"); syncSystemLiveActivity(); setThreadSending(true, for: tid); bumpMessageGeneration(for: tid)
-        defer { setThreadSending(false, for: tid) }
+        state.markLiveProcessing(statusText: "已提交「\(displayLabel)」，正在处理…"); syncSystemLiveActivity(); bumpMessageGeneration(for: tid)
         do {
             let (respData, http) = try await APIClient.shared.send(baseURL: baseURL, token: resolvedToken, path: "/api/bots/\(bot.id)/messages", method: "POST", jsonBody: body, timeout: 30)
             guard (200...299).contains(http.statusCode) else {
@@ -741,7 +879,7 @@ extension LunaMausBotStore {
                 if let localId = optimisticMsgId, var list = _messagesByThread[tid] {
                     list.removeAll { $0.id == localId }; setThreadMessages(list, for: tid)
                 }
-                let err = LunaFriendlyActionTranslator.translateErrorMessage(Self.extractServerError(from: respData), fallback: http.statusCode == 409 ? "该卡片已提交或已更新，正在为你同步最新状态。" : "提交失败（状态码 \(http.statusCode)），请重试。")
+                let err = LunaFriendlyActionTranslator.translateErrorMessage(Self.extractServerError(from: respData), fallback: http.statusCode == 409 ? "该卡片已提交或已更新，正在为你同步最新状态。" : "这次没提交成功，请点重试。")
                 lastError = err; state.clearLiveActivity()
                 if http.statusCode == 409 { Task { await loadMessages(threadId: tid, bypassCoalesce: true) } }
                 return (false, err)

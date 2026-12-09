@@ -229,11 +229,20 @@ struct MacRootWindowView: View {
             if !maus.isConfigured {
                 unconfiguredDesktopCanvas
             } else if let bot = resolvedBot(for: botId) {
+                let candidateTid: String? = maus.isPrimaryBot(bot)
+                    ? (router.pendingPrimaryThreadId ?? router.pendingMacBotThreadId)
+                    : router.pendingMacBotThreadId
+                let validatedTid: String? = {
+                    guard let tid = candidateTid?.trimmingCharacters(in: .whitespacesAndNewlines),
+                          !tid.isEmpty,
+                          LunaMacThreadSelectionPolicy.ownedThreadIds(for: bot).contains(tid) else {
+                        return nil
+                    }
+                    return tid
+                }()
                 MacChatCanvasView(
                     bot: bot,
-                    threadId: maus.isPrimaryBot(bot)
-                        ? (router.pendingPrimaryThreadId ?? router.pendingMacBotThreadId)
-                        : router.pendingMacBotThreadId,
+                    threadId: validatedTid,
                     showsToolbar: true,
                     onOpenBoardTask: { item in
                         router.openBoardTask(item, store: store)
@@ -355,6 +364,11 @@ struct MacRootWindowView: View {
         case .bot(let botId):
             if !botId.isEmpty && router.selectedMacBotId != botId {
                 router.selectedMacBotId = botId
+                // 侧边栏切换助手时清掉上次跨线程残留，避免误带入其他助手或旧话题的 threadId
+                router.pendingMacBotThreadId = nil
+                if botId == maus.primaryBot?.id {
+                    router.pendingPrimaryThreadId = nil
+                }
             }
             if store.selectedTab != .inbox { store.selectedTab = .inbox }
             if router.selectedTab != .inbox { router.selectedTab = .inbox }

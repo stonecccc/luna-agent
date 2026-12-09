@@ -163,7 +163,7 @@ public final class LunaGeminiLiveSession {
 
         // 启动原生全双工音频引擎（单 AVAudioEngine + 硬件 AEC）
         do {
-            try audioEngine.start()
+            try await audioEngine.start()
             audioEngine.setMuted(false)
         } catch {
             teardownTransportAndAudio()
@@ -208,7 +208,7 @@ public final class LunaGeminiLiveSession {
         }
 
         do {
-            try audioEngine.start()
+            try await audioEngine.start()
             audioEngine.setMuted(false)
         } catch {
             teardownTransportAndAudio()

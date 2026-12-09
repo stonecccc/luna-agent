@@ -138,6 +138,8 @@ struct MacMessageRowView: View {
                     .frame(maxWidth: 520, alignment: .trailing)
             }
 
+            LunaOutboundStatusBadgeView(botId: bot.id, threadId: threadId, messageId: message.id)
+
             hoverActionBar(alignment: .trailing)
         }
         .frame(maxWidth: .infinity, alignment: .trailing)

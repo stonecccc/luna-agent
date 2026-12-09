@@ -86,7 +86,14 @@ final class LunaBottomAnchoredCollectionView: UICollectionView {
         lastBoundsHeight = newHeight
         lastContentHeight = newContentHeight
 
-        guard !isApplyingPrependAdjustment, !isAdjustingBottomOffset, !isTracking, !isDragging, !isDecelerating else { return }
+        guard window != nil,
+              bounds.width > 0,
+              bounds.height > 0,
+              !isApplyingPrependAdjustment,
+              !isAdjustingBottomOffset,
+              !isTracking,
+              !isDragging,
+              !isDecelerating else { return }
 
         if oldHeight > 0,
            let targetY = LunaChatCollectionAnchorPolicy.bottomPinnedOffsetAfterBoundsChange(
@@ -113,7 +120,11 @@ final class LunaBottomAnchoredCollectionView: UICollectionView {
                 applyZeroAnimationBottomOffset(targetY)
             }
         }
-        onLayoutSizeStabilized?()
+        if let stabilized = onLayoutSizeStabilized {
+            DispatchQueue.main.async {
+                stabilized()
+            }
+        }
     }
 
     func applyZeroAnimationBottomOffset(_ targetY: CGFloat) {
@@ -210,6 +221,8 @@ struct LunaChatCollectionView: UIViewRepresentable {
         private var focusState: LunaChatScrollFocusState = .followingBottom
         private var dragStartOffsetY: CGFloat = 0
         private var isTrackingUserDrag: Bool = false
+        private var isApplyingSnapshot: Bool = false
+        private var pendingApplyView: LunaChatCollectionView? = nil
 
         init(parent: LunaChatCollectionView) {
             self.parent = parent
@@ -265,6 +278,11 @@ struct LunaChatCollectionView: UIViewRepresentable {
         func applyUpdate(from view: LunaChatCollectionView, collectionView cv: LunaBottomAnchoredCollectionView, isInitialMake: Bool) {
             view.bridge.pinToBottomHandler = { [weak self] animated in
                 self?.pinToBottomIfPinned(animated: animated)
+            }
+
+            if isApplyingSnapshot {
+                pendingApplyView = view
+                return
             }
 
             let threadSwitched = (currentThreadId != view.threadId)
@@ -325,7 +343,52 @@ struct LunaChatCollectionView: UIViewRepresentable {
                 reportedNearBottom = true
             }
 
-            // 仅在结构或内容签名确实变化时提交 DiffableDataSource 快照
+            let shouldScrollInitialBottom = (threadSwitched || initialHydration || !hasPerformedInitialPin) && !newMessageIds.isEmpty
+            let pendingCmd: LunaChatScrollCommand? = {
+                if let cmd = view.scrollCommand, cmd.nonce != lastCommandNonce {
+                    lastCommandNonce = cmd.nonce
+                    return cmd
+                }
+                return nil
+            }()
+
+            let finishPostApply: () -> Void = { [weak self, weak cv] in
+                guard let self else { return }
+                self.isApplyingSnapshot = false
+                if let cv {
+                    if shouldScrollInitialBottom {
+                        self.hasPerformedInitialPin = true
+                        self.focusState = .followingBottom
+                        cv.isPinnedToBottom = true
+                        self.scrollToBottomDeferred(cv)
+                    } else if appendedNewTail {
+                        let userInteracting = cv.isTracking || cv.isDragging || cv.isDecelerating
+                        if LunaChatCollectionAnchorPolicy.shouldAutoFollowOnTailEvent(
+                            focusState: self.focusState,
+                            isUserInteracting: userInteracting
+                        ), cv.isPinnedToBottom {
+                            self.scrollToBottomDeferred(cv)
+                        } else {
+                            let cb = self.parent.onUnreadBelowDetected
+                            DispatchQueue.main.async {
+                                cb(appendedTailCount)
+                            }
+                        }
+                    }
+                    if let cmd = pendingCmd {
+                        self.executeScrollCommand(cmd, on: cv)
+                    }
+                }
+                if let nextView = self.pendingApplyView, let cv = self.collectionView {
+                    self.pendingApplyView = nil
+                    DispatchQueue.main.async { [weak self, weak cv] in
+                        guard let self, let cv else { return }
+                        self.applyUpdate(from: nextView, collectionView: cv, isInitialMake: false)
+                    }
+                }
+            }
+
+            // 仅在结构或内容签名确实变化时提交 DiffableDataSource 快照（严禁在 updateUIView 同步调用 layoutIfNeeded）
             if structureChanged || !changedIds.isEmpty || isInitialMake {
                 var snapshot = NSDiffableDataSourceSnapshot<Int, LunaChatCollectionItemID>()
                 snapshot.appendSections([0])
@@ -343,67 +406,49 @@ struct LunaChatCollectionView: UIViewRepresentable {
                     }
                 }
 
+                isApplyingSnapshot = true
                 if let anchorId = prependAnchorId {
                     // 只要命中顶部插入更早历史（含 oldAttrs 缺失回退分支），立刻解除贴底锁，防止 layoutSubviews 把视口拽回底部
                     hasPerformedInitialPin = true
                     cv.isPinnedToBottom = false
                     updateNearBottomIfNeeded(false)
                     focusState = .readingHistory
-                    if let anchorIndexPath = dataSource?.indexPath(for: .message(anchorId)),
-                       let oldAttrs = cv.layoutAttributesForItem(at: anchorIndexPath) {
-                        // 上滑加载更早历史：锁定原首条消息相对视口顶部的距离，插入后瞬间补偿偏移，画面纹丝不动
-                        let relativeTop = oldAttrs.frame.minY - cv.contentOffset.y
-                        cv.isApplyingPrependAdjustment = true
-                        UIView.performWithoutAnimation {
-                            dataSource?.apply(snapshot, animatingDifferences: false)
-                            cv.layoutIfNeeded()
-                            if let newIndexPath = dataSource?.indexPath(for: .message(anchorId)),
-                               let newAttrs = cv.layoutAttributesForItem(at: newIndexPath) {
-                                let compensatedY = max(-cv.adjustedContentInset.top, newAttrs.frame.minY - relativeTop)
-                                cv.setContentOffset(CGPoint(x: cv.contentOffset.x, y: compensatedY), animated: false)
+                    let relativeTop: CGFloat? = {
+                        if let anchorIndexPath = dataSource?.indexPath(for: .message(anchorId)),
+                           let oldAttrs = cv.layoutAttributesForItem(at: anchorIndexPath) {
+                            return oldAttrs.frame.minY - cv.contentOffset.y
+                        }
+                        return nil
+                    }()
+                    cv.isApplyingPrependAdjustment = true
+                    UIView.performWithoutAnimation {
+                        dataSource?.apply(snapshot, animatingDifferences: false) { [weak self, weak cv] in
+                            DispatchQueue.main.async {
+                                defer {
+                                    cv?.isApplyingPrependAdjustment = false
+                                    finishPostApply()
+                                }
+                                guard let self, let cv, cv.window != nil else { return }
+                                if let relativeTop,
+                                   let newIndexPath = self.dataSource?.indexPath(for: .message(anchorId)),
+                                   let newAttrs = cv.layoutAttributesForItem(at: newIndexPath) {
+                                    let compensatedY = max(-cv.adjustedContentInset.top, newAttrs.frame.minY - relativeTop)
+                                    cv.setContentOffset(CGPoint(x: cv.contentOffset.x, y: compensatedY), animated: false)
+                                } else if let newIndexPath = self.dataSource?.indexPath(for: .message(anchorId)) {
+                                    cv.scrollToItem(at: newIndexPath, at: .top, animated: false)
+                                }
                             }
                         }
-                        cv.isApplyingPrependAdjustment = false
-                    } else {
-                        cv.isApplyingPrependAdjustment = true
-                        UIView.performWithoutAnimation {
-                            dataSource?.apply(snapshot, animatingDifferences: false)
-                            cv.layoutIfNeeded()
-                            if let newIndexPath = dataSource?.indexPath(for: .message(anchorId)) {
-                                cv.scrollToItem(at: newIndexPath, at: .top, animated: false)
-                            }
-                        }
-                        cv.isApplyingPrependAdjustment = false
                     }
                 } else {
                     UIView.performWithoutAnimation {
-                        dataSource?.apply(snapshot, animatingDifferences: false)
+                        dataSource?.apply(snapshot, animatingDifferences: false) {
+                            finishPostApply()
+                        }
                     }
                 }
-            }
-
-            // 首次进入会话或首屏历史落盘：0ms 立即落底
-            if (threadSwitched || initialHydration || !hasPerformedInitialPin), !newMessageIds.isEmpty {
-                hasPerformedInitialPin = true
-                focusState = .followingBottom
-                cv.isPinnedToBottom = true
-                scrollToBottomImmediate(cv)
-            } else if appendedNewTail {
-                let userInteracting = cv.isTracking || cv.isDragging || cv.isDecelerating
-                if LunaChatCollectionAnchorPolicy.shouldAutoFollowOnTailEvent(
-                    focusState: focusState,
-                    isUserInteracting: userInteracting
-                ), cv.isPinnedToBottom {
-                    scrollToBottomImmediate(cv)
-                } else {
-                    parent.onUnreadBelowDetected(appendedTailCount)
-                }
-            }
-
-            // 响应外部显式滚动指令（如点击「回到底部」或顶部待确认卡片一键跳转定位）
-            if let cmd = view.scrollCommand, cmd.nonce != lastCommandNonce {
-                lastCommandNonce = cmd.nonce
-                executeScrollCommand(cmd, on: cv)
+            } else {
+                finishPostApply()
             }
         }
 
@@ -418,9 +463,11 @@ struct LunaChatCollectionView: UIViewRepresentable {
                 focusState = LunaChatCollectionAnchorPolicy.nextFocusStateOnLocateAnchor()
                 cv.isPinnedToBottom = false
                 updateNearBottomIfNeeded(false)
-                cv.layoutIfNeeded()
-                guard let ip = dataSource?.indexPath(for: targetId) else { return }
-                cv.scrollToItem(at: ip, at: .centeredVertically, animated: animated)
+                DispatchQueue.main.async { [weak self, weak cv] in
+                    guard let self, let cv, cv.window != nil,
+                          let ip = self.dataSource?.indexPath(for: targetId) else { return }
+                    cv.scrollToItem(at: ip, at: .centeredVertically, animated: animated)
+                }
             }
         }
 
@@ -436,7 +483,7 @@ struct LunaChatCollectionView: UIViewRepresentable {
             DispatchQueue.main.async { [weak self, weak cv] in
                 guard let self else { return }
                 self.pendingBottomPinScheduled = false
-                guard let cv, cv.isPinnedToBottom, !cv.isTracking, !cv.isDragging, !cv.isDecelerating else { return }
+                guard let cv, cv.window != nil, cv.isPinnedToBottom, !cv.isTracking, !cv.isDragging, !cv.isDecelerating else { return }
                 let targetY = LunaChatCollectionAnchorPolicy.maxBottomOffsetY(
                     contentHeight: cv.contentSize.height,
                     viewportHeight: cv.bounds.height,
@@ -449,47 +496,40 @@ struct LunaChatCollectionView: UIViewRepresentable {
             }
         }
 
-        private func scrollToBottomImmediate(_ cv: LunaBottomAnchoredCollectionView) {
-            cv.layoutIfNeeded()
-            let targetY = LunaChatCollectionAnchorPolicy.maxBottomOffsetY(
-                contentHeight: cv.contentSize.height,
-                viewportHeight: cv.bounds.height,
-                topInset: cv.adjustedContentInset.top,
-                bottomInset: cv.adjustedContentInset.bottom
-            )
-            if abs(cv.contentOffset.y - targetY) > 0.5 {
-                cv.setContentOffset(CGPoint(x: cv.contentOffset.x, y: targetY), animated: false)
-            }
-            // 首帧自撑高 Cell 测完高度后做一次静默零动画校准（仅在仍贴底且未触屏/惯性滑行时生效）
+        private func scrollToBottomDeferred(_ cv: LunaBottomAnchoredCollectionView) {
+            // 严禁在 updateUIView 周期内同步调用 cv.layoutIfNeeded()，统一推迟到下一 RunLoop 零动画校准
             DispatchQueue.main.async { [weak self, weak cv] in
                 guard let self, let cv,
+                      cv.window != nil,
+                      cv.bounds.height > 0,
                       self.focusState == .followingBottom,
                       cv.isPinnedToBottom,
                       !cv.isTracking, !cv.isDragging, !cv.isDecelerating else { return }
-                cv.layoutIfNeeded()
                 let settledY = LunaChatCollectionAnchorPolicy.maxBottomOffsetY(
                     contentHeight: cv.contentSize.height,
                     viewportHeight: cv.bounds.height,
                     topInset: cv.adjustedContentInset.top,
                     bottomInset: cv.adjustedContentInset.bottom
                 )
-                if settledY - cv.contentOffset.y > 1 {
-                    cv.setContentOffset(CGPoint(x: cv.contentOffset.x, y: settledY), animated: false)
+                if abs(cv.contentOffset.y - settledY) > 0.5 {
+                    cv.applyZeroAnimationBottomOffset(settledY)
                 }
                 self.updateNearBottomIfNeeded(true)
             }
         }
 
         private func scrollToBottom(_ cv: LunaBottomAnchoredCollectionView, animated: Bool) {
-            cv.layoutIfNeeded()
-            let targetY = LunaChatCollectionAnchorPolicy.maxBottomOffsetY(
-                contentHeight: cv.contentSize.height,
-                viewportHeight: cv.bounds.height,
-                topInset: cv.adjustedContentInset.top,
-                bottomInset: cv.adjustedContentInset.bottom
-            )
-            if abs(cv.contentOffset.y - targetY) > 0.5 {
-                cv.setContentOffset(CGPoint(x: cv.contentOffset.x, y: targetY), animated: animated)
+            DispatchQueue.main.async { [weak cv] in
+                guard let cv, cv.window != nil, cv.bounds.height > 0 else { return }
+                let targetY = LunaChatCollectionAnchorPolicy.maxBottomOffsetY(
+                    contentHeight: cv.contentSize.height,
+                    viewportHeight: cv.bounds.height,
+                    topInset: cv.adjustedContentInset.top,
+                    bottomInset: cv.adjustedContentInset.bottom
+                )
+                if abs(cv.contentOffset.y - targetY) > 0.5 {
+                    cv.setContentOffset(CGPoint(x: cv.contentOffset.x, y: targetY), animated: animated)
+                }
             }
         }
 

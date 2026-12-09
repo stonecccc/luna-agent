@@ -377,7 +377,6 @@ extension LunaMausBotChatView {
                             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(LunaColors.separator.opacity(0.45), lineWidth: 0.75))
                         }
                         .buttonStyle(.plain)
-                        .disabled(isComposerLocked)
                     }
                 }
             }
@@ -989,7 +988,7 @@ struct LunaChatMessageRowView: View, Equatable {
 
                     if isFallbackConfirmActive {
                         LunaQuickConfirmFallbackBar(
-                            isDisabled: isSending,
+                            isDisabled: false,
                             sourceText: msg.displayText,
                             onApproveContinue: {
                                 onDismissFallbackConfirm(msg.id)
@@ -1023,6 +1022,9 @@ struct LunaChatMessageRowView: View, Equatable {
                     #endif
                     HStack(alignment: .center, spacing: 8) {
                         if msg.isUser { Spacer(minLength: 12) }
+                        if msg.isUser {
+                            LunaOutboundStatusBadgeView(botId: bot.id, threadId: threadId, messageId: msg.id)
+                        }
                         Text(msg.createdDate.formatted(date: .omitted, time: .shortened))
                             .font(LunaTypography.microMono)
                             .foregroundStyle(LunaColors.tertiaryText)

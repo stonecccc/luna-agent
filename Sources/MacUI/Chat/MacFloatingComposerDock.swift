@@ -46,7 +46,7 @@ struct MacFloatingComposerDock: View {
     }
 
     private var canSend: Bool {
-        hasDraftContent && !isUploading && !isSending
+        hasDraftContent
     }
 
     var body: some View {
@@ -314,7 +314,7 @@ struct MacFloatingComposerDock: View {
             }()
 
             Button(action: sendNow) {
-                Image(systemName: (isUploading || isSending) ? "hourglass" : "arrow.up")
+                Image(systemName: "arrow.up")
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(activeFg)
                     .frame(width: 30, height: 30)
@@ -340,10 +340,9 @@ struct MacFloatingComposerDock: View {
         pendingImages = []
         pendingFiles = []
         pendingQuote = nil
-        isUploading = !imgs.isEmpty || !files.isEmpty
 
+        // 非阻塞发送：立即清空输入框，后台并发投递，绝不锁死发送键或出现沙漏
         Task {
-            defer { isUploading = false }
             if await onSend(composedText, imgs, files) != nil {
                 if draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { draftText = rawText }
                 if pendingQuote == nil, let quote { pendingQuote = quote }

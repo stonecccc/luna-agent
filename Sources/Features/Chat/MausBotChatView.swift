@@ -91,7 +91,6 @@ public struct LunaMausBotChatView: View {
     var hiddenProcessMessages: [LunaMausMessage] { threadState.hiddenProcessMessages }
     var currentJob: LunaMausJobSnapshot? { threadState.job }
     var isThreadBusy: Bool { currentJob?.isActive == true || (currentThreadId == bot.activeThreadId && bot.isBusy) }
-    var isComposerLocked: Bool { isThreadBusy || threadState.isSending }
     var scrollBottomWatchKey: String {
         "\(messages.count)|\(messages.last?.id ?? "")|\(threadState.activeStreamBubble.isActive ? 1 : 0)|\(threadState.pendingUploadBatch?.id ?? "")"
     }
@@ -735,7 +734,7 @@ public struct LunaMausBotChatView: View {
 
             VStack(spacing: 0) {
                 LunaChatComposerBar(
-                    placeholder: "给 \(botDisplayName) 发消息…",
+                    placeholder: isThreadBusy ? "\(botDisplayName)正在忙，随时可以直接发新消息插话…" : "给 \(botDisplayName) 发消息…",
                     isBusy: isThreadBusy, isSending: threadState.isSending, photoPickerRequestToken: composerPhotoPickerToken,
                     focusRequestToken: composerFocusRequestToken,
                     pendingQuote: $pendingQuote,
@@ -1404,15 +1403,7 @@ public struct LunaMausBotChatView: View {
                 h.combine(baseRecord?.steps.count ?? -1)
                 h.combine(baseRecord?.steps.last?.id)
                 h.combine(baseRecord?.steps.last?.title)
-                if isStreamingMsg || isLatestAssistant {
-                    h.combine(primaryAvatarLiveState)
-                }
-                if isStreamingMsg {
-                    h.combine(progressSnapshot)
-                }
-                if isFallbackActive {
-                    h.combine(threadState.isSending)
-                }
+                // P0-1A：剥离高频抖动的 primaryAvatarLiveState / progressSnapshot / isSending，避免流式期间反复 reconfigureItems 诱发 UICollectionView 重入崩溃
                 let rowSupersededWidgets: Set<String> = {
                     guard !supersededWidgetIds.isEmpty else { return [] }
                     var ids = Set<String>()

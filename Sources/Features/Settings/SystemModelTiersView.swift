@@ -301,7 +301,7 @@ struct LunaModelTierOptionPickerView: View {
                 Picker("来源类型", selection: $sourceFilter) {
                     Text("全部（\(availableModels.count)）").tag(SourceFilter.all)
                     Text("登录账号（\(availableModels.filter { $0.sourceType == .account }.count)）").tag(SourceFilter.account)
-                    Text("API（\(availableModels.filter { $0.sourceType == .api }.count)）").tag(SourceFilter.api)
+                    Text("中转密钥（\(availableModels.filter { $0.sourceType == .api }.count)）").tag(SourceFilter.api)
                 }.pickerStyle(.segmented).listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0)).listRowBackground(Color.clear)
             }
             if let orphan = orphanCurrentOption { Section("当前已选") { optionRow(orphan, showSourceBadge: true) } }
@@ -314,7 +314,7 @@ struct LunaModelTierOptionPickerView: View {
                     }
                 }
             }
-        }.lunaReadableWidth(780).navigationTitle(title).navigationBarTitleDisplayMode(.inline).searchable(text: $searchText, prompt: "搜索模型、登录账号或 API 名称")
+        }.lunaReadableWidth(780).navigationTitle(title).navigationBarTitleDisplayMode(.inline).searchable(text: $searchText, prompt: "搜索模型、登录账号或密钥服务名称")
     }
 
     @ViewBuilder private func optionRow(_ opt: LunaSystemModelOption, showSourceBadge: Bool) -> some View {

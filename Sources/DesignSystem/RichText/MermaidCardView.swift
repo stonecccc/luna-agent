@@ -102,22 +102,47 @@ final class LunaMermaidWebController {
 
     private func snapshotFallbackPNG(from webView: WKWebView) async -> Data? {
         await withCheckedContinuation { continuation in
+            var resumed = false
+            let finish: @MainActor (Data?) -> Void = { data in
+                guard !resumed else { return }
+                resumed = true
+                continuation.resume(returning: data)
+            }
             let config = WKSnapshotConfiguration()
             config.afterScreenUpdates = true
             webView.takeSnapshot(with: config) { image, _ in
                 #if os(iOS)
-                continuation.resume(returning: image?.pngData())
+                let png = image?.pngData()
                 #elseif os(macOS)
-                if let image,
-                   let tiff = image.tiffRepresentation,
-                   let rep = NSBitmapImageRep(data: tiff) {
-                    continuation.resume(returning: rep.representation(using: .png, properties: [:]))
-                } else {
-                    continuation.resume(returning: nil)
-                }
+                let png: Data? = {
+                    if let image,
+                       let tiff = image.tiffRepresentation,
+                       let rep = NSBitmapImageRep(data: tiff) {
+                        return rep.representation(using: .png, properties: [:])
+                    }
+                    return nil
+                }()
                 #endif
+                Task { @MainActor in finish(png) }
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(3))
+                finish(nil)
             }
         }
+    }
+}
+
+/// 弱引用 WKScriptMessageHandler 代理，彻底打断 WKUserContentController -> Coordinator/Pool 强引用环。
+private final class LunaWeakWKScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    private weak var target: WKScriptMessageHandler?
+
+    init(_ target: WKScriptMessageHandler) {
+        self.target = target
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        target?.userContentController(userContentController, didReceive: message)
     }
 }
 
@@ -167,8 +192,13 @@ final class LunaMermaidRenderPool: NSObject, WKScriptMessageHandler, WKNavigatio
     private var nextReqId = 1
     private var activeJob: PendingJob?
     private var activeTimeoutTask: Task<Void, Never>?
+    private var hostReadyTimeoutTask: Task<Void, Never>?
     private var pendingQueue: [PendingJob] = []
-    private var waiters: [String: [CheckedContinuation<LunaMermaidPoolRenderResult, Never>]] = [:]
+    private struct WaiterEntry {
+        let token: UUID
+        let continuation: CheckedContinuation<LunaMermaidPoolRenderResult, Never>
+    }
+    private var waiters: [String: [WaiterEntry]] = [:]
 
     static func cacheKey(code: String, isDark: Bool) -> String {
         let payload = "\(isDark ? "D" : "L")|\(code)"
@@ -195,17 +225,41 @@ final class LunaMermaidRenderPool: NSObject, WKScriptMessageHandler, WKNavigatio
             snapshotCache.removeObject(forKey: key as NSString)
         }
 
-        return await withCheckedContinuation { continuation in
-            let alreadyQueued = waiters[key] != nil
-            waiters[key, default: []].append(continuation)
-            if !alreadyQueued {
-                let reqId = nextReqId
-                nextReqId += 1
-                pendingQueue.append(PendingJob(reqId: reqId, cacheKey: key, code: code, isDark: isDark))
-                ensureWebViewReady()
-                pumpNextIfNeeded()
+        let waiterToken = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled {
+                    continuation.resume(returning: .failed("已取消绘制"))
+                    return
+                }
+                let alreadyQueued = waiters[key] != nil
+                waiters[key, default: []].append(WaiterEntry(token: waiterToken, continuation: continuation))
+                if !alreadyQueued {
+                    let reqId = nextReqId
+                    nextReqId += 1
+                    pendingQueue.append(PendingJob(reqId: reqId, cacheKey: key, code: code, isDark: isDark))
+                    ensureWebViewReady()
+                    pumpNextIfNeeded()
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.cancelWaiter(cacheKey: key, token: waiterToken)
             }
         }
+    }
+
+    private func cancelWaiter(cacheKey: String, token: UUID) {
+        guard var list = waiters[cacheKey] else { return }
+        guard let idx = list.firstIndex(where: { $0.token == token }) else { return }
+        let removed = list.remove(at: idx)
+        if list.isEmpty {
+            waiters.removeValue(forKey: cacheKey)
+            pendingQueue.removeAll { $0.cacheKey == cacheKey }
+        } else {
+            waiters[cacheKey] = list
+        }
+        removed.continuation.resume(returning: .failed("已取消绘制"))
     }
 
     private func ensureWebViewReady() {
@@ -214,7 +268,7 @@ final class LunaMermaidRenderPool: NSObject, WKScriptMessageHandler, WKNavigatio
         let cfg = WKWebViewConfiguration()
         cfg.processPool = LunaSharedWebProcessPool.shared
         cfg.websiteDataStore = .nonPersistent()
-        cfg.userContentController.add(self, name: "lunaMermaidPool")
+        cfg.userContentController.add(LunaWeakWKScriptMessageHandler(self), name: "lunaMermaidPool")
         if let script = LunaMermaidOfflineEngine.userScript() {
             cfg.userContentController.addUserScript(script)
         }
@@ -225,9 +279,18 @@ final class LunaMermaidRenderPool: NSObject, WKScriptMessageHandler, WKNavigatio
             hasOfflineBundle: LunaMermaidOfflineEngine.isOfflineBundleAvailable
         )
         wv.loadHTMLString(html, baseURL: nil)
+
+        hostReadyTimeoutTask?.cancel()
+        hostReadyTimeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled, let self, !self.isHostReady else { return }
+            self.failAllWaitersAndResetHost(reason: "流程图绘制引擎准备超时，已为你保留原文")
+        }
     }
 
     private func teardownWebView() {
+        hostReadyTimeoutTask?.cancel()
+        hostReadyTimeoutTask = nil
         if let wv = webView {
             wv.stopLoading()
             wv.navigationDelegate = nil
@@ -236,6 +299,21 @@ final class LunaMermaidRenderPool: NSObject, WKScriptMessageHandler, WKNavigatio
         }
         webView = nil
         isHostReady = false
+    }
+
+    private func failAllWaitersAndResetHost(reason: String) {
+        activeTimeoutTask?.cancel()
+        activeTimeoutTask = nil
+        activeJob = nil
+        pendingQueue.removeAll()
+        let allWaiters = waiters
+        waiters.removeAll()
+        teardownWebView()
+        for (_, list) in allWaiters {
+            for entry in list {
+                entry.continuation.resume(returning: .failed(reason))
+            }
+        }
     }
 
     private func pumpNextIfNeeded() {
@@ -270,8 +348,8 @@ final class LunaMermaidRenderPool: NSObject, WKScriptMessageHandler, WKNavigatio
             snapshotCache.setObject(snap, forKey: job.cacheKey as NSString, cost: snap.costBytes)
         }
         let callbacks = waiters.removeValue(forKey: job.cacheKey) ?? []
-        for cb in callbacks {
-            cb.resume(returning: result)
+        for entry in callbacks {
+            entry.continuation.resume(returning: result)
         }
         pumpNextIfNeeded()
     }
@@ -288,6 +366,8 @@ final class LunaMermaidRenderPool: NSObject, WKScriptMessageHandler, WKNavigatio
             guard let self else { return }
             switch type {
             case "poolHostReady":
+                self.hostReadyTimeoutTask?.cancel()
+                self.hostReadyTimeoutTask = nil
                 self.isHostReady = true
                 self.pumpNextIfNeeded()
             case "poolDone":
@@ -327,14 +407,26 @@ final class LunaMermaidRenderPool: NSObject, WKScriptMessageHandler, WKNavigatio
                     self.pendingQueue.insert(current, at: 0)
                 } else {
                     let callbacks = self.waiters.removeValue(forKey: current.cacheKey) ?? []
-                    for cb in callbacks {
-                        cb.resume(returning: .failed("这张流程图暂时画不出来，已为你保留原文"))
+                    for entry in callbacks {
+                        entry.continuation.resume(returning: .failed("这张流程图暂时画不出来，已为你保留原文"))
                     }
                 }
             }
             if !self.pendingQueue.isEmpty {
                 self.ensureWebViewReady()
             }
+        }
+    }
+
+    nonisolated func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        Task { @MainActor [weak self] in
+            self?.failAllWaitersAndResetHost(reason: "这张流程图暂时画不出来，已为你保留原文")
+        }
+    }
+
+    nonisolated func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        Task { @MainActor [weak self] in
+            self?.failAllWaitersAndResetHost(reason: "这张流程图暂时画不出来，已为你保留原文")
         }
     }
 }
@@ -1518,7 +1610,7 @@ private struct LunaMermaidWebView: UIViewRepresentable {
         let cfg = WKWebViewConfiguration()
         cfg.processPool = LunaSharedWebProcessPool.shared
         cfg.websiteDataStore = .nonPersistent()
-        cfg.userContentController.add(context.coordinator, name: "lunaMermaid")
+        cfg.userContentController.add(LunaWeakWKScriptMessageHandler(context.coordinator), name: "lunaMermaid")
         if let script = LunaMermaidOfflineEngine.userScript() {
             cfg.userContentController.addUserScript(script)
         }
@@ -1593,7 +1685,7 @@ private struct LunaMermaidWebView: NSViewRepresentable {
         let cfg = WKWebViewConfiguration()
         cfg.processPool = LunaSharedWebProcessPool.shared
         cfg.websiteDataStore = .nonPersistent()
-        cfg.userContentController.add(context.coordinator, name: "lunaMermaid")
+        cfg.userContentController.add(LunaWeakWKScriptMessageHandler(context.coordinator), name: "lunaMermaid")
         if let script = LunaMermaidOfflineEngine.userScript() {
             cfg.userContentController.addUserScript(script)
         }
