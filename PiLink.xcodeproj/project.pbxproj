@@ -138,6 +138,14 @@
 		FB5F33095F1CF434A189BF0F /* Features/Board/MausBoardSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC1ED3B9009239CE6A128EBC /* Features/Board/MausBoardSheets.swift */; };
 		3029C394AF88A7F6B9601059 /* Features/Board/Studio/LunaWebStudioView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 248BAFAD3EF9879EFD854E78 /* Features/Board/Studio/LunaWebStudioView.swift */; };
 		A772FEF84C0710E8E0000F17 /* Features/Board/Studio/LunaWebStudioView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 248BAFAD3EF9879EFD854E78 /* Features/Board/Studio/LunaWebStudioView.swift */; };
+		F1893657E39E7AD73485D97D /* Features/Board/Whiteboard/LunaMindmapTreeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C19E595BCAE991DAB3D21765 /* Features/Board/Whiteboard/LunaMindmapTreeView.swift */; };
+		C924CE8112938C65043DBA43 /* Features/Board/Whiteboard/LunaMindmapTreeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C19E595BCAE991DAB3D21765 /* Features/Board/Whiteboard/LunaMindmapTreeView.swift */; };
+		E291AB7BF104A30C326D2EAA /* Features/Board/Whiteboard/LunaTaskMindmapBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E3D773FC35B34AFC3DCBF6E /* Features/Board/Whiteboard/LunaTaskMindmapBuilder.swift */; };
+		539AB76F9A8DF278E8973CCC /* Features/Board/Whiteboard/LunaTaskMindmapBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E3D773FC35B34AFC3DCBF6E /* Features/Board/Whiteboard/LunaTaskMindmapBuilder.swift */; };
+		41EBE5E3EFD956ADE0C142B0 /* Features/Board/Whiteboard/LunaTaskNetworkCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73B4049F1198DB6EFA1C84E8 /* Features/Board/Whiteboard/LunaTaskNetworkCanvasView.swift */; };
+		B11858FE7F28AF47578102F0 /* Features/Board/Whiteboard/LunaTaskNetworkCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73B4049F1198DB6EFA1C84E8 /* Features/Board/Whiteboard/LunaTaskNetworkCanvasView.swift */; };
+		5723426B2042338E6EE9123F /* Features/Board/Whiteboard/LunaTaskNetworkGraphBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C9337181341C5BB98AF5263 /* Features/Board/Whiteboard/LunaTaskNetworkGraphBuilder.swift */; };
+		E4B948ED9ABA07BA5244F57F /* Features/Board/Whiteboard/LunaTaskNetworkGraphBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C9337181341C5BB98AF5263 /* Features/Board/Whiteboard/LunaTaskNetworkGraphBuilder.swift */; };
 		F750E943DC22DB732689CA35 /* Features/Board/Whiteboard/LunaWhiteboardCanvasContainer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2CFEEC8582B8A2FA1A0C144 /* Features/Board/Whiteboard/LunaWhiteboardCanvasContainer.swift */; };
 		D29D2269D839626A963D34AD /* Features/Board/Whiteboard/LunaWhiteboardCanvasContainer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2CFEEC8582B8A2FA1A0C144 /* Features/Board/Whiteboard/LunaWhiteboardCanvasContainer.swift */; };
 		211983738D3C4AC7CB756C88 /* Features/Board/Whiteboard/LunaWhiteboardModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 48B707737DAC62F8AAD90C75 /* Features/Board/Whiteboard/LunaWhiteboardModels.swift */; };
@@ -150,10 +158,6 @@
 		AAA579A8E8B3BB43528F18E9 /* Features/Board/Whiteboard/LunaWhiteboardStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C23F29DAC9CF6556904F25B5 /* Features/Board/Whiteboard/LunaWhiteboardStore.swift */; };
 		223081ADF27236BE60B8FB15 /* Features/Board/Whiteboard/LunaWhiteboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F659F227F5F00C4C68D1BDC9 /* Features/Board/Whiteboard/LunaWhiteboardView.swift */; };
 		BC36ACF5D7217E76604EC8FA /* Features/Board/Whiteboard/LunaWhiteboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F659F227F5F00C4C68D1BDC9 /* Features/Board/Whiteboard/LunaWhiteboardView.swift */; };
-		DA6B2813567E212EC0C9EE5D /* Features/Board/Whiteboard/LunaTaskNetworkGraphBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52C9A5437620477F2B6C3576 /* Features/Board/Whiteboard/LunaTaskNetworkGraphBuilder.swift */; };
-		ACACEEEEFC7DED149C29730A /* Features/Board/Whiteboard/LunaTaskNetworkGraphBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52C9A5437620477F2B6C3576 /* Features/Board/Whiteboard/LunaTaskNetworkGraphBuilder.swift */; };
-		E61E9D5F4F275EB9411632EB /* Features/Board/Whiteboard/LunaTaskNetworkCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A347B3028B89780C3243647 /* Features/Board/Whiteboard/LunaTaskNetworkCanvasView.swift */; };
-		F19B1D3D829485E491C19A82 /* Features/Board/Whiteboard/LunaTaskNetworkCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A347B3028B89780C3243647 /* Features/Board/Whiteboard/LunaTaskNetworkCanvasView.swift */; };
 		4291E4CC859C1B1F93FEF159 /* Features/Chat/ChatActivityProgressModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FA17ED324F6A2801AECE8D0 /* Features/Chat/ChatActivityProgressModels.swift */; };
 		CB45216AD8CAABB5124B3A9B /* Features/Chat/ChatActivityProgressModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FA17ED324F6A2801AECE8D0 /* Features/Chat/ChatActivityProgressModels.swift */; };
 		CB7712CF709F4C0797DF76BE /* Features/Chat/ChatActivityProgressViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E656DF75CDF44C9A6700B80 /* Features/Chat/ChatActivityProgressViews.swift */; };
@@ -204,14 +208,14 @@
 		3230871626591D6029E4465C /* Features/Chat/VideoStudio/VideoStudioInspectSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1ADABF18F0B94AF631F3A5C /* Features/Chat/VideoStudio/VideoStudioInspectSheet.swift */; };
 		7D563A3293A87512A6239A79 /* Features/Chat/VideoStudio/VideoStudioLookbookView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95331D083805BF5925949F3E /* Features/Chat/VideoStudio/VideoStudioLookbookView.swift */; };
 		75B599AE15AEA75CE4348AEB /* Features/Chat/VideoStudio/VideoStudioLookbookView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95331D083805BF5925949F3E /* Features/Chat/VideoStudio/VideoStudioLookbookView.swift */; };
-		F38F3485886B2D2260750669 /* Features/Chat/VideoStudio/VideoStudioStageHubView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 134450D1B5DBF99636E69968 /* Features/Chat/VideoStudio/VideoStudioStageHubView.swift */; };
-		E676FA737CE83D076D07F520 /* Features/Chat/VideoStudio/VideoStudioStageHubView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 134450D1B5DBF99636E69968 /* Features/Chat/VideoStudio/VideoStudioStageHubView.swift */; };
-		C88BFC1CE0D9439B1F25ABD9 /* Features/Chat/VideoStudio/VideoStudioReferenceImageEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A40241559FE869BF28DD9B86 /* Features/Chat/VideoStudio/VideoStudioReferenceImageEditor.swift */; };
-		64E37EFF2C722B7F1A064AF3 /* Features/Chat/VideoStudio/VideoStudioReferenceImageEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A40241559FE869BF28DD9B86 /* Features/Chat/VideoStudio/VideoStudioReferenceImageEditor.swift */; };
 		7EBDAA3CAA77EC22FD83B726 /* Features/Chat/VideoStudio/VideoStudioModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B535D919F4C0CDF7CB40FD10 /* Features/Chat/VideoStudio/VideoStudioModels.swift */; };
 		14693718D2B85DA66CE7FA31 /* Features/Chat/VideoStudio/VideoStudioModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B535D919F4C0CDF7CB40FD10 /* Features/Chat/VideoStudio/VideoStudioModels.swift */; };
+		D074D8FFF4AB80E6B2E080FB /* Features/Chat/VideoStudio/VideoStudioReferenceImageEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2ECE8C681A2BB1E8D97E6461 /* Features/Chat/VideoStudio/VideoStudioReferenceImageEditor.swift */; };
+		E932231F619E3C9C14E94074 /* Features/Chat/VideoStudio/VideoStudioReferenceImageEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2ECE8C681A2BB1E8D97E6461 /* Features/Chat/VideoStudio/VideoStudioReferenceImageEditor.swift */; };
 		FC45C28BEDA346110DF054CF /* Features/Chat/VideoStudio/VideoStudioScriptSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = B439CB477A19AD11439C5BA6 /* Features/Chat/VideoStudio/VideoStudioScriptSheets.swift */; };
 		AC9EEEA42B2FB6B6F9E67375 /* Features/Chat/VideoStudio/VideoStudioScriptSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = B439CB477A19AD11439C5BA6 /* Features/Chat/VideoStudio/VideoStudioScriptSheets.swift */; };
+		7FC7B71D3519C9549E16B160 /* Features/Chat/VideoStudio/VideoStudioStageHubView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D7D25EE139DDA1D3B705801 /* Features/Chat/VideoStudio/VideoStudioStageHubView.swift */; };
+		CE2CF66C49B137C224DC1534 /* Features/Chat/VideoStudio/VideoStudioStageHubView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D7D25EE139DDA1D3B705801 /* Features/Chat/VideoStudio/VideoStudioStageHubView.swift */; };
 		7E396960D5FF2A517AE30254 /* Features/Chat/VideoStudio/VideoStudioStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F5193DF6530A91EC641A474 /* Features/Chat/VideoStudio/VideoStudioStore.swift */; };
 		B189972B318A9AF37918F000 /* Features/Chat/VideoStudio/VideoStudioStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F5193DF6530A91EC641A474 /* Features/Chat/VideoStudio/VideoStudioStore.swift */; };
 		ED140676440AF8A0DD8A31B0 /* Features/Chat/VideoStudioCanvasWorkbench.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE87CA8C60B492EB28D9D454 /* Features/Chat/VideoStudioCanvasWorkbench.swift */; };
@@ -328,7 +332,6 @@
 		AF6AB5258B1BDC1EA4FAE3D3 /* MacUI/Board/MacBoardTaskDetailPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F374FA6340BEF7A7644AF7CD /* MacUI/Board/MacBoardTaskDetailPanel.swift */; };
 		3A3F3937473ACD002E7B04A5 /* MacUI/Board/MacBoardWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11591378BB76749C891E49C3 /* MacUI/Board/MacBoardWorkspaceView.swift */; };
 		63E1C8940046EAAF28840F80 /* MacUI/Board/MacBoardWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11591378BB76749C891E49C3 /* MacUI/Board/MacBoardWorkspaceView.swift */; };
-		FCC4ED54C3266C81A57FF6C9 /* MacUI/Shared/MacGlobalQuickDispatchPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DAE5459D221A04C90C34B42 /* MacUI/Shared/MacGlobalQuickDispatchPanel.swift */; };
 		F0D027B31F7D75DB1AE5139D /* MacUI/Board/MacCreateVideoProjectSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F75CA3BB1CD6F79FCC0BCEC /* MacUI/Board/MacCreateVideoProjectSheet.swift */; };
 		90F77F0EFC3E337B6A376062 /* MacUI/Board/MacCreateVideoProjectSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F75CA3BB1CD6F79FCC0BCEC /* MacUI/Board/MacCreateVideoProjectSheet.swift */; };
 		A2EEB4BC37DB668ACB32BA63 /* MacUI/Board/MacVideoStudioWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 659D58C74E94B99359DCDD34 /* MacUI/Board/MacVideoStudioWorkspaceView.swift */; };
@@ -349,6 +352,8 @@
 		15812A2D450C2C958C08BC1B /* MacUI/Command/MacCommandPaletteView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB4749A9D058ED782432E17E /* MacUI/Command/MacCommandPaletteView.swift */; };
 		F915471B12DF577682B0C741 /* MacUI/Settings/MacSettingsWindowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83E89227E6EC952A700655BA /* MacUI/Settings/MacSettingsWindowView.swift */; };
 		18A6F26823E89724DF105B0F /* MacUI/Settings/MacSettingsWindowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83E89227E6EC952A700655BA /* MacUI/Settings/MacSettingsWindowView.swift */; };
+		E23C9F6B97F0614B34C4D539 /* MacUI/Shared/MacGlobalQuickDispatchPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01773195ED7F20799CD3730A /* MacUI/Shared/MacGlobalQuickDispatchPanel.swift */; };
+		875BB1C338122B83A75DE6C8 /* MacUI/Shared/MacGlobalQuickDispatchPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01773195ED7F20799CD3730A /* MacUI/Shared/MacGlobalQuickDispatchPanel.swift */; };
 		F24E3AD1D007E80897282403 /* MacUI/Shell/MacRootWindowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F815D84A24566771FA70056 /* MacUI/Shell/MacRootWindowView.swift */; };
 		36676EEE505259297A67B798 /* MacUI/Shell/MacRootWindowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F815D84A24566771FA70056 /* MacUI/Shell/MacRootWindowView.swift */; };
 		043BABED0293BADFA9E1146F /* MacUI/Shell/MacSidebarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FC094F88F36DD08C5103C70 /* MacUI/Shell/MacSidebarView.swift */; };
@@ -555,14 +560,16 @@
 		2CA73BA5182F541566BAF0D3 /* Features/Board/LunaBoardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Board/LunaBoardView.swift"; sourceTree = "<group>"; };
 		FC1ED3B9009239CE6A128EBC /* Features/Board/MausBoardSheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Board/MausBoardSheets.swift"; sourceTree = "<group>"; };
 		248BAFAD3EF9879EFD854E78 /* Features/Board/Studio/LunaWebStudioView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Board/Studio/LunaWebStudioView.swift"; sourceTree = "<group>"; };
+		C19E595BCAE991DAB3D21765 /* Features/Board/Whiteboard/LunaMindmapTreeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Board/Whiteboard/LunaMindmapTreeView.swift"; sourceTree = "<group>"; };
+		6E3D773FC35B34AFC3DCBF6E /* Features/Board/Whiteboard/LunaTaskMindmapBuilder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Board/Whiteboard/LunaTaskMindmapBuilder.swift"; sourceTree = "<group>"; };
+		73B4049F1198DB6EFA1C84E8 /* Features/Board/Whiteboard/LunaTaskNetworkCanvasView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Board/Whiteboard/LunaTaskNetworkCanvasView.swift"; sourceTree = "<group>"; };
+		4C9337181341C5BB98AF5263 /* Features/Board/Whiteboard/LunaTaskNetworkGraphBuilder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Board/Whiteboard/LunaTaskNetworkGraphBuilder.swift"; sourceTree = "<group>"; };
 		C2CFEEC8582B8A2FA1A0C144 /* Features/Board/Whiteboard/LunaWhiteboardCanvasContainer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Board/Whiteboard/LunaWhiteboardCanvasContainer.swift"; sourceTree = "<group>"; };
 		48B707737DAC62F8AAD90C75 /* Features/Board/Whiteboard/LunaWhiteboardModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Board/Whiteboard/LunaWhiteboardModels.swift"; sourceTree = "<group>"; };
 		13E5DAC74D06ECC6235CCA6D /* Features/Board/Whiteboard/LunaWhiteboardNodeViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Board/Whiteboard/LunaWhiteboardNodeViews.swift"; sourceTree = "<group>"; };
 		26497F4EA3DCD0702D6C3CB6 /* Features/Board/Whiteboard/LunaWhiteboardSheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Board/Whiteboard/LunaWhiteboardSheets.swift"; sourceTree = "<group>"; };
 		C23F29DAC9CF6556904F25B5 /* Features/Board/Whiteboard/LunaWhiteboardStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Board/Whiteboard/LunaWhiteboardStore.swift"; sourceTree = "<group>"; };
 		F659F227F5F00C4C68D1BDC9 /* Features/Board/Whiteboard/LunaWhiteboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Board/Whiteboard/LunaWhiteboardView.swift"; sourceTree = "<group>"; };
-		52C9A5437620477F2B6C3576 /* Features/Board/Whiteboard/LunaTaskNetworkGraphBuilder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Board/Whiteboard/LunaTaskNetworkGraphBuilder.swift"; sourceTree = "<group>"; };
-		1A347B3028B89780C3243647 /* Features/Board/Whiteboard/LunaTaskNetworkCanvasView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Board/Whiteboard/LunaTaskNetworkCanvasView.swift"; sourceTree = "<group>"; };
 		2FA17ED324F6A2801AECE8D0 /* Features/Chat/ChatActivityProgressModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Chat/ChatActivityProgressModels.swift"; sourceTree = "<group>"; };
 		9E656DF75CDF44C9A6700B80 /* Features/Chat/ChatActivityProgressViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Chat/ChatActivityProgressViews.swift"; sourceTree = "<group>"; };
 		CB537B43403CB493BD2290E7 /* Features/Chat/ChatAttachmentStripAndFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Chat/ChatAttachmentStripAndFiles.swift"; sourceTree = "<group>"; };
@@ -588,10 +595,10 @@
 		DF2B548C09E0A3B91DF8F125 /* Features/Chat/VideoStudio/VideoStudioAssetImageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Chat/VideoStudio/VideoStudioAssetImageView.swift"; sourceTree = "<group>"; };
 		E1ADABF18F0B94AF631F3A5C /* Features/Chat/VideoStudio/VideoStudioInspectSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Chat/VideoStudio/VideoStudioInspectSheet.swift"; sourceTree = "<group>"; };
 		95331D083805BF5925949F3E /* Features/Chat/VideoStudio/VideoStudioLookbookView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Chat/VideoStudio/VideoStudioLookbookView.swift"; sourceTree = "<group>"; };
-		134450D1B5DBF99636E69968 /* Features/Chat/VideoStudio/VideoStudioStageHubView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Chat/VideoStudio/VideoStudioStageHubView.swift"; sourceTree = "<group>"; };
-		A40241559FE869BF28DD9B86 /* Features/Chat/VideoStudio/VideoStudioReferenceImageEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Chat/VideoStudio/VideoStudioReferenceImageEditor.swift"; sourceTree = "<group>"; };
 		B535D919F4C0CDF7CB40FD10 /* Features/Chat/VideoStudio/VideoStudioModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Chat/VideoStudio/VideoStudioModels.swift"; sourceTree = "<group>"; };
+		2ECE8C681A2BB1E8D97E6461 /* Features/Chat/VideoStudio/VideoStudioReferenceImageEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Chat/VideoStudio/VideoStudioReferenceImageEditor.swift"; sourceTree = "<group>"; };
 		B439CB477A19AD11439C5BA6 /* Features/Chat/VideoStudio/VideoStudioScriptSheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Chat/VideoStudio/VideoStudioScriptSheets.swift"; sourceTree = "<group>"; };
+		5D7D25EE139DDA1D3B705801 /* Features/Chat/VideoStudio/VideoStudioStageHubView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Chat/VideoStudio/VideoStudioStageHubView.swift"; sourceTree = "<group>"; };
 		9F5193DF6530A91EC641A474 /* Features/Chat/VideoStudio/VideoStudioStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Chat/VideoStudio/VideoStudioStore.swift"; sourceTree = "<group>"; };
 		AE87CA8C60B492EB28D9D454 /* Features/Chat/VideoStudioCanvasWorkbench.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Chat/VideoStudioCanvasWorkbench.swift"; sourceTree = "<group>"; };
 		CB99C02CAFB7C5F11BF058AF /* Features/Chat/VideoStudioChatComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Chat/VideoStudioChatComponents.swift"; sourceTree = "<group>"; };
@@ -650,7 +657,6 @@
 		DB0FC9A83EF589C533DA258D /* MacUI/Board/MacBoardColumnView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Board/MacBoardColumnView.swift"; sourceTree = "<group>"; };
 		F374FA6340BEF7A7644AF7CD /* MacUI/Board/MacBoardTaskDetailPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Board/MacBoardTaskDetailPanel.swift"; sourceTree = "<group>"; };
 		11591378BB76749C891E49C3 /* MacUI/Board/MacBoardWorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Board/MacBoardWorkspaceView.swift"; sourceTree = "<group>"; };
-		5DAE5459D221A04C90C34B42 /* MacUI/Shared/MacGlobalQuickDispatchPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Shared/MacGlobalQuickDispatchPanel.swift"; sourceTree = "<group>"; };
 		5F75CA3BB1CD6F79FCC0BCEC /* MacUI/Board/MacCreateVideoProjectSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Board/MacCreateVideoProjectSheet.swift"; sourceTree = "<group>"; };
 		659D58C74E94B99359DCDD34 /* MacUI/Board/MacVideoStudioWorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Board/MacVideoStudioWorkspaceView.swift"; sourceTree = "<group>"; };
 		D884F2EBC4DBF57CA94C24C2 /* MacUI/Bot/MacCreateBotSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Bot/MacCreateBotSheet.swift"; sourceTree = "<group>"; };
@@ -661,6 +667,7 @@
 		15966B294D388FEB57D8FE48 /* MacUI/Chat/MacMessageRowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Chat/MacMessageRowView.swift"; sourceTree = "<group>"; };
 		EB4749A9D058ED782432E17E /* MacUI/Command/MacCommandPaletteView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Command/MacCommandPaletteView.swift"; sourceTree = "<group>"; };
 		83E89227E6EC952A700655BA /* MacUI/Settings/MacSettingsWindowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Settings/MacSettingsWindowView.swift"; sourceTree = "<group>"; };
+		01773195ED7F20799CD3730A /* MacUI/Shared/MacGlobalQuickDispatchPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Shared/MacGlobalQuickDispatchPanel.swift"; sourceTree = "<group>"; };
 		6F815D84A24566771FA70056 /* MacUI/Shell/MacRootWindowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Shell/MacRootWindowView.swift"; sourceTree = "<group>"; };
 		4FC094F88F36DD08C5103C70 /* MacUI/Shell/MacSidebarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Shell/MacSidebarView.swift"; sourceTree = "<group>"; };
 		2DF46F24EAFD6C5DF0381FC5 /* MacUI/Shell/MacUnifiedToolbar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Shell/MacUnifiedToolbar.swift"; sourceTree = "<group>"; };
@@ -900,14 +907,16 @@
 				2CA73BA5182F541566BAF0D3 /* Features/Board/LunaBoardView.swift */,
 				FC1ED3B9009239CE6A128EBC /* Features/Board/MausBoardSheets.swift */,
 				248BAFAD3EF9879EFD854E78 /* Features/Board/Studio/LunaWebStudioView.swift */,
+				C19E595BCAE991DAB3D21765 /* Features/Board/Whiteboard/LunaMindmapTreeView.swift */,
+				6E3D773FC35B34AFC3DCBF6E /* Features/Board/Whiteboard/LunaTaskMindmapBuilder.swift */,
+				73B4049F1198DB6EFA1C84E8 /* Features/Board/Whiteboard/LunaTaskNetworkCanvasView.swift */,
+				4C9337181341C5BB98AF5263 /* Features/Board/Whiteboard/LunaTaskNetworkGraphBuilder.swift */,
 				C2CFEEC8582B8A2FA1A0C144 /* Features/Board/Whiteboard/LunaWhiteboardCanvasContainer.swift */,
 				48B707737DAC62F8AAD90C75 /* Features/Board/Whiteboard/LunaWhiteboardModels.swift */,
 				13E5DAC74D06ECC6235CCA6D /* Features/Board/Whiteboard/LunaWhiteboardNodeViews.swift */,
 				26497F4EA3DCD0702D6C3CB6 /* Features/Board/Whiteboard/LunaWhiteboardSheets.swift */,
 				C23F29DAC9CF6556904F25B5 /* Features/Board/Whiteboard/LunaWhiteboardStore.swift */,
 				F659F227F5F00C4C68D1BDC9 /* Features/Board/Whiteboard/LunaWhiteboardView.swift */,
-				52C9A5437620477F2B6C3576 /* Features/Board/Whiteboard/LunaTaskNetworkGraphBuilder.swift */,
-				1A347B3028B89780C3243647 /* Features/Board/Whiteboard/LunaTaskNetworkCanvasView.swift */,
 				2FA17ED324F6A2801AECE8D0 /* Features/Chat/ChatActivityProgressModels.swift */,
 				9E656DF75CDF44C9A6700B80 /* Features/Chat/ChatActivityProgressViews.swift */,
 				CB537B43403CB493BD2290E7 /* Features/Chat/ChatAttachmentStripAndFiles.swift */,
@@ -933,10 +942,10 @@
 				DF2B548C09E0A3B91DF8F125 /* Features/Chat/VideoStudio/VideoStudioAssetImageView.swift */,
 				E1ADABF18F0B94AF631F3A5C /* Features/Chat/VideoStudio/VideoStudioInspectSheet.swift */,
 				95331D083805BF5925949F3E /* Features/Chat/VideoStudio/VideoStudioLookbookView.swift */,
-				134450D1B5DBF99636E69968 /* Features/Chat/VideoStudio/VideoStudioStageHubView.swift */,
-				A40241559FE869BF28DD9B86 /* Features/Chat/VideoStudio/VideoStudioReferenceImageEditor.swift */,
 				B535D919F4C0CDF7CB40FD10 /* Features/Chat/VideoStudio/VideoStudioModels.swift */,
+				2ECE8C681A2BB1E8D97E6461 /* Features/Chat/VideoStudio/VideoStudioReferenceImageEditor.swift */,
 				B439CB477A19AD11439C5BA6 /* Features/Chat/VideoStudio/VideoStudioScriptSheets.swift */,
+				5D7D25EE139DDA1D3B705801 /* Features/Chat/VideoStudio/VideoStudioStageHubView.swift */,
 				9F5193DF6530A91EC641A474 /* Features/Chat/VideoStudio/VideoStudioStore.swift */,
 				AE87CA8C60B492EB28D9D454 /* Features/Chat/VideoStudioCanvasWorkbench.swift */,
 				CB99C02CAFB7C5F11BF058AF /* Features/Chat/VideoStudioChatComponents.swift */,
@@ -995,7 +1004,6 @@
 				DB0FC9A83EF589C533DA258D /* MacUI/Board/MacBoardColumnView.swift */,
 				F374FA6340BEF7A7644AF7CD /* MacUI/Board/MacBoardTaskDetailPanel.swift */,
 				11591378BB76749C891E49C3 /* MacUI/Board/MacBoardWorkspaceView.swift */,
-				5DAE5459D221A04C90C34B42 /* MacUI/Shared/MacGlobalQuickDispatchPanel.swift */,
 				5F75CA3BB1CD6F79FCC0BCEC /* MacUI/Board/MacCreateVideoProjectSheet.swift */,
 				659D58C74E94B99359DCDD34 /* MacUI/Board/MacVideoStudioWorkspaceView.swift */,
 				D884F2EBC4DBF57CA94C24C2 /* MacUI/Bot/MacCreateBotSheet.swift */,
@@ -1006,6 +1014,7 @@
 				15966B294D388FEB57D8FE48 /* MacUI/Chat/MacMessageRowView.swift */,
 				EB4749A9D058ED782432E17E /* MacUI/Command/MacCommandPaletteView.swift */,
 				83E89227E6EC952A700655BA /* MacUI/Settings/MacSettingsWindowView.swift */,
+				01773195ED7F20799CD3730A /* MacUI/Shared/MacGlobalQuickDispatchPanel.swift */,
 				6F815D84A24566771FA70056 /* MacUI/Shell/MacRootWindowView.swift */,
 				4FC094F88F36DD08C5103C70 /* MacUI/Shell/MacSidebarView.swift */,
 				2DF46F24EAFD6C5DF0381FC5 /* MacUI/Shell/MacUnifiedToolbar.swift */,
@@ -1367,14 +1376,16 @@
 				BD6F73F5EACB28BF728F980D /* Features/Board/LunaBoardView.swift in Sources */,
 				F6CE7D60C9007504C9847FC9 /* Features/Board/MausBoardSheets.swift in Sources */,
 				3029C394AF88A7F6B9601059 /* Features/Board/Studio/LunaWebStudioView.swift in Sources */,
+				F1893657E39E7AD73485D97D /* Features/Board/Whiteboard/LunaMindmapTreeView.swift in Sources */,
+				E291AB7BF104A30C326D2EAA /* Features/Board/Whiteboard/LunaTaskMindmapBuilder.swift in Sources */,
+				41EBE5E3EFD956ADE0C142B0 /* Features/Board/Whiteboard/LunaTaskNetworkCanvasView.swift in Sources */,
+				5723426B2042338E6EE9123F /* Features/Board/Whiteboard/LunaTaskNetworkGraphBuilder.swift in Sources */,
 				F750E943DC22DB732689CA35 /* Features/Board/Whiteboard/LunaWhiteboardCanvasContainer.swift in Sources */,
 				211983738D3C4AC7CB756C88 /* Features/Board/Whiteboard/LunaWhiteboardModels.swift in Sources */,
 				54860E4FCEAB7DD491941AA0 /* Features/Board/Whiteboard/LunaWhiteboardNodeViews.swift in Sources */,
 				4CF36CFD0BF0E0F91EB658D3 /* Features/Board/Whiteboard/LunaWhiteboardSheets.swift in Sources */,
 				339B80D096557A4C1D3DABEE /* Features/Board/Whiteboard/LunaWhiteboardStore.swift in Sources */,
 				223081ADF27236BE60B8FB15 /* Features/Board/Whiteboard/LunaWhiteboardView.swift in Sources */,
-				DA6B2813567E212EC0C9EE5D /* Features/Board/Whiteboard/LunaTaskNetworkGraphBuilder.swift in Sources */,
-				E61E9D5F4F275EB9411632EB /* Features/Board/Whiteboard/LunaTaskNetworkCanvasView.swift in Sources */,
 				4291E4CC859C1B1F93FEF159 /* Features/Chat/ChatActivityProgressModels.swift in Sources */,
 				CB7712CF709F4C0797DF76BE /* Features/Chat/ChatActivityProgressViews.swift in Sources */,
 				75A6D31CE83ADCF3A7B0B93F /* Features/Chat/ChatAttachmentStripAndFiles.swift in Sources */,
@@ -1400,10 +1411,10 @@
 				69BBBA395A6614A1893C9E18 /* Features/Chat/VideoStudio/VideoStudioAssetImageView.swift in Sources */,
 				CEDE698054B8B0B6F1191DD1 /* Features/Chat/VideoStudio/VideoStudioInspectSheet.swift in Sources */,
 				7D563A3293A87512A6239A79 /* Features/Chat/VideoStudio/VideoStudioLookbookView.swift in Sources */,
-				F38F3485886B2D2260750669 /* Features/Chat/VideoStudio/VideoStudioStageHubView.swift in Sources */,
-				C88BFC1CE0D9439B1F25ABD9 /* Features/Chat/VideoStudio/VideoStudioReferenceImageEditor.swift in Sources */,
 				7EBDAA3CAA77EC22FD83B726 /* Features/Chat/VideoStudio/VideoStudioModels.swift in Sources */,
+				D074D8FFF4AB80E6B2E080FB /* Features/Chat/VideoStudio/VideoStudioReferenceImageEditor.swift in Sources */,
 				FC45C28BEDA346110DF054CF /* Features/Chat/VideoStudio/VideoStudioScriptSheets.swift in Sources */,
+				7FC7B71D3519C9549E16B160 /* Features/Chat/VideoStudio/VideoStudioStageHubView.swift in Sources */,
 				7E396960D5FF2A517AE30254 /* Features/Chat/VideoStudio/VideoStudioStore.swift in Sources */,
 				ED140676440AF8A0DD8A31B0 /* Features/Chat/VideoStudioCanvasWorkbench.swift in Sources */,
 				DDB61A0CE47B7D4EEB9E2AF6 /* Features/Chat/VideoStudioChatComponents.swift in Sources */,
@@ -1472,6 +1483,7 @@
 				6705F09F6D2CE95882F7EA90 /* MacUI/Chat/MacMessageRowView.swift in Sources */,
 				6632820C6D353CE7A1048AA1 /* MacUI/Command/MacCommandPaletteView.swift in Sources */,
 				F915471B12DF577682B0C741 /* MacUI/Settings/MacSettingsWindowView.swift in Sources */,
+				E23C9F6B97F0614B34C4D539 /* MacUI/Shared/MacGlobalQuickDispatchPanel.swift in Sources */,
 				F24E3AD1D007E80897282403 /* MacUI/Shell/MacRootWindowView.swift in Sources */,
 				043BABED0293BADFA9E1146F /* MacUI/Shell/MacSidebarView.swift in Sources */,
 				435B2C3EBA4444D59973E614 /* MacUI/Shell/MacUnifiedToolbar.swift in Sources */,
@@ -1575,14 +1587,16 @@
 				CF7B0750E601F1D0659A06DF /* Features/Board/LunaBoardView.swift in Sources */,
 				FB5F33095F1CF434A189BF0F /* Features/Board/MausBoardSheets.swift in Sources */,
 				A772FEF84C0710E8E0000F17 /* Features/Board/Studio/LunaWebStudioView.swift in Sources */,
+				C924CE8112938C65043DBA43 /* Features/Board/Whiteboard/LunaMindmapTreeView.swift in Sources */,
+				539AB76F9A8DF278E8973CCC /* Features/Board/Whiteboard/LunaTaskMindmapBuilder.swift in Sources */,
+				B11858FE7F28AF47578102F0 /* Features/Board/Whiteboard/LunaTaskNetworkCanvasView.swift in Sources */,
+				E4B948ED9ABA07BA5244F57F /* Features/Board/Whiteboard/LunaTaskNetworkGraphBuilder.swift in Sources */,
 				D29D2269D839626A963D34AD /* Features/Board/Whiteboard/LunaWhiteboardCanvasContainer.swift in Sources */,
 				2EA4FE8714B57EB0CC020784 /* Features/Board/Whiteboard/LunaWhiteboardModels.swift in Sources */,
 				6E98B4C4EFFB14DDF7089A3A /* Features/Board/Whiteboard/LunaWhiteboardNodeViews.swift in Sources */,
 				821B9197BC6CDF3B668E1D38 /* Features/Board/Whiteboard/LunaWhiteboardSheets.swift in Sources */,
 				AAA579A8E8B3BB43528F18E9 /* Features/Board/Whiteboard/LunaWhiteboardStore.swift in Sources */,
 				BC36ACF5D7217E76604EC8FA /* Features/Board/Whiteboard/LunaWhiteboardView.swift in Sources */,
-				ACACEEEEFC7DED149C29730A /* Features/Board/Whiteboard/LunaTaskNetworkGraphBuilder.swift in Sources */,
-				F19B1D3D829485E491C19A82 /* Features/Board/Whiteboard/LunaTaskNetworkCanvasView.swift in Sources */,
 				CB45216AD8CAABB5124B3A9B /* Features/Chat/ChatActivityProgressModels.swift in Sources */,
 				653150DDA28C3255E49D62D9 /* Features/Chat/ChatActivityProgressViews.swift in Sources */,
 				623A0B570A45C16CF543AFAD /* Features/Chat/ChatAttachmentStripAndFiles.swift in Sources */,
@@ -1608,10 +1622,10 @@
 				7E2EC2CB75307B1CDDA1C0D4 /* Features/Chat/VideoStudio/VideoStudioAssetImageView.swift in Sources */,
 				3230871626591D6029E4465C /* Features/Chat/VideoStudio/VideoStudioInspectSheet.swift in Sources */,
 				75B599AE15AEA75CE4348AEB /* Features/Chat/VideoStudio/VideoStudioLookbookView.swift in Sources */,
-				E676FA737CE83D076D07F520 /* Features/Chat/VideoStudio/VideoStudioStageHubView.swift in Sources */,
-				64E37EFF2C722B7F1A064AF3 /* Features/Chat/VideoStudio/VideoStudioReferenceImageEditor.swift in Sources */,
 				14693718D2B85DA66CE7FA31 /* Features/Chat/VideoStudio/VideoStudioModels.swift in Sources */,
+				E932231F619E3C9C14E94074 /* Features/Chat/VideoStudio/VideoStudioReferenceImageEditor.swift in Sources */,
 				AC9EEEA42B2FB6B6F9E67375 /* Features/Chat/VideoStudio/VideoStudioScriptSheets.swift in Sources */,
+				CE2CF66C49B137C224DC1534 /* Features/Chat/VideoStudio/VideoStudioStageHubView.swift in Sources */,
 				B189972B318A9AF37918F000 /* Features/Chat/VideoStudio/VideoStudioStore.swift in Sources */,
 				AC69D319B58EEAA060D9C2CF /* Features/Chat/VideoStudioCanvasWorkbench.swift in Sources */,
 				597294087944A72C849E26BF /* Features/Chat/VideoStudioChatComponents.swift in Sources */,
@@ -1670,7 +1684,6 @@
 				873DCA2A08E104C8C924CDB9 /* MacUI/Board/MacBoardColumnView.swift in Sources */,
 				AF6AB5258B1BDC1EA4FAE3D3 /* MacUI/Board/MacBoardTaskDetailPanel.swift in Sources */,
 				63E1C8940046EAAF28840F80 /* MacUI/Board/MacBoardWorkspaceView.swift in Sources */,
-				FCC4ED54C3266C81A57FF6C9 /* MacUI/Shared/MacGlobalQuickDispatchPanel.swift in Sources */,
 				90F77F0EFC3E337B6A376062 /* MacUI/Board/MacCreateVideoProjectSheet.swift in Sources */,
 				86AAE03E2880B01AF9AA93E5 /* MacUI/Board/MacVideoStudioWorkspaceView.swift in Sources */,
 				47DF1BAFE264272E88491383 /* MacUI/Bot/MacCreateBotSheet.swift in Sources */,
@@ -1681,6 +1694,7 @@
 				9910E9433D0818E95513A39F /* MacUI/Chat/MacMessageRowView.swift in Sources */,
 				15812A2D450C2C958C08BC1B /* MacUI/Command/MacCommandPaletteView.swift in Sources */,
 				18A6F26823E89724DF105B0F /* MacUI/Settings/MacSettingsWindowView.swift in Sources */,
+				875BB1C338122B83A75DE6C8 /* MacUI/Shared/MacGlobalQuickDispatchPanel.swift in Sources */,
 				36676EEE505259297A67B798 /* MacUI/Shell/MacRootWindowView.swift in Sources */,
 				C5F49CC4F96C726E8602054B /* MacUI/Shell/MacSidebarView.swift in Sources */,
 				ABF70A89339C2F528DC9DF1F /* MacUI/Shell/MacUnifiedToolbar.swift in Sources */,
