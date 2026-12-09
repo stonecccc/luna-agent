@@ -155,6 +155,13 @@ struct LunaAgentApp: App {
 
                 Divider()
 
+                Button("新建助手…") {
+                    AppRouter.shared.showMacCreateBotSheet = true
+                }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+
+                Divider()
+
                 Button("切换四列看板 / 紧凑清单") {
                     store.selectedTab = .board
                     AppRouter.shared.selectedTab = .board
@@ -162,20 +169,25 @@ struct LunaAgentApp: App {
                 }
                 .keyboardShortcut("l", modifiers: [.command, .option])
 
-                Button("看板视图：看板") {
+                Button("工坊：白板与任务") {
                     AppRouter.shared.selectMacBoardDisplayMode(.list, store: store)
                 }
                 .keyboardShortcut("1", modifiers: [.command, .option])
 
-                Button("看板视图：白板") {
-                    AppRouter.shared.selectMacBoardDisplayMode(.whiteboard, store: store)
+                Button("工坊：视频工坊") {
+                    AppRouter.shared.selectMacBoardDisplayMode(.videoStudio, store: store)
                 }
                 .keyboardShortcut("2", modifiers: [.command, .option])
 
-                Button("看板视图：视频工坊") {
-                    AppRouter.shared.selectMacBoardDisplayMode(.videoStudio, store: store)
+                Button("工坊：苹果 App 工坊") {
+                    AppRouter.shared.selectMacBoardDisplayMode(.appleAppStudio, store: store)
                 }
                 .keyboardShortcut("3", modifiers: [.command, .option])
+
+                Button("工坊：网页工坊") {
+                    AppRouter.shared.selectMacBoardDisplayMode(.webStudio, store: store)
+                }
+                .keyboardShortcut("4", modifiers: [.command, .option])
             }
             #endif
         }
@@ -434,7 +446,7 @@ struct LunaRootTabView: View {
             LunaMacQuickSwitcherSheet().environment(store)
         }
         .sheet(isPresented: $showMacCreateBotSheet) {
-            LunaMausCreateBotSheet { store.actionNotice = $0 }
+            MacCreateBotSheet { store.actionNotice = $0 }
         }
         .sheet(item: $macSidebarQuickModelBot) { target in
             LunaQuickModelPickerSheet(

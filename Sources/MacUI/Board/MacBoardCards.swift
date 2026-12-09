@@ -200,7 +200,7 @@ struct MacBoardTaskCard: View {
                     MacCleanBotAvatar(bot: liveBot, fallbackName: liveBot?.name ?? "未指派", size: 18)
 
                     Text(liveBot?.name ?? "未指派")
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(MacNativeColors.secondaryLabel)
                         .lineLimit(1)
 
@@ -209,7 +209,7 @@ struct MacBoardTaskCard: View {
                     HStack(spacing: 4) {
                         if isLiveWorking {
                             ProgressView()
-                                .controlSize(.mini)
+                                .controlSize(.small)
                                 .scaleEffect(0.62)
                                 .frame(width: 10, height: 10)
                         } else {
@@ -218,7 +218,7 @@ struct MacBoardTaskCard: View {
                                 .frame(width: 6, height: 6)
                         }
                         Text(stateLabel)
-                            .font(.system(size: 11, weight: .medium))
+                            .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(isAlertState || isLiveWorking ? stateColor : MacNativeColors.secondaryLabel)
                             .lineLimit(1)
                     }
@@ -227,7 +227,7 @@ struct MacBoardTaskCard: View {
                         taskContextMenuItems
                     } label: {
                         Image(systemName: "ellipsis")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(MacNativeColors.secondaryLabel)
                             .frame(width: 22, height: 22)
                             .contentShape(Rectangle())
@@ -253,7 +253,7 @@ struct MacBoardTaskCard: View {
                 if isAlertState {
                     HStack(alignment: .top, spacing: 5) {
                         Image(systemName: interruptionReason != nil ? "exclamationmark.triangle.fill" : snapshot.state.stoppedIcon)
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(alertTint)
                             .padding(.top, 1)
                         Text(displayFocusText.isEmpty ? "需要查看原因并继续推进" : displayFocusText)
@@ -272,7 +272,7 @@ struct MacBoardTaskCard: View {
                         : stateColor
                     HStack(spacing: 6) {
                         Text("\(snapshot.doneSteps)/\(snapshot.totalSteps) 完成 · \(snapshot.percentInt)%")
-                            .font(.system(size: 11, weight: .medium).monospacedDigit())
+                            .font(.system(size: 12.5, weight: .medium).monospacedDigit())
                             .foregroundStyle(stepTint)
                             .fixedSize(horizontal: true, vertical: false)
                         if !displayFocusText.isEmpty {
@@ -294,7 +294,7 @@ struct MacBoardTaskCard: View {
                             TimelineView(.periodic(from: startedAt, by: 1.0)) { ctx in
                                 let e = max(0, Int(ctx.date.timeIntervalSince(startedAt)))
                                 Text(e < 60 ? "\(e)秒" : String(format: "%02d:%02d", e / 60, e % 60))
-                                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                                    .font(.system(size: 12.5, weight: .medium).monospacedDigit())
                                     .foregroundStyle(MacNativeColors.systemBlue)
                             }
                         }
@@ -312,15 +312,15 @@ struct MacBoardTaskCard: View {
                 // 行 5：优先级 + 工具步数 + 相对时间
                 HStack(spacing: 8) {
                     Text(item.priority.label)
-                        .font(.system(size: 11.5, weight: item.priority == .urgent || item.priority == .high ? .semibold : .medium))
+                        .font(.system(size: 12.5, weight: item.priority == .urgent || item.priority == .high ? .semibold : .medium))
                         .foregroundStyle(MacBoardFormatters.priorityColor(for: item.priority))
 
                     if snapshot.toolCallCount > 0 {
                         HStack(spacing: 2) {
                             Image(systemName: "wrench.and.screwdriver")
-                                .font(.system(size: 10))
+                                .font(.system(size: 12))
                             Text("\(snapshot.toolCallCount)")
-                                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                                .font(.system(size: 12.5, weight: .medium).monospacedDigit())
                         }
                         .foregroundStyle(MacNativeColors.tertiaryLabel)
                     }
@@ -330,7 +330,7 @@ struct MacBoardTaskCard: View {
                     let rel = MacBoardFormatters.relativeTimeString(ms: item.updatedAtMs)
                     if !rel.isEmpty {
                         Text(rel)
-                            .font(.system(size: 11, weight: .medium).monospacedDigit())
+                            .font(.system(size: 12.5, weight: .medium).monospacedDigit())
                             .foregroundStyle(MacNativeColors.tertiaryLabel)
                     }
                 }
@@ -464,14 +464,14 @@ struct MacBoardCollabGroupCard: View {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 5) {
                             Image(systemName: "person.2.fill")
-                                .font(.system(size: 10.5, weight: .semibold))
+                                .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(toneColor)
                             Text("\(group.distinctSpecialistCount)人协作")
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.system(size: 12.5, weight: .semibold))
                                 .foregroundStyle(toneColor)
                             Spacer(minLength: 4)
                             Text("\(group.completedCount)/\(group.totalCount)")
-                                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
                                 .foregroundStyle(toneColor)
                         }
 
@@ -485,7 +485,7 @@ struct MacBoardCollabGroupCard: View {
 
                     Button(action: onToggleExpand) {
                         Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 10.5, weight: .semibold))
+                            .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(MacNativeColors.secondaryLabel)
                             .frame(width: 24, height: 24)
                             .contentShape(Rectangle())
@@ -512,7 +512,7 @@ struct MacBoardCollabGroupCard: View {
                     }
                     if overflowCount > 0 {
                         Text("+\(overflowCount)")
-                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                            .font(.system(size: 12, weight: .medium).monospacedDigit())
                             .foregroundStyle(MacNativeColors.tertiaryLabel)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 2)
@@ -528,14 +528,14 @@ struct MacBoardCollabGroupCard: View {
                             HStack(spacing: 4) {
                                 if isResuming {
                                     ProgressView()
-                                        .controlSize(.mini)
+                                        .controlSize(.small)
                                         .scaleEffect(0.7)
                                 } else {
                                     Image(systemName: "play.fill")
-                                        .font(.system(size: 9.5, weight: .bold))
+                                        .font(.system(size: 12, weight: .bold))
                                 }
                                 Text(isResuming ? "续跑中…" : "一键续跑 (\(group.interruptedItems.count))")
-                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .font(.system(size: 12.5, weight: .semibold))
                             }
                             .foregroundStyle(.white)
                             .padding(.horizontal, 9)
@@ -552,9 +552,9 @@ struct MacBoardCollabGroupCard: View {
                     Button(action: onOpenGroup) {
                         HStack(spacing: 2) {
                             Text("查看态势")
-                                .font(.system(size: 11.5, weight: .medium))
+                                .font(.system(size: 12.5, weight: .medium))
                             Image(systemName: "chevron.right")
-                                .font(.system(size: 9.5, weight: .semibold))
+                                .font(.system(size: 12, weight: .semibold))
                         }
                         .foregroundStyle(Color.accentColor)
                     }
@@ -653,11 +653,11 @@ struct MacBoardCollabGroupCard: View {
                 .fill(dotColor)
                 .frame(width: 5, height: 5)
             Text(member.botName)
-                .font(.system(size: 10.5, weight: .medium))
+                .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(MacNativeColors.label)
                 .lineLimit(1)
             Text(shortStatus)
-                .font(.system(size: 10, weight: .medium))
+                .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(dotColor)
                 .lineLimit(1)
         }
@@ -682,23 +682,23 @@ struct MacBoardCollabGroupCard: View {
                 VStack(alignment: .leading, spacing: 1.5) {
                     HStack(spacing: 5) {
                         Text(member.botName)
-                            .font(.system(size: 11.5, weight: .semibold))
+                            .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(MacNativeColors.label)
                             .lineLimit(1)
 
                         if member.isInterrupted {
                             Text("已中断")
-                                .font(.system(size: 10, weight: .semibold))
+                                .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(MacNativeColors.systemRed)
                         } else if member.isStalled {
                             Text("\(member.silentMinutes)分钟无更新")
-                                .font(.system(size: 10, weight: .medium))
+                                .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(MacNativeColors.systemOrange)
                         }
                     }
 
                     Text(member.cleanTaskTitle)
-                        .font(.system(size: 11))
+                        .font(.system(size: 12.5))
                         .foregroundStyle(MacNativeColors.secondaryLabel)
                         .lineLimit(1)
                 }
@@ -710,7 +710,7 @@ struct MacBoardCollabGroupCard: View {
                     .frame(width: 6, height: 6)
 
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 9.5, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(MacNativeColors.tertiaryLabel)
             }
             .padding(.horizontal, 8)
@@ -751,23 +751,23 @@ struct MacBoardQueuedTaskCard: View {
             HStack(spacing: 6) {
                 MacCleanBotAvatar(bot: bot, fallbackName: bot?.name ?? "待分配", size: 17)
                 Text(bot?.name ?? "待分配助手")
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(MacNativeColors.secondaryLabel)
                     .lineLimit(1)
 
                 Text("·")
-                    .font(.system(size: 11))
+                    .font(.system(size: 12.5))
                     .foregroundStyle(MacNativeColors.tertiaryLabel)
 
                 Text(priority.label)
-                    .font(.system(size: 11, weight: priority == .urgent || priority == .high ? .semibold : .medium))
+                    .font(.system(size: 12.5, weight: priority == .urgent || priority == .high ? .semibold : .medium))
                     .foregroundStyle(MacBoardFormatters.priorityColor(for: priority))
 
                 Spacer(minLength: 4)
 
                 TimelineView(.periodic(from: .now, by: 30)) { ctx in
                     Text(task.waitingDurationText(now: ctx.date))
-                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .font(.system(size: 12.5, weight: .medium).monospacedDigit())
                         .foregroundStyle(MacNativeColors.tertiaryLabel)
                 }
             }
@@ -780,10 +780,10 @@ struct MacBoardQueuedTaskCard: View {
 
             HStack(spacing: 5) {
                 Image(systemName: "hourglass")
-                    .font(.system(size: 10.5))
+                    .font(.system(size: 12))
                     .foregroundStyle(MacNativeColors.systemOrange)
                 Text(waitingReason)
-                    .font(.system(size: 11.5))
+                    .font(.system(size: 12.5))
                     .foregroundStyle(MacNativeColors.secondaryLabel)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -797,14 +797,14 @@ struct MacBoardQueuedTaskCard: View {
                         HStack(spacing: 3) {
                             if isMutating {
                                 ProgressView()
-                                    .controlSize(.mini)
+                                    .controlSize(.small)
                                     .scaleEffect(0.65)
                             } else {
                                 Image(systemName: "arrow.up.to.line")
-                                    .font(.system(size: 10, weight: .semibold))
+                                    .font(.system(size: 12, weight: .semibold))
                             }
                             Text("置顶")
-                                .font(.system(size: 11.5, weight: .medium))
+                                .font(.system(size: 12.5, weight: .medium))
                         }
                         .foregroundStyle(Color.accentColor)
                     }
@@ -827,9 +827,9 @@ struct MacBoardQueuedTaskCard: View {
                 } label: {
                     HStack(spacing: 2) {
                         Text("优先级")
-                            .font(.system(size: 11.5, weight: .medium))
+                            .font(.system(size: 12.5, weight: .medium))
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 8.5, weight: .semibold))
+                            .font(.system(size: 12, weight: .semibold))
                     }
                     .foregroundStyle(MacNativeColors.secondaryLabel)
                 }
@@ -842,7 +842,7 @@ struct MacBoardQueuedTaskCard: View {
 
                 Button(role: .destructive, action: onRequestCancel) {
                     Text("取消排队")
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(MacNativeColors.systemRed)
                 }
                 .buttonStyle(.plain)

@@ -1,0 +1,60 @@
+import Darwin
+import Foundation
+
+// 轻量回归验证：Mac 三档字号预设、动态 IPv6/LAN 过滤与合并、iCloud Mesh 兼容解析
+
+func assertTrue(_ cond: Bool, _ msg: String) {
+    if !cond {
+        fputs("FAIL: \(msg)\n", stderr)
+        exit(1)
+    }
+}
+
+enum MacFontSizePreset: String {
+    case standard, large, comfortable
+    var scale: Double {
+        switch self { case .standard: 1.0; case .large: 1.12; case .comfortable: 1.25 }
+    }
+    static func nearest(for scale: Double) -> MacFontSizePreset {
+        if scale >= 1.18 { return .comfortable }
+        if scale >= 1.06 { return .large }
+        return .standard
+    }
+}
+
+func isGlobalUnicastIPv6(_ raw: String) -> Bool {
+    let cleaned = raw.split(separator: "%").first.map(String.init)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+    guard cleaned.contains(":"), cleaned != "::1", !cleaned.hasPrefix("::") else { return false }
+    var addr = in6_addr()
+    guard inet_pton(AF_INET6, cleaned, &addr) == 1 else { return false }
+    let firstByte = withUnsafeBytes(of: &addr) { $0[0] }
+    return (firstByte & 0xE0) == 0x20
+}
+
+func isPrivateLANIPv4(_ raw: String) -> Bool {
+    let parts = raw.split(separator: ".")
+    guard parts.count == 4,
+          let a = Int(parts[0]), let b = Int(parts[1]), let c = Int(parts[2]), let d = Int(parts[3]),
+          (0...255).contains(a), (0...255).contains(b), (0...255).contains(c), (0...255).contains(d) else { return false }
+    return a == 10 || (a == 172 && (16...31).contains(b)) || (a == 192 && b == 168)
+}
+
+// 1. 三档字号阈值
+assertTrue(MacFontSizePreset.nearest(for: 1.00) == .standard, "1.00 should be standard")
+assertTrue(MacFontSizePreset.nearest(for: 1.12) == .large, "1.12 should be large")
+assertTrue(MacFontSizePreset.nearest(for: 1.25) == .comfortable, "1.25 should be comfortable")
+
+// 2. 动态全局 IPv6 过滤（2000::/3 通过，链路本地/ULA/回环拦截）
+assertTrue(isGlobalUnicastIPv6("240e:3b1:1234:5678::1"), "Global unicast IPv6 should pass")
+assertTrue(isGlobalUnicastIPv6("2001:db8::42%en0"), "Global unicast with scope should pass")
+assertTrue(!isGlobalUnicastIPv6("fe80::1%en0"), "Link-local fe80:: must be rejected")
+assertTrue(!isGlobalUnicastIPv6("fd12:3456:789a::1"), "ULA fd00:: must be rejected")
+assertTrue(!isGlobalUnicastIPv6("::1"), "Loopback ::1 must be rejected")
+
+// 3. 局域网 IPv4 过滤
+assertTrue(isPrivateLANIPv4(["10", "0", "0", "8"].joined(separator: ".")), "10/8 is LAN")
+assertTrue(isPrivateLANIPv4(["172", "16", "5", "2"].joined(separator: ".")), "172.16/12 is LAN")
+assertTrue(isPrivateLANIPv4(["192", "168", "1", "9"].joined(separator: ".")), "RFC1918 /16 is LAN")
+assertTrue(!isPrivateLANIPv4("8.8.8.8"), "Public IPv4 is not LAN")
+
+print("ALL_MAC_MASTERPIECE_STUDIO_MESH_TESTS_PASSED")

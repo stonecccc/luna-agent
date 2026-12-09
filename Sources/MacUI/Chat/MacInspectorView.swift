@@ -115,20 +115,20 @@ struct MacInspectorView: View {
                 HStack(spacing: 12) {
                     ZStack {
                         Circle()
-                            .stroke(MacNativeColors.separator.opacity(0.45), lineWidth: 4)
+                            .stroke(MacNativeColors.separator.opacity(0.45), lineWidth: 4.5)
                         Circle()
                             .trim(from: 0, to: max(0.03, usage))
-                            .stroke(ringColor, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                            .stroke(ringColor, style: StrokeStyle(lineWidth: 4.5, lineCap: .round))
                             .rotationEffect(.degrees(-90))
                         Text("\(usagePercent)%")
-                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                            .font(MacTypography.badge)
                             .foregroundStyle(MacNativeColors.label)
                     }
-                    .frame(width: 38, height: 38)
+                    .frame(width: 44, height: 44)
 
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 3) {
                         Text("上下文占用")
-                            .font(.system(size: 13, weight: .medium))
+                            .font(MacTypography.sidebarRowSelected)
                             .foregroundStyle(MacNativeColors.label)
                         Text(contextState.summaryText ?? "上下文状态良好")
                             .font(MacTypography.metadata)
@@ -136,12 +136,12 @@ struct MacInspectorView: View {
                             .lineLimit(2)
                     }
                 }
-                .padding(.vertical, 2)
+                .padding(.vertical, 4)
 
                 HStack(spacing: 8) {
                     Button("整理上下文", action: onCompactContext)
                         .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .controlSize(.regular)
 
                     if !threadId.isEmpty {
                         Button(copiedThreadId ? "已复制编号" : "复制编号") {
@@ -153,7 +153,7 @@ struct MacInspectorView: View {
                             }
                         }
                         .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .controlSize(.regular)
                     }
                 }
             }
@@ -166,11 +166,11 @@ struct MacInspectorView: View {
                         } label: {
                             HStack(spacing: 8) {
                                 ProgressView()
-                                    .controlSize(.mini)
+                                    .controlSize(.small)
                                     .scaleEffect(0.75)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(item.title)
-                                        .font(.system(size: 12.5, weight: .medium))
+                                        .font(MacTypography.controlLabel)
                                         .foregroundStyle(MacNativeColors.label)
                                         .lineLimit(1)
                                     Text(item.subtitle)
@@ -180,9 +180,10 @@ struct MacInspectorView: View {
                                 }
                                 Spacer(minLength: 4)
                                 Image(systemName: "chevron.right")
-                                    .font(.system(size: 10, weight: .semibold))
+                                    .font(.system(size: 12, weight: .semibold))
                                     .foregroundStyle(MacNativeColors.tertiaryLabel)
                             }
+                            .padding(.vertical, 2)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -193,7 +194,7 @@ struct MacInspectorView: View {
             Section("会话产物") {
                 if artifacts.isEmpty {
                     Text("对话中生成的表格、图表、代码或附件会自动归集在这里，方便左聊右看。")
-                        .font(.system(size: 12))
+                        .font(MacTypography.metadata)
                         .foregroundStyle(MacNativeColors.secondaryLabel)
                         .padding(.vertical, 4)
                 } else {
@@ -226,14 +227,14 @@ struct MacInspectorView: View {
                     }
                 }
             } label: {
-                HStack(spacing: 8) {
+                HStack(spacing: 10) {
                     Image(systemName: item.icon)
-                        .font(.system(size: 13))
+                        .font(.system(size: MacIconSize.sidebar))
                         .foregroundStyle(MacNativeColors.secondaryLabel)
-                        .frame(width: 20)
-                    VStack(alignment: .leading, spacing: 1) {
+                        .frame(width: 22)
+                    VStack(alignment: .leading, spacing: 2) {
                         Text(item.title)
-                            .font(.system(size: 12.5, weight: .medium))
+                            .font(MacTypography.controlLabel)
                             .foregroundStyle(MacNativeColors.label)
                             .lineLimit(1)
                         Text(item.subtitle)
@@ -243,9 +244,10 @@ struct MacInspectorView: View {
                     }
                     Spacer(minLength: 4)
                     Image(systemName: "arrow.up.right")
-                        .font(.system(size: 10, weight: .medium))
+                        .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(MacNativeColors.tertiaryLabel)
                 }
+                .padding(.vertical, 2)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -254,16 +256,16 @@ struct MacInspectorView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     ScrollView(.horizontal, showsIndicators: true) {
                         Text(LunaFastCodeHighlighter.highlight(String(code.prefix(1500)), language: lang))
-                            .font(.system(size: 11, design: .monospaced))
+                            .font(MacTypography.code)
                             .textSelection(.enabled)
-                            .padding(8)
+                            .padding(10)
                     }
                     .background(MacNativeColors.controlSurface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     Button("复制全部代码") {
                         LunaClipboard.copy(code)
                     }
                     .buttonStyle(.bordered)
-                    .controlSize(.mini)
+                    .controlSize(.small)
                 }
             }
         }

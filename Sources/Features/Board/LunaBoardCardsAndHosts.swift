@@ -600,6 +600,7 @@ struct LunaBoardQueuedTaskCard: View {
 
 struct LunaBoardVideoStudioHostView: View {
     @Binding var displayMode: LunaBoardDisplayMode
+    var hideTopModeSwitch: Bool = false
 
     private var maus = LunaMausBotStore.shared
     private var videoProjectStore = LunaVideoProjectStore.shared
@@ -653,6 +654,7 @@ struct LunaBoardVideoStudioHostView: View {
             executionMode: executionModeBinding,
             creativeParams: $creativeParams,
             boardDisplayMode: $displayMode,
+            hideTopModeSwitch: hideTopModeSwitch,
             onBackToChat: {
                 withAnimation(LunaMotion.snappy) {
                     displayMode = .list

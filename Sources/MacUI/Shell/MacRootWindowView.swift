@@ -53,7 +53,7 @@ struct MacRootWindowView: View {
                     onEditBot: { editingBot = $0 },
                     onCreateNewThread: { newTaskBot = $0 }
                 )
-                .navigationSplitViewColumnWidth(min: 210, ideal: 232, max: 270)
+                .navigationSplitViewColumnWidth(min: 224, ideal: 252, max: 300)
             } detail: {
                 detailContent
             }
@@ -115,6 +115,12 @@ struct MacRootWindowView: View {
                 openSettings()
             }
         }
+        .onChange(of: router.showMacCreateBotSheet) { _, shouldOpen in
+            if shouldOpen {
+                router.showMacCreateBotSheet = false
+                showCreateBotSheet = true
+            }
+        }
         .background { LunaMarkdownReaderHostOverlay(onDismiss: {}) }
         .sheet(item: $announcementCenter.pendingAnnouncement) {
             LunaAnnouncementSheet(announcement: $0) { announcementCenter.dismissCurrentAnnouncement() }
@@ -144,17 +150,17 @@ struct MacRootWindowView: View {
         }
         .sheet(isPresented: Binding(get: { router.showMacPairQRSheet }, set: { router.showMacPairQRSheet = $0 })) {
             LunaPairQRCodeSheet()
-                .frame(width: 420, height: 480)
+                .frame(width: 640, height: 460)
         }
         .sheet(isPresented: $showPastePairKeySheet) {
             LunaPastePairKeySheet(onConnected: {
                 showPastePairKeySheet = false
                 Task { await AppSyncCoordinator.shared.syncAll(trigger: .manualReconnect, store: store) }
             })
-            .frame(width: 420, height: 320)
+            .frame(width: 480, height: 360)
         }
         .sheet(isPresented: $showCreateBotSheet) {
-            LunaMausCreateBotSheet { store.actionNotice = $0 }
+            MacCreateBotSheet { store.actionNotice = $0 }
         }
         .sheet(item: $quickModelBot) { target in
             LunaQuickModelPickerSheet(
@@ -276,10 +282,10 @@ struct MacRootWindowView: View {
                 .foregroundStyle(MacNativeColors.label)
 
             Text("你可以显示本机配对码让手机扫码连上，或粘贴另一台主控电脑的连接密钥。")
-                .font(.system(size: 13.5))
+                .font(MacTypography.cardSubtitle)
                 .foregroundStyle(MacNativeColors.secondaryLabel)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: 420)
+                .frame(maxWidth: 440)
 
             HStack(spacing: 10) {
                 Button("显示本机配对码") {
@@ -311,14 +317,14 @@ struct MacRootWindowView: View {
             if maus.isLoadingBots {
                 ProgressView()
                 Text("正在连接主助手…")
-                    .font(.system(size: 13.5))
+                    .font(MacTypography.cardSubtitle)
                     .foregroundStyle(MacNativeColors.secondaryLabel)
             } else {
                 Text("暂未连接到助手")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(MacTypography.toolbarTitle)
                     .foregroundStyle(MacNativeColors.label)
                 Text(maus.lastError ?? "可点击下方按钮重新连接，或按 ⌘R 刷新。")
-                    .font(.system(size: 12.5))
+                    .font(MacTypography.metadata)
                     .foregroundStyle(MacNativeColors.secondaryLabel)
                 Button("重新连接") {
                     Task { await AppSyncCoordinator.shared.syncAll(trigger: .manualReconnect, store: store) }

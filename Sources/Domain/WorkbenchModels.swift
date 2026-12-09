@@ -24,7 +24,7 @@ enum LunaTab: String, CaseIterable, Identifiable {
     case results, inbox, board
     var id: String { rawValue }
     var title: String {
-        switch self { case .results: return "工作台"; case .inbox: return "智能助理"; case .board: return "看板" }
+        switch self { case .results: return "工作台"; case .inbox: return "智能助理"; case .board: return "工坊" }
     }
     var systemImage: String {
         switch self { case .results: return "square.grid.2x2"; case .inbox: return "bubble.left.and.bubble.right"; case .board: return "rectangle.split.3x1" }

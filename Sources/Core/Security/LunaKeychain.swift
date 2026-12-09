@@ -112,7 +112,9 @@ enum LunaKeychain {
 
     static func saveNodeToken(_ token: String, nodeId: String) {
         guard let nid = normalizedNodeKey(nodeId) else { return }
-        saveSecret(token, account: meshAccountName(nodeId: nid, field: "token"))
+        let account = meshAccountName(nodeId: nid, field: "token")
+        saveSecret(token, account: account)
+        saveSyncableSecret(token, account: account)
     }
 
     static func loadNodeToken(nodeId: String, fallbackToLegacy: Bool = false) -> String? {
@@ -120,14 +122,23 @@ enum LunaKeychain {
             nodeId: nodeId,
             field: "token",
             fallbackToLegacy: fallbackToLegacy,
-            loadIsolated: { loadSecret(account: $0) },
+            loadIsolated: { account in
+                if let local = loadSecret(account: account), !local.isEmpty { return local }
+                if let synced = loadSyncableSecret(account: account), !synced.isEmpty {
+                    saveSecret(synced, account: account)
+                    return synced
+                }
+                return nil
+            },
             loadLegacy: { loadMausBotToken() }
         )
     }
 
     static func deleteNodeToken(nodeId: String) {
         guard let nid = normalizedNodeKey(nodeId) else { return }
-        deleteSecret(account: meshAccountName(nodeId: nid, field: "token"))
+        let account = meshAccountName(nodeId: nid, field: "token")
+        deleteSecret(account: account)
+        deleteSyncableSecret(account: account)
     }
 
     static func saveNodeCertFingerprint(_ fingerprint: String, nodeId: String) {
@@ -195,6 +206,45 @@ enum LunaKeychain {
 
     private static func baseQuery(account: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
+    }
+
+    private static func syncableQuery(account: String) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecAttrSynchronizable as String: kCFBooleanTrue as Any
+        ]
+    }
+
+    private static func loadSyncableSecret(account: String) -> String? {
+        var query = syncableQuery(account: account)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecSuccess, let data = item as? Data, let value = String(data: data, encoding: .utf8), !value.isEmpty {
+            return value
+        }
+        return nil
+    }
+
+    private static func saveSyncableSecret(_ token: String, account: String) {
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8) else { return }
+        let query = syncableQuery(account: account)
+        let update: [String: Any] = [kSecValueData as String: data]
+        let status = SecItemUpdate(query as CFDictionary, update as CFDictionary)
+        if status == errSecItemNotFound {
+            var addQuery = query
+            addQuery[kSecValueData as String] = data
+            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+            _ = SecItemAdd(addQuery as CFDictionary, nil)
+        }
+    }
+
+    private static func deleteSyncableSecret(account: String) {
+        _ = SecItemDelete(syncableQuery(account: account) as CFDictionary)
     }
 
     private static func loadSecret(account: String) -> String? {

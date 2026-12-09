@@ -2,6 +2,34 @@ import Foundation
 import Observation
 import SwiftUI
 
+/// macOS 桌面阅读字号三档预设（与 `AppRouter.macFontScale` 双向绑定）
+public enum MacFontSizePreset: String, CaseIterable, Identifiable {
+    case standard    // 1.00x · 标准（正文 15pt）
+    case large       // 1.12x · 偏大（正文 16.8pt）
+    case comfortable // 1.25x · 舒适大字（正文 18.8pt）
+
+    public var id: String { rawValue }
+    public var title: String {
+        switch self {
+        case .standard: return "标准"
+        case .large: return "偏大"
+        case .comfortable: return "舒适大字"
+        }
+    }
+    public var scale: Double {
+        switch self {
+        case .standard: return 1.00
+        case .large: return 1.12
+        case .comfortable: return 1.25
+        }
+    }
+    public static func nearest(for scale: Double) -> MacFontSizePreset {
+        if scale >= 1.18 { return .comfortable }
+        if scale >= 1.06 { return .large }
+        return .standard
+    }
+}
+
 /// 独立应用导航路由状态（@Observable 属性级订阅，避免切换 Tab 触发全树重绘）
 @MainActor
 @Observable
@@ -19,6 +47,8 @@ final class AppRouter {
 
     // MARK: - macOS 原生桌面交互路由状态
     var showQuickSwitcher: Bool = false
+    var showMacCreateBotSheet: Bool = false
+    var pendingMacSettingsSection: String? = nil
     var selectedMacBotId: String? = nil
     var pendingMacBotThreadId: String? = nil
     var macBotSessionNonce: Int = 0
@@ -29,6 +59,30 @@ final class AppRouter {
     var macBoardLayoutToggleNonce: Int = 0
     var pendingMacBoardDisplayMode: LunaBoardDisplayMode? = nil
     var macBoardDisplayModeNonce: Int = 0
+    private static let lastThreadByBotKey = "luna.mac.lastSelectedThreadIdByBot.v1"
+    var lastSelectedThreadIdByBot: [String: String] = {
+        (UserDefaults.standard.dictionary(forKey: "luna.mac.lastSelectedThreadIdByBot.v1") as? [String: String]) ?? [:]
+    }() {
+        didSet {
+            UserDefaults.standard.set(lastSelectedThreadIdByBot, forKey: Self.lastThreadByBotKey)
+        }
+    }
+
+    func rememberMacThread(_ threadId: String, for botId: String) {
+        let cleanedBot = botId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanedThread = threadId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanedBot.isEmpty, !cleanedThread.isEmpty else { return }
+        if lastSelectedThreadIdByBot[cleanedBot] != cleanedThread {
+            lastSelectedThreadIdByBot[cleanedBot] = cleanedThread
+        }
+    }
+
+    func lastRememberedMacThread(for botId: String) -> String? {
+        let cleaned = botId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+        return lastSelectedThreadIdByBot[cleaned]
+    }
+
     private static let macReturnSendsKey = "luna.mac.returnSendsMessage.v1"
     var macReturnSendsMessage: Bool = {
         if UserDefaults.standard.object(forKey: "luna.mac.returnSendsMessage.v1") == nil {
@@ -42,14 +96,14 @@ final class AppRouter {
     }
 
     private static let macFontScaleKey = "luna.mac.fontScale.v1"
-    static let macFontScaleMin: Double = 0.90
-    static let macFontScaleMax: Double = 1.25
-    static let macFontScaleStep: Double = 0.08
+    static let macFontScaleMin: Double = 0.95
+    static let macFontScaleMax: Double = 1.35
+    static let macFontScaleStep: Double = 0.06
 
     var macFontScale: Double = {
         let saved = UserDefaults.standard.double(forKey: "luna.mac.fontScale.v1")
         guard saved > 0 else { return 1.0 }
-        return min(max(saved, 0.90), 1.25)
+        return min(max(saved, 0.95), 1.35)
     }() {
         didSet {
             let clamped = min(max(macFontScale, Self.macFontScaleMin), Self.macFontScaleMax)
@@ -59,6 +113,11 @@ final class AppRouter {
             }
             UserDefaults.standard.set(clamped, forKey: Self.macFontScaleKey)
         }
+    }
+
+    var macFontSizePreset: MacFontSizePreset {
+        get { MacFontSizePreset.nearest(for: macFontScale) }
+        set { macFontScale = newValue.scale }
     }
 
     func zoomInMacFont() {

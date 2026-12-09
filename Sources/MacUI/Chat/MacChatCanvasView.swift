@@ -52,10 +52,11 @@ struct MacChatCanvasView: View {
         self.initialThreadId = threadId
         self.showsToolbar = showsToolbar
         self.onOpenBoardTask = onOpenBoardTask
+        let remembered = AppRouter.shared.lastRememberedMacThread(for: bot.id)
         let resolvedTid = LunaMacThreadSelectionPolicy.resolveThreadId(
             for: bot,
             requestedThreadId: threadId,
-            currentSelectedThreadId: nil
+            currentSelectedThreadId: remembered
         )
         self._selectedThreadId = State(initialValue: resolvedTid)
     }
@@ -254,12 +255,19 @@ struct MacChatCanvasView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: "\(bot.id)|\(currentThreadId)") {
+            router.rememberMacThread(currentThreadId, for: bot.id)
             focusState = .followingBottom
             unreadBelowCount = 0
             visibleWindowSize = LunaChatPaginationPolicy.defaultPageSize
             knownMessageIds = messages.map(\.id)
             await maus.loadMessages(threadId: currentThreadId, limit: visibleWindowSize)
+            if focusState == .followingBottom {
+                pendingScrollCommand = MacChatScrollCommand(target: .bottom(animated: false))
+            }
             maus.startEventStreamIfNeeded()
+        }
+        .onChange(of: selectedThreadId) { _, newTid in
+            router.rememberMacThread(newTid, for: bot.id)
         }
         .onChange(of: isThreadBusy) { _, busy in
             if busy {
@@ -276,20 +284,22 @@ struct MacChatCanvasView: View {
         }
         .onChange(of: router.primaryNavigationNonce) { _, _ in
             guard isPrimaryBot else { return }
+            guard let requested = router.pendingPrimaryThreadId, !requested.isEmpty else { return }
             let nextTid = LunaMacThreadSelectionPolicy.resolveThreadId(
                 for: bot,
-                requestedThreadId: router.pendingPrimaryThreadId,
-                currentSelectedThreadId: router.pendingPrimaryThreadId == nil ? nil : selectedThreadId
+                requestedThreadId: requested,
+                currentSelectedThreadId: selectedThreadId
             )
             selectedThreadId = nextTid
             router.pendingPrimaryThreadId = nil
         }
         .onChange(of: router.macBotSessionNonce) { _, _ in
             guard router.selectedMacBotId == bot.id else { return }
+            guard let requested = router.pendingMacBotThreadId, !requested.isEmpty else { return }
             let nextTid = LunaMacThreadSelectionPolicy.resolveThreadId(
                 for: bot,
-                requestedThreadId: router.pendingMacBotThreadId,
-                currentSelectedThreadId: router.pendingMacBotThreadId == nil ? nil : selectedThreadId
+                requestedThreadId: requested,
+                currentSelectedThreadId: selectedThreadId
             )
             selectedThreadId = nextTid
             router.pendingMacBotThreadId = nil
@@ -381,13 +391,13 @@ struct MacChatCanvasView: View {
                     } label: {
                         HStack(spacing: 8) {
                             Text(prompt)
-                                .font(.system(size: 13))
+                                .font(MacTypography.controlLabel)
                                 .foregroundStyle(MacNativeColors.label)
                                 .lineLimit(2)
                                 .multilineTextAlignment(.leading)
                             Spacer(minLength: 4)
                             Image(systemName: "arrow.up.right")
-                                .font(.system(size: 10.5, weight: .medium))
+                                .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(MacNativeColors.tertiaryLabel)
                         }
                         .padding(.horizontal, 14)
@@ -466,10 +476,10 @@ struct MacChatCanvasView: View {
                         let streamText = threadState.activeStreamBubble.displayedCleanedText
                         if !streamText.isEmpty {
                             VStack(alignment: .leading, spacing: 6) {
-                                HStack(spacing: 7) {
-                                    MacCleanBotAvatar(bot: bot, fallbackName: botDisplayName, size: 18)
+                                HStack(spacing: 8) {
+                                    MacCleanBotAvatar(bot: bot, fallbackName: botDisplayName, size: 22)
                                     Text(botDisplayName)
-                                        .font(.system(size: 12.5, weight: .semibold))
+                                        .font(MacTypography.controlLabel.weight(.semibold))
                                         .foregroundStyle(MacNativeColors.secondaryLabel)
                                 }
                                 MacMarkdownView(
@@ -722,10 +732,10 @@ struct MacChatCanvasView: View {
             if dismissedInterruptedSignature != sig {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 11.5))
+                        .font(.system(size: 13))
                         .foregroundStyle(MacNativeColors.systemOrange)
                     Text("有 \(interruptedItems.count) 项任务因断线暂停")
-                        .font(.system(size: 12, weight: .medium))
+                        .font(MacTypography.metadataMedium)
                         .foregroundStyle(MacNativeColors.label)
                     Button("一键继续") {
                         Task {
@@ -734,18 +744,18 @@ struct MacChatCanvasView: View {
                         }
                     }
                     .buttonStyle(.borderedProminent)
-                    .controlSize(.mini)
+                    .controlSize(.small)
                     Button {
                         dismissedInterruptedSignature = sig
                     } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(MacNativeColors.secondaryLabel)
                     }
                     .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 12)
-                .frame(height: 32)
+                .frame(height: 34)
                 .macFloatingControlSurface(in: Capsule())
             }
         }
@@ -753,35 +763,35 @@ struct MacChatCanvasView: View {
         if let sendErrorNotice {
             HStack(spacing: 8) {
                 Image(systemName: "exclamationmark.circle.fill")
-                    .font(.system(size: 12))
+                    .font(.system(size: 13))
                     .foregroundStyle(MacNativeColors.systemRed)
                 Text(sendErrorNotice)
-                    .font(.system(size: 12))
+                    .font(MacTypography.metadata)
                     .foregroundStyle(MacNativeColors.label)
                     .lineLimit(1)
                 Button { self.sendErrorNotice = nil } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(MacNativeColors.secondaryLabel)
                 }
                 .buttonStyle(.plain)
             }
             .padding(.horizontal, 12)
-            .frame(height: 30)
+            .frame(height: 32)
             .macFloatingControlSurface(in: Capsule())
         }
 
         if let toastNotice {
             HStack(spacing: 6) {
                 Image(systemName: toastNotice.isError ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
-                    .font(.system(size: 12))
+                    .font(.system(size: 13))
                     .foregroundStyle(toastNotice.isError ? MacNativeColors.systemRed : MacNativeColors.systemGreen)
                 Text(toastNotice.text)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(MacTypography.metadataMedium)
                     .foregroundStyle(MacNativeColors.label)
             }
             .padding(.horizontal, 12)
-            .frame(height: 30)
+            .frame(height: 32)
             .macFloatingControlSurface(in: Capsule())
             .transition(.opacity.combined(with: .move(edge: .top)))
         }
@@ -808,20 +818,20 @@ struct MacChatCanvasView: View {
                             .frame(width: 6, height: 6)
                     }
                     Image(systemName: "arrow.down")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(MacNativeColors.label)
                     Text(pillText)
-                        .font(.system(size: 12, weight: .medium))
+                        .font(MacTypography.metadataMedium)
                         .foregroundStyle(MacNativeColors.label)
                 }
                 .padding(.horizontal, 12)
-                .frame(height: 32)
+                .frame(height: 34)
                 .macFloatingControlSurface(in: Capsule())
             } else {
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(MacNativeColors.label)
-                    .frame(width: 32, height: 32)
+                    .frame(width: 34, height: 34)
                     .macFloatingControlSurface(in: Circle())
             }
         }
@@ -837,13 +847,13 @@ struct MacChatCanvasView: View {
             Button {
                 showThreadSwitcher.toggle()
             } label: {
-                HStack(spacing: 4) {
+                HStack(spacing: 5) {
                     Text(currentThreadTitle)
                         .font(MacTypography.toolbarTitle)
                         .foregroundStyle(MacNativeColors.label)
                         .lineLimit(1)
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(MacNativeColors.tertiaryLabel)
                 }
             }
@@ -882,7 +892,7 @@ struct MacChatCanvasView: View {
                     },
                     onDismiss: { showThreadSwitcher = false }
                 )
-                .frame(width: 340, height: 460)
+                .frame(width: 380, height: 500)
             }
         }
 
@@ -893,11 +903,11 @@ struct MacChatCanvasView: View {
             } label: {
                 HStack(spacing: 4) {
                     Text(bot.modelDisplayText)
-                        .font(.system(size: 12.5, weight: .medium))
+                        .font(MacTypography.controlLabel)
                         .foregroundStyle(MacNativeColors.secondaryLabel)
                         .lineLimit(1)
                     Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 9, weight: .medium))
+                        .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(MacNativeColors.tertiaryLabel)
                 }
             }

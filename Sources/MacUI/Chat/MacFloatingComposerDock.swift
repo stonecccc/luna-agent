@@ -75,16 +75,16 @@ struct MacFloatingComposerDock: View {
                 if let notice = attachmentNotice {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.circle.fill")
-                            .font(.system(size: 12))
+                            .font(.system(size: 13))
                             .foregroundStyle(MacNativeColors.systemOrange)
                         Text(notice)
-                            .font(.system(size: 12))
+                            .font(MacTypography.metadata)
                             .foregroundStyle(MacNativeColors.label)
                             .lineLimit(2)
                         Spacer(minLength: 4)
                         Button { attachmentNotice = nil } label: {
                             Image(systemName: "xmark")
-                                .font(.system(size: 10, weight: .semibold))
+                                .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(MacNativeColors.secondaryLabel)
                         }
                         .buttonStyle(.plain)
@@ -105,9 +105,9 @@ struct MacFloatingComposerDock: View {
                     .font(MacTypography.body)
                     .foregroundStyle(MacNativeColors.label)
                     .focused($composerFocused)
-                    .padding(.horizontal, 14)
-                    .padding(.top, 12)
-                    .padding(.bottom, 6)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 14)
+                    .padding(.bottom, 8)
                     .onKeyPress(keys: [.return]) { press in
                         guard !isIMEMarkedTextActive else { return .ignored }
                         if router.macReturnSendsMessage {
@@ -138,12 +138,12 @@ struct MacFloatingComposerDock: View {
                         }
                     } label: {
                         Image(systemName: "plus")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(MacNativeColors.secondaryLabel)
-                            .frame(width: 30, height: 30)
+                            .frame(width: 34, height: 34)
                             .background(Color.primary.opacity(scheme == .dark ? 0.10 : 0.06), in: Circle())
                             .contentShape(Circle())
-                            .macNativeHover(cornerRadius: 15)
+                            .macNativeHover(cornerRadius: 17)
                     }
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
@@ -154,12 +154,12 @@ struct MacFloatingComposerDock: View {
                     if let onMentionTriggerTap {
                         Button(action: onMentionTriggerTap) {
                             Image(systemName: "at")
-                                .font(.system(size: 13.5, weight: .medium))
+                                .font(.system(size: 14.5, weight: .medium))
                                 .foregroundStyle(MacNativeColors.secondaryLabel)
-                                .frame(width: 30, height: 30)
+                                .frame(width: 34, height: 34)
                                 .background(Color.primary.opacity(scheme == .dark ? 0.08 : 0.05), in: Circle())
                                 .contentShape(Circle())
-                                .macNativeHover(cornerRadius: 15)
+                                .macNativeHover(cornerRadius: 17)
                         }
                         .buttonStyle(.plain)
                         .help("点名指定某位助手")
@@ -170,12 +170,12 @@ struct MacFloatingComposerDock: View {
 
                     trailingActionButton
                 }
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 12)
                 .padding(.top, 2)
                 .padding(.bottom, 10)
             }
             .macFloatingControlSurface(
-                in: RoundedRectangle(cornerRadius: 20, style: .continuous),
+                in: RoundedRectangle(cornerRadius: 22, style: .continuous),
                 isFocused: composerFocused,
                 isDropTargeted: isDropTargeted
             )
@@ -281,9 +281,9 @@ struct MacFloatingComposerDock: View {
         if isBusy && !hasDraftContent {
             Button(action: onInterrupt) {
                 Image(systemName: "stop.fill")
-                    .font(.system(size: 11.5, weight: .bold))
+                    .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(scheme == .dark ? Color.black : Color.white)
-                    .frame(width: 30, height: 30)
+                    .frame(width: 34, height: 34)
                     .background(scheme == .dark ? Color.white : Color.primary, in: Circle())
                     .contentShape(Circle())
             }
@@ -293,12 +293,12 @@ struct MacFloatingComposerDock: View {
         } else if !hasDraftContent, let onStartVoiceCall {
             Button(action: onStartVoiceCall) {
                 Image(systemName: "waveform")
-                    .font(.system(size: 14, weight: .medium))
+                    .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(MacNativeColors.secondaryLabel)
-                    .frame(width: 30, height: 30)
+                    .frame(width: 34, height: 34)
                     .background(Color.primary.opacity(scheme == .dark ? 0.10 : 0.06), in: Circle())
                     .contentShape(Circle())
-                    .macNativeHover(cornerRadius: 15)
+                    .macNativeHover(cornerRadius: 17)
             }
             .buttonStyle(.plain)
             .help("实时语音通话")

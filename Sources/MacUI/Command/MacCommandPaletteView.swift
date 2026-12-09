@@ -98,15 +98,15 @@ struct MacCommandPaletteView: View {
                 }
 
             VStack(spacing: 0) {
-                // 顶部 48pt 大号无边框搜索栏
-                HStack(spacing: 10) {
+                // 顶部 54pt 大号无边框搜索栏
+                HStack(spacing: 12) {
                     Image(systemName: "magnifyingglass")
-                        .font(.system(size: 16, weight: .medium))
+                        .font(.system(size: 17, weight: .medium))
                         .foregroundStyle(MacNativeColors.secondaryLabel)
 
                     TextField("搜索助手、页面，或直接输入问题…", text: $query)
                         .textFieldStyle(.plain)
-                        .font(.system(size: 16))
+                        .font(MacTypography.scaled(17))
                         .foregroundStyle(MacNativeColors.label)
                         .focused($isSearchFocused)
                         .onSubmit {
@@ -118,14 +118,14 @@ struct MacCommandPaletteView: View {
                             query = ""
                         } label: {
                             Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 14))
+                                .font(.system(size: 15))
                                 .foregroundStyle(MacNativeColors.tertiaryLabel)
                         }
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal, 16)
-                .frame(height: 48)
+                .padding(.horizontal, 18)
+                .frame(height: 54)
 
                 Rectangle()
                     .fill(MacNativeColors.separator.opacity(0.55))
@@ -134,37 +134,37 @@ struct MacCommandPaletteView: View {
                 let items = filteredItems
                 if items.isEmpty {
                     Text("没有匹配的结果")
-                        .font(.system(size: 13))
+                        .font(MacTypography.cardSubtitle)
                         .foregroundStyle(MacNativeColors.secondaryLabel)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 28)
+                        .padding(.vertical, 32)
                 } else {
                     ScrollViewReader { proxy in
                         ScrollView {
-                            LazyVStack(spacing: 2) {
+                            LazyVStack(spacing: 3) {
                                 ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                                     let isSelected = (index == highlightedIndex)
                                     Button {
                                         execute(item)
                                     } label: {
-                                        HStack(spacing: 10) {
+                                        HStack(spacing: 12) {
                                             if let bot = item.bot {
-                                                MacCleanBotAvatar(bot: bot, size: 22)
+                                                MacCleanBotAvatar(bot: bot, size: 26)
                                             } else {
                                                 Image(systemName: item.icon)
-                                                    .font(.system(size: 14, weight: .medium))
+                                                    .font(.system(size: 15, weight: .medium))
                                                     .foregroundStyle(isSelected ? .white : MacNativeColors.secondaryLabel)
-                                                    .frame(width: 22, height: 22)
+                                                    .frame(width: 26, height: 26)
                                             }
 
-                                            VStack(alignment: .leading, spacing: 1) {
+                                            VStack(alignment: .leading, spacing: 2) {
                                                 Text(item.title)
-                                                    .font(.system(size: 13.5, weight: .medium))
+                                                    .font(MacTypography.cardTitle.weight(.medium))
                                                     .foregroundStyle(isSelected ? .white : MacNativeColors.label)
                                                     .lineLimit(1)
                                                 Text(item.subtitle)
-                                                    .font(.system(size: 11.5))
-                                                    .foregroundStyle(isSelected ? .white.opacity(0.82) : MacNativeColors.secondaryLabel)
+                                                    .font(MacTypography.metadata)
+                                                    .foregroundStyle(isSelected ? .white.opacity(0.84) : MacNativeColors.secondaryLabel)
                                                     .lineLimit(1)
                                             }
 
@@ -172,12 +172,12 @@ struct MacCommandPaletteView: View {
 
                                             if let shortcut = item.shortcut {
                                                 Text(shortcut)
-                                                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                                                    .font(MacTypography.badgeRounded)
                                                     .foregroundStyle(isSelected ? .white.opacity(0.88) : MacNativeColors.tertiaryLabel)
                                             }
                                         }
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 8)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 9)
                                         .background(
                                             isSelected ? Color.accentColor : Color.clear,
                                             in: RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -193,14 +193,14 @@ struct MacCommandPaletteView: View {
                             }
                             .padding(8)
                         }
-                        .frame(maxHeight: 340)
+                        .frame(maxHeight: 380)
                         .onChange(of: highlightedIndex) { _, idx in
                             proxy.scrollTo(idx, anchor: .center)
                         }
                     }
                 }
             }
-            .frame(width: 540)
+            .frame(width: 580)
             .macFloatingControlSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .padding(.top, 96)
         }

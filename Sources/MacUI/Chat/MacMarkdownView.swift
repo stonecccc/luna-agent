@@ -206,17 +206,17 @@ private struct MacMarkdownBlockRow: View, Equatable {
                 .fill(kind.tint)
                 .frame(width: 3)
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 5) {
+                HStack(spacing: 6) {
                     Image(systemName: kind.icon)
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(kind.tint)
                     Text(title?.isEmpty == false ? title! : kind.label)
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .font(MacTypography.controlLabel.weight(.semibold))
                         .foregroundStyle(kind.tint)
                 }
                 inlineText(content)
                     .font(MacTypography.body)
-                    .lineSpacing(5.5)
+                    .lineSpacing(MacSpacing.bodyLineSpacing)
                     .foregroundStyle(MacNativeColors.label)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -239,7 +239,7 @@ private struct MacMarkdownBlockRow: View, Equatable {
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
                 Text(lang.isEmpty ? "text" : lang.lowercased())
-                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                    .font(MacTypography.scaled(12.5, weight: .medium, design: .monospaced))
                     .foregroundStyle(MacNativeColors.secondaryLabel)
                 if isVeryLong {
                     Text("· \(lines.count) 行")
@@ -256,16 +256,16 @@ private struct MacMarkdownBlockRow: View, Equatable {
                     }
                 } label: {
                     Label(copiedCodeId == id ? "已复制" : "复制", systemImage: copiedCodeId == id ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(MacTypography.metadataMedium)
                         .foregroundStyle(copiedCodeId == id ? MacNativeColors.systemGreen : MacNativeColors.secondaryLabel)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
                         .macNativeHover(cornerRadius: 6)
                 }
                 .buttonStyle(.plain)
             }
             .padding(.horizontal, 12)
-            .frame(height: 30)
+            .frame(height: 34)
 
             Rectangle()
                 .fill(MacNativeColors.separator.opacity(0.55))
@@ -274,7 +274,7 @@ private struct MacMarkdownBlockRow: View, Equatable {
             ScrollView(.horizontal, showsIndicators: true) {
                 Text(LunaFastCodeHighlighter.highlight(visibleCode, language: lang))
                     .font(MacTypography.code)
-                    .lineSpacing(4.5)
+                    .lineSpacing(MacSpacing.codeLineSpacing)
                     .textSelection(.enabled)
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -289,11 +289,11 @@ private struct MacMarkdownBlockRow: View, Equatable {
                         isCodeExpanded.toggle()
                     }
                 } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 5) {
                         Image(systemName: isCodeExpanded ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.system(size: 12, weight: .semibold))
                         Text(isCodeExpanded ? "收起代码" : "展开其余 \(lines.count - Self.longCodePreviewLineCount) 行")
-                            .font(.system(size: 11.5, weight: .medium))
+                            .font(MacTypography.metadataMedium)
                     }
                     .foregroundStyle(MacNativeColors.secondaryLabel)
                     .padding(.horizontal, 12)
@@ -374,9 +374,9 @@ private struct MacMarkdownBlockRow: View, Equatable {
                     )
                 } label: {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(MacNativeColors.secondaryLabel)
-                        .frame(width: 26, height: 26)
+                        .frame(width: 28, height: 28)
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 6, style: .continuous)

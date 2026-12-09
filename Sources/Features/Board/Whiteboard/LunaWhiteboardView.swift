@@ -1,78 +1,178 @@
 import SwiftUI
 
-// MARK: - 看板显示模式（列表 | 白板 | 视频工坊）
+// MARK: - 四合一工坊显示模式（白板与任务[列表/白板] | 视频工坊 | 苹果 App 工坊 | 网页工坊）
 
 public enum LunaBoardDisplayMode: String, CaseIterable, Identifiable {
     case list = "list"
     case whiteboard = "whiteboard"
     case videoStudio = "videoStudio"
+    case appleAppStudio = "appleAppStudio"
+    case webStudio = "webStudio"
 
     public var id: String { rawValue }
     public var label: String {
         switch self {
-        case .list: return "列表"
+        case .list: return "白板与任务"
+        case .whiteboard: return "白板与任务"
+        case .videoStudio: return "视频工坊"
+        case .appleAppStudio: return "苹果 App 工坊"
+        case .webStudio: return "网页工坊"
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .list: return "任务线"
         case .whiteboard: return "白板"
         case .videoStudio: return "视频工坊"
+        case .appleAppStudio: return "App 工坊"
+        case .webStudio: return "网页工坊"
         }
     }
 
     public var symbolName: String {
         switch self {
-        case .list: return "list.bullet.rectangle"
-        case .whiteboard: return "rectangle.on.rectangle.angled"
+        case .list, .whiteboard: return "rectangle.3.group"
         case .videoStudio: return "film.stack"
+        case .appleAppStudio: return "iphone.gen3"
+        case .webStudio: return "macbook.and.iphone"
+        }
+    }
+
+    public var unifiedGroup: LunaUnifiedStudioGroup {
+        switch self {
+        case .list, .whiteboard: return .whiteboardAndTasks
+        case .videoStudio: return .videoStudio
+        case .appleAppStudio: return .appleAppStudio
+        case .webStudio: return .webStudio
         }
     }
 }
 
+public enum LunaUnifiedStudioGroup: String, CaseIterable, Identifiable {
+    case whiteboardAndTasks
+    case videoStudio
+    case appleAppStudio
+    case webStudio
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .whiteboardAndTasks: return "白板与任务"
+        case .videoStudio: return "视频工坊"
+        case .appleAppStudio: return "苹果 App 工坊"
+        case .webStudio: return "网页工坊"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .whiteboardAndTasks: return "rectangle.3.group"
+        case .videoStudio: return "film.stack"
+        case .appleAppStudio: return "iphone.gen3"
+        case .webStudio: return "macbook.and.iphone"
+        }
+    }
+
+    public func defaultDisplayMode(preferWhiteboard: Bool = false) -> LunaBoardDisplayMode {
+        switch self {
+        case .whiteboardAndTasks: return preferWhiteboard ? .whiteboard : .list
+        case .videoStudio: return .videoStudio
+        case .appleAppStudio: return .appleAppStudio
+        case .webStudio: return .webStudio
+        }
+    }
+}
+
+/// 苹果原生四合一胶囊单选菜单（替代旧横排分段器，首屏仅占 1 个胶囊按钮）
 struct LunaBoardModeSegmentedSwitch: View {
     @Binding var mode: LunaBoardDisplayMode
+    var showWhiteboardSubToggle: Bool = true
     private var videoProjectStore = LunaVideoProjectStore.shared
 
+    private var activeGroup: LunaUnifiedStudioGroup {
+        mode.unifiedGroup
+    }
+
+    private var groupBinding: Binding<LunaUnifiedStudioGroup> {
+        Binding(
+            get: { mode.unifiedGroup },
+            set: { next in
+                guard next != mode.unifiedGroup else { return }
+                LunaHaptics.selection()
+                withAnimation(LunaMotion.snappy) {
+                    mode = next.defaultDisplayMode(preferWhiteboard: false)
+                }
+            }
+        )
+    }
+
     var body: some View {
-        HStack(spacing: 2) {
-            ForEach(LunaBoardDisplayMode.allCases) { option in
-                let isSelected = mode == option
-                let showVideoDot = option == .videoStudio && !isSelected && videoProjectStore.hasWaitingApprovalProject
+        HStack(spacing: 8) {
+            Menu {
+                Picker("切换工坊", selection: groupBinding) {
+                    ForEach(LunaUnifiedStudioGroup.allCases) { group in
+                        Label(group.title, systemImage: group.symbolName)
+                            .tag(group)
+                    }
+                }
+                .pickerStyle(.inline)
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: activeGroup.symbolName)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(LunaColors.accent)
+                    Text(activeGroup.title)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(LunaColors.primaryText)
+                        .lineLimit(1)
+                    if activeGroup != .videoStudio && videoProjectStore.hasWaitingApprovalProject {
+                        Circle()
+                            .fill(LunaColors.warning)
+                            .frame(width: 6, height: 6)
+                    }
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(LunaColors.secondaryText)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(LunaColors.separator.opacity(0.65), lineWidth: 0.6))
+                .contentShape(Capsule())
+            }
+            #if os(macOS)
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            #endif
+            .accessibilityLabel("切换工坊，当前为\(activeGroup.title)")
+
+            if showWhiteboardSubToggle && activeGroup == .whiteboardAndTasks {
                 Button {
-                    guard mode != option else { return }
                     LunaHaptics.selection()
                     withAnimation(LunaMotion.snappy) {
-                        mode = option
+                        mode = (mode == .whiteboard) ? .list : .whiteboard
                     }
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: option.symbolName)
-                            .font(.caption.weight(.semibold))
-                        Text(option.label)
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
-                        if showVideoDot {
-                            Circle()
-                                .fill(LunaColors.warning)
-                                .frame(width: 5.5, height: 5.5)
-                        }
+                        Image(systemName: mode == .whiteboard ? "list.bullet.rectangle" : "rectangle.on.rectangle.angled")
+                            .font(.system(size: 12.5, weight: .semibold))
+                        Text(mode == .whiteboard ? "任务线" : "白板")
+                            .font(.system(size: 12.5, weight: .medium))
                     }
-                    .foregroundStyle(isSelected ? .white : LunaColors.primaryText)
+                    .foregroundStyle(LunaColors.primaryText)
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(
-                        Group {
-                            if isSelected {
-                                Capsule().fill(LunaGradients.accent)
-                            } else {
-                                Capsule().fill(Color.clear)
-                            }
-                        }
-                    )
+                    .padding(.vertical, 7)
+                    .background(LunaColors.secondaryBackground, in: Capsule())
+                    .overlay(Capsule().strokeBorder(LunaColors.separator.opacity(0.55), lineWidth: 0.6))
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .help(mode == .whiteboard ? "切回任务线列表" : "切到自由白板")
             }
         }
-        .padding(3)
-        .background(LunaColors.tertiaryBackground.opacity(0.92), in: Capsule())
-        .overlay(Capsule().strokeBorder(LunaColors.separator.opacity(0.6), lineWidth: 0.6))
     }
 }
 

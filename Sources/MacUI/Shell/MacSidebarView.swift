@@ -19,7 +19,9 @@ struct MacSidebarView: View {
     let onCreateNewThread: (LunaMausBot) -> Void
 
     @Environment(\.openSettings) private var openSettings
+    @Environment(LunaStore.self) private var store
     private var maus = LunaMausBotStore.shared
+    private var mesh = LunaICloudMeshCoordinator.shared
 
     @State private var showAllBots = false
     @State private var showConnectionPopover = false
@@ -69,14 +71,56 @@ struct MacSidebarView: View {
         let visibleBots = (showAllBots || allBots.count <= 8) ? allBots : Array(allBots.prefix(8))
 
         List(selection: $selection) {
+            if mesh.syncedNodes.count > 1 {
+                Section("当前主机") {
+                    Menu {
+                        ForEach(mesh.syncedNodes) { node in
+                            Button {
+                                Task { _ = await mesh.switchToNode(node, store: store) }
+                            } label: {
+                                HStack {
+                                    Text(node.displayName)
+                                    if node.nodeId == mesh.activeNodeId {
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
+                            }
+                        }
+                        Divider()
+                        Button("管理全部主机节点…") {
+                            AppRouter.shared.pendingMacSettingsSection = "mesh"
+                            openSettings()
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "desktopcomputer.and.macbook")
+                                .font(.system(size: MacIconSize.control, weight: .medium))
+                                .foregroundStyle(Color.accentColor)
+                            Text(mesh.syncedNodes.first(where: { $0.nodeId == mesh.activeNodeId })?.displayName ?? "切换主机")
+                                .font(MacTypography.sidebarRowSelected)
+                                .lineLimit(1)
+                            Spacer()
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(MacNativeColors.tertiaryLabel)
+                        }
+                        .padding(.vertical, 3)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                }
+            }
+
             Section("全局") {
-                Label("任务看板", systemImage: "rectangle.3.group.fill")
+                Label("工坊与任务", systemImage: "rectangle.3.group.fill")
                     .font(MacTypography.sidebarRow)
+                    .padding(.vertical, 2)
                     .badge(boardBadgeCount)
                     .tag(MacSidebarDestination.board)
 
                 Label("工作台", systemImage: "square.grid.2x2")
                     .font(MacTypography.sidebarRow)
+                    .padding(.vertical, 2)
                     .tag(MacSidebarDestination.workbench)
             }
 
@@ -95,13 +139,14 @@ struct MacSidebarView: View {
                         } label: {
                             HStack(spacing: 6) {
                                 Text(showAllBots ? "收起部分助手" : "展开其余 \(allBots.count - 8) 位")
-                                    .font(.system(size: 12))
+                                    .font(MacTypography.metadata)
                                     .foregroundStyle(MacNativeColors.secondaryLabel)
                                 Spacer()
                                 Image(systemName: showAllBots ? "chevron.up" : "chevron.down")
-                                    .font(.system(size: 10, weight: .medium))
+                                    .font(.system(size: 12, weight: .medium))
                                     .foregroundStyle(MacNativeColors.tertiaryLabel)
                             }
+                            .padding(.vertical, 3)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -113,13 +158,14 @@ struct MacSidebarView: View {
                         Spacer()
                         Button(action: onCreateBot) {
                             Image(systemName: "plus")
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(MacNativeColors.secondaryLabel)
-                                .frame(width: 20, height: 20)
+                                .frame(width: 24, height: 24)
                                 .contentShape(Rectangle())
+                                .macNativeHover(cornerRadius: 6)
                         }
                         .buttonStyle(.plain)
-                        .help("新建助手")
+                        .help("新建助手 (⇧⌘N)")
                         .accessibilityLabel("新建助手")
                     }
                 }
@@ -127,6 +173,7 @@ struct MacSidebarView: View {
                 Section("助手") {
                     Label("智能助理", systemImage: "bubble.left.and.bubble.right")
                         .font(MacTypography.sidebarRow)
+                        .padding(.vertical, 2)
                         .tag(MacSidebarDestination.bot(""))
                 }
             }
@@ -142,8 +189,8 @@ struct MacSidebarView: View {
         let isPrimary = (bot.id == primaryBotId)
         let hasUnread = (bot.tasks ?? []).contains { $0.unread == true }
 
-        HStack(spacing: 8) {
-            MacCleanBotAvatar(bot: bot, size: 20)
+        HStack(spacing: 10) {
+            MacCleanBotAvatar(bot: bot, size: 24)
 
             Text(bot.name)
                 .font(MacTypography.sidebarRow)
@@ -154,18 +201,19 @@ struct MacSidebarView: View {
 
             if bot.isWorking {
                 ProgressView()
-                    .controlSize(.mini)
+                    .controlSize(.small)
                     .scaleEffect(0.75)
             } else if hasUnread {
                 Circle()
                     .fill(Color.accentColor)
-                    .frame(width: 6, height: 6)
+                    .frame(width: 7, height: 7)
             } else if isPrimary {
                 Image(systemName: "star.fill")
-                    .font(.system(size: 9))
+                    .font(.system(size: 12))
                     .foregroundStyle(MacNativeColors.tertiaryLabel)
             }
         }
+        .padding(.vertical, 3)
         .help(bot.roleSummary.isEmpty ? bot.name : "\(bot.name) · \(bot.roleSummary)")
         .contextMenu {
             Button { onQuickSwitchModel(bot) } label: {
@@ -187,7 +235,7 @@ struct MacSidebarView: View {
                 .frame(height: 0.5)
                 .padding(.horizontal, 12)
 
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Button {
                     showConnectionPopover.toggle()
                 } label: {
@@ -198,12 +246,12 @@ struct MacSidebarView: View {
                             size: .mini
                         )
                         Text(statusText)
-                            .font(MacTypography.metadata)
+                            .font(MacTypography.metadataMedium)
                             .foregroundStyle(MacNativeColors.secondaryLabel)
                             .lineLimit(1)
                     }
                     .padding(.horizontal, 6)
-                    .padding(.vertical, 4)
+                    .padding(.vertical, 5)
                     .contentShape(Rectangle())
                     .macNativeHover(cornerRadius: 6)
                 }
@@ -215,13 +263,25 @@ struct MacSidebarView: View {
 
                 Spacer(minLength: 4)
 
+                Button(action: onCreateBot) {
+                    Image(systemName: "plus.circle")
+                        .font(.system(size: MacIconSize.sidebar, weight: .regular))
+                        .foregroundStyle(MacNativeColors.secondaryLabel)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                        .macNativeHover(cornerRadius: 6)
+                }
+                .buttonStyle(.plain)
+                .help("新建助手 (⇧⌘N)")
+                .accessibilityLabel("新建助手")
+
                 Button {
                     openSettings()
                 } label: {
                     Image(systemName: "gearshape")
-                        .font(.system(size: 13.5, weight: .regular))
+                        .font(.system(size: MacIconSize.sidebar, weight: .regular))
                         .foregroundStyle(MacNativeColors.secondaryLabel)
-                        .frame(width: 26, height: 26)
+                        .frame(width: 28, height: 28)
                         .contentShape(Rectangle())
                         .macNativeHover(cornerRadius: 6)
                 }
@@ -229,8 +289,8 @@ struct MacSidebarView: View {
                 .help("打开设置 (⌘,)")
                 .accessibilityLabel("打开设置")
             }
-            .padding(.horizontal, 10)
-            .frame(height: 36)
+            .padding(.horizontal, 12)
+            .frame(height: 44)
         }
     }
 }

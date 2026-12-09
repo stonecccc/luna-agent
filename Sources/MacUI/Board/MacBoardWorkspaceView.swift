@@ -55,6 +55,7 @@ struct MacBoardWorkspaceView: View {
 
     // 弹窗与反馈态
     @State private var showCreateCard = false
+    @State private var showCreateVideoProject = false
     @State private var createInitialTitle = ""
     @State private var createInitialDescription = ""
     @State private var createDefaultColumn: LunaMausBoardColumn = .todo
@@ -173,7 +174,14 @@ struct MacBoardWorkspaceView: View {
                 case .whiteboard:
                     whiteboardWorkspace
                 case .videoStudio:
-                    LunaBoardVideoStudioHostView(displayMode: $displayMode)
+                    MacVideoStudioWorkspaceView(
+                        displayMode: $displayMode,
+                        showCreateProjectSheet: $showCreateVideoProject
+                    )
+                case .appleAppStudio:
+                    LunaAppleAppStudioView(displayMode: $displayMode, hideTopModeSwitch: true)
+                case .webStudio:
+                    LunaWebStudioView(displayMode: $displayMode, hideTopModeSwitch: true)
                 }
             }
         }
@@ -273,13 +281,13 @@ struct MacBoardWorkspaceView: View {
     private var boardToolbar: some ToolbarContent {
         ToolbarItem(placement: .navigation) {
             HStack(spacing: 8) {
-                Text("任务看板")
+                Text(displayMode.label)
                     .font(MacTypography.toolbarTitle)
                     .foregroundStyle(MacNativeColors.label)
 
-                if maus.isConfigured {
+                if maus.isConfigured && displayMode.unifiedGroup == .whiteboardAndTasks {
                     Text(toolbarProgressSubtitle)
-                        .font(.system(size: 11.5).monospacedDigit())
+                        .font(MacTypography.metadataMedium.monospacedDigit())
                         .foregroundStyle(MacNativeColors.secondaryLabel)
                         .lineLimit(1)
                 }
@@ -287,32 +295,54 @@ struct MacBoardWorkspaceView: View {
         }
 
         ToolbarItem(placement: .principal) {
-            HStack(spacing: 4) {
-                Picker("显示模式", selection: $displayMode) {
-                    Text("看板").tag(LunaBoardDisplayMode.list)
-                    Text("白板").tag(LunaBoardDisplayMode.whiteboard)
-                    Text("视频工坊").tag(LunaBoardDisplayMode.videoStudio)
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 248)
+            HStack(spacing: 8) {
+                LunaBoardModeSegmentedSwitch(mode: $displayMode, showWhiteboardSubToggle: false)
 
-                if displayMode != .videoStudio && videoProjectStore.hasWaitingApprovalProject {
-                    Circle()
-                        .fill(MacNativeColors.systemOrange)
-                        .frame(width: 6, height: 6)
-                        .help("视频工坊有待你确认的项目")
+                if displayMode.unifiedGroup == .whiteboardAndTasks {
+                    Picker("布局", selection: Binding(
+                        get: {
+                            if displayMode == .whiteboard { return "whiteboard" }
+                            return layoutStyle == .kanban ? "kanban" : "compact"
+                        },
+                        set: { next in
+                            withAnimation(drawerAnimation) {
+                                if next == "whiteboard" {
+                                    displayMode = .whiteboard
+                                } else {
+                                    displayMode = .list
+                                    layoutStyle = (next == "kanban") ? .kanban : .compactList
+                                }
+                            }
+                        }
+                    )) {
+                        Text("看板").tag("kanban")
+                        Text("清单").tag("compact")
+                        Text("白板").tag("whiteboard")
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 176)
                 }
             }
         }
 
         ToolbarItemGroup(placement: .primaryAction) {
-            Button {
-                openCreateCard(column: selectedColumnFilter ?? .todo)
-            } label: {
-                Image(systemName: "plus")
+            if displayMode == .videoStudio {
+                Button {
+                    showCreateVideoProject = true
+                } label: {
+                    Label("新建视频项目", systemImage: "plus")
+                }
+                .help("新建视频项目 (⌘N)")
+                .accessibilityLabel("新建视频项目")
+            } else {
+                Button {
+                    openCreateCard(column: selectedColumnFilter ?? .todo)
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .help("新建任务 (⌘N)")
+                .accessibilityLabel("新建任务")
             }
-            .help("新建任务 (⌘N)")
-            .accessibilityLabel("新建任务")
 
             MacNetworkAlertToolbarButton()
             MacNativeBellToolbarButton()
@@ -432,7 +462,7 @@ struct MacBoardWorkspaceView: View {
                         .foregroundStyle(selectedBotId.isEmpty ? MacNativeColors.secondaryLabel : Color.accentColor)
                         .lineLimit(1)
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 8.5, weight: .semibold))
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(MacNativeColors.tertiaryLabel)
                 }
                 .padding(.horizontal, 8)
@@ -447,7 +477,7 @@ struct MacBoardWorkspaceView: View {
             // 紧凑搜索框（⌘F 聚焦）
             HStack(spacing: 5) {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 11))
+                    .font(.system(size: 12.5))
                     .foregroundStyle(MacNativeColors.tertiaryLabel)
 
                 TextField("搜索任务或助手", text: $searchText)
@@ -460,7 +490,7 @@ struct MacBoardWorkspaceView: View {
                         searchText = ""
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 11))
+                            .font(.system(size: 12.5))
                             .foregroundStyle(MacNativeColors.tertiaryLabel)
                     }
                     .buttonStyle(.plain)
@@ -501,7 +531,7 @@ struct MacBoardWorkspaceView: View {
                 Text(col.label)
                     .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
                 Text("\(count)")
-                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .font(.system(size: 12.5, weight: .medium).monospacedDigit())
                     .foregroundStyle(isSelected ? Color.accentColor : MacNativeColors.tertiaryLabel)
             }
             .foregroundStyle(isSelected ? Color.accentColor : MacNativeColors.label)
@@ -524,7 +554,7 @@ struct MacBoardWorkspaceView: View {
             switchLayoutStyle(to: style)
         } label: {
             Image(systemName: icon)
-                .font(.system(size: 11.5, weight: .medium))
+                .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(isSelected ? MacNativeColors.label : MacNativeColors.secondaryLabel)
                 .frame(width: 24, height: 20)
                 .background(
@@ -568,9 +598,9 @@ struct MacBoardWorkspaceView: View {
             } label: {
                 HStack(spacing: 5) {
                     if isBusy {
-                        ProgressView().controlSize(.mini).scaleEffect(0.75)
+                        ProgressView().controlSize(.small).scaleEffect(0.75)
                     } else {
-                        Image(systemName: "play.fill").font(.system(size: 10, weight: .bold))
+                        Image(systemName: "play.fill").font(.system(size: 12, weight: .bold))
                     }
                     Text(isBusy ? "正在续跑…" : "一键全组续跑（\(items.count) 项）")
                         .font(.system(size: 12, weight: .semibold))
@@ -587,7 +617,7 @@ struct MacBoardWorkspaceView: View {
                 }
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(MacNativeColors.secondaryLabel)
                     .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
@@ -622,14 +652,14 @@ struct MacBoardWorkspaceView: View {
                     retry()
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.mini)
+                .controlSize(.small)
             }
 
             Button {
                 withAnimation(.easeOut(duration: 0.16)) { feedbackBanner = nil }
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(MacNativeColors.secondaryLabel)
                     .frame(width: 22, height: 22)
                     .contentShape(Rectangle())
@@ -656,14 +686,14 @@ struct MacBoardWorkspaceView: View {
                     .foregroundStyle(MacNativeColors.label)
 
                 Text("\(items.count)")
-                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
                     .foregroundStyle(MacNativeColors.systemOrange)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 1)
                     .background(MacNativeColors.systemOrange.opacity(0.12), in: Capsule())
 
                 Text("· 按优先级自动接力")
-                    .font(.system(size: 11.5))
+                    .font(.system(size: 12.5))
                     .foregroundStyle(MacNativeColors.secondaryLabel)
 
                 Spacer()
@@ -673,9 +703,9 @@ struct MacBoardWorkspaceView: View {
                 } label: {
                     HStack(spacing: 3) {
                         Text(isQueueExpanded ? "收起" : "展开")
-                            .font(.system(size: 11.5, weight: .medium))
+                            .font(.system(size: 12.5, weight: .medium))
                         Image(systemName: isQueueExpanded ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 9.5, weight: .semibold))
+                            .font(.system(size: 12, weight: .semibold))
                     }
                     .foregroundStyle(MacNativeColors.secondaryLabel)
                     .padding(.horizontal, 6)
@@ -818,7 +848,7 @@ struct MacBoardWorkspaceView: View {
                                             .font(.system(size: 12, weight: .semibold))
                                             .foregroundStyle(MacNativeColors.secondaryLabel)
                                         Text("\(bucket.entries.count)")
-                                            .font(.system(size: 11, weight: .medium).monospacedDigit())
+                                            .font(.system(size: 12.5, weight: .medium).monospacedDigit())
                                             .foregroundStyle(MacNativeColors.tertiaryLabel)
                                         Spacer()
                                     }

@@ -261,8 +261,19 @@ struct LunaSettingsView: View {
                         }
                     }
                     .accessibilityIdentifier("settings.iCloudSyncToggle")
+
+                    LunaSettingsNavRow(
+                        title: "我的主机节点",
+                        subtitle: LunaICloudMeshCoordinator.shared.syncedNodes.isEmpty
+                            ? "同 Apple 账号自动发现名下主机与动态 IPv6"
+                            : "已同步 \(LunaICloudMeshCoordinator.shared.syncedNodes.count) 台主机 · 一键切换与查看全部机器人",
+                        icon: "desktopcomputer.and.macbook"
+                    ) {
+                        LunaMeshNodesManagementView()
+                    }
+                    .accessibilityIdentifier("settings.meshNodes")
                 } footer: {
-                    Text("只同步外观和常用偏好，账号密码仅保存在你的设备里。")
+                    Text("通过你的 Apple 账号自动同步外观、偏好、名下主机与动态 IPv6 地址，连接密钥经 iCloud 钥匙串端到端加密同步。")
                 }
 
                 Section {
