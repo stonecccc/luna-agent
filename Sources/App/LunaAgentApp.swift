@@ -22,6 +22,10 @@ final class LunaMacAppDelegate: NSObject, NSApplicationDelegate {
         }
         return true
     }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        LunaEngineSupervisor.shared.stopManagedEngine()
+    }
 }
 #endif
 
@@ -258,18 +262,38 @@ struct LunaAgentApp: App {
         LunaEndpointRouter.shared.startMonitoringIfNeeded()
         LunaClientDiagnosticsBridge.shared.startIfEnabled()
         LunaICloudSyncService.shared.startIfNeeded(store: store)
+        #if os(macOS)
+        // Phase 2 脱沙盒独立版：原位零损接管本机 ~/.openmausbot 或使用内置静态 Node 24 启动 A/B 槽位，
+        // 执行 6 项启动健康探针并在异常时 3 秒内自动回滚。
+        if !LunaStandaloneZoneLayout.isRunningInAppSandbox() {
+            let engineState = await LunaEngineSupervisor.shared.bootOrTakeOver()
+            if engineState.isHealthyRunning, let localURL = engineState.activeLocalBaseURL {
+                let maus = LunaMausBotStore.shared
+                maus.reloadConfigFromPersistence()
+                if !maus.isConfigured && !AppConfigStore.shared.isMausBotConfigured {
+                    let bannerText: String
+                    if case .observingExternal(_, _, true) = engineState {
+                        bannerText = "已原位接管本机原有助手与聊天记录"
+                    } else if case .runningManaged(_, _, .inPlaceLegacy, _, _) = engineState {
+                        bannerText = "已原位接管本机原有助手与聊天记录"
+                    } else {
+                        bannerText = "本机助手已就绪"
+                    }
+                    AppConfigStore.shared.updateAPI({ api in
+                        api.mausBotURL = localURL
+                    }, message: bannerText)
+                    maus.applyConfig(baseURL: localURL, token: nil)
+                    LunaOnboardingState.shared.hasCompleted = true
+                }
+            }
+        }
+        #endif
         await LunaOnboardingState.shared.evaluateAutoPresentAsync(store: store)
         // 延后非关键 WatchSession 激活，让首帧与主会话连接零阻塞
         Task(priority: .utility) { @MainActor in
             try? await Task.sleep(for: .milliseconds(350))
             LunaWatchDiaryManager.shared.activateWatchSession()
         }
-        #if os(macOS)
-        // Phase 1 脱沙盒独立版原位安全探测：异步只读检查四区目录、现有 8799 服务与内置静态 Node 24（绝不抢占端口）
-        Task(priority: .utility) { @MainActor in
-            _ = await LunaEngineSupervisor.shared.probeEnvironment()
-        }
-        #endif
         await AppSyncCoordinator.shared.syncAll(trigger: .coldStart, store: store)
         Task(priority: .utility) { @MainActor in
             await LunaOnboardingState.shared.evaluateZeroEngineSetupIfNeeded()

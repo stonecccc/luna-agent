@@ -11,8 +11,10 @@ struct MacRootWindowView: View {
     @Bindable private var announcementCenter = LunaAnnouncementCenter.shared
     @Bindable private var onboarding = LunaOnboardingState.shared
     @Bindable private var visualPresenter = LunaVisualFullScreenPresenter.shared
+    private var engineSupervisor = LunaEngineSupervisor.shared
 
     @State private var sidebarSelection: MacSidebarDestination? = nil
+    @State private var dismissedEngineBannerKey: String? = nil
     @State private var showCreateBotSheet = false
     @State private var quickModelBot: LunaMausBot? = nil
     @State private var editingBot: LunaMausBot? = nil
@@ -59,7 +61,12 @@ struct MacRootWindowView: View {
                 )
                 .navigationSplitViewColumnWidth(min: 224, ideal: 252, max: 300)
             } detail: {
-                detailContent
+                VStack(spacing: 0) {
+                    if shouldShowEngineAttentionBanner {
+                        engineAttentionBanner
+                    }
+                    detailContent
+                }
             }
             .navigationSplitViewStyle(.balanced)
 
@@ -275,6 +282,74 @@ struct MacRootWindowView: View {
         return maus.primaryBot ?? maus.visibleBots.first ?? maus.bots.first
     }
 
+    private var currentEngineBannerKey: String {
+        switch engineSupervisor.state {
+        case let .rolledBack(active, failed, _, _, _):
+            return "rolledBack:\(active):\(failed)"
+        case let .unavailable(reason):
+            return "unavailable:\(reason)"
+        default:
+            return ""
+        }
+    }
+
+    private var shouldShowEngineAttentionBanner: Bool {
+        engineSupervisor.state.needsAttentionBanner
+            && !currentEngineBannerKey.isEmpty
+            && dismissedEngineBannerKey != currentEngineBannerKey
+    }
+
+    private var engineAttentionBanner: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(MacNativeColors.systemOrange)
+                .font(.system(size: 16, weight: .semibold))
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(engineSupervisor.state.humanSummary)
+                    .font(MacTypography.controlLabel)
+                    .foregroundStyle(MacNativeColors.label)
+                    .lineLimit(2)
+            }
+
+            Spacer(minLength: 8)
+
+            Button {
+                Task {
+                    let result = await engineSupervisor.recoverEngine()
+                    if result.isHealthyRunning, let localURL = result.activeLocalBaseURL {
+                        if !maus.isConfigured {
+                            AppConfigStore.shared.updateAPI({ $0.mausBotURL = localURL }, message: "本机助手已恢复运行")
+                            maus.applyConfig(baseURL: localURL, token: nil)
+                        }
+                        await AppSyncCoordinator.shared.syncAll(trigger: .manualReconnect, store: store)
+                    }
+                }
+            } label: {
+                Text(engineSupervisor.isRecovering ? "正在恢复…" : "一键恢复")
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .disabled(engineSupervisor.isRecovering)
+
+            Button {
+                dismissedEngineBannerKey = currentEngineBannerKey
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(MacNativeColors.secondaryLabel)
+            }
+            .buttonStyle(.plain)
+            .help("暂时隐藏提示")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(MacNativeColors.systemOrange.opacity(0.10))
+        .overlay(alignment: .bottom) {
+            Divider()
+        }
+    }
+
     private var unconfiguredDesktopCanvas: some View {
         VStack(spacing: 18) {
             Image("LunaBrandIcon")
@@ -283,26 +358,55 @@ struct MacRootWindowView: View {
                 .frame(width: 56, height: 56)
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 
-            Text("连接你的电脑，立即开始使用")
-                .font(MacTypography.welcomeTitle)
-                .foregroundStyle(MacNativeColors.label)
+            if case .probing = engineSupervisor.state {
+                Text("正在准备本机助手…")
+                    .font(MacTypography.welcomeTitle)
+                    .foregroundStyle(MacNativeColors.label)
+                ProgressView()
+                    .controlSize(.regular)
+            } else if case .startingManaged = engineSupervisor.state {
+                Text("正在启动本机助手…")
+                    .font(MacTypography.welcomeTitle)
+                    .foregroundStyle(MacNativeColors.label)
+                ProgressView()
+                    .controlSize(.regular)
+            } else {
+                Text(engineSupervisor.state.isHealthyRunning ? "配好 AI 就能立刻开聊" : "连接你的电脑，立即开始使用")
+                    .font(MacTypography.welcomeTitle)
+                    .foregroundStyle(MacNativeColors.label)
 
-            Text("你可以显示本机配对码让手机扫码连上，或粘贴另一台主控电脑的连接密钥。")
+                Text(
+                    engineSupervisor.state.isHealthyRunning
+                        ? "本机助手已经就绪，添加任意 AI 密钥或登录账号即可开始对话。"
+                        : "你可以显示本机配对码让手机扫码连上，或粘贴另一台主控电脑的连接密钥。"
+                )
                 .font(MacTypography.cardSubtitle)
                 .foregroundStyle(MacNativeColors.secondaryLabel)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 440)
 
-            HStack(spacing: 10) {
-                Button("显示本机配对码") {
-                    router.showMacPairQRSheet = true
-                }
-                .buttonStyle(.borderedProminent)
+                HStack(spacing: 10) {
+                    if engineSupervisor.state.isHealthyRunning {
+                        Button("选一个 AI 大脑") {
+                            if let localURL = engineSupervisor.state.activeLocalBaseURL, !maus.isConfigured {
+                                AppConfigStore.shared.updateAPI({ $0.mausBotURL = localURL }, message: "已连上本机助手")
+                                maus.applyConfig(baseURL: localURL, token: nil)
+                            }
+                            onboarding.isZeroEngineSetupPresented = true
+                        }
+                        .buttonStyle(.borderedProminent)
+                    } else {
+                        Button("显示本机配对码") {
+                            router.showMacPairQRSheet = true
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
 
-                Button("粘贴连接密钥") {
-                    showPastePairKeySheet = true
+                    Button("粘贴连接密钥") {
+                        showPastePairKeySheet = true
+                    }
+                    .buttonStyle(.bordered)
                 }
-                .buttonStyle(.bordered)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

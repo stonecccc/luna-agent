@@ -339,7 +339,21 @@ final class LunaOnboardingState {
         }
 
         #if os(macOS)
-        // 条件 B：全新安装但 1.5s 内静默探测到本机网关已运行且已有历史助手数据 -> 自动绑定并无感直入主会话
+        // 条件 B1：脱沙盒独立版内置引擎已就绪（或已原位接管本机运行服务）-> 自动绑定本机，跳过远程扫码墙
+        if !LunaStandaloneZoneLayout.isRunningInAppSandbox(),
+           LunaEngineSupervisor.shared.state.isHealthyRunning,
+           let localURL = LunaEngineSupervisor.shared.state.activeLocalBaseURL {
+            resolved.updateAPI({ api in
+                api.mausBotURL = localURL
+            }, message: "已连上本机助手")
+            maus.applyConfig(baseURL: localURL, token: nil)
+            await maus.refreshBots()
+            hasCompleted = true
+            isPresented = false
+            return
+        }
+
+        // 条件 B2：全新安装但 1.5s 内静默探测到本机网关已运行且已有历史助手数据 -> 自动绑定并无感直入主会话
         if let found = await LunaEndpointRouter.shared.discoverLocalMacServer(timeoutSeconds: 1.5) {
             let probe = await maus.testConnection(baseURL: found.baseURL, token: "")
             if probe.ok {
