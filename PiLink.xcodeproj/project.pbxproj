@@ -736,11 +736,11 @@
 			path = LiveActivity.plist;
 			sourceTree = "<group>";
 		};
-		9FD99A732B931DDB24D97871 /* Pi Link.app */ = {
+		9FD99A732B931DDB24D97871 /* Luna Agent.app */ = {
 			isa = PBXFileReference;
 			explicitFileType = wrapper.application;
 			includeInIndex = 0;
-			path = "Pi Link.app";
+			path = "Luna Agent.app";
 			sourceTree = BUILT_PRODUCTS_DIR;
 		};
 		F20000000000000000000002 /* LunaWatch.app */ = {
@@ -1096,7 +1096,7 @@
 		7B014242DA2746FAFC278F1F /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				9FD99A732B931DDB24D97871 /* Pi Link.app */,
+				9FD99A732B931DDB24D97871 /* Luna Agent.app */,
 				F20000000000000000000002 /* LunaWatch.app */,
 				D30000000000000000000002 /* Luna Agent.app */,
 				A92000000000000000000002 /* LunaLiveActivity.appex */,
@@ -1145,8 +1145,8 @@
 			packageProductDependencies = (
 				LUNA00000000000000000011 /* LunaCore */,
 			);
-			productName = "Pi Link";
-			productReference = 9FD99A732B931DDB24D97871 /* Pi Link.app */;
+			productName = "Luna Agent";
+			productReference = 9FD99A732B931DDB24D97871 /* Luna Agent.app */;
 			productType = "com.apple.product-type.application";
 		};
 		F50000000000000000000001 /* PiLinkWatch */ = {
@@ -1765,8 +1765,8 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = Info/Phone.entitlements;
-				PRODUCT_NAME = "Pi Link";
-				PRODUCT_MODULE_NAME = PiLinkPhone;
+				PRODUCT_NAME = "Luna Agent";
+				PRODUCT_MODULE_NAME = LunaAgentPhone;
 				PRODUCT_BUNDLE_IDENTIFIER = ai.llmrelay.pilink.ios;
 				INFOPLIST_FILE = Info/Phone.plist;
 				SDKROOT = iphoneos;
@@ -1782,8 +1782,8 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = Info/Phone.entitlements;
-				PRODUCT_NAME = "Pi Link";
-				PRODUCT_MODULE_NAME = PiLinkPhone;
+				PRODUCT_NAME = "Luna Agent";
+				PRODUCT_MODULE_NAME = LunaAgentPhone;
 				PRODUCT_BUNDLE_IDENTIFIER = ai.llmrelay.pilink.ios;
 				INFOPLIST_FILE = Info/Phone.plist;
 				SDKROOT = iphoneos;
@@ -1801,7 +1801,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = WatchAppIcon;
 				CODE_SIGN_ENTITLEMENTS = Info/Watch.entitlements;
 				PRODUCT_NAME = LunaWatch;
-				PRODUCT_MODULE_NAME = PiLinkWatch;
+				PRODUCT_MODULE_NAME = LunaAgentWatch;
 				PRODUCT_BUNDLE_IDENTIFIER = ai.llmrelay.pilink.ios.watchkitapp;
 				INFOPLIST_FILE = Info/Watch.plist;
 				SDKROOT = watchos;
@@ -1820,7 +1820,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = WatchAppIcon;
 				CODE_SIGN_ENTITLEMENTS = Info/Watch.entitlements;
 				PRODUCT_NAME = LunaWatch;
-				PRODUCT_MODULE_NAME = PiLinkWatch;
+				PRODUCT_MODULE_NAME = LunaAgentWatch;
 				PRODUCT_BUNDLE_IDENTIFIER = ai.llmrelay.pilink.ios.watchkitapp;
 				INFOPLIST_FILE = Info/Watch.plist;
 				SDKROOT = watchos;
@@ -1843,7 +1843,7 @@
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				PRODUCT_BUNDLE_IDENTIFIER = ai.llmrelay.pilink.ios;
-				PRODUCT_MODULE_NAME = PiLinkMac;
+				PRODUCT_MODULE_NAME = LunaAgentMac;
 				PRODUCT_NAME = "Luna Agent";
 				SDKROOT = macosx;
 				SUPPORTED_PLATFORMS = macosx;
@@ -1860,7 +1860,7 @@
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				PRODUCT_BUNDLE_IDENTIFIER = ai.llmrelay.pilink.ios;
-				PRODUCT_MODULE_NAME = PiLinkMac;
+				PRODUCT_MODULE_NAME = LunaAgentMac;
 				PRODUCT_NAME = "Luna Agent";
 				SDKROOT = macosx;
 				SUPPORTED_PLATFORMS = macosx;
@@ -1876,7 +1876,7 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
 				PRODUCT_BUNDLE_IDENTIFIER = ai.llmrelay.pilink.ios.liveactivity;
-				PRODUCT_MODULE_NAME = PiLinkLiveActivity;
+				PRODUCT_MODULE_NAME = LunaAgentLiveActivity;
 				PRODUCT_NAME = LunaLiveActivity;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
@@ -1895,7 +1895,7 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
 				PRODUCT_BUNDLE_IDENTIFIER = ai.llmrelay.pilink.ios.liveactivity;
-				PRODUCT_MODULE_NAME = PiLinkLiveActivity;
+				PRODUCT_MODULE_NAME = LunaAgentLiveActivity;
 				PRODUCT_NAME = LunaLiveActivity;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
@@ -1914,7 +1914,7 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
 				PRODUCT_BUNDLE_IDENTIFIER = ai.llmrelay.pilink.ios.share;
-				PRODUCT_MODULE_NAME = PiLinkShareExtension;
+				PRODUCT_MODULE_NAME = LunaAgentShareExtension;
 				PRODUCT_NAME = LunaShareExtension;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
@@ -1933,7 +1933,7 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
 				PRODUCT_BUNDLE_IDENTIFIER = ai.llmrelay.pilink.ios.share;
-				PRODUCT_MODULE_NAME = PiLinkShareExtension;
+				PRODUCT_MODULE_NAME = LunaAgentShareExtension;
 				PRODUCT_NAME = LunaShareExtension;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
@@ -1989,11 +1989,11 @@
 				SWIFT_ENABLE_EXPLICIT_MODULES = NO;
 				OTHER_SWIFT_FLAGS = (
 					"$(inherited)",
-					"-file-prefix-map", "$(SRCROOT)=/PiLink/src",
-					"-debug-prefix-map", "$(SRCROOT)=/PiLink/src",
-					"-file-prefix-map", "$(HOME)=/PiLink/build-home",
-					"-debug-prefix-map", "$(HOME)=/PiLink/build-home",
-					"-file-compilation-dir", "/PiLink/src",
+					"-file-prefix-map", "$(SRCROOT)=/LunaAgent/src",
+					"-debug-prefix-map", "$(SRCROOT)=/LunaAgent/src",
+					"-file-prefix-map", "$(HOME)=/LunaAgent/build-home",
+					"-debug-prefix-map", "$(HOME)=/LunaAgent/build-home",
+					"-file-compilation-dir", "/LunaAgent/src",
 					"-prefix-serialized-debugging-options",
 					"-enable-upcoming-feature", ConciseMagicFile,
 				);

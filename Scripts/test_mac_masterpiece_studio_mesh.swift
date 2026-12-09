@@ -136,4 +136,17 @@ let rowSrc = (try? String(contentsOfFile: "Sources/MacUI/Chat/MacMessageRowView.
 assertTrue(rowSrc.contains("isLongUserText") && rowSrc.contains("展开全文") && rowSrc.contains("收起"), "MacMessageRowView must collapse overly long user messages with expand/collapse toggle")
 assertTrue(rowSrc.contains("编辑并重发") && rowSrc.contains("重新生成"), "MacMessageRowView hover bar must expose edit-and-resend and regenerate actions")
 
+// 7. 旧品牌标识（Pi Link / PiLinkMac / PiLinkPhone / piweb）用户可见残留清理门禁（保留 Bundle ID 兼容升级）
+let pbxSrc = (try? String(contentsOfFile: "PiLink.xcodeproj/project.pbxproj", encoding: .utf8)) ?? ""
+assertTrue(!pbxSrc.contains("PRODUCT_NAME = \"Pi Link\""), "iOS target PRODUCT_NAME must be Luna Agent, not Pi Link")
+assertTrue(!pbxSrc.contains("PRODUCT_MODULE_NAME = PiLinkMac"), "macOS PRODUCT_MODULE_NAME must be LunaAgentMac, not PiLinkMac")
+assertTrue(!pbxSrc.contains("PRODUCT_MODULE_NAME = PiLinkPhone"), "iOS PRODUCT_MODULE_NAME must be LunaAgentPhone, not PiLinkPhone")
+assertTrue(!pbxSrc.contains("path = \"Pi Link.app\""), "iOS product bundle name must be Luna Agent.app")
+assertTrue(pbxSrc.contains("PRODUCT_BUNDLE_IDENTIFIER = ai.llmrelay.pilink.ios;"), "Bundle ID must remain ai.llmrelay.pilink.ios for lossless TestFlight/App Store upgrade")
+let phonePlistSrc = (try? String(contentsOfFile: "Info/Phone.plist", encoding: .utf8)) ?? ""
+let macPlistSrc = (try? String(contentsOfFile: "Info/Mac.plist", encoding: .utf8)) ?? ""
+assertTrue(phonePlistSrc.contains("<string>Luna Agent</string>") && macPlistSrc.contains("<string>Luna Agent</string>"), "Phone & Mac Info.plist must display Luna Agent")
+let wbModelSrc = (try? String(contentsOfFile: "Sources/Domain/WorkbenchModels.swift", encoding: .utf8)) ?? ""
+assertTrue(!wbModelSrc.contains("sourceOfTruth: String = \"piweb\""), "WorkbenchModels default sourceOfTruth must not use legacy piweb")
+
 print("ALL_MAC_MASTERPIECE_STUDIO_MESH_TESTS_PASSED")
