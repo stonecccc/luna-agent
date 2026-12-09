@@ -203,7 +203,7 @@ private struct MacSettingsGeneralPane: View {
                     HStack(spacing: 10) {
                         if engineSupervisor.state.needsAttentionBanner {
                             Button {
-                                guard !engineSupervisor.isRecovering else { return }
+                                guard !engineSupervisor.isRecovering, !engineSupervisor.isSwitchingSlot else { return }
                                 Task {
                                     let res = await engineSupervisor.recoverEngine()
                                     if res.isHealthyRunning {
@@ -215,11 +215,11 @@ private struct MacSettingsGeneralPane: View {
                             }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.regular)
-                            .disabled(engineSupervisor.isRecovering)
+                            .disabled(engineSupervisor.isRecovering || engineSupervisor.isSwitchingSlot)
                         }
 
                         Button {
-                            guard !isCheckingEngine else { return }
+                            guard !isCheckingEngine, !engineSupervisor.isSwitchingSlot else { return }
                             isCheckingEngine = true
                             Task {
                                 _ = await engineSupervisor.bootOrTakeOver()
@@ -230,7 +230,7 @@ private struct MacSettingsGeneralPane: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.regular)
-                        .disabled(isCheckingEngine || engineSupervisor.isRecovering)
+                        .disabled(isCheckingEngine || engineSupervisor.isRecovering || engineSupervisor.isSwitchingSlot)
                     }
 
                     DisclosureGroup("查看体检与版本详情", isExpanded: $showEngineDetails) {
@@ -247,13 +247,21 @@ private struct MacSettingsGeneralPane: View {
                                         .font(MacTypography.metadata)
                                         .foregroundStyle(MacNativeColors.secondaryLabel)
                                     Spacer()
-                                    Button("切回稳定版") {
-                                        Task {
-                                            _ = await engineSupervisor.switchToSlotWithAutoRollback(targetVersion: prevVer)
+                                    if engineSupervisor.state.isObservingExternal {
+                                        Text("外部服务运行中，暂不可切换")
+                                            .font(MacTypography.metadata)
+                                            .foregroundStyle(MacNativeColors.secondaryLabel)
+                                    } else {
+                                        Button(engineSupervisor.isSwitchingSlot ? "切换中…" : "切回稳定版") {
+                                            guard !engineSupervisor.isSwitchingSlot else { return }
+                                            Task {
+                                                _ = await engineSupervisor.switchToSlotWithAutoRollback(targetVersion: prevVer)
+                                            }
                                         }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                        .disabled(engineSupervisor.isSwitchingSlot || engineSupervisor.isRecovering || isCheckingEngine)
                                     }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
                                 }
                             }
 

@@ -202,10 +202,20 @@ public struct LunaStandaloneZoneLayout: Sendable, Equatable {
         var botCount = 0
         if let data = try? Data(contentsOf: botsFile),
            let obj = try? JSONSerialization.jsonObject(with: data) {
+            let rawBots: [Any]?
             if let dict = obj as? [String: Any], let arr = dict["bots"] as? [Any] {
-                botCount = arr.count
+                rawBots = arr
             } else if let arr = obj as? [Any] {
-                botCount = arr.count
+                rawBots = arr
+            } else {
+                rawBots = nil
+            }
+            if let rawBots {
+                // Count non-archived bots so legacy takeover matches /api/bots active list accurately.
+                botCount = rawBots.filter { entry in
+                    guard let dict = entry as? [String: Any] else { return true }
+                    return (dict["archived"] as? Bool) != true
+                }.count
             }
         }
 

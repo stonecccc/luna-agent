@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 final class MockProcessHandle: LunaManagedProcessHandle, @unchecked Sendable {
     let processIdentifier: Int32
@@ -23,7 +24,14 @@ final class MockProcessHandle: LunaManagedProcessHandle, @unchecked Sendable {
         lock.unlock()
     }
 
-    func terminateGracefully() {
+    func terminateGracefully() async {
+        lock.withLock {
+            running = false
+            terminateCallCount += 1
+        }
+    }
+
+    func terminateForAppExit(timeoutSeconds: TimeInterval) {
         lock.lock()
         running = false
         terminateCallCount += 1
@@ -332,6 +340,242 @@ struct TestStandaloneEnginePhase2 {
             assertZeroJargon(failReport.plainFailureSummary, context: "failure summary \(kind.rawValue)")
         }
 
-        print("ALL PHASE 2 STANDALONE ENGINE TESTS PASSED")
+        // ============================================================
+        // Scenario 5 (P0-1): Launch spec arguments, OMB_PORT & PATH preservation
+        // ============================================================
+        let specReq = LunaManagedProcessLaunchRequest(
+            nodeExecutable: embeddedNodeRoot.appendingPathComponent("bin/node"),
+            entrypointScript: layout.slotDirectory(forVersion: "0.1.199").appendingPathComponent("node_modules/openmausbot/cli.js"),
+            workingDirectory: layout.slotDirectory(forVersion: "0.1.199"),
+            dataDirectory: layout.managedDataDirectory,
+            port: 18799,
+            slotVersion: "0.1.199"
+        )
+        let customUserBin = homeRoot.appendingPathComponent(".local/bin").path
+        let launchSpec = LunaEngineSupervisor.buildLaunchSpec(
+            for: specReq,
+            baseEnvironment: ["PATH": "\(customUserBin):/usr/bin"]
+        )
+        assertTrue(
+            launchSpec.arguments == [
+                specReq.entrypointScript.path,
+                "serve",
+                "--port", "18799",
+                "--data-dir", layout.managedDataDirectory.path,
+                "--no-open",
+                "--no-pair",
+            ],
+            "P0-1: defaultLaunchManagedProcess must pass cli.js serve --port --data-dir --no-open --no-pair, got \(launchSpec.arguments)"
+        )
+        assertTrue(launchSpec.environment["OMB_PORT"] == "18799", "P0-1: OMB_PORT must match request port")
+        assertTrue(launchSpec.environment["OMB_DATA_DIR"] == layout.managedDataDirectory.path, "P0-1: OMB_DATA_DIR must match dataDirectory")
+        let specPath = launchSpec.environment["PATH"] ?? ""
+        assertTrue(specPath.hasPrefix(embeddedNodeRoot.appendingPathComponent("bin").path + ":"), "P0-1: PATH must prepend embedded node bin dir")
+        assertTrue(specPath.contains(customUserBin), "P0-1: PATH must preserve original user PATH entries")
+        assertTrue(specPath.contains("/opt/homebrew/bin"), "P0-1: PATH must include /opt/homebrew/bin fallback")
+
+        // ============================================================
+        // Scenario 6 (P0-2): Process group graceful shutdown cleans up grandchildren (zero orphan listeners)
+        // ============================================================
+        let grandchildPidFile = tempRoot.appendingPathComponent("grandchild.pid")
+        let pgroupScript = tempRoot.appendingPathComponent("spawn_tree.sh")
+        let scriptBody = """
+        #!/bin/sh
+        trap '' TERM
+        /bin/sleep 30 &
+        echo $! > "\(grandchildPidFile.path)"
+        wait
+        """
+        try! scriptBody.write(to: pgroupScript, atomically: true, encoding: .utf8)
+        try! fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: pgroupScript.path)
+
+        let pgSpec = LunaManagedProcessLaunchSpec(
+            executableURL: URL(fileURLWithPath: "/bin/sh"),
+            arguments: [pgroupScript.path],
+            workingDirectory: tempRoot,
+            environment: ["PATH": "/usr/bin:/bin"]
+        )
+        let pgHandle = try! LunaEngineSupervisor.spawnProcessInOwnGroup(spec: pgSpec, graceTimeoutSeconds: 0.3)
+        let pidWaitDeadline = Date().addingTimeInterval(2.0)
+        while !fm.fileExists(atPath: grandchildPidFile.path) && Date() < pidWaitDeadline {
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        let grandchildPidStr = (try? String(contentsOf: grandchildPidFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let grandchildPid = Int32(grandchildPidStr) ?? 0
+        assertTrue(grandchildPid > 0, "P0-2: grandchild pid must be recorded (\(grandchildPidStr))")
+        assertTrue(kill(grandchildPid, 0) == 0, "P0-2: grandchild must be alive before shutdown")
+
+        await pgHandle.terminateGracefully()
+        assertTrue(!pgHandle.isRunning, "P0-2: parent process must be stopped after terminateGracefully")
+        assertTrue(!pgHandle.isProcessGroupAlive, "P0-2: entire process group must be terminated")
+        assertTrue(kill(grandchildPid, 0) != 0 && errno == ESRCH, "P0-2: grandchild must be terminated (no orphan left)")
+
+        // ============================================================
+        // Scenario 7 (P1-1): External 8799 observingExternal blocks hot-switch + concurrent switch serialization
+        // ============================================================
+        let extRecorder = LaunchRecorder()
+        let extSupervisor = await MainActor.run {
+            LunaEngineSupervisor(
+                layout: layout,
+                isSandboxedProvider: { false },
+                externalHealthProbe: { LunaExternalEngineProbeResult(isHealthy: true, port: $0, version: "0.1.199") },
+                nodeVerifier: { url in
+                    LunaEmbeddedNodeVerification(version: "v24.23.0", sqliteAvailable: true, executablePath: url.path)
+                },
+                healthProber: LunaEngineHealthProber { _, _, _ in
+                    makeAllPassingReport(version: "0.1.199", botCount: 3, readyEngineCount: 2)
+                },
+                processLauncher: { req in extRecorder.record(req) },
+                rollbackWindowSeconds: 0.4,
+                probePollIntervalMilliseconds: 30
+            )
+        }
+        let extBoot = await extSupervisor.bootOrTakeOver(port: 8799)
+        assertTrue(extBoot.isObservingExternal, "P1-1: boot should observe healthy external 8799")
+        let blockedSwitch = await extSupervisor.switchToSlotWithAutoRollback(targetVersion: "0.1.200", port: 8799)
+        assertTrue(blockedSwitch.isObservingExternal, "P1-1: switchToSlotWithAutoRollback must be blocked in observingExternal")
+        assertTrue(extRecorder.count == 0, "P1-1: blocked switch must never launch embedded process on occupied 8799")
+
+        // Concurrent switchToSlotWithAutoRollback must serialize via while-loop without overlapping launches
+        final class OverlapTracker: @unchecked Sendable {
+            private let lock = NSLock()
+            var inFlight = 0
+            var maxConcurrent = 0
+            func enter() {
+                lock.lock()
+                inFlight += 1
+                maxConcurrent = max(maxConcurrent, inFlight)
+                lock.unlock()
+            }
+            func leave() {
+                lock.lock()
+                inFlight -= 1
+                lock.unlock()
+            }
+        }
+        let overlap = OverlapTracker()
+        let serialRecorder = LaunchRecorder()
+        let serialSupervisor = await MainActor.run {
+            LunaEngineSupervisor(
+                layout: layout,
+                isSandboxedProvider: { false },
+                externalHealthProbe: { LunaExternalEngineProbeResult(isHealthy: false, port: $0) },
+                nodeVerifier: { url in
+                    LunaEmbeddedNodeVerification(version: "v24.23.0", sqliteAvailable: true, executablePath: url.path)
+                },
+                healthProber: LunaEngineHealthProber { _, _, _ in
+                    overlap.enter()
+                    try? await Task.sleep(for: .milliseconds(80))
+                    overlap.leave()
+                    return makeAllPassingReport(version: serialRecorder.lastRequest?.slotVersion ?? "0.1.199", botCount: 3, readyEngineCount: 2)
+                },
+                processLauncher: { req in serialRecorder.record(req) },
+                rollbackWindowSeconds: 0.5,
+                probePollIntervalMilliseconds: 25
+            )
+        }
+        async let sw1 = serialSupervisor.switchToSlotWithAutoRollback(targetVersion: "0.1.200", port: 8799)
+        async let sw2 = serialSupervisor.switchToSlotWithAutoRollback(targetVersion: "0.1.199", port: 8799)
+        _ = await (sw1, sw2)
+        assertTrue(overlap.maxConcurrent == 1, "P1-1: concurrent hot-switches must never overlap (maxConcurrent=\(overlap.maxConcurrent))")
+        await serialSupervisor.stopManagedEngineAsync()
+
+        // ============================================================
+        // Scenario 8 (P1-2): Legacy multi-bot drop (3 -> 1 default bot) triggers botsReadable fail & 3s rollback
+        // ============================================================
+        let archivedMixedBots = "{\"bots\":[{\"id\":\"b1\"},{\"id\":\"b2\"},{\"id\":\"b3\"},{\"id\":\"old1\",\"archived\":true},{\"id\":\"old2\",\"archived\":true}]}"
+        try! archivedMixedBots.write(to: legacyBotsFile, atomically: true, encoding: .utf8)
+        let filteredSummary = layout.inspectLegacyDataSummary(fileManager: fm)
+        assertTrue(filteredSummary.botCount == 3, "P1-2: inspectLegacyDataSummary must count only non-archived bots (got \(filteredSummary.botCount))")
+
+        // Spin up a tiny local Python HTTP server simulating an upgraded slot that silently wiped 3 bots down to 1 default bot
+        let mockServerScript = tempRoot.appendingPathComponent("mock_drop_server.py")
+        let portFile = tempRoot.appendingPathComponent("mock_server.port")
+        let serverCode = """
+        import http.server, json, socketserver, sys
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args): pass
+            def do_GET(self):
+                if self.path == '/api/health':
+                    body = json.dumps({"app":"openmausbot","version":"0.1.200","doctor":{"problems":[]}}).encode()
+                    self.send_response(200); self.send_header('Content-Type','application/json'); self.end_headers(); self.wfile.write(body)
+                elif self.path == '/api/bots':
+                    body = json.dumps({"bots":[{"id":"default-bot"}]}).encode()
+                    self.send_response(200); self.send_header('Content-Type','application/json'); self.end_headers(); self.wfile.write(body)
+                elif self.path == '/api/instances':
+                    body = json.dumps({"instances":[]}).encode()
+                    self.send_response(200); self.send_header('Content-Type','application/json'); self.end_headers(); self.wfile.write(body)
+                elif self.path == '/api/events':
+                    self.send_response(200); self.send_header('Content-Type','text/event-stream'); self.end_headers()
+                    self.wfile.write(b': ok\\n\\n'); self.wfile.flush()
+                else:
+                    self.send_response(404); self.end_headers()
+        httpd = socketserver.TCPServer(('127.0.0.1', 0), Handler)
+        with open(sys.argv[1], 'w') as f:
+            f.write(str(httpd.server_address[1]))
+        httpd.serve_forever()
+        """
+        try! serverCode.write(to: mockServerScript, atomically: true, encoding: .utf8)
+        let httpHandle = try! LunaEngineSupervisor.spawnProcessInOwnGroup(
+            spec: LunaManagedProcessLaunchSpec(
+                executableURL: URL(fileURLWithPath: "/usr/bin/python3"),
+                arguments: [mockServerScript.path, portFile.path],
+                workingDirectory: tempRoot,
+                environment: ["PATH": "/usr/bin:/bin"]
+            ),
+            graceTimeoutSeconds: 0.3
+        )
+        let httpWaitDeadline = Date().addingTimeInterval(2.0)
+        while !fm.fileExists(atPath: portFile.path) && Date() < httpWaitDeadline {
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        let mockPort = Int((try? String(contentsOf: portFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") ?? 0
+        assertTrue(mockPort > 0, "P1-2: mock HTTP server started on ephemeral port \(mockPort)")
+
+        let dropReport = await LunaEngineHealthProber.defaultRunAllProbes(
+            port: mockPort,
+            isProcessAlive: { true },
+            expectedMinBots: 3
+        )
+        await httpHandle.terminateGracefully()
+
+        let botsProbeItem = dropReport.items.first { $0.kind == .botsReadable }
+        assertTrue(botsProbeItem?.passed == false, "P1-2: botsReadable must FAIL when legacy user drops from 3 bots to 1 default bot")
+        assertTrue(!dropReport.allPassed, "P1-2: overall 6-probe report must fail on bot count drop")
+        assertZeroJargon(dropReport.plainFailureSummary, context: "P1-2 bot drop summary")
+
+        // ============================================================
+        // Scenario 9 (P1-3 + P2-1): npm install >64KB output never deadlocks + cleans up .staging-* + Zone 4 backup perms
+        // ============================================================
+        let npmBin = embeddedNodeRoot.appendingPathComponent("bin/npm")
+        let fakeNodeFlood = embeddedNodeRoot.appendingPathComponent("bin/node")
+        try! "#!/bin/sh\nfor i in $(seq 1 3000); do echo 'stdout-padding-line-012345678901234567890123456789'; echo 'stderr-padding-line-012345678901234567890123456789' >&2; done\nexit 1\n"
+            .write(to: fakeNodeFlood, atomically: true, encoding: .utf8)
+        try! fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeNodeFlood.path)
+        try! "// fake npm entry\n".write(to: npmBin, atomically: true, encoding: .utf8)
+
+        let npmStart = Date()
+        var didThrowNpmFail = false
+        do {
+            _ = try await slotManager.installSlotUsingEmbeddedNpm(version: "9.9.9")
+        } catch {
+            didThrowNpmFail = true
+        }
+        let npmElapsed = Date().timeIntervalSince(npmStart)
+        assertTrue(didThrowNpmFail, "P1-3: failing npm install must throw")
+        assertTrue(npmElapsed < 5.0, "P1-3: >64KB stdout/stderr must not deadlock Pipe (elapsed: \(npmElapsed)s)")
+        let remainingEntries = (try? fm.contentsOfDirectory(atPath: layout.slotsDirectory.path)) ?? []
+        let leakedStaging = remainingEntries.filter { $0.hasPrefix(".staging-") }
+        assertTrue(leakedStaging.isEmpty, "P1-3: failed npm install must clean up all .staging-* dirs, found \(leakedStaging)")
+
+        // P2-1: Verify Zone 4 backup directory & config.json file permissions (0700 / 0600)
+        let permBackupDir = try! slotManager.createPreUpgradeBackup(targetVersion: "0.9.9-perm", dataDirectory: layout.managedDataDirectory)
+        let permBackupCfg = permBackupDir.appendingPathComponent("config.json")
+        let backupDirPerms = (try? fm.attributesOfItem(atPath: permBackupDir.path)[.posixPermissions] as? Int) ?? 0
+        let backupCfgPerms = (try? fm.attributesOfItem(atPath: permBackupCfg.path)[.posixPermissions] as? Int) ?? 0
+        assertTrue((backupDirPerms & 0o777) == 0o700, "P2-1: Zone 4 backup dir must be 0700, got \(String(backupDirPerms, radix: 8))")
+        assertTrue((backupCfgPerms & 0o777) == 0o600, "P2-1: Zone 4 backup config.json must be 0600, got \(String(backupCfgPerms, radix: 8))")
+
+        print("ALL PHASE 2 STANDALONE ENGINE TESTS PASSED (9/9 SCENARIOS)")
     }
 }

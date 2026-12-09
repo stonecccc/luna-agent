@@ -24,7 +24,7 @@ final class LunaMacAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        LunaEngineSupervisor.shared.stopManagedEngine()
+        LunaEngineSupervisor.shared.stopManagedEngineForAppTermination()
     }
 }
 #endif

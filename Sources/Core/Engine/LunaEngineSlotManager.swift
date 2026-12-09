@@ -241,6 +241,11 @@ public final class LunaEngineSlotManager: @unchecked Sendable {
         try layout.ensureSkeletonDirectories(fileManager: fileManager)
         let stagingDir = layout.slotsDirectory.appendingPathComponent(".staging-\(cleanVersion)-\(UUID().uuidString)", isDirectory: true)
         try fileManager.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+        // Register cleanup immediately after creating stagingDir so failed installs never leak .staging-* directories.
+        defer { try? fileManager.removeItem(at: stagingDir) }
+
+        let stderrLogURL = stagingDir.appendingPathComponent(".npm-install-stderr.log", isDirectory: false)
+        _ = fileManager.createFile(atPath: stderrLogURL.path, contents: nil, attributes: [.posixPermissions: 0o600])
 
         let nodeBinDir = nodeURL.deletingLastPathComponent().path
         let packageSpec = (cleanVersion == "latest") ? "openmausbot@latest" : "openmausbot@\(cleanVersion)"
@@ -264,21 +269,27 @@ public final class LunaEngineSlotManager: @unchecked Sendable {
                 "npm_config_update_notifier": "false",
             ]
 
-            let stderrPipe = Pipe()
-            process.standardOutput = Pipe()
-            process.standardError = stderrPipe
+            // Redirect stdout to /dev/null and stderr to a temp file to eliminate 64KB Pipe buffer deadlocks.
+            let stderrHandle = try FileHandle(forWritingTo: stderrLogURL)
+            defer { try? stderrHandle.close() }
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = stderrHandle
+
             try process.run()
             process.waitUntilExit()
 
             guard process.terminationStatus == 0 else {
-                let errText = String(data: stderrPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                try? stderrHandle.close()
+                let errData = (try? Data(contentsOf: stderrLogURL)) ?? Data()
+                let errText = String(data: errData.prefix(4096), encoding: .utf8) ?? ""
                 throw LunaSlotManagerError.npmInstallFailed(
                     errText.isEmpty ? "下载新版助手失败，请检查网络后重试。" : "下载新版助手未完成，请检查网络后重试。"
                 )
             }
         }.value
 
-        defer { try? fileManager.removeItem(at: stagingDir) }
+        try? fileManager.removeItem(at: stderrLogURL)
         let installedVersion = layout.packageVersion(in: stagingDir, fileManager: fileManager) ?? cleanVersion
         return try stageSlot(from: stagingDir, version: installedVersion)
         #else
@@ -362,6 +373,7 @@ public final class LunaEngineSlotManager: @unchecked Sendable {
             try fileManager.removeItem(at: backupDir)
         }
         try fileManager.createDirectory(at: backupDir, withIntermediateDirectories: true)
+        try? fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: backupDir.path)
 
         let criticalFiles = ["config.json", "bots.json", "routines.json", "app-triggers.json", "data-format"]
         for fileName in criticalFiles {
@@ -369,6 +381,7 @@ public final class LunaEngineSlotManager: @unchecked Sendable {
             guard fileManager.fileExists(atPath: src.path) else { continue }
             let dst = backupDir.appendingPathComponent(fileName, isDirectory: false)
             try fileManager.copyItem(at: src, to: dst)
+            try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: dst.path)
         }
 
         pruneOldBackups()

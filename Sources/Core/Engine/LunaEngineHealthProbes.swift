@@ -218,10 +218,13 @@ public struct LunaEngineHealthProber: Sendable {
                    (200...299).contains(http.statusCode),
                    let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                    let arr = json["bots"] as? [Any] {
-                    botCount = arr.count
-                    if expectedMinBots > 0 && botCount == 0 {
+                    botCount = arr.filter { entry in
+                        guard let dict = entry as? [String: Any] else { return true }
+                        return (dict["archived"] as? Bool) != true
+                    }.count
+                    if expectedMinBots > 0 && botCount < expectedMinBots {
                         botsOK = false
-                        botsDetail = "未读到原有 \(expectedMinBots) 位助手"
+                        botsDetail = "仅读到 \(botCount) 位助手，少于原有的 \(expectedMinBots) 位"
                     } else {
                         botsOK = true
                         botsDetail = botCount > 0 ? "已读取 \(botCount) 位助手" : "已就绪"

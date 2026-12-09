@@ -1,5 +1,8 @@
 import Foundation
 import Observation
+#if os(macOS)
+import Darwin
+#endif
 
 public struct LunaExternalEngineProbeResult: Sendable, Equatable {
     public let isHealthy: Bool
@@ -32,53 +35,181 @@ public struct LunaEmbeddedNodeVerification: Sendable, Equatable {
 public protocol LunaManagedProcessHandle: AnyObject, Sendable {
     var processIdentifier: Int32 { get }
     var isRunning: Bool { get }
-    func terminateGracefully()
+    func terminateGracefully() async
+    func terminateForAppExit(timeoutSeconds: TimeInterval)
+}
+
+public extension LunaManagedProcessHandle {
+    func terminateForAppExit(timeoutSeconds: TimeInterval) {
+        Task { await terminateGracefully() }
+    }
 }
 
 #if os(macOS)
+/// Manages a POSIX process group (`pgid == pid`, created via `posix_spawn` + `POSIX_SPAWN_SETPGROUP`)
+/// so stopping `cli.js serve` cleanly terminates both the wrapper and its child `dist-server/index.js`
+/// without blocking the main thread or leaving orphan port-8799 listeners behind.
 public final class LunaSystemProcessHandle: LunaManagedProcessHandle, @unchecked Sendable {
-    private let process: Process
+    public let processIdentifier: Int32
+    private let graceTimeoutSeconds: TimeInterval
     private let lock = NSLock()
-    private var terminated = false
+    private var exited = false
+    private var exitSource: DispatchSourceProcess?
 
-    public init(process: Process) {
-        self.process = process
+    public init(processIdentifier: Int32, graceTimeoutSeconds: TimeInterval = 2.0) {
+        self.processIdentifier = processIdentifier
+        self.graceTimeoutSeconds = max(0.2, graceTimeoutSeconds)
+
+        let source = DispatchSource.makeProcessSource(
+            identifier: processIdentifier,
+            eventMask: .exit,
+            queue: .global(qos: .utility)
+        )
+        source.setEventHandler { [weak self] in
+            self?.reapIfExited()
+        }
+        self.exitSource = source
+        source.resume()
+        self.reapIfExited()
     }
 
-    public var processIdentifier: Int32 {
-        process.processIdentifier
+    deinit {
+        lock.lock()
+        let src = exitSource
+        exitSource = nil
+        lock.unlock()
+        src?.cancel()
     }
 
     public var isRunning: Bool {
+        reapIfExited()
         lock.lock()
-        let isTerm = terminated
+        let isExited = exited
         lock.unlock()
-        if isTerm { return false }
-        return process.isRunning
+        if isExited { return false }
+        return kill(processIdentifier, 0) == 0 || errno == EPERM
     }
 
-    public func terminateGracefully() {
+    public var isProcessGroupAlive: Bool {
+        reapIfExited()
+        return Self.checkProcessGroupAlive(processIdentifier)
+    }
+
+    private static func checkProcessGroupAlive(_ pgid: Int32) -> Bool {
+        guard pgid > 0 else { return false }
+        if kill(-pgid, 0) == 0 {
+            return true
+        }
+        return errno == EPERM
+    }
+
+    private func reapIfExited() {
         lock.lock()
-        if terminated {
+        if exited {
             lock.unlock()
             return
         }
-        terminated = true
         lock.unlock()
 
-        if process.isRunning {
-            process.terminate()
-            let deadline = Date().addingTimeInterval(1.2)
-            while process.isRunning && Date() < deadline {
-                Thread.sleep(forTimeInterval: 0.03)
+        var status: Int32 = 0
+        let result = waitpid(processIdentifier, &status, WNOHANG)
+        if result == processIdentifier || (result == -1 && errno == ECHILD) {
+            lock.lock()
+            exited = true
+            let src = exitSource
+            exitSource = nil
+            lock.unlock()
+            src?.cancel()
+        }
+    }
+
+    public func terminateGracefully() async {
+        guard processIdentifier > 0 else { return }
+
+        if isRunning || isProcessGroupAlive {
+            // Signal the entire process group first so both cli.js and dist-server/index.js receive SIGTERM.
+            _ = kill(-processIdentifier, SIGTERM)
+            _ = kill(processIdentifier, SIGTERM)
+
+            let graceDeadline = Date().addingTimeInterval(graceTimeoutSeconds)
+            while (isRunning || isProcessGroupAlive) && Date() < graceDeadline {
+                try? await Task.sleep(for: .milliseconds(50))
             }
-            if process.isRunning {
-                kill(process.processIdentifier, SIGKILL)
+
+            if isRunning || isProcessGroupAlive {
+                _ = kill(-processIdentifier, SIGKILL)
+                _ = kill(processIdentifier, SIGKILL)
+
+                let killDeadline = Date().addingTimeInterval(0.5)
+                while (isRunning || isProcessGroupAlive) && Date() < killDeadline {
+                    try? await Task.sleep(for: .milliseconds(25))
+                }
             }
         }
+
+        reapIfExited()
+        let src: DispatchSourceProcess? = lock.withLock {
+            let current = exitSource
+            exitSource = nil
+            return current
+        }
+        src?.cancel()
+    }
+
+    /// Bounded synchronous cleanup reserved exclusively for `NSApplicationDelegate.applicationWillTerminate`.
+    public func terminateForAppExit(timeoutSeconds: TimeInterval) {
+        guard processIdentifier > 0 else { return }
+        let boundedTimeout = min(max(0.15, timeoutSeconds), 1.5)
+
+        if isRunning || isProcessGroupAlive {
+            _ = kill(-processIdentifier, SIGTERM)
+            _ = kill(processIdentifier, SIGTERM)
+
+            let graceDeadline = Date().addingTimeInterval(boundedTimeout)
+            while (isRunning || isProcessGroupAlive) && Date() < graceDeadline {
+                usleep(20_000)
+            }
+
+            if isRunning || isProcessGroupAlive {
+                _ = kill(-processIdentifier, SIGKILL)
+                _ = kill(processIdentifier, SIGKILL)
+
+                let killDeadline = Date().addingTimeInterval(0.3)
+                while (isRunning || isProcessGroupAlive) && Date() < killDeadline {
+                    usleep(15_000)
+                }
+            }
+        }
+
+        reapIfExited()
+        let src: DispatchSourceProcess? = lock.withLock {
+            let current = exitSource
+            exitSource = nil
+            return current
+        }
+        src?.cancel()
     }
 }
 #endif
+
+public struct LunaManagedProcessLaunchSpec: Sendable, Equatable {
+    public let executableURL: URL
+    public let arguments: [String]
+    public let workingDirectory: URL
+    public let environment: [String: String]
+
+    public init(
+        executableURL: URL,
+        arguments: [String],
+        workingDirectory: URL,
+        environment: [String: String]
+    ) {
+        self.executableURL = executableURL
+        self.arguments = arguments
+        self.workingDirectory = workingDirectory
+        self.environment = environment
+    }
+}
 
 public struct LunaManagedProcessLaunchRequest: Sendable, Equatable {
     public let nodeExecutable: URL
@@ -157,6 +288,13 @@ public enum LunaEngineSupervisorState: Sendable, Equatable {
         }
     }
 
+    public var isObservingExternal: Bool {
+        if case .observingExternal = self {
+            return true
+        }
+        return false
+    }
+
     public var isHealthyRunning: Bool {
         switch self {
         case .observingExternal, .runningManaged, .rolledBack:
@@ -214,6 +352,7 @@ public final class LunaEngineSupervisor {
         hasWorkspaces: false
     )
     public private(set) var isRecovering = false
+    public private(set) var isSwitchingSlot = false
 
     public let layout: LunaStandaloneZoneLayout
     public let slotManager: LunaEngineSlotManager
@@ -233,6 +372,7 @@ public final class LunaEngineSupervisor {
     private var activeProbeTask: Task<LunaEngineSupervisorState, Never>?
     private var activeLifecycleTask: Task<LunaEngineSupervisorState, Never>?
     private var managedProcess: LunaManagedProcessHandle?
+    private var managedProcessStartedAt: Date?
     private var managedPort: Int = 8799
     private var consecutiveCrashRestarts: Int = 0
     private var watchdogTask: Task<Void, Never>?
@@ -332,93 +472,130 @@ public final class LunaEngineSupervisor {
 
     // MARK: - Phase 2: Boot / In-Place Takeover + 6-Probe Verification + 3s Auto-Rollback
 
-    /// Boots the embedded OpenMausBot runtime or takes over an already-running local instance in-place.
-    /// Serialized via `activeLifecycleTask` to prevent duplicate process launches or port races.
-    @discardableResult
-    public func bootOrTakeOver(port: Int = 8799) async -> LunaEngineSupervisorState {
-        if let activeLifecycleTask {
-            return await activeLifecycleTask.value
+    /// Serializes all lifecycle transitions (boot, hot-switch, recover, watchdog) on `@MainActor`
+    /// using a FIFO task tail-chain so queued callers never overwrite or spin-livelock an active task.
+    private func runSerializedLifecycle(
+        coalesceWithExisting: Bool = false,
+        _ operation: @escaping @MainActor () async -> LunaEngineSupervisorState
+    ) async -> LunaEngineSupervisorState {
+        if coalesceWithExisting, let existing = activeLifecycleTask {
+            return await existing.value
         }
-
+        let previous = activeLifecycleTask
         let task = Task<LunaEngineSupervisorState, Never> { @MainActor in
-            self.managedPort = port
-            self.legacySummary = self.layout.inspectLegacyDataSummary()
-            let (dataDir, dataMode) = self.layout.resolveActiveDataDirectory()
-            self.activeDataMode = dataMode
-
-            // If we already manage a live healthy process, refresh probes and keep serving.
-            if let existing = self.managedProcess, existing.isRunning {
-                let report = await self.healthProber.runProbes(
-                    port,
-                    { existing.isRunning },
-                    dataMode == .inPlaceLegacy ? self.legacySummary.botCount : 0
-                )
-                self.lastHealthReport = report
-                if report.allPassed, let currentSlot = self.slotManager.resolvedCurrentSlotVersion() {
-                    let runningState = LunaEngineSupervisorState.runningManaged(
-                        port: port,
-                        slotVersion: currentSlot,
-                        dataMode: dataMode,
-                        botCount: report.botCount,
-                        readyEngineCount: report.readyEngineCount
-                    )
-                    self.state = runningState
-                    self.lastProbeDate = Date()
-                    return runningState
-                }
+            if let previous {
+                _ = await previous.value
             }
-
-            let probeState = await self.probeEnvironment(externalPort: port)
-            switch probeState {
-            case .sandboxedRemoteOnly:
-                return .sandboxedRemoteOnly
-
-            case let .observingExternal(extPort, extVersion, legacyPresent):
-                // Existing external local OpenMausBot is already healthy -> attach in-place, run read-only 6-probe check.
-                let report = await self.healthProber.runProbes(
-                    extPort,
-                    { true },
-                    legacyPresent ? self.legacySummary.botCount : 0
-                )
-                self.lastHealthReport = report
-                let finalState = LunaEngineSupervisorState.observingExternal(
-                    port: extPort,
-                    version: extVersion ?? report.serverVersion,
-                    legacyDataPresent: legacyPresent
-                )
-                self.state = finalState
-                return finalState
-
-            case .readyToManage:
-                return await self.launchActiveSlotWithAutoRollback(port: port, dataDirectory: dataDir, dataMode: dataMode)
-
-            case let .unavailable(reason):
-                return .unavailable(reason: reason)
-
-            default:
-                return probeState
-            }
+            return await operation()
         }
-
         activeLifecycleTask = task
         let result = await task.value
-        activeLifecycleTask = nil
+        if activeLifecycleTask == task {
+            activeLifecycleTask = nil
+        }
         return result
+    }
+
+    /// Boots the embedded OpenMausBot runtime or takes over an already-running local instance in-place.
+    /// Serialized via `runSerializedLifecycle` to prevent duplicate process launches or port races.
+    @discardableResult
+    public func bootOrTakeOver(port: Int = 8799) async -> LunaEngineSupervisorState {
+        await runSerializedLifecycle(coalesceWithExisting: true) {
+            await self.performBootOrTakeOverUnlocked(port: port)
+        }
+    }
+
+    private func performBootOrTakeOverUnlocked(port: Int) async -> LunaEngineSupervisorState {
+        self.managedPort = port
+        self.legacySummary = self.layout.inspectLegacyDataSummary()
+        let (dataDir, dataMode) = self.layout.resolveActiveDataDirectory()
+        self.activeDataMode = dataMode
+
+        // If we already manage a live healthy process, refresh probes and keep serving.
+        if let existing = self.managedProcess, existing.isRunning {
+            let report = await self.healthProber.runProbes(
+                port,
+                { existing.isRunning },
+                dataMode == .inPlaceLegacy ? self.legacySummary.botCount : 0
+            )
+            self.lastHealthReport = report
+            if report.allPassed, let currentSlot = self.slotManager.resolvedCurrentSlotVersion() {
+                let runningState = LunaEngineSupervisorState.runningManaged(
+                    port: port,
+                    slotVersion: currentSlot,
+                    dataMode: dataMode,
+                    botCount: report.botCount,
+                    readyEngineCount: report.readyEngineCount
+                )
+                self.state = runningState
+                self.lastProbeDate = Date()
+                return runningState
+            }
+        }
+
+        let probeState = await self.probeEnvironment(externalPort: port)
+        switch probeState {
+        case .sandboxedRemoteOnly:
+            return .sandboxedRemoteOnly
+
+        case let .observingExternal(extPort, extVersion, legacyPresent):
+            // Existing external local OpenMausBot is already healthy -> attach in-place, run read-only 6-probe check.
+            let report = await self.healthProber.runProbes(
+                extPort,
+                { true },
+                legacyPresent ? self.legacySummary.botCount : 0
+            )
+            self.lastHealthReport = report
+            let finalState = LunaEngineSupervisorState.observingExternal(
+                port: extPort,
+                version: extVersion ?? report.serverVersion,
+                legacyDataPresent: legacyPresent
+            )
+            self.state = finalState
+            return finalState
+
+        case .readyToManage:
+            return await self.launchActiveSlotWithAutoRollback(port: port, dataDirectory: dataDir, dataMode: dataMode)
+
+        case let .unavailable(reason):
+            return .unavailable(reason: reason)
+
+        default:
+            return probeState
+        }
     }
 
     /// Hot-switches to a staged target slot version with pre-upgrade backup (Zone 4),
     /// 6-probe verification, and automatic rollback within 3 seconds if any probe fails.
+    /// Blocked safely when observing an external local OpenMausBot on the target port.
     @discardableResult
     public func switchToSlotWithAutoRollback(targetVersion: String, port: Int = 8799) async -> LunaEngineSupervisorState {
-        if let activeLifecycleTask {
-            _ = await activeLifecycleTask.value
-        }
-
-        let task = Task<LunaEngineSupervisorState, Never> { @MainActor in
+        await runSerializedLifecycle(coalesceWithExisting: false) {
             guard !self.isSandboxedProvider() else {
                 self.state = .sandboxedRemoteOnly
                 return .sandboxedRemoteOnly
             }
+
+            // Guard against hijacking an external local OpenMausBot already serving the port.
+            if case .observingExternal = self.state {
+                return self.state
+            }
+            if self.managedProcess == nil || !(self.managedProcess?.isRunning ?? false) {
+                let external = await self.externalHealthProbe(port)
+                if external.isHealthy {
+                    let legacyPresent = self.layout.hasLegacyOpenMausBotData()
+                    let extState = LunaEngineSupervisorState.observingExternal(
+                        port: external.port,
+                        version: external.version,
+                        legacyDataPresent: legacyPresent
+                    )
+                    self.state = extState
+                    return extState
+                }
+            }
+
+            self.isSwitchingSlot = true
+            defer { self.isSwitchingSlot = false }
 
             self.managedPort = port
             self.legacySummary = self.layout.inspectLegacyDataSummary()
@@ -440,6 +617,7 @@ public final class LunaEngineSupervisor {
                 return unavailable
             }
 
+            self.consecutiveCrashRestarts = 0
             return await self.launchActiveSlotWithAutoRollback(
                 port: port,
                 dataDirectory: dataDir,
@@ -447,38 +625,63 @@ public final class LunaEngineSupervisor {
                 failedCandidateVersion: targetVersion
             )
         }
-
-        activeLifecycleTask = task
-        let result = await task.value
-        activeLifecycleTask = nil
-        return result
     }
 
     /// One-click recovery for end users when engine is rolled back or unavailable.
     @discardableResult
     public func recoverEngine(port: Int = 8799) async -> LunaEngineSupervisorState {
-        isRecovering = true
-        defer { isRecovering = false }
+        await runSerializedLifecycle(coalesceWithExisting: false) {
+            self.isRecovering = true
+            defer { self.isRecovering = false }
 
-        consecutiveCrashRestarts = 0
-        stopManagedEngine()
+            self.consecutiveCrashRestarts = 0
+            await self.stopManagedEngineAsync()
 
-        // If current slot is broken and a previous stable slot exists, restore previous first.
-        if let current = slotManager.resolvedCurrentSlotVersion(),
-           let report = lastHealthReport, !report.allPassed {
-            if (try? slotManager.rollbackToPreviousStable(reason: "用户触发一键恢复（跳过异常版本 \(current)）")) != nil {
-                // Rolled back symlink; bootOrTakeOver will launch the restored slot cleanly.
+            // If current slot is broken and a previous stable slot exists, restore previous first.
+            if let current = self.slotManager.resolvedCurrentSlotVersion(),
+               let report = self.lastHealthReport, !report.allPassed {
+                if (try? self.slotManager.rollbackToPreviousStable(reason: "用户触发一键恢复（跳过异常版本 \(current)）")) != nil {
+                    // Rolled back symlink; performBootOrTakeOverUnlocked will launch the restored slot cleanly.
+                }
             }
+            return await self.performBootOrTakeOverUnlocked(port: port)
         }
-        return await bootOrTakeOver(port: port)
     }
 
-    /// Stops any managed child process and cancels the crash watchdog (called on app termination).
+    /// Asynchronously stops any managed child process group and cancels the crash watchdog without blocking the main thread.
+    public func stopManagedEngineAsync() async {
+        watchdogTask?.cancel()
+        watchdogTask = nil
+        let proc = managedProcess
+        managedProcess = nil
+        managedProcessStartedAt = nil
+        if let proc {
+            await proc.terminateGracefully()
+        }
+    }
+
+    /// Fire-and-forget stop helper for non-async callers (never blocks `@MainActor` with `Thread.sleep`).
     public func stopManagedEngine() {
         watchdogTask?.cancel()
         watchdogTask = nil
-        managedProcess?.terminateGracefully()
+        let proc = managedProcess
         managedProcess = nil
+        managedProcessStartedAt = nil
+        if let proc {
+            Task.detached(priority: .userInitiated) {
+                await proc.terminateGracefully()
+            }
+        }
+    }
+
+    /// Bounded synchronous cleanup reserved for `NSApplicationDelegate.applicationWillTerminate`.
+    public func stopManagedEngineForAppTermination(timeoutSeconds: TimeInterval = 1.2) {
+        watchdogTask?.cancel()
+        watchdogTask = nil
+        let proc = managedProcess
+        managedProcess = nil
+        managedProcessStartedAt = nil
+        proc?.terminateForAppExit(timeoutSeconds: timeoutSeconds)
     }
 
     // MARK: - Internal Slot Launch & 3s Auto-Rollback Engine
@@ -525,7 +728,6 @@ public final class LunaEngineSupervisor {
         if firstAttempt.report.allPassed {
             try? slotManager.markActiveSlotHealthy(version: activeVersion)
             lastHealthReport = firstAttempt.report
-            consecutiveCrashRestarts = 0
             startProcessWatchdog(port: port, dataDirectory: dataDirectory, dataMode: dataMode)
             let running = LunaEngineSupervisorState.runningManaged(
                 port: port,
@@ -540,7 +742,7 @@ public final class LunaEngineSupervisor {
         }
 
         // 6-probe check failed within 3-second budget -> terminate unhealthy slot and auto-rollback.
-        stopManagedEngine()
+        await stopManagedEngineAsync()
         let failureSummary = firstAttempt.report.plainFailureSummary
         lastHealthReport = firstAttempt.report
 
@@ -566,7 +768,7 @@ public final class LunaEngineSupervisor {
                 lastProbeDate = Date()
                 return rolledState
             }
-            stopManagedEngine()
+            await stopManagedEngineAsync()
         }
 
         let failedState = LunaEngineSupervisorState.unavailable(
@@ -584,7 +786,7 @@ public final class LunaEngineSupervisor {
         port: Int,
         expectedMinBots: Int
     ) async -> (launched: Bool, report: LunaHealthProbeReport) {
-        stopManagedEngine()
+        await stopManagedEngineAsync()
 
         guard let entrypoint = slotManager.entrypointForSlot(version: version) else {
             let items = LunaHealthProbeKind.allCases.map {
@@ -613,6 +815,7 @@ public final class LunaEngineSupervisor {
             return (false, LunaHealthProbeReport(items: items))
         }
         managedProcess = handle
+        managedProcessStartedAt = Date()
 
         let deadline = Date().addingTimeInterval(rollbackWindowSeconds)
 
@@ -645,48 +848,94 @@ public final class LunaEngineSupervisor {
                 try? await Task.sleep(for: .seconds(5))
                 guard !Task.isCancelled, let self else { break }
                 guard let proc = self.managedProcess else { break }
-                if !proc.isRunning {
+                if proc.isRunning {
+                    // Only reset crash counter after the process stays healthy for at least 60 seconds.
+                    if let startedAt = self.managedProcessStartedAt,
+                       self.consecutiveCrashRestarts > 0,
+                       Date().timeIntervalSince(startedAt) >= 60 {
+                        self.consecutiveCrashRestarts = 0
+                    }
+                    continue
+                }
+                _ = await self.runSerializedLifecycle(coalesceWithExisting: false) {
+                    // Re-verify after acquiring the lifecycle lock so an interleaved hot-switch is never interrupted.
+                    guard self.managedProcess === proc, !proc.isRunning else {
+                        return self.state
+                    }
                     guard self.consecutiveCrashRestarts < 3 else {
                         self.state = .unavailable(reason: "本机助手多次意外退出，请点击「一键恢复」尝试修复。")
-                        break
+                        return self.state
                     }
                     self.consecutiveCrashRestarts += 1
-                    _ = await self.launchActiveSlotWithAutoRollback(
+                    return await self.launchActiveSlotWithAutoRollback(
                         port: port,
                         dataDirectory: dataDirectory,
                         dataMode: dataMode
                     )
-                    break
                 }
+                break
             }
         }
     }
 
     // MARK: - Default Live Implementations
 
+    /// Pure launch specification builder so CLI arguments and environment variables are deterministically testable.
+    public nonisolated static func buildLaunchSpec(
+        for request: LunaManagedProcessLaunchRequest,
+        baseEnvironment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> LunaManagedProcessLaunchSpec {
+        let nodeBinDir = request.nodeExecutable.deletingLastPathComponent().path
+        var pathParts: [String] = []
+        var seen = Set<String>()
+
+        func appendPath(_ raw: String) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { return }
+            pathParts.append(trimmed)
+        }
+
+        appendPath(nodeBinDir)
+        if let existingPath = baseEnvironment["PATH"] {
+            for component in existingPath.split(separator: ":").map(String.init) {
+                appendPath(component)
+            }
+        }
+        for fallback in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"] {
+            appendPath(fallback)
+        }
+
+        var env = baseEnvironment
+        env["PATH"] = pathParts.joined(separator: ":")
+        env["HOST"] = "127.0.0.1"
+        env["OMB_PORT"] = "\(request.port)"
+        env["PORT"] = "\(request.port)"
+        env["OMB_DATA_DIR"] = request.dataDirectory.path
+        env["NO_COLOR"] = "1"
+
+        let arguments = [
+            request.entrypointScript.path,
+            "serve",
+            "--port", "\(request.port)",
+            "--data-dir", request.dataDirectory.path,
+            "--no-open",
+            "--no-pair",
+        ]
+
+        return LunaManagedProcessLaunchSpec(
+            executableURL: request.nodeExecutable,
+            arguments: arguments,
+            workingDirectory: request.workingDirectory,
+            environment: env
+        )
+    }
+
     public nonisolated static func defaultLaunchManagedProcess(
         _ request: LunaManagedProcessLaunchRequest
     ) throws -> LunaManagedProcessHandle {
         #if os(macOS)
-        let process = Process()
-        process.executableURL = request.nodeExecutable
-        process.arguments = [request.entrypointScript.path]
-        process.currentDirectoryURL = request.workingDirectory
-
-        // Self-contained clean environment using embedded Node 24; zero external 3009/3010 script dependencies.
-        let nodeBinDir = request.nodeExecutable.deletingLastPathComponent().path
-        var env = ProcessInfo.processInfo.environment
-        env["PATH"] = "\(nodeBinDir):/usr/bin:/bin:/usr/sbin:/sbin"
-        env["HOST"] = "127.0.0.1"
-        env["PORT"] = "\(request.port)"
-        env["OMB_DATA_DIR"] = request.dataDirectory.path
-        env["NO_COLOR"] = "1"
-        process.environment = env
-
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        return LunaSystemProcessHandle(process: process)
+        let spec = buildLaunchSpec(for: request)
+        return try spawnProcessInOwnGroup(spec: spec)
         #else
         throw NSError(
             domain: "LunaEngineSupervisor",
@@ -695,6 +944,64 @@ public final class LunaEngineSupervisor {
         )
         #endif
     }
+
+    #if os(macOS)
+    /// Spawns a child process in its own POSIX process group (`POSIX_SPAWN_SETPGROUP`, `pgroup = 0`)
+    /// with stdin/stdout/stderr redirected to `/dev/null` and working directory set via `addchdir_np`.
+    public nonisolated static func spawnProcessInOwnGroup(
+        spec: LunaManagedProcessLaunchSpec,
+        graceTimeoutSeconds: TimeInterval = 2.0
+    ) throws -> LunaSystemProcessHandle {
+        var fileActions: posix_spawn_file_actions_t? = nil
+        posix_spawn_file_actions_init(&fileActions)
+        defer { posix_spawn_file_actions_destroy(&fileActions) }
+
+        posix_spawn_file_actions_addopen(&fileActions, STDIN_FILENO, "/dev/null", O_RDONLY, 0)
+        posix_spawn_file_actions_addopen(&fileActions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0)
+        posix_spawn_file_actions_addopen(&fileActions, STDERR_FILENO, "/dev/null", O_WRONLY, 0)
+        if #available(macOS 26.0, *) {
+            posix_spawn_file_actions_addchdir(&fileActions, spec.workingDirectory.path)
+        } else {
+            posix_spawn_file_actions_addchdir_np(&fileActions, spec.workingDirectory.path)
+        }
+
+        var attr: posix_spawnattr_t? = nil
+        posix_spawnattr_init(&attr)
+        defer { posix_spawnattr_destroy(&attr) }
+        posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETPGROUP))
+        posix_spawnattr_setpgroup(&attr, 0)
+
+        let argvStrings = [spec.executableURL.path] + spec.arguments
+        let envStrings = spec.environment.map { "\($0.key)=\($0.value)" }
+
+        var cArgv: [UnsafeMutablePointer<CChar>?] = argvStrings.map { strdup($0) }
+        cArgv.append(nil)
+        defer { cArgv.forEach { if let p = $0 { free(p) } } }
+
+        var cEnvp: [UnsafeMutablePointer<CChar>?] = envStrings.map { strdup($0) }
+        cEnvp.append(nil)
+        defer { cEnvp.forEach { if let p = $0 { free(p) } } }
+
+        var pid: pid_t = 0
+        let spawnStatus = posix_spawn(
+            &pid,
+            spec.executableURL.path,
+            &fileActions,
+            &attr,
+            &cArgv,
+            &cEnvp
+        )
+        guard spawnStatus == 0, pid > 0 else {
+            throw NSError(
+                domain: NSPOSIXErrorDomain,
+                code: Int(spawnStatus),
+                userInfo: [NSLocalizedDescriptionKey: "Failed to spawn managed process group (errno \(spawnStatus))"]
+            )
+        }
+
+        return LunaSystemProcessHandle(processIdentifier: pid, graceTimeoutSeconds: graceTimeoutSeconds)
+    }
+    #endif
 
     public nonisolated static func defaultExternalHealthProbe(port: Int) async -> LunaExternalEngineProbeResult {
         guard (1...65535).contains(port),
