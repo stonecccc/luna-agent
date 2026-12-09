@@ -150,9 +150,35 @@ extension LunaHealthManager {
         await LunaSystemModelTiersStore.shared.refreshIfNeeded()
         let diarySettings = LunaWatchDiaryManager.shared.settings, api = AppConfigStore.shared.config.api
         let rawBase = diarySettings.summaryBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let baseURL = rawBase.isEmpty ? api.effectiveRelayBaseURL : rawBase
-        let apiKey = [WatchDiaryKeychain.loadSummaryAPIKey(), WatchDiaryKeychain.loadSTTAPIKey(), LunaKeychain.loadRelayAPIKey() ?? api.relayAPIKey].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""
-        guard !baseURL.isEmpty, !apiKey.isEmpty else { aiAnalysisNotice = force ? "尚未连接助理服务，请先「重新扫码」，连接后即可直接分析今日状态。" : nil; return }
+        let rawEffectiveBase = rawBase.isEmpty ? api.effectiveRelayBaseURL : rawBase
+        let rawEffectiveKey = [WatchDiaryKeychain.loadSummaryAPIKey(), WatchDiaryKeychain.loadSTTAPIKey(), LunaKeychain.loadRelayAPIKey() ?? api.relayAPIKey].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""
+        let maus = LunaMausBotStore.shared
+        let channel = PersonalAssistantConnectionPolicy.resolveChannel(
+            directBaseURL: rawEffectiveBase,
+            directAPIKey: rawEffectiveKey,
+            isMainConfigured: maus.isConfigured || AppConfigStore.shared.isMausBotConfigured,
+            isMainConnected: maus.isConnected,
+            isSSEConnected: maus.isSSEConnected,
+            hasLoadedBots: !maus.bots.isEmpty,
+            hasActiveEndpoint: LunaEndpointRouter.shared.activeEndpointKind != nil,
+            isAuthExpired: maus.isAuthExpiredError
+        )
+        let baseURL: String
+        let apiKey: String
+        switch channel {
+        case .directRelay(let b, let k):
+            baseURL = b
+            apiKey = k
+        case .assistantServiceConnected:
+            aiAnalysisNotice = force ? "已连接「\(PersonalAssistantStore.shared.resolvedHealthBotName)」，点上方按钮即可由助手深度评估今日状态。" : nil
+            return
+        case .authExpired:
+            aiAnalysisNotice = force ? "连接口令已失效，请先在设置中重新扫码连接。" : nil
+            return
+        case .disconnected:
+            aiAnalysisNotice = force ? "尚未连接助理服务，请先在设置中扫码连接。" : nil
+            return
+        }
         let chosenModel = LunaPersonalAssistantModelResolver.resolveModelId(localFallback: diarySettings.summaryModel)
         guard !chosenModel.isEmpty else { aiAnalysisNotice = force ? "尚未选定助理模型，请先在「设置 → 系统模型设置」中选定主力模型。" : nil; return }
         isAnalyzingWithAI = true; aiAnalysisNotice = nil; defer { isAnalyzingWithAI = false }

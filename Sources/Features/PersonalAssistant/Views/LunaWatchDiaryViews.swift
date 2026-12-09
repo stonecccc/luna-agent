@@ -21,6 +21,11 @@ struct LunaWatchDiaryHomeView: View {
         Group {
             if embedded { diaryMainContent } else {
                 ScrollView { diaryMainContent.padding(16) }
+                    #if os(iOS)
+                    .safeAreaPadding(.bottom, 96)
+                    #else
+                    .safeAreaPadding(.bottom, 24)
+                    #endif
                     .background(LunaColors.background).navigationTitle("手表语音日记").navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItemGroup(placement: .topBarTrailing) {
@@ -33,6 +38,7 @@ struct LunaWatchDiaryHomeView: View {
         .onAppear {
             if selectedDayKey.isEmpty { selectedDayKey = manager.todayKey }
             if selectedPromptId.isEmpty { selectedPromptId = manager.defaultPrompt.id }
+            manager.clearStaleConnectionErrorIfNeeded()
             manager.activateWatchSession()
             _ = manager.cleanupExpiredAudioFilesIfNeeded()
         }
@@ -46,7 +52,17 @@ struct LunaWatchDiaryHomeView: View {
 
     private var diaryMainContent: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if let err = manager.lastError, !err.isEmpty { LunaNoticeBanner(title: "需要处理", message: err, tone: .danger) }
+            if let err = manager.lastError, !err.isEmpty {
+                let needsPair = !PersonalAssistantConnectionPolicy.isServiceConnected(manager.currentServiceChannel())
+                LunaStatusBanner(
+                    icon: "exclamationmark.triangle.fill",
+                    text: err,
+                    tint: LunaColors.danger,
+                    actionTitle: needsPair ? "去设置" : nil,
+                    onAction: needsPair ? { AppRouter.shared.showGlobalSettingsSheet = true } : nil,
+                    onDismiss: { manager.lastError = nil }
+                )
+            }
             else if let toast = copiedToast ?? botSendingNotice ?? manager.statusBanner, !toast.isEmpty { LunaNoticeBanner(title: nil, message: toast, tone: .accent) }
             if manager.pendingTranscribeCount > 0 {
                 HStack(spacing: 10) {

@@ -131,6 +131,7 @@ final class LunaWatchDiaryManager: NSObject {
     private(set) var notes: [WatchDiaryGeneratedNote] = []
     var settings = WatchDiarySettings()
     private(set) var isWatchSupported = false
+    private(set) var isWatchSessionActivated = false
     private(set) var isWatchPaired = false
     private(set) var isWatchAppInstalled = false
     private(set) var isWatchReachable = false
@@ -174,11 +175,17 @@ final class LunaWatchDiaryManager: NSObject {
 
     func activateWatchSession() {
         #if os(iOS)
-        guard WCSession.isSupported() else { isWatchSupported = false; return }
+        guard WCSession.isSupported() else { isWatchSupported = false; isWatchSessionActivated = false; return }
         isWatchSupported = true; let s = WCSession.default; s.delegate = self
-        if s.activationState != .activated { s.activate() } else { refreshWatchSessionState(s) }
+        if s.activationState == .activated {
+            refreshWatchSessionState(s)
+        } else {
+            isWatchSessionActivated = false
+            s.activate()
+        }
         #else
         isWatchSupported = false
+        isWatchSessionActivated = false
         #endif
     }
 
@@ -194,12 +201,48 @@ final class LunaWatchDiaryManager: NSObject {
         let hm = LunaFormatters.hm.string(from: latest.updatedAt)
         return latest.dayKey == todayKey ? "今天 \(hm)" : "\(latest.dayKey) \(hm)"
     }
+    private var hasConfirmedWatchTraffic: Bool {
+        if lastReceivedAt != nil { return true }
+        let cutoff = Date().addingTimeInterval(-86400 * 7)
+        return segments.contains { $0.source == .watch && $0.updatedAt >= cutoff }
+    }
+
     var watchConnectionBadgeText: String {
-        if pendingTranscribeCount > 0 { return "待转写 \(pendingTranscribeCount) 段" }
-        if !isWatchSupported { return "仅手机模式" }
-        if !isWatchPaired { return "未配对手表" }
-        if !isWatchAppInstalled { return "手表未装应用" }
-        return isWatchReachable ? "手表已连线" : "手表已配对"
+        WatchConnectionStatusResolver.badgeText(for: WatchConnectionStateSnapshot(
+            pendingTranscribeCount: pendingTranscribeCount,
+            isWatchSupported: isWatchSupported,
+            isSessionActivated: isWatchSessionActivated,
+            isWatchPaired: isWatchPaired,
+            isWatchAppInstalled: isWatchAppInstalled,
+            isWatchReachable: isWatchReachable,
+            hasConfirmedWatchTraffic: hasConfirmedWatchTraffic
+        ))
+    }
+
+    func currentServiceChannel() -> PersonalAssistantServiceChannel {
+        let api = AppConfigStore.shared.config.api
+        let rawBase = settings.summaryBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let baseURL = rawBase.isEmpty ? api.effectiveRelayBaseURL : rawBase
+        let effectiveKey = [WatchDiaryKeychain.loadSummaryAPIKey(), WatchDiaryKeychain.loadSTTAPIKey(), LunaKeychain.loadRelayAPIKey() ?? api.relayAPIKey]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""
+        let maus = LunaMausBotStore.shared
+        return PersonalAssistantConnectionPolicy.resolveChannel(
+            directBaseURL: baseURL,
+            directAPIKey: effectiveKey,
+            isMainConfigured: maus.isConfigured || AppConfigStore.shared.isMausBotConfigured,
+            isMainConnected: maus.isConnected,
+            isSSEConnected: maus.isSSEConnected,
+            hasLoadedBots: !maus.bots.isEmpty,
+            hasActiveEndpoint: LunaEndpointRouter.shared.activeEndpointKind != nil,
+            isAuthExpired: maus.isAuthExpiredError
+        )
+    }
+
+    func clearStaleConnectionErrorIfNeeded() {
+        guard let err = lastError, err.contains("尚未连接助理服务") else { return }
+        if PersonalAssistantConnectionPolicy.isServiceConnected(currentServiceChannel()) {
+            lastError = nil
+        }
     }
 
     func audioURL(for segment: WatchDiarySegment) -> URL { dayDirectoryURL(for: segment.dayKey).appendingPathComponent(segment.fileName) }
@@ -707,29 +750,60 @@ final class LunaWatchDiaryManager: NSObject {
         let valid = targetSegments.sorted { $0.startedAt < $1.startedAt }.filter { !$0.effectiveTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         guard !valid.isEmpty else { lastError = "所选录音还没有转写好的文字，请先完成转写。"; return nil }
         await LunaSystemModelTiersStore.shared.refreshIfNeeded()
-        let api = AppConfigStore.shared.config.api, rawBase = settings.summaryBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let baseURL = rawBase.isEmpty ? api.effectiveRelayBaseURL : rawBase
-        let effectiveKey = [WatchDiaryKeychain.loadSummaryAPIKey(), WatchDiaryKeychain.loadSTTAPIKey(), LunaKeychain.loadRelayAPIKey() ?? api.relayAPIKey]
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""
-        guard !baseURL.isEmpty, !effectiveKey.isEmpty else { lastError = "尚未连接助理服务，请先「重新扫码」，或直接把文字「发给 \(LunaMausBotStore.shared.primaryBotName) 跟进」。"; return nil }
-        let chosenModel = LunaPersonalAssistantModelResolver.resolveModelId(localFallback: settings.summaryModel)
-        guard !chosenModel.isEmpty else { lastError = "尚未选定助理模型，请先在「设置 → 系统模型设置」中选定主力模型。"; return nil }
-        isGeneratingNote = true; lastError = nil; defer { isGeneratingNote = false }
+        let api = AppConfigStore.shared.config.api
+        let channel = currentServiceChannel()
         let combined = valid.map { "[\(LunaFormatters.hm.string(from: $0.startedAt))-\(LunaFormatters.hm.string(from: $0.endedAt))] \($0.effectiveTranscript)" }.joined(separator: "\n\n")
-        do {
-            let content = try await LunaDirectLLMClient.complete(
-                baseURL: baseURL, apiKey: effectiveKey, format: api.relayAPIFormat, model: chosenModel,
-                systemPrompt: "你是用户的个人助理，请严格按用户给出的提示词要求，用简体中文大白话整理手表录音日记，结论清晰、不编造未提及的事实。如果录音里明确提到「应酬喝酒、晚吃、咖啡、出差、吃药/补剂、高强度运动」中的任何行为，请在结尾另起一行写「行为标签：标签1、标签2」（未提及则不要写这一行）。",
-                userPrompt: "提示词要求：\n\(prompt.instruction)\n日期：\(dayKey)\n范围：\(scopeLabel)\n录音文字：\n\(combined)",
-                temperature: 0.3, maxTokens: 2048, timeout: 120
-            )
-            let tags = PersonalAssistantBehaviorTag.extract(from: content + "\n" + combined)
-            if !tags.isEmpty { LunaHealthManager.shared.mergeBehaviorTags(tags, forDayKey: dayKey) }
-            let note = WatchDiaryGeneratedNote(id: "note-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(5).lowercased())", dayKey: dayKey, promptId: prompt.id, promptName: prompt.name, scopeLabel: scopeLabel, sourceSegmentIds: valid.map(\.id), content: content, modelUsed: chosenModel, createdAt: Date())
-            notes.insert(note, at: 0); lastNoteGeneratedAt = note.createdAt; savePersistedState()
-            statusBanner = tags.isEmpty ? "已生成「\(prompt.name)」并保存到当天日记" : "已生成「\(prompt.name)」并自动记录标签：\(tags.map(\.rawValue).joined(separator: "、"))"
-            return note
-        } catch { lastError = APIClient.friendlyErrorMessage(error, fallback: "保存语音日记失败，请稍后重试。"); return nil }
+
+        switch channel {
+        case .directRelay(let baseURL, let effectiveKey):
+            let chosenModel = LunaPersonalAssistantModelResolver.resolveModelId(localFallback: settings.summaryModel)
+            guard !chosenModel.isEmpty else { lastError = "尚未选定助理模型，请先在「设置 → 系统模型设置」中选定主力模型。"; return nil }
+            isGeneratingNote = true; lastError = nil; defer { isGeneratingNote = false }
+            do {
+                let content = try await LunaDirectLLMClient.complete(
+                    baseURL: baseURL, apiKey: effectiveKey, format: api.relayAPIFormat, model: chosenModel,
+                    systemPrompt: "你是用户的个人助理，请严格按用户给出的提示词要求，用简体中文大白话整理手表录音日记，结论清晰、不编造未提及的事实。如果录音里明确提到「应酬喝酒、晚吃、咖啡、出差、吃药/补剂、高强度运动」中的任何行为，请在结尾另起一行写「行为标签：标签1、标签2」（未提及则不要写这一行）。",
+                    userPrompt: "提示词要求：\n\(prompt.instruction)\n日期：\(dayKey)\n范围：\(scopeLabel)\n录音文字：\n\(combined)",
+                    temperature: 0.3, maxTokens: 2048, timeout: 120
+                )
+                let tags = PersonalAssistantBehaviorTag.extract(from: content + "\n" + combined)
+                if !tags.isEmpty { LunaHealthManager.shared.mergeBehaviorTags(tags, forDayKey: dayKey) }
+                let note = WatchDiaryGeneratedNote(id: "note-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(5).lowercased())", dayKey: dayKey, promptId: prompt.id, promptName: prompt.name, scopeLabel: scopeLabel, sourceSegmentIds: valid.map(\.id), content: content, modelUsed: chosenModel, createdAt: Date())
+                notes.insert(note, at: 0); lastNoteGeneratedAt = note.createdAt; savePersistedState()
+                statusBanner = tags.isEmpty ? "已生成「\(prompt.name)」并保存到当天日记" : "已生成「\(prompt.name)」并自动记录标签：\(tags.map(\.rawValue).joined(separator: "、"))"
+                return note
+            } catch { lastError = APIClient.friendlyErrorMessage(error, fallback: "保存语音日记失败，请稍后重试。"); return nil }
+
+        case .assistantServiceConnected:
+            isGeneratingNote = true; lastError = nil; defer { isGeneratingNote = false }
+            let maus = LunaMausBotStore.shared
+            var targetBot = PersonalAssistantStore.shared.resolvedDiaryBot ?? maus.primaryBot
+            if targetBot == nil {
+                await maus.refreshBots()
+                targetBot = PersonalAssistantStore.shared.resolvedDiaryBot ?? maus.primaryBot
+            }
+            guard let bot = targetBot else {
+                lastError = "正在同步助手列表，请稍后重试或检查网络连接。"
+                return nil
+            }
+            let message = "【语音日记 · \(prompt.name)】\(dayKey)\n请按以下提示词要求帮我整理\(scopeLabel)的录音文字，并给出清晰结论和待办：\n提示词要求（\(prompt.name)）：\n\(prompt.instruction)\n录音文字：\n\(combined)"
+            let sent = await maus.sendMessage(to: bot, threadId: nil, text: message)
+            if sent {
+                statusBanner = "已按「\(prompt.name)」交给「\(bot.name)」整理，可在「智能助理」查看结果。"
+                lastError = nil
+            } else {
+                lastError = maus.lastError ?? "暂时没发给「\(bot.name)」，请检查网络后再试一次。"
+            }
+            return nil
+
+        case .authExpired:
+            lastError = "连接口令已失效，请先在设置中重新扫码连接。"
+            return nil
+
+        case .disconnected:
+            lastError = "尚未连接助理服务，请先在设置中扫码连接。"
+            return nil
+        }
     }
 
     func deleteNote(id: String) { notes.removeAll { $0.id == id }; savePersistedState() }
@@ -776,7 +850,17 @@ final class LunaWatchDiaryManager: NSObject {
 
     #if os(iOS)
     private func refreshWatchSessionState(_ session: WCSession) {
-        isWatchPaired = session.isPaired; isWatchAppInstalled = session.isWatchAppInstalled; isWatchReachable = session.isReachable
+        let activated = session.activationState == .activated
+        isWatchSessionActivated = activated
+        guard activated else { return }
+        isWatchPaired = session.isPaired
+        isWatchAppInstalled = session.isWatchAppInstalled
+        isWatchReachable = session.isReachable
+    }
+
+    private func markWatchTrafficReceived(session: WCSession) {
+        lastReceivedAt = Date()
+        refreshWatchSessionState(session)
     }
     private func sendToWatch(_ payload: [String: Any], alwaysTransferUserInfo: Bool = true) {
         guard WCSession.isSupported(), WCSession.default.activationState == .activated else { return }
@@ -849,8 +933,11 @@ final class LunaWatchDiaryManager: NSObject {
 #if os(iOS)
 extension LunaWatchDiaryManager: WCSessionDelegate {
     nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) { Task { @MainActor [weak self] in self?.refreshWatchSessionState(session) } }
-    nonisolated func sessionDidBecomeInactive(_ session: WCSession) {}
-    nonisolated func sessionDidDeactivate(_ session: WCSession) { session.activate() }
+    nonisolated func sessionDidBecomeInactive(_ session: WCSession) { Task { @MainActor [weak self] in self?.isWatchSessionActivated = false } }
+    nonisolated func sessionDidDeactivate(_ session: WCSession) {
+        Task { @MainActor [weak self] in self?.isWatchSessionActivated = false }
+        session.activate()
+    }
     nonisolated func sessionWatchStateDidChange(_ session: WCSession) { Task { @MainActor [weak self] in self?.refreshWatchSessionState(session) } }
     nonisolated func sessionReachabilityDidChange(_ session: WCSession) { Task { @MainActor [weak self] in self?.refreshWatchSessionState(session) } }
     nonisolated func session(_ session: WCSession, didReceive file: WCSessionFile) {
@@ -868,9 +955,22 @@ extension LunaWatchDiaryManager: WCSessionDelegate {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let dest = dir.appendingPathComponent(fileName); try? FileManager.default.removeItem(at: dest)
         if (try? FileManager.default.moveItem(at: file.fileURL, to: dest)) == nil, (try? FileManager.default.copyItem(at: file.fileURL, to: dest)) == nil { return }
-        Task { @MainActor [weak self] in self?.registerReceivedWatchSegment(segmentId: segId, dayKey: dayKey, fileName: fileName, startedAt: startedAt, endedAt: endedAt, duration: duration) }
+        Task { @MainActor [weak self] in
+            self?.markWatchTrafficReceived(session: session)
+            self?.registerReceivedWatchSegment(segmentId: segId, dayKey: dayKey, fileName: fileName, startedAt: startedAt, endedAt: endedAt, duration: duration)
+        }
     }
-    nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) { Task { @MainActor [weak self] in self?.handleIncomingWatchPayload(message) } }
-    nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) { Task { @MainActor [weak self] in self?.handleIncomingWatchPayload(userInfo) } }
+    nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
+        Task { @MainActor [weak self] in
+            self?.markWatchTrafficReceived(session: session)
+            self?.handleIncomingWatchPayload(message)
+        }
+    }
+    nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
+        Task { @MainActor [weak self] in
+            self?.markWatchTrafficReceived(session: session)
+            self?.handleIncomingWatchPayload(userInfo)
+        }
+    }
 }
 #endif

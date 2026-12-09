@@ -38,6 +38,11 @@ final class PersonalAssistantStore {
             _ = LunaWatchDiaryManager.shared.segments.count
             _ = LunaWatchDiaryManager.shared.notes.count
             _ = LunaWatchDiaryManager.shared.lastUpdatedAt
+            _ = LunaWatchDiaryManager.shared.isWatchSessionActivated
+            _ = LunaWatchDiaryManager.shared.isWatchPaired
+            _ = LunaWatchDiaryManager.shared.isWatchAppInstalled
+            _ = LunaWatchDiaryManager.shared.isWatchReachable
+            _ = LunaWatchDiaryManager.shared.lastReceivedAt
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -89,6 +94,7 @@ final class PersonalAssistantStore {
     }
 
     func refreshOnAppear() async {
+        LunaWatchDiaryManager.shared.clearStaleConnectionErrorIfNeeded()
         async let h: Void = LunaHealthManager.shared.refreshWithAuthorizationEnsure()
         async let c: Void = refreshContextIfAuthorized()
         async let m: Void = LunaHealthMemoryStore.shared.refreshFromServer()
