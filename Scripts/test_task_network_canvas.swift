@@ -46,6 +46,9 @@ expect(canvas.contains("isScrollEnabled = false") && canvas.contains("bounces = 
 expect(canvas.contains("nativeFallbackListView") && canvas.contains("onLoadFailed"), "WebKit 异常时自动平滑降级原生任务线视图防白屏")
 expect(canvas.contains("LunaTaskNetworkNodeDrawerSheet") && canvas.contains("直达对应会话") && canvas.contains("查看完整详情与成果"), "点击节点弹出原生抽屉查看成果并一键直达会话")
 expect(whiteboard.contains("canvasFlavor: CanvasFlavor = .taskNetwork") && whiteboard.contains("LunaTaskNetworkCanvasView"), "白板与任务默认进入全局任务网络画布，保留自由便签切换入口")
+expect(whiteboard.contains("ForEach(LunaBoardDisplayMode.allCases)") && whiteboard.contains("case .whiteboard: return \"任务白板\"") && !whiteboard.contains("切到自由白板"), "独立白板按钮已移除并直接融合进左侧单选下拉框")
+let macBoard = read("Sources/MacUI/Board/MacBoardWorkspaceView.swift")
+expect(!macBoard.contains("Text(\"白板\").tag(\"whiteboard\")"), "Mac 顶栏分段器移除重复白板项，由左侧单选框统一承载")
 
 print("▶ 4. Xcode 工程 Target 挂载校验（仅 Phone/Mac，不含 Watch）")
 let pbx = read("PiLink.xcodeproj/project.pbxproj")
