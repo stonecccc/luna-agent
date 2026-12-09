@@ -56,10 +56,9 @@ struct MacQueuedFollowUpItem: Identifiable, Equatable {
     }
 }
 
-/// 输入舱顶部极简「排队追问条」（参考 Codex Queue/Steer：运行中追问可视化停靠，支持一键插队或撤回）
+/// 输入舱顶部极简「排队追问条」（运行中追问可视化停靠，上一轮结束后自动按序发送，可一键撤回）
 struct MacQueuedFollowUpsBar: View {
     let items: [MacQueuedFollowUpItem]
-    let onSteer: (MacQueuedFollowUpItem) -> Void
     let onRemove: (MacQueuedFollowUpItem) -> Void
 
     @Environment(\.colorScheme) private var scheme
@@ -92,24 +91,6 @@ struct MacQueuedFollowUpsBar: View {
                             .truncationMode(.tail)
 
                         Spacer(minLength: 6)
-
-                        Button {
-                            onSteer(item)
-                        } label: {
-                            HStack(spacing: 3) {
-                                Image(systemName: "bolt.fill")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                Text("插队")
-                                    .font(MacTypography.badge)
-                            }
-                            .foregroundStyle(Color.accentColor)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(Color.accentColor.opacity(scheme == .dark ? 0.16 : 0.10), in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .help("不等上一轮，立即插队发出")
-                        .accessibilityLabel("立即插队发送")
 
                         Button {
                             onRemove(item)
@@ -160,10 +141,7 @@ struct MacFloatingComposerDock: View {
     var textInjection: LunaComposerTextInjection? = nil
     var draftReplacement: LunaComposerTextInjection? = nil
     var externalDrop: MacComposerExternalDrop? = nil
-    var modelDisplayText: String? = nil
-    var onModelCapsuleTap: (() -> Void)? = nil
     var queuedFollowUps: [MacQueuedFollowUpItem] = []
-    var onSteerQueuedItem: ((MacQueuedFollowUpItem) -> Void)? = nil
     var onRemoveQueuedItem: ((MacQueuedFollowUpItem) -> Void)? = nil
     var onQueueFollowUp: ((_ text: String, _ images: [LunaPendingChatImage], _ files: [LunaPendingChatFile]) -> Void)? = nil
     var onDraftTextChanged: ((String) -> Void)? = nil
@@ -205,10 +183,9 @@ struct MacFloatingComposerDock: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            if !queuedFollowUps.isEmpty, let onSteerQueuedItem, let onRemoveQueuedItem {
+            if !queuedFollowUps.isEmpty, let onRemoveQueuedItem {
                 MacQueuedFollowUpsBar(
                     items: queuedFollowUps,
-                    onSteer: onSteerQueuedItem,
                     onRemove: onRemoveQueuedItem
                 )
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
@@ -326,30 +303,6 @@ struct MacFloatingComposerDock: View {
                         .buttonStyle(.plain)
                         .help("点名指定某位助手")
                         .accessibilityLabel("点名助手")
-                    }
-
-                    if let modelDisplayText, !modelDisplayText.isEmpty, let onModelCapsuleTap {
-                        Button(action: onModelCapsuleTap) {
-                            HStack(spacing: 4) {
-                                Text(modelDisplayText)
-                                    .font(MacTypography.metadataMedium)
-                                    .foregroundStyle(MacNativeColors.secondaryLabel)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                Image(systemName: "chevron.up.chevron.down")
-                                    .font(.system(size: 10, weight: .medium))
-                                    .foregroundStyle(MacNativeColors.tertiaryLabel)
-                            }
-                            .padding(.horizontal, 10)
-                            .frame(height: 30)
-                            .frame(maxWidth: 168)
-                            .background(Color.primary.opacity(scheme == .dark ? 0.08 : 0.05), in: Capsule())
-                            .contentShape(Capsule())
-                            .macNativeHover(cornerRadius: 15)
-                        }
-                        .buttonStyle(.plain)
-                        .help("快速切换当前模型")
-                        .accessibilityLabel("当前模型 \(modelDisplayText)，点击切换")
                     }
 
                     Spacer(minLength: 8)
