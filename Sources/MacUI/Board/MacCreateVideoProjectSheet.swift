@@ -49,17 +49,15 @@ struct MacCreateVideoProjectSheet: View {
     @State private var projectName: String = ""
     @State private var aspect: AspectOption = .portrait
     @State private var productionStyle: ProductionStyle = .confirmEachStep
+    @State private var selectedVideoBotId: String? = nil
     @State private var isCreating: Bool = false
     @State private var errorMessage: String? = nil
 
     private var targetVideoBot: LunaMausBot? {
-        for bot in maus.bots {
-            let meta = "\(bot.name) \(bot.title ?? "") \(bot.description ?? "")".lowercased()
-            if meta.contains("视频") || meta.contains("video") {
-                return bot
-            }
+        if let selectedVideoBotId, let manual = maus.bots.first(where: { $0.id == selectedVideoBotId }) {
+            return manual
         }
-        return maus.primaryBot ?? maus.bots.first
+        return LunaStudioBotMatcher.bestBot(for: .video, from: maus.bots, primaryBot: maus.primaryBot)
     }
 
     private var canSubmit: Bool {
@@ -205,9 +203,33 @@ struct MacCreateVideoProjectSheet: View {
 
             HStack(spacing: 10) {
                 if let bot = targetVideoBot {
-                    Text("将交给「\(bot.name)」新建独立项目线程")
-                        .font(MacTypography.metadata)
-                        .foregroundStyle(MacNativeColors.secondaryLabel)
+                    Menu {
+                        ForEach(maus.bots) { item in
+                            Button {
+                                selectedVideoBotId = item.id
+                            } label: {
+                                HStack {
+                                    Text(item.name)
+                                    if item.id == bot.id {
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("执行助手：\(bot.name)")
+                                .font(MacTypography.metadata)
+                                .foregroundStyle(Color.accentColor)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Color.accentColor)
+                        }
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("切换负责制作视频的执行助手")
                 } else {
                     Text("请先连接主控电脑后再新建视频项目")
                         .font(MacTypography.metadata)

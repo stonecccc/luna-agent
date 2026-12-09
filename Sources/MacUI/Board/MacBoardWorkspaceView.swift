@@ -247,7 +247,11 @@ struct MacBoardWorkspaceView: View {
         }) {
             LunaMausCreateBoardCardSheet(
                 defaultColumn: createDefaultColumn,
-                defaultBotId: selectedBotId.isEmpty ? (maus.subBots.first?.id ?? "") : selectedBotId,
+                defaultBotId: LunaStudioBotMatcher.defaultBoardTaskBotId(
+                    selectedBotId: selectedBotId,
+                    primaryBot: maus.primaryBot,
+                    bots: maus.bots
+                ),
                 initialTitle: createInitialTitle,
                 initialDescription: createInitialDescription,
                 defaultDispatchNow: createDefaultDispatchNow
