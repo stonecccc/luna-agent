@@ -1041,7 +1041,7 @@ struct MacChatCanvasView: View {
                         showModelEditor = true
                     }
                 )
-                .frame(width: 320, height: 420)
+                .frame(width: 380, height: 490)
             }
 
             // 2. 仅异常时才出现的网络警示灯

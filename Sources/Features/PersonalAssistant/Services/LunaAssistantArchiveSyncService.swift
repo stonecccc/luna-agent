@@ -119,6 +119,46 @@ final class LunaAssistantArchiveSyncService {
             + LunaWatchDiaryManager.shared.pruneSyncedVoiceOlderThan(cutoffDayKey: cutoff, confirmedDates: ledger.confirmedVoiceDates)
         lastPrunedCount = pruned
         if anySucceeded { lastSyncNotice = pruned > 0 ? "已同步至已连接的服务端，并清理 \(pruned) 天已归档的 60 天前本地缓存。" : "已同步至已连接的服务端永久保存。" }
+        publishPersonalContextAndVoiceSummaryToICloud()
+    }
+
+    static let iCloudContextSummaryKey = "luna.icloud.personal.context.v1"
+
+    struct PersonalContextCrossDeviceSummary: Codable, Equatable, Sendable {
+        var city: String?
+        var isAwayFromHome: Bool
+        var recentVoiceHeadlines: [String]
+        var updatedAt: Date
+    }
+
+    /// 将轻量位置情境摘要（仅城市与是否出差，绝不传高精度经纬度）与最近语音日记标题同步到 iCloud KVStore，供 Mac 端直读
+    func publishPersonalContextAndVoiceSummaryToICloud() {
+        #if os(iOS)
+        let ctx = LunaContextManager.shared.snapshot
+        let voiceNotes = LunaWatchDiaryManager.shared.dailyArchivePayloads()
+            .sorted { $0.dayKey > $1.dayKey }
+            .prefix(5)
+            .flatMap { $0.notes.map(\.title) }
+            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let summary = PersonalContextCrossDeviceSummary(
+            city: ctx.city,
+            isAwayFromHome: ctx.isAwayFromHome,
+            recentVoiceHeadlines: Array(voiceNotes.prefix(8)),
+            updatedAt: Date()
+        )
+        if let data = try? LunaJSON.encoder.encode(summary), data.count <= 16_000 {
+            let kv = NSUbiquitousKeyValueStore.default
+            kv.set(data, forKey: Self.iCloudContextSummaryKey)
+            kv.synchronize()
+        }
+        #endif
+    }
+
+    func pullPersonalContextSummaryFromICloud() -> PersonalContextCrossDeviceSummary? {
+        let kv = NSUbiquitousKeyValueStore.default
+        kv.synchronize()
+        guard let data = kv.data(forKey: Self.iCloudContextSummaryKey) else { return nil }
+        return try? LunaJSON.decoder.decode(PersonalContextCrossDeviceSummary.self, from: data)
     }
 
     private func queryArchive<T: Decodable>(kind: ArchiveKind, from: String, to: String) async -> [QueryResponse<T>.Item]? {

@@ -172,6 +172,7 @@ struct MacRootWindowView: View {
                 onModelChanged: { store.actionNotice = $0 },
                 onOpenFullEditor: { editingBot = target }
             )
+            .frame(width: 400, height: 500)
         }
         .sheet(item: $editingBot) { target in
             LunaMausBotModelEditorSheet(bot: target) { store.actionNotice = $0 }

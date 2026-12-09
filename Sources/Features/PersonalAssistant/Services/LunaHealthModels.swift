@@ -118,6 +118,7 @@ struct LunaHealthSnapshot: Codable, Equatable {
     var dataSourceNote: String = "Apple Health"
     var rawSamples: [LunaHealthRawSample]? = nil
     var aiAnalysis: LunaHealthAIAnalysis? = nil
+    var syncedSourceDeviceName: String? = nil
 
     var activeBehaviorTags: [PersonalAssistantBehaviorTag] {
         (behaviorTags ?? []).compactMap(PersonalAssistantBehaviorTag.init(rawValue:))
@@ -157,5 +158,79 @@ enum LunaManualMoodOption: String, CaseIterable, Identifiable {
         case .tired: return "moon.zzz.fill"
         case .stressed: return "bolt.heart.fill"
         }
+    }
+}
+
+/// 跨端健康轻量同步信封（去除大体积原始采样数组，单条约 2–6 KB，兼容 CloudKit / iCloud KVStore / 主控机兜底）
+struct LunaHealthCrossDeviceEnvelope: Codable, Equatable, Sendable {
+    var snapshot: LunaHealthSnapshot
+    var recentHistory: [LunaHealthDailyHistoryEntry]
+    var sourceDeviceName: String
+    var syncedAt: Date
+    var moodUpdatedAt: Date?
+    var behaviorTags: [String]
+
+    init(
+        snapshot: LunaHealthSnapshot,
+        recentHistory: [LunaHealthDailyHistoryEntry] = [],
+        sourceDeviceName: String,
+        syncedAt: Date = Date(),
+        moodUpdatedAt: Date? = nil,
+        behaviorTags: [String] = []
+    ) {
+        var compact = snapshot
+        compact.rawSamples = nil
+        compact.syncedSourceDeviceName = sourceDeviceName
+        self.snapshot = compact
+        self.recentHistory = Array(recentHistory.suffix(14))
+        self.sourceDeviceName = sourceDeviceName
+        self.syncedAt = syncedAt
+        self.moodUpdatedAt = moodUpdatedAt ?? snapshot.moodUpdatedAt
+        self.behaviorTags = behaviorTags.isEmpty ? (snapshot.behaviorTags ?? []) : behaviorTags
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        snapshot = try c.decodeIfPresent(LunaHealthSnapshot.self, forKey: .snapshot) ?? LunaHealthSnapshot()
+        recentHistory = try c.decodeIfPresent([LunaHealthDailyHistoryEntry].self, forKey: .recentHistory) ?? []
+        sourceDeviceName = try c.decodeIfPresent(String.self, forKey: .sourceDeviceName) ?? "你的 iPhone"
+        syncedAt = try c.decodeIfPresent(Date.self, forKey: .syncedAt) ?? Date()
+        moodUpdatedAt = try c.decodeIfPresent(Date.self, forKey: .moodUpdatedAt)
+        behaviorTags = try c.decodeIfPresent([String].self, forKey: .behaviorTags) ?? []
+    }
+
+    /// 跨端合并：客观生理指标仅由采集端（iPhone）主写，心情取最新时间戳、行为标签取并集
+    static func mergeRemote(
+        _ remote: LunaHealthCrossDeviceEnvelope,
+        into local: LunaHealthSnapshot,
+        isCollectorDevice: Bool
+    ) -> LunaHealthSnapshot {
+        var result: LunaHealthSnapshot
+        if isCollectorDevice && local.hasAnyHealthData && local.dayKey == remote.snapshot.dayKey {
+            // 采集端保留本地客观生理指标，只合并来自 Mac/iPad 的心情与行为标签
+            result = local
+        } else if remote.snapshot.hasAnyHealthData {
+            result = remote.snapshot
+            result.syncedSourceDeviceName = remote.sourceDeviceName
+        } else {
+            result = local
+        }
+        // 行为标签取并集（同日）
+        if result.dayKey == remote.snapshot.dayKey || result.dayKey.isEmpty {
+            var mergedTags = result.behaviorTags ?? []
+            for t in (remote.behaviorTags + (remote.snapshot.behaviorTags ?? [])) where !mergedTags.contains(t) {
+                mergedTags.append(t)
+            }
+            if !mergedTags.isEmpty { result.behaviorTags = mergedTags }
+        }
+        // 心情取最新时间戳
+        let localMoodAt = local.moodUpdatedAt ?? .distantPast
+        let remoteMoodAt = remote.moodUpdatedAt ?? remote.snapshot.moodUpdatedAt ?? .distantPast
+        if remoteMoodAt > localMoodAt, let rMood = remote.snapshot.moodLabel, !rMood.isEmpty {
+            result.moodLabel = rMood
+            result.moodValence = remote.snapshot.moodValence
+            result.moodUpdatedAt = remoteMoodAt
+        }
+        return result
     }
 }

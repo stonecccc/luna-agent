@@ -561,19 +561,22 @@ struct LunaGroupBoardDetailView: View {
 
         for node in meshNodes where !seenNames.contains(node.displayName.lowercased()) {
             let isCurrent = (node.nodeId == activeNodeId)
-            let online = isCurrent ? maus.isConnected : true
+            let probedOnline = LunaICloudMeshCoordinator.shared.probedOnlineByNodeId[node.nodeId]
+            let online = isCurrent ? maus.isConnected : (probedOnline ?? false)
+            let probedBots = LunaICloudMeshCoordinator.shared.probedBotCountByNodeId[node.nodeId]
             let pres = LunaDeviceRolePresentation.resolve(
                 name: node.displayName,
                 subtitle: node.platform,
                 explicitController: node.isController,
                 explicitControlled: node.isControlled,
                 rawRoles: [],
-                explicitBotCount: node.onlineBotCount,
+                explicitBotCount: probedBots ?? node.onlineBotCount,
                 isCurrentPrimaryHost: isCurrent,
                 currentHostOnlineBots: (isCurrent && maus.isConnected) ? maus.bots.count : nil
             )
             seenNames.insert(node.displayName.lowercased())
-            rows.append(MergedDeviceRow(id: "mesh:\(node.nodeId)", name: node.displayName, online: online, onlineLabel: online ? "在线" : "待联机", rolePresentation: pres))
+            let label = online ? "在线" : (probedOnline == nil ? "检测中" : "已离线")
+            rows.append(MergedDeviceRow(id: "mesh:\(node.nodeId)", name: node.displayName, online: online, onlineLabel: label, rolePresentation: pres))
         }
         return rows
     }

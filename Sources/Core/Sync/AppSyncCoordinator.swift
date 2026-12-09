@@ -52,8 +52,11 @@ public final class AppSyncCoordinator {
                 async let u: Void = caps.supportsTokenUsage ? LunaTokenUsageStore.shared.refreshIfNeeded(force: false) : ()
                 async let t: Void = caps.supportsModelTiers ? LunaSystemModelTiersStore.shared.refreshIfNeeded(force: false) : ()
                 async let tr: Void = caps.supportsTriggers ? LunaTriggerStore.shared.refreshIfNeeded(force: false) : ()
+                async let gb: Void = caps.supportsGroupBoard ? LunaGroupBoardStore.shared.refreshIfNeeded(force: false) : ()
+                async let am: Void = caps.supportsAutomationMonitor ? LunaAutomationMonitorStore.shared.refreshIfNeeded(force: false) : ()
+                async let probe: Void = LunaICloudMeshCoordinator.shared.probeAllNodesHealth()
                 async let inst: Void = LunaMausBotStore.shared.isConfigured ? LunaMausBotStore.shared.refreshInstances() : ()
-                _ = await (w, u, t, tr, inst)
+                _ = await (w, u, t, tr, gb, am, probe, inst)
             }
         case .inbox:
             break

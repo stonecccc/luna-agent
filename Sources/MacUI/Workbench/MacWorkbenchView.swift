@@ -36,9 +36,17 @@ struct MacWorkbenchView: View {
     }
 
     private var onlineDevicesText: String {
-        let meshCount = LunaICloudMeshCoordinator.shared.syncedNodes.count
-        let total = max(groupBoard.devices.count, store.workbench.devices.count, meshCount)
-        let online = max(groupBoard.devices.filter(\.online).count, maus.isConnected ? max(1, meshCount) : 0)
+        let mesh = LunaICloudMeshCoordinator.shared
+        let meshNodes = mesh.syncedNodes
+        let meshTotal = meshNodes.count
+        let meshRealOnline = meshNodes.filter { node in
+            if node.nodeId == mesh.activeNodeId { return maus.isConnected }
+            return mesh.probedOnlineByNodeId[node.nodeId] == true
+        }.count
+        let boardTotal = groupBoard.devices.count
+        let boardOnline = groupBoard.devices.filter(\.online).count
+        let total = max(boardTotal, meshTotal)
+        let online = max(boardOnline, meshRealOnline, maus.isConnected ? 1 : 0)
         if total == 0 { return maus.isConnected ? "1 / 1 台" : "未连接" }
         return "\(min(online, total)) / \(total) 台"
     }
@@ -173,6 +181,20 @@ struct MacWorkbenchView: View {
                                     title: "自动化监控",
                                     subtitle: "定时巡检、后台例行任务与最近执行记录",
                                     footer: "\(automationStore.items.count) 项例行任务"
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        if caps.supportsTriggers {
+                            NavigationLink {
+                                LunaGroupBoardDetailView(initialTab: .triggers)
+                            } label: {
+                                workbenchTile(
+                                    icon: "bolt.badge.clock",
+                                    title: "自动规则",
+                                    subtitle: "按时间与事件自动执行日常规则与提醒",
+                                    footer: "\(LunaTriggerStore.shared.rules.count) 条自动规则"
                                 )
                             }
                             .buttonStyle(.plain)

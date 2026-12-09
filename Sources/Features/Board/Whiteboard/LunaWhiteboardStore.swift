@@ -74,6 +74,8 @@ public final class LunaWhiteboardStore {
     @ObservationIgnored private let updatedAtKey = "luna.whiteboard.updatedAtMs.v1"
     @ObservationIgnored private let serverRevisionKey = "luna.whiteboard.serverRevision.v1"
     @ObservationIgnored private let dismissedRefsKey = "luna.whiteboard.dismissedRefs.v1"
+    @ObservationIgnored private let iCloudDismissedRefsKey = "luna.icloud.whiteboard.dismissed.v1"
+    @ObservationIgnored private var kvObserver: NSObjectProtocol? = nil
     @ObservationIgnored private static let starterStickyText = "写个想法，或按住语音说句话，选中就能直接交给 AI 开干"
 
     private init() {
@@ -81,6 +83,27 @@ public final class LunaWhiteboardStore {
         lastServerRevision = defaults.string(forKey: serverRevisionKey)
         if let saved = defaults.stringArray(forKey: dismissedRefsKey) {
             dismissedBoardRefs = Set(saved)
+        }
+        let kv = NSUbiquitousKeyValueStore.default
+        kv.synchronize()
+        if let remoteSaved = kv.array(forKey: iCloudDismissedRefsKey) as? [String], !remoteSaved.isEmpty {
+            dismissedBoardRefs.formUnion(remoteSaved)
+            defaults.set(Array(dismissedBoardRefs.prefix(200)), forKey: dismissedRefsKey)
+        }
+        kvObserver = NotificationCenter.default.addObserver(
+            forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification,
+            object: kv,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let store = NSUbiquitousKeyValueStore.default
+                store.synchronize()
+                if let remote = store.array(forKey: self.iCloudDismissedRefsKey) as? [String], !remote.isEmpty {
+                    self.dismissedBoardRefs.formUnion(remote)
+                    self.defaults.set(Array(self.dismissedBoardRefs.prefix(200)), forKey: self.dismissedRefsKey)
+                }
+            }
         }
     }
 
@@ -121,6 +144,9 @@ public final class LunaWhiteboardStore {
             dismissedBoardRefs = Set(trimmed)
         }
         defaults.set(trimmed, forKey: dismissedRefsKey)
+        let kv = NSUbiquitousKeyValueStore.default
+        kv.set(trimmed, forKey: iCloudDismissedRefsKey)
+        kv.synchronize()
     }
 
     private func boardRefKeys(for node: JSONCanvasNode) -> [String] {
