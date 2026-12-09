@@ -150,6 +150,10 @@
 		AAA579A8E8B3BB43528F18E9 /* Features/Board/Whiteboard/LunaWhiteboardStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C23F29DAC9CF6556904F25B5 /* Features/Board/Whiteboard/LunaWhiteboardStore.swift */; };
 		223081ADF27236BE60B8FB15 /* Features/Board/Whiteboard/LunaWhiteboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F659F227F5F00C4C68D1BDC9 /* Features/Board/Whiteboard/LunaWhiteboardView.swift */; };
 		BC36ACF5D7217E76604EC8FA /* Features/Board/Whiteboard/LunaWhiteboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F659F227F5F00C4C68D1BDC9 /* Features/Board/Whiteboard/LunaWhiteboardView.swift */; };
+		DA6B2813567E212EC0C9EE5D /* Features/Board/Whiteboard/LunaTaskNetworkGraphBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52C9A5437620477F2B6C3576 /* Features/Board/Whiteboard/LunaTaskNetworkGraphBuilder.swift */; };
+		ACACEEEEFC7DED149C29730A /* Features/Board/Whiteboard/LunaTaskNetworkGraphBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52C9A5437620477F2B6C3576 /* Features/Board/Whiteboard/LunaTaskNetworkGraphBuilder.swift */; };
+		E61E9D5F4F275EB9411632EB /* Features/Board/Whiteboard/LunaTaskNetworkCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A347B3028B89780C3243647 /* Features/Board/Whiteboard/LunaTaskNetworkCanvasView.swift */; };
+		F19B1D3D829485E491C19A82 /* Features/Board/Whiteboard/LunaTaskNetworkCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A347B3028B89780C3243647 /* Features/Board/Whiteboard/LunaTaskNetworkCanvasView.swift */; };
 		4291E4CC859C1B1F93FEF159 /* Features/Chat/ChatActivityProgressModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FA17ED324F6A2801AECE8D0 /* Features/Chat/ChatActivityProgressModels.swift */; };
 		CB45216AD8CAABB5124B3A9B /* Features/Chat/ChatActivityProgressModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FA17ED324F6A2801AECE8D0 /* Features/Chat/ChatActivityProgressModels.swift */; };
 		CB7712CF709F4C0797DF76BE /* Features/Chat/ChatActivityProgressViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E656DF75CDF44C9A6700B80 /* Features/Chat/ChatActivityProgressViews.swift */; };
@@ -534,6 +538,8 @@
 		26497F4EA3DCD0702D6C3CB6 /* Features/Board/Whiteboard/LunaWhiteboardSheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Board/Whiteboard/LunaWhiteboardSheets.swift"; sourceTree = "<group>"; };
 		C23F29DAC9CF6556904F25B5 /* Features/Board/Whiteboard/LunaWhiteboardStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Board/Whiteboard/LunaWhiteboardStore.swift"; sourceTree = "<group>"; };
 		F659F227F5F00C4C68D1BDC9 /* Features/Board/Whiteboard/LunaWhiteboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Board/Whiteboard/LunaWhiteboardView.swift"; sourceTree = "<group>"; };
+		52C9A5437620477F2B6C3576 /* Features/Board/Whiteboard/LunaTaskNetworkGraphBuilder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Board/Whiteboard/LunaTaskNetworkGraphBuilder.swift"; sourceTree = "<group>"; };
+		1A347B3028B89780C3243647 /* Features/Board/Whiteboard/LunaTaskNetworkCanvasView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Board/Whiteboard/LunaTaskNetworkCanvasView.swift"; sourceTree = "<group>"; };
 		2FA17ED324F6A2801AECE8D0 /* Features/Chat/ChatActivityProgressModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Chat/ChatActivityProgressModels.swift"; sourceTree = "<group>"; };
 		9E656DF75CDF44C9A6700B80 /* Features/Chat/ChatActivityProgressViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Chat/ChatActivityProgressViews.swift"; sourceTree = "<group>"; };
 		CB537B43403CB493BD2290E7 /* Features/Chat/ChatAttachmentStripAndFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Chat/ChatAttachmentStripAndFiles.swift"; sourceTree = "<group>"; };
@@ -864,6 +870,8 @@
 				26497F4EA3DCD0702D6C3CB6 /* Features/Board/Whiteboard/LunaWhiteboardSheets.swift */,
 				C23F29DAC9CF6556904F25B5 /* Features/Board/Whiteboard/LunaWhiteboardStore.swift */,
 				F659F227F5F00C4C68D1BDC9 /* Features/Board/Whiteboard/LunaWhiteboardView.swift */,
+				52C9A5437620477F2B6C3576 /* Features/Board/Whiteboard/LunaTaskNetworkGraphBuilder.swift */,
+				1A347B3028B89780C3243647 /* Features/Board/Whiteboard/LunaTaskNetworkCanvasView.swift */,
 				2FA17ED324F6A2801AECE8D0 /* Features/Chat/ChatActivityProgressModels.swift */,
 				9E656DF75CDF44C9A6700B80 /* Features/Chat/ChatActivityProgressViews.swift */,
 				CB537B43403CB493BD2290E7 /* Features/Chat/ChatAttachmentStripAndFiles.swift */,
@@ -1298,6 +1306,8 @@
 				4CF36CFD0BF0E0F91EB658D3 /* Features/Board/Whiteboard/LunaWhiteboardSheets.swift in Sources */,
 				339B80D096557A4C1D3DABEE /* Features/Board/Whiteboard/LunaWhiteboardStore.swift in Sources */,
 				223081ADF27236BE60B8FB15 /* Features/Board/Whiteboard/LunaWhiteboardView.swift in Sources */,
+				DA6B2813567E212EC0C9EE5D /* Features/Board/Whiteboard/LunaTaskNetworkGraphBuilder.swift in Sources */,
+				E61E9D5F4F275EB9411632EB /* Features/Board/Whiteboard/LunaTaskNetworkCanvasView.swift in Sources */,
 				4291E4CC859C1B1F93FEF159 /* Features/Chat/ChatActivityProgressModels.swift in Sources */,
 				CB7712CF709F4C0797DF76BE /* Features/Chat/ChatActivityProgressViews.swift in Sources */,
 				75A6D31CE83ADCF3A7B0B93F /* Features/Chat/ChatAttachmentStripAndFiles.swift in Sources */,
@@ -1502,6 +1512,8 @@
 				821B9197BC6CDF3B668E1D38 /* Features/Board/Whiteboard/LunaWhiteboardSheets.swift in Sources */,
 				AAA579A8E8B3BB43528F18E9 /* Features/Board/Whiteboard/LunaWhiteboardStore.swift in Sources */,
 				BC36ACF5D7217E76604EC8FA /* Features/Board/Whiteboard/LunaWhiteboardView.swift in Sources */,
+				ACACEEEEFC7DED149C29730A /* Features/Board/Whiteboard/LunaTaskNetworkGraphBuilder.swift in Sources */,
+				F19B1D3D829485E491C19A82 /* Features/Board/Whiteboard/LunaTaskNetworkCanvasView.swift in Sources */,
 				CB45216AD8CAABB5124B3A9B /* Features/Chat/ChatActivityProgressModels.swift in Sources */,
 				653150DDA28C3255E49D62D9 /* Features/Chat/ChatActivityProgressViews.swift in Sources */,
 				623A0B570A45C16CF543AFAD /* Features/Chat/ChatAttachmentStripAndFiles.swift in Sources */,

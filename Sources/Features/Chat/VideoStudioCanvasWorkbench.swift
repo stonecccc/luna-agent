@@ -80,7 +80,23 @@ struct LunaVideoStudioCanvasView: View {
     @State private var isSending = false
     @FocusState private var isComposerFocused: Bool
     @State private var toastMessage: String? = nil
+    @State private var dispatchBanner: VideoDispatchBannerState? = nil
+    @State private var dispatchBannerTask: Task<Void, Never>? = nil
     @State private var focusedFrameTarget: FocusedFrameTarget? = nil
+
+    private enum VideoDispatchBannerKind {
+        case dispatching
+        case dispatched
+        case failed
+    }
+
+    private struct VideoDispatchBannerState: Identifiable {
+        let id = UUID()
+        let kind: VideoDispatchBannerKind
+        let text: String
+        let showViewProgress: Bool
+        let retryAction: (() -> Void)?
+    }
     @State private var focusedScriptTarget: FocusedScriptTarget? = nil
     @State private var focusedShotScriptTarget: FocusedShotScriptTarget? = nil
     @State private var focusedLookbookTarget: FocusedLookbookTarget? = nil
@@ -185,7 +201,13 @@ struct LunaVideoStudioCanvasView: View {
             // 主画布容器区（后续可无缝替换为 GitHub 选定的成熟无限画布/分镜墙实现）
             ZStack(alignment: .top) {
                 canvasStageViewport
-                if let toast = toastMessage {
+                if let banner = dispatchBanner {
+                    videoDispatchFeedbackBanner(banner)
+                        .padding(.horizontal, 14)
+                        .padding(.top, 10)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                        .zIndex(20)
+                } else if let toast = toastMessage {
                     Text(toast)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.white)
@@ -208,6 +230,7 @@ struct LunaVideoStudioCanvasView: View {
         }
         .onDisappear {
             highCostCountdownTask?.cancel()
+            dispatchBannerTask?.cancel()
         }
         .sheet(item: $focusedFrameTarget) { target in
             LunaVideoFrameFocusSheet(
@@ -231,10 +254,12 @@ struct LunaVideoStudioCanvasView: View {
                         action: action
                     )
                     let cleanText = "只修这一张（\(target.shot.displayName) \(target.roleLabel)）：\(note)"
-                    Task {
-                        let ok = await onSendCommand(cleanText, refImages, ctx)
-                        showToast(ok ? "已发送定点重修要求" : "发送没成功，请稍后重试")
-                    }
+                    dispatchStudioCommand(
+                        actionLabel: "重做分镜「\(target.shot.displayName)」",
+                        message: cleanText,
+                        images: refImages,
+                        context: ctx
+                    )
                 },
                 onRevertFrame: target.backupRef == nil ? nil : {
                     let action = LunaVideoActionPayload(
@@ -250,10 +275,11 @@ struct LunaVideoStudioCanvasView: View {
                         executionMode: executionMode,
                         action: action
                     )
-                    Task {
-                        let ok = await onSendCommand("把「\(target.shot.displayName) \(target.roleLabel)」退回上一版画面", [], ctx)
-                        showToast(ok ? "已通知退回上一版" : "发送没成功，请稍后重试")
-                    }
+                    dispatchStudioCommand(
+                        actionLabel: "退回「\(target.shot.displayName)」上一版",
+                        message: "把「\(target.shot.displayName) \(target.roleLabel)」退回上一版画面",
+                        context: ctx
+                    )
                 }
             )
         }
@@ -1425,10 +1451,12 @@ struct LunaVideoStudioCanvasView: View {
             )
             let roleText = cast.effectiveRole == .supporting ? "配角" : (cast.effectiveRole == .lead ? "主角" : "人物")
             let msg = "只重画\(roleText)定妆「\(cast.label)」：\(clean)，其他人物与场景保持不变"
-            Task { @MainActor in
-                let ok = await onSendCommand(msg, referenceImages, ctx)
-                showToast(ok ? "已通知重画「\(cast.label)」" : "发送没成功，请稍后重试")
-            }
+            dispatchStudioCommand(
+                actionLabel: "重画定妆照「\(cast.label)」",
+                message: msg,
+                images: referenceImages,
+                context: ctx
+            )
         case .scene(let scene, _):
             let action = LunaVideoActionPayload(
                 projectId: project.projectId,
@@ -1444,10 +1472,12 @@ struct LunaVideoStudioCanvasView: View {
                 action: action
             )
             let msg = "只重画场景「\(scene.label)」的多角度动态背景参考：\(clean)，不要做成固定底图，其他定妆保持不变"
-            Task { @MainActor in
-                let ok = await onSendCommand(msg, referenceImages, ctx)
-                showToast(ok ? "已通知重画场景「\(scene.label)」" : "发送没成功，请稍后重试")
-            }
+            dispatchStudioCommand(
+                actionLabel: "重画场景「\(scene.label)」",
+                message: msg,
+                images: referenceImages,
+                context: ctx
+            )
         }
     }
 
@@ -1778,12 +1808,11 @@ struct LunaVideoStudioCanvasView: View {
                     Button {
                         let act = pending
                         cancelHighCostCountdown()
-                        Task { @MainActor in
-                            isSending = true
-                            defer { isSending = false }
-                            let ok = await onSendCommand(act.message, [], act.context)
-                            showToast(ok ? "已通知开始执行" : "发送没成功，请稍后重试")
-                        }
+                        dispatchStudioCommand(
+                            actionLabel: act.label,
+                            message: act.message,
+                            context: act.context
+                        )
                     } label: {
                         Text("立即开始")
                             .font(.caption.weight(.semibold))
@@ -1825,21 +1854,30 @@ struct LunaVideoStudioCanvasView: View {
                         if labels.isHighCost {
                             startHighCostCountdown(label: "开始拍片", message: labels.primary, context: ctx)
                         } else {
-                            Task { @MainActor in
-                                isSending = true
-                                defer { isSending = false }
-                                let ok = await onSendCommand(labels.primary, [], ctx)
-                                showToast(ok ? "已放行进入下一步" : "发送没成功，请稍后重试")
-                            }
+                            dispatchStudioCommand(
+                                actionLabel: labels.primary,
+                                message: labels.primary,
+                                context: ctx
+                            )
                         }
                     } label: {
-                        Text(labels.primary)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                            .background(canTriggerGateAction ? LunaColors.accent : LunaColors.tertiaryText.opacity(0.45), in: Capsule())
-                            .contentShape(Capsule())
+                        HStack(spacing: 6) {
+                            if isSending {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .tint(.white)
+                                Text("已派发・处理中")
+                                    .font(.subheadline.weight(.semibold))
+                            } else {
+                                Text(labels.primary)
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                        }
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(canTriggerGateAction ? LunaColors.accent : LunaColors.tertiaryText.opacity(0.45), in: Capsule())
+                        .contentShape(Capsule())
                     }
                     .buttonStyle(LunaTactileButtonStyle(scale: 0.97))
                     .disabled(!canTriggerGateAction)
@@ -1944,9 +1982,172 @@ struct LunaVideoStudioCanvasView: View {
             }
             guard !Task.isCancelled, let act = pendingHighCostAction else { return }
             pendingHighCostAction = nil
-            let ok = await onSendCommand(act.message, [], act.context)
-            showToast(ok ? "已通知开始拍片" : "发送没成功，请稍后重试")
+            await MainActor.run {
+                dispatchStudioCommand(
+                    actionLabel: act.label,
+                    message: act.message,
+                    context: act.context
+                )
+            }
         }
+    }
+
+    /// 视频工坊统一即时反馈派发入口（0.1s 按钮加载态 + 顶部人话提示条 + 查看进度直达会话 + 失败一键重试）
+    private func dispatchStudioCommand(
+        actionLabel: String,
+        message: String,
+        images: [LunaPendingChatImage] = [],
+        context: [String: Any]?,
+        onSuccess: (() async -> Void)? = nil,
+        onFailure: (() -> Void)? = nil
+    ) {
+        guard !isSending else { return }
+        LunaHaptics.light()
+        isSending = true
+        dispatchBannerTask?.cancel()
+        withAnimation(.easeInOut(duration: 0.16)) {
+            dispatchBanner = VideoDispatchBannerState(
+                kind: .dispatching,
+                text: "正在派给\(botDisplayName)：\(actionLabel)…",
+                showViewProgress: false,
+                retryAction: nil
+            )
+        }
+        Task { @MainActor in
+            defer { isSending = false }
+            let ok = await onSendCommand(message, images, context)
+            if ok {
+                LunaHaptics.success()
+                let successBanner = VideoDispatchBannerState(
+                    kind: .dispatched,
+                    text: "已派给\(botDisplayName)，正在\(actionLabel)…",
+                    showViewProgress: true,
+                    retryAction: nil
+                )
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    dispatchBanner = successBanner
+                }
+                scheduleBannerDismiss(id: successBanner.id, seconds: 8.0)
+                if let onSuccess {
+                    await onSuccess()
+                }
+            } else {
+                LunaHaptics.error()
+                onFailure?()
+                let failedBanner = VideoDispatchBannerState(
+                    kind: .failed,
+                    text: "「\(actionLabel)」没发出去，请检查网络后重试",
+                    showViewProgress: false,
+                    retryAction: { [actionLabel, message, images, context, onSuccess, onFailure] in
+                        dispatchStudioCommand(
+                            actionLabel: actionLabel,
+                            message: message,
+                            images: images,
+                            context: context,
+                            onSuccess: onSuccess,
+                            onFailure: onFailure
+                        )
+                    }
+                )
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    dispatchBanner = failedBanner
+                }
+            }
+        }
+    }
+
+    private func scheduleBannerDismiss(id: UUID, seconds: Double) {
+        dispatchBannerTask?.cancel()
+        dispatchBannerTask = Task {
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                if dispatchBanner?.id == id {
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        dispatchBanner = nil
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func videoDispatchFeedbackBanner(_ banner: VideoDispatchBannerState) -> some View {
+        HStack(spacing: 10) {
+            switch banner.kind {
+            case .dispatching:
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(LunaColors.accent)
+            case .dispatched:
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(LunaColors.success)
+            case .failed:
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(LunaColors.warning)
+            }
+
+            Text(banner.text)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(LunaColors.primaryText)
+                .lineLimit(2)
+
+            Spacer(minLength: 4)
+
+            if banner.showViewProgress {
+                Button("查看进度") {
+                    LunaHaptics.selection()
+                    dispatchBanner = nil
+                    onBackToChat()
+                }
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(LunaColors.accent, in: Capsule())
+                .buttonStyle(.plain)
+            } else if let retry = banner.retryAction {
+                Button("重试") {
+                    LunaHaptics.light()
+                    retry()
+                }
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(LunaColors.warning, in: Capsule())
+                .buttonStyle(.plain)
+            }
+
+            Button {
+                dispatchBannerTask?.cancel()
+                withAnimation(.easeOut(duration: 0.16)) {
+                    dispatchBanner = nil
+                }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(LunaColors.secondaryText)
+                    .padding(4)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭提示")
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 10)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(
+                    banner.kind == .failed
+                        ? LunaColors.warning.opacity(0.65)
+                        : (banner.kind == .dispatched ? LunaColors.success.opacity(0.55) : LunaColors.accent.opacity(0.45)),
+                    lineWidth: 0.9
+                )
+        )
+        .shadow(color: Color.black.opacity(0.10), radius: 10, y: 4)
     }
 
     private func cancelHighCostCountdown() {
