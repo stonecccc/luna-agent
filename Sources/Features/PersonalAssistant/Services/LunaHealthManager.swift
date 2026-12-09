@@ -34,6 +34,7 @@ final class LunaHealthManager {
     var dayFormatter: DateFormatter { LunaFormatters.ymd }
     var watchSupplement: LunaWatchHealthSupplement?
     @ObservationIgnored private var inFlightAuthTask: Task<Error?, Never>? = nil
+    @ObservationIgnored private var lastRemoteHistoryPullAt: Date? = nil
 
     var healthDirectoryURL: URL {
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("LunaHealth", isDirectory: true)
@@ -163,6 +164,7 @@ final class LunaHealthManager {
             saveTodayBehaviorTags(cur, for: today)
             var u = snapshot; u.dayKey = today; u.behaviorTags = cur; u.updatedAt = Date()
             snapshot = u; saveCachedSnapshot(); upsertDailyHistory(from: u)
+            publishCrossDeviceHealthSnapshot(u)
         } else {
             if let i = dailyHistory.firstIndex(where: { $0.dayKey == dayKey }) {
                 tagStrings.filter { !dailyHistory[i].behaviorTags.contains($0) }.forEach { dailyHistory[i].behaviorTags.append($0) }
@@ -289,8 +291,11 @@ final class LunaHealthManager {
             _ = qErr
         } else {
             lastError = nil
-            if snap.hasAnyHealthData {
-                publishCrossDeviceHealthSnapshot(snap)
+            // 发布跨端快照前，先拉取并无损合并 iCloud 与服务端 60 天健康归档，避免手机仅剩本地少数天数并覆盖远端
+            pullFromICloudKVStoreIfNewer()
+            _ = await syncRemoteHealthHistoryFromServer(daysBack: 60, force: false)
+            if snapshot.hasAnyHealthData {
+                publishCrossDeviceHealthSnapshot(snapshot)
                 await analyzeTodayWithFastModel(force: false)
                 publishCrossDeviceHealthSnapshot(snapshot)
             }
@@ -309,26 +314,39 @@ final class LunaHealthManager {
 
     func publishCrossDeviceHealthSnapshot(_ snap: LunaHealthSnapshot) {
         let sourceName = isAvailable ? Self.currentFriendlyDeviceName : (syncedFromDeviceLabel ?? "你的 iPhone")
-        let envelope = LunaHealthCrossDeviceEnvelope(
+        let syncedAt = Date()
+        let kvEnvelope = LunaHealthCrossDeviceEnvelope(
             snapshot: snap,
             recentHistory: dailyHistory,
             sourceDeviceName: sourceName,
-            syncedAt: Date(),
+            syncedAt: syncedAt,
             moodUpdatedAt: snap.moodUpdatedAt,
-            behaviorTags: snap.behaviorTags ?? []
+            behaviorTags: snap.behaviorTags ?? [],
+            contextEnvelope: nil
         )
-        if let data = try? LunaJSON.encoder.encode(envelope), data.count <= 60_000 {
+        if let data = try? LunaJSON.encoder.encode(kvEnvelope), data.count <= 60_000 {
             let kv = NSUbiquitousKeyValueStore.default
             kv.set(data, forKey: Self.iCloudHealthTodayKey)
             kv.synchronize()
         }
-        // 若主控机支持个人助理归档，静默上报最新今日健康快照供无 iCloud 的 Mac 直装版回读
+        // 若主控机支持个人助理归档，静默上报最新今日健康快照（iPhone 同时附带位置与日历快照供无 iCloud 的 Mac 回读）
         let maus = LunaMausBotStore.shared
         let baseURL = maus.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard isAvailable, maus.isConfigured, !baseURL.isEmpty, ServerCapabilitiesStore.shared.supportsAssistantArchive else { return }
+        guard maus.isConfigured, !baseURL.isEmpty, ServerCapabilitiesStore.shared.supportsAssistantArchive else { return }
+        guard isAvailable || snap.hasAnyHealthData else { return }
+        let ctxEnv = isAvailable ? LunaContextManager.shared.makeCrossDeviceEnvelope() : LunaContextManager.shared.lastSyncedEnvelope
+        let serverEnvelope = LunaHealthCrossDeviceEnvelope(
+            snapshot: snap,
+            recentHistory: dailyHistory,
+            sourceDeviceName: sourceName,
+            syncedAt: syncedAt,
+            moodUpdatedAt: snap.moodUpdatedAt,
+            behaviorTags: snap.behaviorTags ?? [],
+            contextEnvelope: ctxEnv
+        )
         let token = maus.resolvedToken
         Task.detached(priority: .utility) {
-            guard let bodyData = try? LunaJSON.encoder.encode(envelope) else { return }
+            guard let bodyData = try? LunaJSON.encoder.encode(serverEnvelope) else { return }
             _ = try? await APIClient.shared.sendRawJSON(
                 baseURL: baseURL,
                 token: token,
@@ -351,34 +369,81 @@ final class LunaHealthManager {
     }
 
     func applyRemoteHealthEnvelope(_ envelope: LunaHealthCrossDeviceEnvelope) {
+        let prevMoodAt = snapshot.moodUpdatedAt ?? .distantPast
         let merged = LunaHealthCrossDeviceEnvelope.mergeRemote(envelope, into: snapshot, isCollectorDevice: isAvailable)
         snapshot = merged
         if !isAvailable {
             syncedFromDeviceLabel = envelope.sourceDeviceName
         }
         lastCrossDeviceSyncAt = envelope.syncedAt
+        if let ctxEnv = envelope.contextEnvelope {
+            LunaContextManager.shared.applyRemoteContextEnvelope(ctxEnv)
+        }
         if !envelope.recentHistory.isEmpty {
             mergeRemoteHistoryEntries(envelope.recentHistory)
+        }
+        // 采集端合入来自 Mac 的同日心情/行为标签后必须写回 UserDefaults 与 dailyHistory，避免下次 refreshAll 冲掉
+        let todayKey = dayFormatter.string(from: Date())
+        if merged.dayKey == todayKey {
+            if let mergedTags = merged.behaviorTags, !mergedTags.isEmpty {
+                saveTodayBehaviorTags(mergedTags, for: todayKey)
+            }
+            if let mergedMoodAt = merged.moodUpdatedAt, mergedMoodAt > prevMoodAt, let ml = merged.moodLabel, !ml.isEmpty {
+                defaults.set(todayKey, forKey: manualMoodDayKey)
+                defaults.set(ml, forKey: manualMoodLabelKey)
+                if let mv = merged.moodValence { defaults.set(mv, forKey: manualMoodValenceKey) }
+            }
+            if merged.hasAnyHealthData || !(merged.behaviorTags ?? []).isEmpty {
+                upsertDailyHistory(from: merged)
+            }
         }
         saveCachedSnapshot()
         lastError = nil
     }
 
     func mergeRemoteHistoryEntries(_ entries: [LunaHealthDailyHistoryEntry]) {
-        var byDay = Dictionary(uniqueKeysWithValues: dailyHistory.map { ($0.dayKey, $0) })
-        for entry in entries where !entry.dayKey.isEmpty {
-            if let existing = byDay[entry.dayKey] {
-                var merged = entry.updatedAt >= existing.updatedAt ? entry : existing
-                var tags = existing.behaviorTags
-                for t in entry.behaviorTags where !tags.contains(t) { tags.append(t) }
-                merged.behaviorTags = tags
-                byDay[entry.dayKey] = merged
+        var byDay: [String: LunaHealthDailyHistoryEntry] = [:]
+        for existing in dailyHistory {
+            let key = existing.dayKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !key.isEmpty else { continue }
+            var normalized = existing
+            normalized.dayKey = key
+            byDay[key] = byDay[key].map { $0.merged(with: normalized) } ?? normalized
+        }
+        for rawEntry in entries {
+            let key = rawEntry.dayKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !key.isEmpty else { continue }
+            var entry = rawEntry
+            entry.dayKey = key
+            if let existing = byDay[key] {
+                byDay[key] = existing.merged(with: entry)
             } else {
-                byDay[entry.dayKey] = entry
+                byDay[key] = entry
             }
         }
         dailyHistory = byDay.values.sorted { $0.dayKey < $1.dayKey }
         trimAndSaveDailyHistory()
+    }
+
+    @discardableResult
+    func syncRemoteHealthHistoryFromServer(daysBack: Int = 60, force: Bool = false) async -> [LunaHealthDailyHistoryEntry] {
+        let maus = LunaMausBotStore.shared
+        let baseURL = maus.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard maus.isConfigured, !baseURL.isEmpty else { return [] }
+        if !force, let lastPull = lastRemoteHistoryPullAt, Date().timeIntervalSince(lastPull) < 180 {
+            return []
+        }
+        let cal = Calendar.current
+        let today = Date()
+        let start = cal.date(byAdding: .day, value: -max(1, daysBack), to: today) ?? today.addingTimeInterval(-Double(max(1, daysBack)) * 86400)
+        let fromKey = dayFormatter.string(from: start)
+        let toKey = dayFormatter.string(from: today)
+        let archiveEntries = await LunaAssistantArchiveSyncService.shared.fetchRemoteHealthHistory(from: fromKey, to: toKey)
+        lastRemoteHistoryPullAt = Date()
+        if !archiveEntries.isEmpty {
+            mergeRemoteHistoryEntries(archiveEntries)
+        }
+        return archiveEntries
     }
 
     func syncRemoteHealthForCompanionDevice(force: Bool) async {
@@ -407,15 +472,9 @@ final class LunaHealthManager {
             applyRemoteHealthEnvelope(remoteEnv)
         }
 
-        // 同时拉取最近 30 天归档历史支撑 Mac 端 7 天柱图与 14 天规律卡
-        let cal = Calendar.current
-        let today = Date()
-        let start = cal.date(byAdding: .day, value: -30, to: today) ?? today.addingTimeInterval(-30 * 86400)
-        let fromKey = dayFormatter.string(from: start)
-        let toKey = dayFormatter.string(from: today)
-        let archiveEntries = await LunaAssistantArchiveSyncService.shared.fetchRemoteHealthHistory(from: fromKey, to: toKey)
+        // 同时拉取最近 60 天归档历史支撑 Mac 端 7 天柱图与 14 天因果小账单（与 iPhone 保持同口径）
+        let archiveEntries = await syncRemoteHealthHistoryFromServer(daysBack: 60, force: true)
         if !archiveEntries.isEmpty {
-            mergeRemoteHistoryEntries(archiveEntries)
             if !snapshot.hasAnyHealthData, let latest = archiveEntries.sorted(by: { $0.dayKey > $1.dayKey }).first {
                 var rebuilt = LunaHealthSnapshot(updatedAt: latest.updatedAt, dayKey: latest.dayKey)
                 rebuilt.healthRefreshedAt = latest.updatedAt

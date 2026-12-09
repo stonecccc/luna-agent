@@ -98,7 +98,7 @@ final class PersonalAssistantStore {
     }
 
     private func refreshContextIfAuthorized() async {
-        if LunaContextManager.shared.hasAnyAuthorizedSource {
+        if LunaContextManager.shared.hasAnyAuthorizedSource || LunaContextManager.shared.usesPhoneAsSingleSource {
             await LunaContextManager.shared.refreshAll()
         }
     }
@@ -185,6 +185,7 @@ final class PersonalAssistantStore {
         let locText: String = {
             if let city = context.snapshot.currentLocation?.city, !city.isEmpty { return context.snapshot.isAwayFromHome ? "\(city)·出差" : city }
             if let short = context.snapshot.currentLocation?.shortDisplay, !short.isEmpty { return short }
+            if context.usesPhoneAsSingleSource { return context.isCrossDeviceSyncing ? "同步中" : "待手机同步" }
             if context.isLocationDenied { return "定位关闭" }
             return context.isLocationAuthorized ? (context.isLocationRequesting ? "定位中" : "点此定位") : "开启定位"
         }()

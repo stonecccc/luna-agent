@@ -65,6 +65,53 @@ struct LunaHealthDailyHistoryEntry: Codable, Identifiable, Equatable {
     var walkingHeartRateBpm: Double?; var vo2Max: Double?
     var moodLabel: String?; var behaviorTags: [String]
     var city: String?; var isAwayFromHome: Bool
+
+    /// 字段级无损合并：保留较新非空指标，同时用较旧记录补齐空字段，行为标签取并集，防止部分同步覆盖已有生理数据
+    func merged(with other: LunaHealthDailyHistoryEntry) -> LunaHealthDailyHistoryEntry {
+        let primary = other.updatedAt >= self.updatedAt ? other : self
+        let secondary = other.updatedAt >= self.updatedAt ? self : other
+        var tags: [String] = []
+        for t in (self.behaviorTags + other.behaviorTags) where !t.isEmpty && !tags.contains(t) {
+            tags.append(t)
+        }
+        let mergedSteps: Int? = {
+            switch (primary.steps, secondary.steps) {
+            case let (a?, b?): return max(a, b)
+            case let (a?, nil): return a
+            case let (nil, b?): return b
+            case (nil, nil): return nil
+            }
+        }()
+        let primaryCity = primary.city?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let secondaryCity = secondary.city?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasPrimaryCity = !(primaryCity?.isEmpty ?? true)
+        let hasSecondaryCity = !(secondaryCity?.isEmpty ?? true)
+        let mergedCity: String? = hasPrimaryCity ? primaryCity : (hasSecondaryCity ? secondaryCity : nil)
+        let mergedAway: Bool = hasPrimaryCity ? primary.isAwayFromHome : (hasSecondaryCity ? secondary.isAwayFromHome : (primary.isAwayFromHome || secondary.isAwayFromHome))
+        let primaryMood = primary.moodLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let secondaryMood = secondary.moodLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let mergedMood: String? = !(primaryMood?.isEmpty ?? true) ? primaryMood : (!(secondaryMood?.isEmpty ?? true) ? secondaryMood : nil)
+
+        return LunaHealthDailyHistoryEntry(
+            dayKey: primary.dayKey.isEmpty ? secondary.dayKey : primary.dayKey,
+            updatedAt: max(primary.updatedAt, secondary.updatedAt),
+            restingHeartRateBpm: primary.restingHeartRateBpm ?? secondary.restingHeartRateBpm,
+            hrvMs: primary.hrvMs ?? secondary.hrvMs,
+            sleepTotalMinutes: primary.sleepTotalMinutes ?? secondary.sleepTotalMinutes,
+            sleepDeepMinutes: primary.sleepDeepMinutes ?? secondary.sleepDeepMinutes,
+            respiratoryRate: primary.respiratoryRate ?? secondary.respiratoryRate,
+            wristTempDeltaC: primary.wristTempDeltaC ?? secondary.wristTempDeltaC,
+            steps: mergedSteps,
+            activeEnergyKcal: primary.activeEnergyKcal ?? secondary.activeEnergyKcal,
+            exerciseMinutes: primary.exerciseMinutes ?? secondary.exerciseMinutes,
+            walkingHeartRateBpm: primary.walkingHeartRateBpm ?? secondary.walkingHeartRateBpm,
+            vo2Max: primary.vo2Max ?? secondary.vo2Max,
+            moodLabel: mergedMood,
+            behaviorTags: tags,
+            city: mergedCity,
+            isAwayFromHome: mergedAway
+        )
+    }
 }
 
 struct LunaCausalImpactItem: Identifiable, Equatable {
@@ -161,7 +208,7 @@ enum LunaManualMoodOption: String, CaseIterable, Identifiable {
     }
 }
 
-/// 跨端健康轻量同步信封（去除大体积原始采样数组，单条约 2–6 KB，兼容 CloudKit / iCloud KVStore / 主控机兜底）
+/// 跨端健康轻量同步信封（去除大体积原始采样数组，单条约 2–10 KB，兼容 CloudKit / iCloud KVStore / 主控机兜底）
 struct LunaHealthCrossDeviceEnvelope: Codable, Equatable, Sendable {
     var snapshot: LunaHealthSnapshot
     var recentHistory: [LunaHealthDailyHistoryEntry]
@@ -169,6 +216,7 @@ struct LunaHealthCrossDeviceEnvelope: Codable, Equatable, Sendable {
     var syncedAt: Date
     var moodUpdatedAt: Date?
     var behaviorTags: [String]
+    var contextEnvelope: LunaContextCrossDeviceEnvelope?
 
     init(
         snapshot: LunaHealthSnapshot,
@@ -176,17 +224,22 @@ struct LunaHealthCrossDeviceEnvelope: Codable, Equatable, Sendable {
         sourceDeviceName: String,
         syncedAt: Date = Date(),
         moodUpdatedAt: Date? = nil,
-        behaviorTags: [String] = []
+        behaviorTags: [String] = [],
+        contextEnvelope: LunaContextCrossDeviceEnvelope? = nil
     ) {
         var compact = snapshot
         compact.rawSamples = nil
         compact.syncedSourceDeviceName = sourceDeviceName
         self.snapshot = compact
-        self.recentHistory = Array(recentHistory.suffix(14))
+        let sortedHistory = recentHistory
+            .filter { !$0.dayKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .sorted { $0.dayKey < $1.dayKey }
+        self.recentHistory = Array(sortedHistory.suffix(30))
         self.sourceDeviceName = sourceDeviceName
         self.syncedAt = syncedAt
         self.moodUpdatedAt = moodUpdatedAt ?? snapshot.moodUpdatedAt
         self.behaviorTags = behaviorTags.isEmpty ? (snapshot.behaviorTags ?? []) : behaviorTags
+        self.contextEnvelope = contextEnvelope
     }
 
     init(from decoder: Decoder) throws {
@@ -197,6 +250,7 @@ struct LunaHealthCrossDeviceEnvelope: Codable, Equatable, Sendable {
         syncedAt = try c.decodeIfPresent(Date.self, forKey: .syncedAt) ?? Date()
         moodUpdatedAt = try c.decodeIfPresent(Date.self, forKey: .moodUpdatedAt)
         behaviorTags = try c.decodeIfPresent([String].self, forKey: .behaviorTags) ?? []
+        contextEnvelope = try c.decodeIfPresent(LunaContextCrossDeviceEnvelope.self, forKey: .contextEnvelope)
     }
 
     /// 跨端合并：客观生理指标仅由采集端（iPhone）主写，心情取最新时间戳、行为标签取并集

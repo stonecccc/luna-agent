@@ -65,6 +65,99 @@ struct LunaContextSnapshot: Codable, Equatable {
     var contextUpdatedAt: Date? { [locationUpdatedAt, motionUpdatedAt, calendarUpdatedAt, remindersUpdatedAt].compactMap { $0 }.max() }
 }
 
+/// 跨端情境同步信封（手机采集位置与日历作为唯一主源，同步至 Mac 只读展示）
+struct LunaContextCrossDeviceEnvelope: Codable, Equatable, Sendable {
+    var snapshot: LunaContextSnapshot
+    var sourceDeviceName: String
+    var syncedAt: Date
+
+    init(snapshot: LunaContextSnapshot, sourceDeviceName: String = "你的 iPhone", syncedAt: Date = Date(), compactLimit: Bool = true) {
+        var trimmed = snapshot
+        if compactLimit {
+            trimmed.todayFootprints = Array(snapshot.todayFootprints.suffix(24))
+            trimmed.todayEvents = snapshot.todayEvents.prefix(25).map { Self.trimEvent($0) }
+            trimmed.upcomingEvents = snapshot.upcomingEvents.prefix(20).map { Self.trimEvent($0) }
+            trimmed.recentPastEvents = snapshot.recentPastEvents.suffix(10).map { Self.trimEvent($0) }
+            trimmed.travelItems = snapshot.travelItems.prefix(12).map { item in
+                var copy = item
+                if copy.rawNotes.count > 160 { copy.rawNotes = String(copy.rawNotes.prefix(160)) }
+                return copy
+            }
+            trimmed.pendingReminders = Array(snapshot.pendingReminders.prefix(25))
+        }
+        self.snapshot = trimmed
+        self.sourceDeviceName = sourceDeviceName
+        self.syncedAt = syncedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        snapshot = try c.decodeIfPresent(LunaContextSnapshot.self, forKey: .snapshot) ?? LunaContextSnapshot()
+        sourceDeviceName = try c.decodeIfPresent(String.self, forKey: .sourceDeviceName) ?? "你的 iPhone"
+        syncedAt = try c.decodeIfPresent(Date.self, forKey: .syncedAt) ?? Date()
+    }
+
+    private static func trimEvent(_ ev: LunaCalendarEventItem) -> LunaCalendarEventItem {
+        var copy = ev
+        if copy.notes.count > 160 { copy.notes = String(copy.notes.prefix(160)) }
+        return copy
+    }
+
+    /// 跨端合并：iPhone 采集端保留本机真值，Mac 只读消费端按时间戳无损合入手机位置与日历
+    static func mergeRemote(
+        _ remote: LunaContextCrossDeviceEnvelope,
+        into local: LunaContextSnapshot,
+        usesPhoneAsSingleSource: Bool,
+        todayKey: String
+    ) -> LunaContextSnapshot {
+        guard usesPhoneAsSingleSource else { return local }
+        var result = local
+        let r = remote.snapshot
+
+        let localLocAt = local.locationOrMotionUpdatedAt ?? .distantPast
+        let remoteLocAt = r.locationOrMotionUpdatedAt ?? (r.currentLocation != nil ? r.updatedAt : .distantPast)
+        if remoteLocAt >= localLocAt || (local.currentLocation == nil && r.currentLocation != nil) {
+            if let loc = r.currentLocation {
+                result.currentLocation = loc
+                result.locationUpdatedAt = r.locationUpdatedAt ?? loc.timestamp
+            }
+            if !r.homeCity.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                result.homeCity = r.homeCity
+            }
+            result.isAwayFromHome = r.isAwayFromHome
+            if r.dayKey == todayKey {
+                result.todayFootprints = r.todayFootprints
+            } else if result.dayKey != todayKey {
+                result.todayFootprints = []
+            }
+            if !r.motionActivityLabel.isEmpty && r.motionActivityLabel != "暂无" {
+                result.motionActivityLabel = r.motionActivityLabel
+                result.motionUpdatedAt = r.motionUpdatedAt ?? r.updatedAt
+            }
+            if let bat = r.batteryPct {
+                result.batteryPct = bat
+                result.batteryStateLabel = r.batteryStateLabel
+            }
+        }
+
+        let localCalAt = local.calendarOrRemindersUpdatedAt ?? .distantPast
+        let remoteCalAt = r.calendarOrRemindersUpdatedAt ?? ((!r.todayEvents.isEmpty || !r.upcomingEvents.isEmpty || !r.travelItems.isEmpty || !r.pendingReminders.isEmpty) ? r.updatedAt : .distantPast)
+        if remoteCalAt >= localCalAt || (local.calendarOrRemindersUpdatedAt == nil && remoteCalAt > .distantPast) {
+            result.todayEvents = r.todayEvents
+            result.upcomingEvents = r.upcomingEvents
+            result.recentPastEvents = r.recentPastEvents
+            result.travelItems = r.travelItems
+            result.calendarUpdatedAt = r.calendarUpdatedAt ?? (r.todayEvents.isEmpty && r.upcomingEvents.isEmpty && r.travelItems.isEmpty ? result.calendarUpdatedAt : r.updatedAt)
+            result.pendingReminders = r.pendingReminders
+            result.remindersUpdatedAt = r.remindersUpdatedAt ?? (r.pendingReminders.isEmpty ? result.remindersUpdatedAt : r.updatedAt)
+        }
+
+        result.dayKey = r.dayKey.isEmpty ? todayKey : r.dayKey
+        result.updatedAt = max(local.updatedAt, r.updatedAt)
+        return result
+    }
+}
+
 // MARK: - 全场景情境感知管理器
 
 @MainActor
@@ -80,12 +173,28 @@ final class LunaContextManager: NSObject {
     private(set) var lastStatusNote: String? = nil
     private(set) var isHighFrequencyTrackingEnabled = true
     private(set) var isContinuousTrackingActive = false
+    private(set) var syncedFromDeviceLabel: String? = nil
+    private(set) var lastCrossDeviceSyncAt: Date? = nil
+    private(set) var isCrossDeviceSyncing = false
+    private(set) var lastSyncedEnvelope: LunaContextCrossDeviceEnvelope? = nil
+
+    static let iCloudContextSnapshotKey = "luna.icloud.context.snapshot.v1"
+
+    /// 手机单一主源：Mac 端只读消费 iPhone 同步过来的位置与日历，不再独立请求定位或覆盖日历
+    var usesPhoneAsSingleSource: Bool {
+        #if os(macOS)
+        return true
+        #else
+        return false
+        #endif
+    }
 
     private let locationManager = CLLocationManager(), geocoder = CLGeocoder(), eventStore = EKEventStore()
     #if os(iOS)
     private let motionManager = CMMotionActivityManager()
     #endif
     private let defaults = UserDefaults.standard, cacheKey = "luna.context.snapshot.v1", highFreqTrackingKey = "luna.location.highFreqTracking.v1"
+    @ObservationIgnored private var kvObserver: NSObjectProtocol? = nil
     @ObservationIgnored private var isUsingUpdatingFallback = false
     @ObservationIgnored private var didTryUpdatingFallback = false
     @ObservationIgnored private var isGeocodingInFlight = false
@@ -96,10 +205,24 @@ final class LunaContextManager: NSObject {
     private override init() {
         super.init()
         isHighFrequencyTrackingEnabled = defaults.object(forKey: highFreqTrackingKey) != nil ? defaults.bool(forKey: highFreqTrackingKey) : true
-        locationManager.delegate = self
-        configureLocationManagerForHighFrequency()
-        locationAuthStatus = locationManager.authorizationStatus
-        loadCachedSnapshot(); refreshPermissionFlags(); updateBatterySnapshot(); syncContinuousTrackingState()
+        loadCachedSnapshot()
+        if usesPhoneAsSingleSource {
+            kvObserver = NotificationCenter.default.addObserver(
+                forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification,
+                object: NSUbiquitousKeyValueStore.default,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.pullFromICloudKVStoreIfNewer()
+                }
+            }
+            pullFromICloudKVStoreIfNewer()
+        } else {
+            locationManager.delegate = self
+            configureLocationManagerForHighFrequency()
+            locationAuthStatus = locationManager.authorizationStatus
+            refreshPermissionFlags(); updateBatterySnapshot(); syncContinuousTrackingState()
+        }
     }
 
     private func configureLocationManagerForHighFrequency() {
@@ -112,31 +235,42 @@ final class LunaContextManager: NSObject {
         #endif
     }
 
-    var isAlwaysLocationAuthorized: Bool { locationAuthStatus == .authorizedAlways }
+    var isAlwaysLocationAuthorized: Bool { !usesPhoneAsSingleSource && locationAuthStatus == .authorizedAlways }
     #if os(iOS)
     var isLocationAuthorized: Bool { locationAuthStatus == .authorizedWhenInUse || locationAuthStatus == .authorizedAlways }
     #else
-    var isLocationAuthorized: Bool { locationAuthStatus == .authorizedAlways || locationAuthStatus == .authorized }
+    var isLocationAuthorized: Bool { false }
     #endif
-    var isLocationDenied: Bool { locationAuthStatus == .denied || locationAuthStatus == .restricted }
-    var isCalendarDenied: Bool { let st = EKEventStore.authorizationStatus(for: .event); return st == .denied || st == .restricted }
-    var hasAnyDeniedPermission: Bool { isLocationDenied || isCalendarDenied }
-    var hasAnyAuthorizedSource: Bool { isLocationAuthorized || calendarAuthorized || remindersAuthorized }
+    var isLocationDenied: Bool { !usesPhoneAsSingleSource && (locationAuthStatus == .denied || locationAuthStatus == .restricted) }
+    var isCalendarDenied: Bool {
+        guard !usesPhoneAsSingleSource else { return false }
+        let st = EKEventStore.authorizationStatus(for: .event)
+        return st == .denied || st == .restricted
+    }
+    var hasAnyDeniedPermission: Bool { !usesPhoneAsSingleSource && (isLocationDenied || isCalendarDenied) }
+    var hasAnySyncedContextData: Bool {
+        snapshot.currentLocation != nil || !snapshot.todayEvents.isEmpty || !snapshot.upcomingEvents.isEmpty ||
+        !snapshot.travelItems.isEmpty || !snapshot.pendingReminders.isEmpty || snapshot.contextUpdatedAt != nil
+    }
+    var hasAnyAuthorizedSource: Bool {
+        usesPhoneAsSingleSource ? hasAnySyncedContextData : (isLocationAuthorized || calendarAuthorized || remindersAuthorized)
+    }
 
     func setHighFrequencyTrackingEnabled(_ enabled: Bool) {
+        guard !usesPhoneAsSingleSource else { return }
         isHighFrequencyTrackingEnabled = enabled; defaults.set(enabled, forKey: highFreqTrackingKey); syncContinuousTrackingState()
     }
 
     func requestAlwaysLocationAuthorization() {
+        guard !usesPhoneAsSingleSource else { return }
         refreshPermissionFlags()
         #if os(iOS)
         if locationManager.authorizationStatus == .notDetermined || locationManager.authorizationStatus == .authorizedWhenInUse { locationManager.requestAlwaysAuthorization() }
-        #else
-        if locationManager.authorizationStatus == .notDetermined { locationManager.requestAlwaysAuthorization() }
         #endif
     }
 
     func syncContinuousTrackingState() {
+        guard !usesPhoneAsSingleSource else { return }
         guard isLocationAuthorized, isHighFrequencyTrackingEnabled else {
             if isContinuousTrackingActive {
                 locationManager.stopUpdatingLocation()
@@ -181,6 +315,10 @@ final class LunaContextManager: NSObject {
     }
 
     func requestAllPermissionsAndRefresh() async {
+        if usesPhoneAsSingleSource {
+            await syncRemoteContextForCompanionDevice(force: true)
+            return
+        }
         isRefreshing = true; lastStatusNote = nil; defer { isRefreshing = false }
         refreshPermissionFlags()
         do { calendarAuthorized = try await requestEventKitAccess(for: .event) } catch { lastStatusNote = "日历权限未开启，可在系统设置中随时允许。" }
@@ -191,6 +329,10 @@ final class LunaContextManager: NSObject {
     }
 
     func refreshAll() async {
+        if usesPhoneAsSingleSource {
+            await syncRemoteContextForCompanionDevice(force: false)
+            return
+        }
         isRefreshing = true; defer { isRefreshing = false }
         refreshPermissionFlags(); updateBatterySnapshot(); snapshot.dayKey = Self.dayKey(for: Date())
         if isLocationAuthorized { syncContinuousTrackingState(); startLocationFetch() }
@@ -202,10 +344,119 @@ final class LunaContextManager: NSObject {
     }
 
     func requestLocationOnly() {
+        if usesPhoneAsSingleSource {
+            Task { @MainActor [weak self] in
+                await self?.syncRemoteContextForCompanionDevice(force: true)
+            }
+            return
+        }
         refreshPermissionFlags()
         if locationManager.authorizationStatus == .notDetermined { lastStatusNote = nil; locationManager.requestWhenInUseAuthorization() }
         else if isLocationAuthorized { startLocationFetch() }
         else if isLocationDenied { isLocationRequesting = false; lastStatusNote = "系统定位权限已关闭，点击位置栏可一键前往系统设置开启。" }
+    }
+
+    // MARK: - 手机单一主源跨端同步（iCloud KVStore 主轨 + 主控机健康快照附带兜底）
+
+    func makeCrossDeviceEnvelope() -> LunaContextCrossDeviceEnvelope? {
+        guard hasAnySyncedContextData else { return nil }
+        return LunaContextCrossDeviceEnvelope(
+            snapshot: snapshot,
+            sourceDeviceName: usesPhoneAsSingleSource ? (syncedFromDeviceLabel ?? "你的 iPhone") : "你的 iPhone",
+            syncedAt: Date(),
+            compactLimit: true
+        )
+    }
+
+    func publishCrossDeviceContextSnapshot() {
+        guard !usesPhoneAsSingleSource, let envelope = makeCrossDeviceEnvelope() else { return }
+        let kv = NSUbiquitousKeyValueStore.default
+        if let data = try? LunaJSON.encoder.encode(envelope), data.count <= 60_000 {
+            kv.set(data, forKey: Self.iCloudContextSnapshotKey)
+            kv.synchronize()
+            return
+        }
+        // 超出单键 60KB 时进一步精简历史日程与足迹，保证必达
+        var slim = envelope
+        slim.snapshot.recentPastEvents = []
+        slim.snapshot.todayFootprints = Array(slim.snapshot.todayFootprints.suffix(10))
+        slim.snapshot.upcomingEvents = Array(slim.snapshot.upcomingEvents.prefix(10))
+        if let data = try? LunaJSON.encoder.encode(slim), data.count <= 60_000 {
+            kv.set(data, forKey: Self.iCloudContextSnapshotKey)
+            kv.synchronize()
+        }
+    }
+
+    func pullFromICloudKVStoreIfNewer() {
+        guard usesPhoneAsSingleSource else { return }
+        let kv = NSUbiquitousKeyValueStore.default
+        kv.synchronize()
+        if let data = kv.data(forKey: Self.iCloudContextSnapshotKey),
+           let envelope = try? LunaJSON.decoder.decode(LunaContextCrossDeviceEnvelope.self, from: data) {
+            applyRemoteContextEnvelope(envelope)
+            return
+        }
+        // 兼容旧版仅同步城市与是否出差的轻量摘要
+        if snapshot.currentLocation == nil,
+           let legacy = LunaAssistantArchiveSyncService.shared.pullPersonalContextSummaryFromICloud(),
+           let city = legacy.city?.trimmingCharacters(in: .whitespacesAndNewlines), !city.isEmpty {
+            snapshot.currentLocation = LunaLocationPoint(
+                timestamp: legacy.updatedAt, latitude: 0, longitude: 0,
+                city: city, subLocality: "", placeName: "", formattedAddress: city,
+                timeZoneId: TimeZone.current.identifier
+            )
+            snapshot.isAwayFromHome = legacy.isAwayFromHome
+            snapshot.locationUpdatedAt = legacy.updatedAt
+            snapshot.updatedAt = max(snapshot.updatedAt, legacy.updatedAt)
+            syncedFromDeviceLabel = "你的 iPhone"
+            lastCrossDeviceSyncAt = legacy.updatedAt
+            persistSnapshot(publishToICloud: false)
+        }
+    }
+
+    func applyRemoteContextEnvelope(_ envelope: LunaContextCrossDeviceEnvelope) {
+        guard usesPhoneAsSingleSource else { return }
+        let todayKey = Self.dayKey(for: Date())
+        let merged = LunaContextCrossDeviceEnvelope.mergeRemote(
+            envelope,
+            into: snapshot,
+            usesPhoneAsSingleSource: true,
+            todayKey: todayKey
+        )
+        snapshot = merged
+        syncedFromDeviceLabel = envelope.sourceDeviceName
+        lastCrossDeviceSyncAt = envelope.syncedAt
+        lastSyncedEnvelope = envelope
+        lastStatusNote = nil
+        persistSnapshot(publishToICloud: false)
+    }
+
+    func syncRemoteContextForCompanionDevice(force: Bool) async {
+        guard usesPhoneAsSingleSource, !isCrossDeviceSyncing else { return }
+        isCrossDeviceSyncing = true
+        isRefreshing = true
+        defer { isCrossDeviceSyncing = false; isRefreshing = false }
+
+        // 1. 优先从 iCloud KVStore 秒级拉取手机位置与日历快照
+        pullFromICloudKVStoreIfNewer()
+
+        // 2. 主控机兜底：拉取 /api/assistant/health-snapshot 附带的手机情境快照
+        let maus = LunaMausBotStore.shared
+        let baseURL = maus.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if maus.isConfigured, !baseURL.isEmpty {
+            if let remoteHealth: LunaHealthCrossDeviceEnvelope = try? await APIClient.shared.getDecoded(
+                LunaHealthCrossDeviceEnvelope.self,
+                baseURL: baseURL,
+                token: maus.resolvedToken,
+                path: "/api/assistant/health-snapshot",
+                timeout: 8,
+                coalesce: !force
+            ), let ctxEnv = remoteHealth.contextEnvelope {
+                applyRemoteContextEnvelope(ctxEnv)
+            }
+            // 3. 同步拉取手机今日高精度轨迹，确保 Mac 端今日轨迹点与里程与手机一致
+            await LunaLocationTrackStore.shared.loadRemoteTrackIfNeeded(for: Self.dayKey(for: Date()), force: force)
+        }
     }
 
     private func startLocationFetch() {
@@ -369,6 +620,9 @@ final class LunaContextManager: NSObject {
 
     func locationHighlightCapsuleText() -> String {
         guard let loc = snapshot.currentLocation else {
+            if usesPhoneAsSingleSource {
+                return isCrossDeviceSyncing ? "正在同步手机位置…" : "位置由 iPhone 同步 · 点此检查"
+            }
             return isLocationDenied ? "定位已关闭 · 点此去设置" : (locationAuthStatus == .notDetermined ? "未开启定位 · 点此授权" : (isLocationRequesting ? "正在获取定位…" : "定位暂未获取 · 点此重试"))
         }
         let place = [loc.city, loc.subLocality].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: "·")
@@ -419,7 +673,12 @@ final class LunaContextManager: NSObject {
         if snapshot.dayKey != Self.dayKey(for: Date()) { snapshot.todayFootprints = [] }
     }
 
-    private func persistSnapshot() { if let data = try? LunaJSON.encoder.encode(snapshot) { defaults.set(data, forKey: cacheKey) } }
+    private func persistSnapshot(publishToICloud: Bool = true) {
+        if let data = try? LunaJSON.encoder.encode(snapshot) { defaults.set(data, forKey: cacheKey) }
+        if publishToICloud && !usesPhoneAsSingleSource {
+            publishCrossDeviceContextSnapshot()
+        }
+    }
 
     private nonisolated static let flightRegex = try? NSRegularExpression(pattern: #"\b([A-Z]{2}|[A-Z]\d|\d[A-Z])\s?(\d{3,4})\b"#)
     private nonisolated static let trainRegex = try? NSRegularExpression(pattern: #"\b([GDCZTK]\d{1,4})\b"#)

@@ -45,18 +45,37 @@ struct LunaLocationTrackDetailView: View {
         .background(LunaColors.background).navigationTitle("行动轨迹").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button { LunaHaptics.selection(); context.requestLocationOnly(); fitCameraToTrack(animated: true) } label: { Image(systemName: "arrow.clockwise") }.accessibilityLabel("刷新当前位置")
+                Button {
+                    LunaHaptics.selection()
+                    if context.usesPhoneAsSingleSource {
+                        Task {
+                            await context.syncRemoteContextForCompanionDevice(force: true)
+                            await trackStore.loadRemoteTrackIfNeeded(for: selectedDayKey, force: true)
+                            fitCameraToTrack(animated: true)
+                        }
+                    } else {
+                        context.requestLocationOnly()
+                        fitCameraToTrack(animated: true)
+                    }
+                } label: { Image(systemName: "arrow.clockwise") }.accessibilityLabel(context.usesPhoneAsSingleSource ? "同步手机最新轨迹" : "刷新当前位置")
             }
         }
         .onAppear {
             trackStore.reloadAvailableDays()
-            if context.isLocationAuthorized { context.syncContinuousTrackingState() }
-            fitCameraToTrack(animated: false)
+            if context.usesPhoneAsSingleSource {
+                Task {
+                    await trackStore.loadRemoteTrackIfNeeded(for: selectedDayKey, force: isToday)
+                    fitCameraToTrack(animated: false)
+                }
+            } else {
+                if context.isLocationAuthorized { context.syncContinuousTrackingState() }
+                fitCameraToTrack(animated: false)
+            }
         }
         .onChange(of: selectedDayKey) { _, newKey in
             selectedStayId = nil; fitCameraToTrack(animated: true)
-            if !isToday && trackStore.track(for: newKey).points.isEmpty {
-                Task { await trackStore.loadRemoteTrackIfNeeded(for: newKey); fitCameraToTrack(animated: true) }
+            if (context.usesPhoneAsSingleSource || !isToday) && trackStore.track(for: newKey).points.isEmpty {
+                Task { await trackStore.loadRemoteTrackIfNeeded(for: newKey, force: context.usesPhoneAsSingleSource && isToday); fitCameraToTrack(animated: true) }
             }
         }
         .onChange(of: trackStore.todayPointCount) { _, _ in if isToday && selectedStayId == nil { fitCameraToTrack(animated: true) } }
@@ -186,30 +205,52 @@ struct LunaLocationTrackDetailView: View {
         }
     }
 
+    @ViewBuilder
     private var trackingStatusCard: some View {
-        let dot: Color = context.isLocationDenied ? LunaColors.danger : (!context.isLocationAuthorized ? LunaColors.warning : (!context.isHighFrequencyTrackingEnabled ? LunaColors.secondaryText : (context.isAlwaysLocationAuthorized ? LunaColors.success : LunaColors.accent)))
-        let headline = context.isLocationDenied ? "定位权限已关闭" : (!context.isLocationAuthorized ? "尚未开启定位记录" : (!context.isHighFrequencyTrackingEnabled ? "高频轨迹记录已暂停" : (context.isAlwaysLocationAuthorized ? "全天高精度轨迹记录中" : "前台高精度轨迹记录中")))
-        let subtitle = context.isLocationDenied ? "请在系统设置中将定位改为「始终」，即可自动画出清晰的每日行动路线。"
-            : (!context.isLocationAuthorized ? "开启后每移动 10 米自动记录一个高精度位置点，并过滤室内信号漂移，只保存在本机。"
-                : (!context.isHighFrequencyTrackingEnabled ? "打开右侧开关即可恢复每 10 米自动记录行动路线。"
-                    : (context.isAlwaysLocationAuthorized ? "每移动约 10 米自动采点并过滤漂移，切到后台也能持续记录；所有轨迹仅保存在本机最近 60 天。" : "目前仅在打开应用时记录路线；升级为「始终允许」后，锁屏或切出应用也能画出完整全天轨迹。")))
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Circle().fill(dot).frame(width: 8, height: 8)
-                Text(headline).font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText); Spacer()
-                if context.isLocationAuthorized {
-                    Toggle("", isOn: Binding(get: { context.isHighFrequencyTrackingEnabled }, set: { context.setHighFrequencyTrackingEnabled($0) })).labelsHidden().tint(LunaColors.accent)
+        if context.usesPhoneAsSingleSource {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Circle().fill(LunaColors.accent).frame(width: 8, height: 8)
+                    Text("位置与轨迹由你的 iPhone 同步").font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText)
+                    Spacer()
                 }
-            }
-            Text(subtitle).font(.caption).foregroundStyle(LunaColors.secondaryText).fixedSize(horizontal: false, vertical: true)
-            if context.isLocationDenied {
-                Button { assistant.openSystemSettings() } label: { Label("去系统设置开启定位", systemImage: "gearshape").font(.caption.weight(.semibold)).frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent).controlSize(.small)
-            } else if !context.isLocationAuthorized {
-                Button { context.requestAlwaysLocationAuthorization() } label: { Label("开启高精度行动轨迹", systemImage: "location.fill").font(.caption.weight(.semibold)).frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent).controlSize(.small)
-            } else if !context.isAlwaysLocationAuthorized {
-                Button { context.requestAlwaysLocationAuthorization() } label: { Label("升级为「始终允许」以支持后台连续画线", systemImage: "location.north.line.fill").font(.caption.weight(.semibold)).frame(maxWidth: .infinity) }.buttonStyle(.bordered).controlSize(.small)
-            }
-        }.paSectionCard()
+                Text("电脑端统一只读展示手机采集的位置与行动路线，无需在 Mac 上单独开启定位。")
+                    .font(.caption).foregroundStyle(LunaColors.secondaryText).fixedSize(horizontal: false, vertical: true)
+                Button {
+                    Task {
+                        await context.syncRemoteContextForCompanionDevice(force: true)
+                        await trackStore.loadRemoteTrackIfNeeded(for: selectedDayKey, force: true)
+                        fitCameraToTrack(animated: true)
+                    }
+                } label: {
+                    Label("同步最新手机轨迹", systemImage: "arrow.triangle.2.circlepath").font(.caption.weight(.semibold)).frame(maxWidth: .infinity)
+                }.buttonStyle(.borderedProminent).controlSize(.small)
+            }.paSectionCard()
+        } else {
+            let dot: Color = context.isLocationDenied ? LunaColors.danger : (!context.isLocationAuthorized ? LunaColors.warning : (!context.isHighFrequencyTrackingEnabled ? LunaColors.secondaryText : (context.isAlwaysLocationAuthorized ? LunaColors.success : LunaColors.accent)))
+            let headline = context.isLocationDenied ? "定位权限已关闭" : (!context.isLocationAuthorized ? "尚未开启定位记录" : (!context.isHighFrequencyTrackingEnabled ? "高频轨迹记录已暂停" : (context.isAlwaysLocationAuthorized ? "全天高精度轨迹记录中" : "前台高精度轨迹记录中")))
+            let subtitle = context.isLocationDenied ? "请在系统设置中将定位改为「始终」，即可自动画出清晰的每日行动路线。"
+                : (!context.isLocationAuthorized ? "开启后每移动 10 米自动记录一个高精度位置点，并过滤室内信号漂移，只保存在本机。"
+                    : (!context.isHighFrequencyTrackingEnabled ? "打开右侧开关即可恢复每 10 米自动记录行动路线。"
+                        : (context.isAlwaysLocationAuthorized ? "每移动约 10 米自动采点并过滤漂移，切到后台也能持续记录；所有轨迹仅保存在本机最近 60 天。" : "目前仅在打开应用时记录路线；升级为「始终允许」后，锁屏或切出应用也能画出完整全天轨迹。")))
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Circle().fill(dot).frame(width: 8, height: 8)
+                    Text(headline).font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText); Spacer()
+                    if context.isLocationAuthorized {
+                        Toggle("", isOn: Binding(get: { context.isHighFrequencyTrackingEnabled }, set: { context.setHighFrequencyTrackingEnabled($0) })).labelsHidden().tint(LunaColors.accent)
+                    }
+                }
+                Text(subtitle).font(.caption).foregroundStyle(LunaColors.secondaryText).fixedSize(horizontal: false, vertical: true)
+                if context.isLocationDenied {
+                    Button { assistant.openSystemSettings() } label: { Label("去系统设置开启定位", systemImage: "gearshape").font(.caption.weight(.semibold)).frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent).controlSize(.small)
+                } else if !context.isLocationAuthorized {
+                    Button { context.requestAlwaysLocationAuthorization() } label: { Label("开启高精度行动轨迹", systemImage: "location.fill").font(.caption.weight(.semibold)).frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent).controlSize(.small)
+                } else if !context.isAlwaysLocationAuthorized {
+                    Button { context.requestAlwaysLocationAuthorization() } label: { Label("升级为「始终允许」以支持后台连续画线", systemImage: "location.north.line.fill").font(.caption.weight(.semibold)).frame(maxWidth: .infinity) }.buttonStyle(.bordered).controlSize(.small)
+                }
+            }.paSectionCard()
+        }
     }
 
     private var stayPointsSection: some View {
