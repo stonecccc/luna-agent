@@ -296,31 +296,22 @@ struct MacBoardWorkspaceView: View {
 
         ToolbarItem(placement: .principal) {
             HStack(spacing: 8) {
-                LunaBoardModeSegmentedSwitch(mode: $displayMode, showWhiteboardSubToggle: false)
+                LunaBoardModeSegmentedSwitch(mode: $displayMode)
 
-                if displayMode.unifiedGroup == .whiteboardAndTasks {
+                if displayMode == .list {
                     Picker("布局", selection: Binding(
-                        get: {
-                            if displayMode == .whiteboard { return "whiteboard" }
-                            return layoutStyle == .kanban ? "kanban" : "compact"
-                        },
+                        get: { layoutStyle == .kanban ? "kanban" : "compact" },
                         set: { next in
                             withAnimation(drawerAnimation) {
-                                if next == "whiteboard" {
-                                    displayMode = .whiteboard
-                                } else {
-                                    displayMode = .list
-                                    layoutStyle = (next == "kanban") ? .kanban : .compactList
-                                }
+                                layoutStyle = (next == "kanban") ? .kanban : .compactList
                             }
                         }
                     )) {
                         Text("看板").tag("kanban")
                         Text("清单").tag("compact")
-                        Text("白板").tag("whiteboard")
                     }
                     .pickerStyle(.segmented)
-                    .frame(width: 176)
+                    .frame(width: 120)
                 }
             }
         }
