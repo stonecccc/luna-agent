@@ -878,6 +878,7 @@ public final class LunaChatStore {
     @ObservationIgnored var _precomputedFilterByThread: [String: LunaPrecomputedThreadFilterResult] = [:]
     @ObservationIgnored var pendingWidgetsByThread: [String: [LunaMausMessage]] = [:]
     @ObservationIgnored var _boardSummaryByThread: [String: LunaMausBoardSummary] = [:]
+    @ObservationIgnored var _sessionLedgerByThread: [String: LunaBoardSessionLedger] = [:]
     @ObservationIgnored var _jobByThread: [String: LunaMausJobSnapshot] = [:]
     @ObservationIgnored var _loadingThreadIds: Set<String> = []
     @ObservationIgnored var _sendingThreadIds: Set<String> = []

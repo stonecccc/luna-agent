@@ -261,6 +261,10 @@ public final class LunaMausBotStore {
         get { chat._boardSummaryByThread }
         set { chat._boardSummaryByThread = newValue }
     }
+    var _sessionLedgerByThread: [String: LunaBoardSessionLedger] {
+        get { chat._sessionLedgerByThread }
+        set { chat._sessionLedgerByThread = newValue }
+    }
     var _jobByThread: [String: LunaMausJobSnapshot] {
         get { chat._jobByThread }
         set { chat._jobByThread = newValue }
@@ -346,6 +350,11 @@ public final class LunaMausBotStore {
 
     public var messagesByThread: [String: [LunaMausMessage]] { chat._messagesByThread }
     public var boardSummaryByThread: [String: LunaMausBoardSummary] { chat._boardSummaryByThread }
+    public var sessionLedgerByThread: [String: LunaBoardSessionLedger] { chat._sessionLedgerByThread }
+    public func sessionLedger(for threadId: String?) -> LunaBoardSessionLedger? {
+        guard let tid = threadId, !tid.isEmpty else { return nil }
+        return _sessionLedgerByThread[tid]
+    }
     public var jobByThread: [String: LunaMausJobSnapshot] { chat._jobByThread }
     public var loadingThreadIds: Set<String> { chat._loadingThreadIds }
     public var sendingThreadIds: Set<String> { chat._sendingThreadIds }
@@ -405,6 +414,7 @@ public final class LunaMausBotStore {
             _messagesByThread.removeValue(forKey: candidate)
             _precomputedFilterByThread.removeValue(forKey: candidate)
             _boardSummaryByThread.removeValue(forKey: candidate)
+            _sessionLedgerByThread.removeValue(forKey: candidate)
             _jobByThread.removeValue(forKey: candidate)
         }
     }
@@ -420,7 +430,7 @@ public final class LunaMausBotStore {
         for task in streamIdleSealTasks.values { task.cancel() }
         streamIdleSealTasks.removeAll()
         _messagesByThread.removeAll(); _precomputedFilterByThread.removeAll(); pendingWidgetsByThread.removeAll(); pendingWidgetsVersion &+= 1
-        _boardSummaryByThread.removeAll(); _jobByThread.removeAll(); _loadingThreadIds.removeAll(); _sendingThreadIds.removeAll()
+        _boardSummaryByThread.removeAll(); _sessionLedgerByThread.removeAll(); _jobByThread.removeAll(); _loadingThreadIds.removeAll(); _sendingThreadIds.removeAll()
         outboxQueue.resetAll()
         threadLRUOrder.removeAll()
         for s in threadStates.values {
@@ -462,9 +472,44 @@ public final class LunaMausBotStore {
         }
     }
     func setThreadBoardSummary(_ summary: LunaMausBoardSummary, for threadId: String) {
+        let changed = _boardSummaryByThread[threadId] != summary
         _boardSummaryByThread[threadId] = summary
         threadStates[threadId]?.setBoardSummary(summary)
+        if changed, !threadId.isEmpty {
+            let msgs = _messagesByThread[threadId] ?? []
+            let tailMsgs = msgs.count > 30 ? Array(msgs.suffix(30)) : msgs
+            let merged = LunaBoardSessionHistoryMerger.reconcileLedger(
+                threadId: threadId,
+                existing: _sessionLedgerByThread[threadId],
+                messages: tailMsgs,
+                boardSummary: summary,
+                card: nil,
+                task: nil,
+                digests: digestsByTurnId,
+                fallbackTitle: "",
+                isDoneColumn: false,
+                isWorking: false
+            )
+            if !merged.rounds.isEmpty {
+                _sessionLedgerByThread[threadId] = merged
+            }
+        }
         if threadStates[threadId]?.liveActivity != nil { syncSystemLiveActivity() }
+    }
+    func setThreadSessionLedger(_ ledger: LunaBoardSessionLedger, for threadId: String, persist: Bool = true) {
+        guard !threadId.isEmpty else { return }
+        guard _sessionLedgerByThread[threadId] != ledger else { return }
+        _sessionLedgerByThread[threadId] = ledger
+        if persist {
+            let msgs = _messagesByThread[threadId] ?? []
+            localCache.saveThreadAsync(
+                threadId: threadId,
+                messages: msgs,
+                digests: digestsByTurnId,
+                boardSummary: _boardSummaryByThread[threadId],
+                sessionLedger: ledger
+            )
+        }
     }
     func setThreadJob(_ job: LunaMausJobSnapshot, for threadId: String) {
         let prev = _jobByThread[threadId]
@@ -950,6 +995,7 @@ public final class LunaMausBotStore {
             if changed { digestsByTurnId = merged }
         }
         if _boardSummaryByThread[threadId] == nil, let s = snap.boardSummary { setThreadBoardSummary(s, for: threadId) }
+        if _sessionLedgerByThread[threadId] == nil, let ledger = snap.sessionLedger { _sessionLedgerByThread[threadId] = ledger }
     }
 
     public func hideBoardThread(_ threadId: String) { guard !threadId.isEmpty else { return }; hiddenBoardThreadIds.insert(threadId); defaults.set(Array(hiddenBoardThreadIds), forKey: hiddenBoardThreadsKey); LunaICloudSyncService.shared.markLocalSectionChanged("hiddenBoardThreads") }

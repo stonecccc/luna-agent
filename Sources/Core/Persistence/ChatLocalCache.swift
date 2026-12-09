@@ -28,10 +28,11 @@ final class ChatLocalCache: @unchecked Sendable {
         let messages: [LunaMausMessage]
         let digests: [String: LunaMausDigest]
         let boardSummary: LunaMausBoardSummary?
+        let sessionLedger: LunaBoardSessionLedger?
         let updatedAt: TimeInterval
 
-        init(threadId: String, messages: [LunaMausMessage], digests: [String: LunaMausDigest], boardSummary: LunaMausBoardSummary?, updatedAt: TimeInterval) {
-            self.threadId = threadId; self.messages = messages; self.digests = digests; self.boardSummary = boardSummary; self.updatedAt = updatedAt
+        init(threadId: String, messages: [LunaMausMessage], digests: [String: LunaMausDigest], boardSummary: LunaMausBoardSummary?, sessionLedger: LunaBoardSessionLedger? = nil, updatedAt: TimeInterval) {
+            self.threadId = threadId; self.messages = messages; self.digests = digests; self.boardSummary = boardSummary; self.sessionLedger = sessionLedger; self.updatedAt = updatedAt
         }
 
         init(from decoder: Decoder) throws {
@@ -40,6 +41,7 @@ final class ChatLocalCache: @unchecked Sendable {
             messages = try c.decodeIfPresent([LunaMausMessage].self, forKey: .messages) ?? []
             digests = try c.decodeIfPresent([String: LunaMausDigest].self, forKey: .digests) ?? [:]
             boardSummary = try c.decodeIfPresent(LunaMausBoardSummary.self, forKey: .boardSummary)
+            sessionLedger = try c.decodeIfPresent(LunaBoardSessionLedger.self, forKey: .sessionLedger)
             updatedAt = try c.decodeIfPresent(TimeInterval.self, forKey: .updatedAt) ?? 0
         }
     }
@@ -224,7 +226,7 @@ final class ChatLocalCache: @unchecked Sendable {
         scheduleWrite(key: "__meta__", dir: rootDirectoryURL, fileURL: metaFileURL) { try Self.encoder.encode(meta) }
     }
 
-    func saveThreadAsync(threadId: String, messages: [LunaMausMessage], digests: [String: LunaMausDigest], boardSummary: LunaMausBoardSummary? = nil) {
+    func saveThreadAsync(threadId: String, messages: [LunaMausMessage], digests: [String: LunaMausDigest], boardSummary: LunaMausBoardSummary? = nil, sessionLedger: LunaBoardSessionLedger? = nil) {
         guard !threadId.isEmpty else { return }
         scheduleWrite(key: "thread:\(threadId)", dir: threadsDirectoryURL, fileURL: threadFileURL(for: threadId)) {
             let trimmed = messages.count > 200 ? Array(messages.suffix(200)) : messages
@@ -232,7 +234,7 @@ final class ChatLocalCache: @unchecked Sendable {
             let snap = ThreadSnapshot(
                 threadId: threadId, messages: trimmed,
                 digests: digests.filter { turnIds.contains($0.key) },
-                boardSummary: boardSummary, updatedAt: Date().timeIntervalSince1970
+                boardSummary: boardSummary, sessionLedger: sessionLedger, updatedAt: Date().timeIntervalSince1970
             )
             return try Self.encoder.encode(snap)
         }
