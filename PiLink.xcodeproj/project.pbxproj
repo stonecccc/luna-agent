@@ -204,6 +204,8 @@
 		3230871626591D6029E4465C /* Features/Chat/VideoStudio/VideoStudioInspectSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1ADABF18F0B94AF631F3A5C /* Features/Chat/VideoStudio/VideoStudioInspectSheet.swift */; };
 		7D563A3293A87512A6239A79 /* Features/Chat/VideoStudio/VideoStudioLookbookView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95331D083805BF5925949F3E /* Features/Chat/VideoStudio/VideoStudioLookbookView.swift */; };
 		75B599AE15AEA75CE4348AEB /* Features/Chat/VideoStudio/VideoStudioLookbookView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95331D083805BF5925949F3E /* Features/Chat/VideoStudio/VideoStudioLookbookView.swift */; };
+		C88BFC1CE0D9439B1F25ABD9 /* Features/Chat/VideoStudio/VideoStudioReferenceImageEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A40241559FE869BF28DD9B86 /* Features/Chat/VideoStudio/VideoStudioReferenceImageEditor.swift */; };
+		64E37EFF2C722B7F1A064AF3 /* Features/Chat/VideoStudio/VideoStudioReferenceImageEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A40241559FE869BF28DD9B86 /* Features/Chat/VideoStudio/VideoStudioReferenceImageEditor.swift */; };
 		7EBDAA3CAA77EC22FD83B726 /* Features/Chat/VideoStudio/VideoStudioModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B535D919F4C0CDF7CB40FD10 /* Features/Chat/VideoStudio/VideoStudioModels.swift */; };
 		14693718D2B85DA66CE7FA31 /* Features/Chat/VideoStudio/VideoStudioModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B535D919F4C0CDF7CB40FD10 /* Features/Chat/VideoStudio/VideoStudioModels.swift */; };
 		FC45C28BEDA346110DF054CF /* Features/Chat/VideoStudio/VideoStudioScriptSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = B439CB477A19AD11439C5BA6 /* Features/Chat/VideoStudio/VideoStudioScriptSheets.swift */; };
@@ -565,6 +567,7 @@
 		DF2B548C09E0A3B91DF8F125 /* Features/Chat/VideoStudio/VideoStudioAssetImageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Chat/VideoStudio/VideoStudioAssetImageView.swift"; sourceTree = "<group>"; };
 		E1ADABF18F0B94AF631F3A5C /* Features/Chat/VideoStudio/VideoStudioInspectSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Chat/VideoStudio/VideoStudioInspectSheet.swift"; sourceTree = "<group>"; };
 		95331D083805BF5925949F3E /* Features/Chat/VideoStudio/VideoStudioLookbookView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Chat/VideoStudio/VideoStudioLookbookView.swift"; sourceTree = "<group>"; };
+		A40241559FE869BF28DD9B86 /* Features/Chat/VideoStudio/VideoStudioReferenceImageEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Chat/VideoStudio/VideoStudioReferenceImageEditor.swift"; sourceTree = "<group>"; };
 		B535D919F4C0CDF7CB40FD10 /* Features/Chat/VideoStudio/VideoStudioModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Chat/VideoStudio/VideoStudioModels.swift"; sourceTree = "<group>"; };
 		B439CB477A19AD11439C5BA6 /* Features/Chat/VideoStudio/VideoStudioScriptSheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Chat/VideoStudio/VideoStudioScriptSheets.swift"; sourceTree = "<group>"; };
 		9F5193DF6530A91EC641A474 /* Features/Chat/VideoStudio/VideoStudioStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Chat/VideoStudio/VideoStudioStore.swift"; sourceTree = "<group>"; };
@@ -897,6 +900,7 @@
 				DF2B548C09E0A3B91DF8F125 /* Features/Chat/VideoStudio/VideoStudioAssetImageView.swift */,
 				E1ADABF18F0B94AF631F3A5C /* Features/Chat/VideoStudio/VideoStudioInspectSheet.swift */,
 				95331D083805BF5925949F3E /* Features/Chat/VideoStudio/VideoStudioLookbookView.swift */,
+				A40241559FE869BF28DD9B86 /* Features/Chat/VideoStudio/VideoStudioReferenceImageEditor.swift */,
 				B535D919F4C0CDF7CB40FD10 /* Features/Chat/VideoStudio/VideoStudioModels.swift */,
 				B439CB477A19AD11439C5BA6 /* Features/Chat/VideoStudio/VideoStudioScriptSheets.swift */,
 				9F5193DF6530A91EC641A474 /* Features/Chat/VideoStudio/VideoStudioStore.swift */,
@@ -1333,6 +1337,7 @@
 				69BBBA395A6614A1893C9E18 /* Features/Chat/VideoStudio/VideoStudioAssetImageView.swift in Sources */,
 				CEDE698054B8B0B6F1191DD1 /* Features/Chat/VideoStudio/VideoStudioInspectSheet.swift in Sources */,
 				7D563A3293A87512A6239A79 /* Features/Chat/VideoStudio/VideoStudioLookbookView.swift in Sources */,
+				C88BFC1CE0D9439B1F25ABD9 /* Features/Chat/VideoStudio/VideoStudioReferenceImageEditor.swift in Sources */,
 				7EBDAA3CAA77EC22FD83B726 /* Features/Chat/VideoStudio/VideoStudioModels.swift in Sources */,
 				FC45C28BEDA346110DF054CF /* Features/Chat/VideoStudio/VideoStudioScriptSheets.swift in Sources */,
 				7E396960D5FF2A517AE30254 /* Features/Chat/VideoStudio/VideoStudioStore.swift in Sources */,
@@ -1539,6 +1544,7 @@
 				7E2EC2CB75307B1CDDA1C0D4 /* Features/Chat/VideoStudio/VideoStudioAssetImageView.swift in Sources */,
 				3230871626591D6029E4465C /* Features/Chat/VideoStudio/VideoStudioInspectSheet.swift in Sources */,
 				75B599AE15AEA75CE4348AEB /* Features/Chat/VideoStudio/VideoStudioLookbookView.swift in Sources */,
+				64E37EFF2C722B7F1A064AF3 /* Features/Chat/VideoStudio/VideoStudioReferenceImageEditor.swift in Sources */,
 				14693718D2B85DA66CE7FA31 /* Features/Chat/VideoStudio/VideoStudioModels.swift in Sources */,
 				AC9EEEA42B2FB6B6F9E67375 /* Features/Chat/VideoStudio/VideoStudioScriptSheets.swift in Sources */,
 				B189972B318A9AF37918F000 /* Features/Chat/VideoStudio/VideoStudioStore.swift in Sources */,

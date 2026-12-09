@@ -60,5 +60,15 @@ expect(videoWorkbench.contains("dispatchStudioCommand(") && videoWorkbench.conta
 expect(videoWorkbench.contains("已派发・处理中") && videoWorkbench.contains("查看进度") && videoWorkbench.contains("onBackToChat()"), "派发瞬间切加载态，顶部提示条带「查看进度」直达会话")
 expect(videoWorkbench.contains("没发出去，请检查网络后重试") && videoWorkbench.contains("retryAction"), "接口报错提供大白话提示与一键重试按钮")
 
+print("▶ 6. 定妆/分镜参考图原生多选 + 裁剪旋转 + PencilKit 圈画编辑门禁")
+let refEditor = read("Sources/Features/Chat/VideoStudio/VideoStudioReferenceImageEditor.swift")
+let lookbook = read("Sources/Features/Chat/VideoStudio/VideoStudioLookbookView.swift")
+let inspectSheet = read("Sources/Features/Chat/VideoStudio/VideoStudioInspectSheet.swift")
+expect(refEditor.contains("maxSelectionCount") && refEditor.contains("selectionBehavior: .ordered"), "系统 PhotosPicker 开启多选与编号排序")
+expect(refEditor.contains("fileImporter") && refEditor.contains(".onDrop(of:"), "macOS 支持文件多选与直接拖拽多图")
+expect(refEditor.contains("PKCanvasView") && refEditor.contains("LunaRefCropAspect") && refEditor.contains("quarterTurns"), "原生编辑页支持裁剪缩放旋转与 PencilKit 圈画标注")
+expect(lookbook.contains("LunaReferenceImagePickerStrip") && inspectSheet.contains("LunaReferenceImagePickerStrip"), "定妆与分镜弹窗均接入多图预览条与逐张编辑")
+expect(pbx.contains("VideoStudioReferenceImageEditor.swift"), "VideoStudioReferenceImageEditor.swift 已注册进 Xcode 工程")
+
 print("\nSummary: \(passed) passed, \(failed) failed")
 if failed > 0 { exit(1) }
