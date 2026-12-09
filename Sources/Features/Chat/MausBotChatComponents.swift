@@ -516,6 +516,7 @@ struct LunaChatNewTaskSheet: View {
     @State private var title = ""
     @State private var prompt = ""
     @State private var isCreating = false
+    @State private var createErrorMessage: String? = nil
 
     var body: some View {
         NavigationStack {
@@ -524,7 +525,17 @@ struct LunaChatNewTaskSheet: View {
                     TextField("会话标题（如：排查服务器日志）", text: $title)
                     TextField("第一条指令（可选，填了会立刻发送）", text: $prompt, axis: .vertical).lineLimit(2...5)
                 }
+                if let createErrorMessage {
+                    Section {
+                        Label(createErrorMessage, systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(LunaColors.danger)
+                    }
+                }
             }
+            #if os(macOS)
+            .formStyle(.grouped)
+            #endif
             .navigationTitle("给 \(botDisplayName) 新建会话").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消", action: onCancel) }
@@ -532,9 +543,12 @@ struct LunaChatNewTaskSheet: View {
                     Button(isCreating ? "创建中…" : "创建") {
                         Task {
                             isCreating = true
+                            createErrorMessage = nil
                             let ct = title.trimmingCharacters(in: .whitespacesAndNewlines), cp = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
                             if let tid = await LunaMausBotStore.shared.createTaskAndSend(botId: botId, title: ct.isEmpty ? String(cp.prefix(24)) : ct, text: cp.isEmpty ? ct : cp) {
                                 LunaHaptics.success(); onCreated(tid)
+                            } else {
+                                createErrorMessage = LunaMausBotStore.shared.lastError ?? "没能建好新会话，请检查网络连接后再试一次。"
                             }
                             isCreating = false
                         }
@@ -542,7 +556,7 @@ struct LunaChatNewTaskSheet: View {
                 }
             }
         }
-        .lunaAdaptiveSheetFrame(minWidth: 400, minHeight: 260)
+        .lunaAdaptiveSheetFrame(minWidth: 420, minHeight: 280)
     }
 }
 

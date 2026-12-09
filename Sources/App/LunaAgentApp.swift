@@ -487,12 +487,8 @@ struct LunaRootTabView: View {
                 botDisplayName: target.name,
                 onCreated: { newThreadId in
                     macSidebarNewTaskBot = nil
-                    if maus.isPrimaryBot(target) {
-                        router.selectMacBot(target.id, store: store)
-                        router.openPrimarySession(threadId: newThreadId, store: store)
-                    } else {
-                        router.selectMacBot(target.id, store: store)
-                    }
+                    router.selectMacBot(target.id, store: store)
+                    router.openMacBotSession(botId: target.id, threadId: newThreadId, store: store)
                 },
                 onCancel: { macSidebarNewTaskBot = nil }
             )

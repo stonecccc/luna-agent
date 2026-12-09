@@ -233,6 +233,7 @@ struct MacChatCanvasView: View {
                     emptyWelcomeStage
                 }
                 .defaultScrollAnchor(.center)
+                .id("mac-empty-welcome-\(currentThreadId)")
             } else {
                 conversationScrollView
             }
@@ -571,7 +572,6 @@ struct MacChatCanvasView: View {
                 .padding(.bottom, 16)
                 .frame(maxWidth: .infinity)
             }
-            .id(currentThreadId)
             .modifier(
                 MacScrollFocusObserverModifier(
                     focusState: $focusState,
@@ -600,6 +600,9 @@ struct MacChatCanvasView: View {
 
                 if isInitialHydration && focusState == .followingBottom {
                     pinToBottom(animated: false, withTrailingSettle: true)
+                    DispatchQueue.main.async {
+                        proxy.scrollTo("mac-chat-bottom-anchor", anchor: .bottom)
+                    }
                     return
                 }
 
@@ -635,6 +638,11 @@ struct MacChatCanvasView: View {
                 knownMessageIds = messages.map(\.id)
                 if focusState == .followingBottom {
                     pinToBottom(animated: false, withTrailingSettle: true)
+                    if messages.count <= 6 {
+                        DispatchQueue.main.async {
+                            proxy.scrollTo("mac-chat-bottom-anchor", anchor: .bottom)
+                        }
+                    }
                 }
             }
             .onChange(of: pendingScrollCommand) { _, cmd in
@@ -656,6 +664,7 @@ struct MacChatCanvasView: View {
                 }
             }
         }
+        .id("mac-chat-scroll-\(currentThreadId)")
     }
 
     private func buildMacRowItems(from rows: [LunaInlineWidgetRow]) -> [MacChatRowItem] {
@@ -915,7 +924,10 @@ struct MacChatCanvasView: View {
                     },
                     onCreateNew: {
                         showThreadSwitcher = false
-                        showNewTaskSheet = true
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(80))
+                            showNewTaskSheet = true
+                        }
                     },
                     onInspectHiddenProcess: threadState.hiddenProcessMessages.isEmpty ? nil : {
                         showThreadSwitcher = false

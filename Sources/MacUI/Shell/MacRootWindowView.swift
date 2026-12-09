@@ -179,9 +179,7 @@ struct MacRootWindowView: View {
                 onCreated: { newThreadId in
                     newTaskBot = nil
                     applyDestination(.bot(target.id))
-                    if maus.isPrimaryBot(target) {
-                        router.openPrimarySession(threadId: newThreadId, store: store)
-                    }
+                    router.openMacBotSession(botId: target.id, threadId: newThreadId, store: store)
                 },
                 onCancel: { newTaskBot = nil }
             )
