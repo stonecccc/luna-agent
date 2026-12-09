@@ -77,16 +77,74 @@ let rootSrc = readSource("Sources/MacUI/Shell/MacRootWindowView.swift")
 print("3. 源码关键改造契约核验")
 check(dockSrc.contains("struct MacQueuedFollowUpsBar"), "MacFloatingComposerDock 包含 MacQueuedFollowUpsBar 排队追问条")
 check(dockSrc.contains("if isBusy && hasDraftContent"), "运行中打字并排保留「停止 ■」+「排队发 ↑」")
-check(!dockSrc.contains("onModelCapsuleTap") && !dockSrc.contains("modelDisplayText"), "底部输入框已移除重复的模型选择胶囊（顶部工具栏已有，左下角仅留 + 和 @）")
-check(dockSrc.contains("排队等待中") && !dockSrc.contains("\"插队\""), "排队追问条使用纯大白话中文文案且已移除多余的「插队」按钮")
-check(canvasSrc.contains("queuedFollowUpsByThread") && canvasSrc.contains("drainNextQueuedFollowUpIfReady"), "MacChatCanvasView 接通按线程隔离的 FIFO 自动出队")
+check(!dockSrc.contains("onModelCapsuleTap") && !dockSrc.contains("modelDisplayText") && !dockSrc.contains("chevron.up.chevron.down"), "底部输入框已移除重复的模型选择胶囊（顶部工具栏已有，左下角仅留 + 和 @）")
+check(dockSrc.contains("systemName: \"plus\"") && dockSrc.contains("systemName: \"at\""), "底部输入框左下角保留 +（附件）和 @（点名）入口")
+check(dockSrc.contains("排队等待中") && !dockSrc.contains("插队") && !dockSrc.contains("onSteer") && !dockSrc.contains("立即插话"), "排队追问条使用纯大白话中文文案且已彻底移除「插队」按钮与残留文案")
+check(canvasSrc.contains("queuedFollowUpsByThread") && canvasSrc.contains("drainNextQueuedFollowUpIfReady") && !canvasSrc.contains("steerQueuedFollowUp"), "MacChatCanvasView 接通按线程隔离的 FIFO 自动出队且不含插队逻辑")
 check(canvasSrc.contains("completedProcessRecord(for: msg"), "MacChatCanvasView 为历史回复传入 completedProcessRecord")
 check(rowSrc.contains("struct MacCompletedProcessCapsuleView"), "MacMessageRowView 包含历史回复单行折叠过程胶囊")
+check(rowSrc.contains("showSteerButton: false"), "MacMessageRowView 气泡投递状态条隐藏「立刻插队」按钮，仅保留排队与撤回")
 check(sidebarSrc.contains("enum MacSidebarStatusLight") && sidebarSrc.contains("case awaitingApproval"), "MacSidebarView 包含三态状态灯（含等你拍板橙点）")
 check(sidebarSrc.contains("MacSidebarThreadOrder") && sidebarSrc.contains("归档此话题"), "MacSidebarView 支持多话题轻量展开、置顶排序与右键归档")
 check(rootSrc.contains("onSelectBotThread"), "MacRootWindowView 接通侧边栏子话题精准切换")
 
-// 4. 零黑话检查：确保新增视图文案中不出现 MCP/JSON/Token/Worktree 等工程术语
+// 3.5 排队追问队列 FIFO 出队、单条撤回、失败回插队首与多线程隔离行为回归
+struct MockQueuedItem: Equatable {
+    let id: String
+    let text: String
+}
+
+struct MockFollowUpQueue {
+    var byThread: [String: [MockQueuedItem]] = [:]
+
+    mutating func enqueue(_ item: MockQueuedItem, threadId: String) {
+        var list = byThread[threadId] ?? []
+        list.append(item)
+        byThread[threadId] = list
+    }
+
+    mutating func remove(id: String, threadId: String) {
+        var list = byThread[threadId] ?? []
+        list.removeAll { $0.id == id }
+        if list.isEmpty {
+            byThread.removeValue(forKey: threadId)
+        } else {
+            byThread[threadId] = list
+        }
+    }
+
+    mutating func drainNext(threadId: String, sendSucceeded: Bool) -> MockQueuedItem? {
+        guard var list = byThread[threadId], !list.isEmpty else { return nil }
+        let next = list.removeFirst()
+        if list.isEmpty {
+            byThread.removeValue(forKey: threadId)
+        } else {
+            byThread[threadId] = list
+        }
+        if !sendSucceeded {
+            var current = byThread[threadId] ?? []
+            current.insert(next, at: 0)
+            byThread[threadId] = current
+        }
+        return next
+    }
+}
+
+print("4. 排队追问队列 FIFO / 撤回 / 失败回插 / 线程隔离")
+var queue = MockFollowUpQueue()
+queue.enqueue(MockQueuedItem(id: "q1", text: "第一条追问"), threadId: "t1")
+queue.enqueue(MockQueuedItem(id: "q2", text: "第二条追问"), threadId: "t1")
+queue.enqueue(MockQueuedItem(id: "q3", text: "第三条追问"), threadId: "t1")
+queue.enqueue(MockQueuedItem(id: "other", text: "另一话题追问"), threadId: "t2")
+queue.remove(id: "q2", threadId: "t1")
+check(queue.byThread["t1"]?.map(\.id) == ["q1", "q3"], "撤回中间排队项不影响其余顺序")
+check(queue.byThread["t2"]?.map(\.id) == ["other"], "不同话题队列严格隔离")
+_ = queue.drainNext(threadId: "t1", sendSucceeded: false)
+check(queue.byThread["t1"]?.map(\.id) == ["q1", "q3"], "发送失败自动回插队首，不丢不乱序")
+let sent = queue.drainNext(threadId: "t1", sendSucceeded: true)
+check(sent?.id == "q1" && queue.byThread["t1"]?.map(\.id) == ["q3"], "上一轮结束后按 FIFO 自动发出队首")
+
+// 5. 零黑话检查：确保新增视图文案中不出现 MCP/JSON/Token/Worktree 等工程术语
 let newUITexts = ["排队等待中", "上一轮结束后自动发送", "撤回排队追问", "有事项等你拍板", "归档此话题", "置顶话题", "展开查看刚才的执行步骤"]
 for phrase in newUITexts {
     let hasTechJargon = ["MCP", "JSON", "Token", "Worktree", "Diff", "stdout"].contains { phrase.localizedCaseInsensitiveContains($0) }

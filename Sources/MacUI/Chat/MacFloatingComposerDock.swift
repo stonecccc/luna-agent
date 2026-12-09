@@ -432,7 +432,7 @@ struct MacFloatingComposerDock: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .help(onQueueFollowUp != nil ? "加入排队，上一轮结束后自动发送" : "立即插话发送")
+                .help(onQueueFollowUp != nil ? "加入排队，上一轮结束后自动发送" : "发送消息")
                 .accessibilityLabel("排队发送")
             }
         } else if isBusy && !hasDraftContent {
