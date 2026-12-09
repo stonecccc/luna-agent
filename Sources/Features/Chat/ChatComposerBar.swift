@@ -7,6 +7,9 @@ import UIKit
 #elseif os(macOS)
 import AppKit
 #endif
+#if os(iOS)
+import VisionKit
+#endif
 import UniformTypeIdentifiers
 
 // MARK: - 附件格式化、相机封装、剪贴板与独立状态隔离输入栏
@@ -164,6 +167,7 @@ struct LunaChatComposerBar: View {
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var showPhotoPicker = false
     @State private var showCameraPicker = false
+    @State private var showDocumentScanner = false
     @State private var showFileImporter = false
     @State private var isUploading = false
     @State private var isPreparingAttachment = false
@@ -268,6 +272,9 @@ struct LunaChatComposerBar: View {
                     Button { showPhotoPicker = true } label: { Label("从相册选照片或视频", systemImage: "photo.on.rectangle.angled") }
                     #if !os(macOS)
                     Button { showCameraPicker = true } label: { Label("拍照发送", systemImage: "camera") }
+                    if VNDocumentCameraViewController.isSupported {
+                        Button { showDocumentScanner = true } label: { Label("扫描文档", systemImage: "doc.viewfinder") }
+                    }
                     #endif
                     Button { showFileImporter = true } label: { Label("选择文件或视频", systemImage: "paperclip") }
                 } label: {
@@ -484,6 +491,30 @@ struct LunaChatComposerBar: View {
                 }
             }
         }
+        #if os(iOS)
+        .sheet(isPresented: $showDocumentScanner) {
+            LunaChatDocumentScannerView { scannedImages in
+                Task { @MainActor in
+                    isPreparingAttachment = true
+                    defer { isPreparingAttachment = false }
+                    var added = false
+                    for (idx, img) in scannedImages.enumerated() {
+                        guard pendingImages.count < 6 else { break }
+                        let fname = "scan-\(Int(Date().timeIntervalSince1970))-\(idx + 1).jpg"
+                        if let p = await LunaPendingChatImage.fromImageAsync(img, filename: fname) {
+                            pendingImages.append(p)
+                            added = true
+                        }
+                    }
+                    if added {
+                        LunaHaptics.success()
+                        composerFocused = true
+                    }
+                }
+            }
+            .ignoresSafeArea()
+        }
+        #endif
         .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.item, .movie, .mpeg4Movie, .quickTimeMovie, .video], allowsMultipleSelection: true) { result in
             if case .success(let urls) = result, !urls.isEmpty {
                 Task {
@@ -693,3 +724,42 @@ struct LunaOutboundStatusBadgeView: View {
         }
     }
 }
+
+#if os(iOS)
+private struct LunaChatDocumentScannerView: UIViewControllerRepresentable {
+    let onScanCompleted: ([UIImage]) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    func makeUIViewController(context: Context) -> VNDocumentCameraViewController {
+        let controller = VNDocumentCameraViewController()
+        controller.delegate = context.coordinator
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: VNDocumentCameraViewController, context: Context) {}
+
+    final class Coordinator: NSObject, VNDocumentCameraViewControllerDelegate {
+        let parent: LunaChatDocumentScannerView
+        init(parent: LunaChatDocumentScannerView) { self.parent = parent }
+
+        func documentCameraViewController(_ controller: VNDocumentCameraViewController, didFinishWith scan: VNDocumentCameraScan) {
+            var images: [UIImage] = []
+            for idx in 0..<scan.pageCount {
+                images.append(scan.imageOfPage(at: idx))
+            }
+            parent.onScanCompleted(images)
+            parent.dismiss()
+        }
+
+        func documentCameraViewControllerDidCancel(_ controller: VNDocumentCameraViewController) {
+            parent.dismiss()
+        }
+
+        func documentCameraViewController(_ controller: VNDocumentCameraViewController, didFailWithError error: Error) {
+            parent.dismiss()
+        }
+    }
+}
+#endif

@@ -8,6 +8,9 @@ import SwiftUI
 #if canImport(UIKit)
 import UIKit
 #endif
+#if os(iOS)
+import VisionKit
+#endif
 import UniformTypeIdentifiers
 
 
@@ -611,6 +614,7 @@ private struct LunaIOSZoomableImageCanvas: UIViewRepresentable {
         context.coordinator.scrollView = scrollView
         context.coordinator.imageView = imageView
         context.coordinator.lastResetToken = resetZoomToken
+        context.coordinator.attachLiveTextIfSupported(to: imageView, image: image)
 
         let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleDoubleTap(_:)))
         doubleTap.numberOfTapsRequired = 2
@@ -637,6 +641,7 @@ private struct LunaIOSZoomableImageCanvas: UIViewRepresentable {
 
         if scrollView.imageView?.image !== image {
             scrollView.updateImagePreservingViewport(image)
+            context.coordinator.analyzeLiveTextIfSupported(image: image)
         }
 
         if context.coordinator.lastResetToken != resetZoomToken {
@@ -728,6 +733,34 @@ private struct LunaIOSZoomableImageCanvas: UIViewRepresentable {
         weak var imageView: UIImageView?
         weak var dismissPan: UIPanGestureRecognizer?
         var lastResetToken: Int = 0
+        private var liveTextInteraction: ImageAnalysisInteraction?
+        private var liveTextAnalyzer: ImageAnalyzer?
+        private var liveTextTask: Task<Void, Never>?
+
+        @MainActor
+        func attachLiveTextIfSupported(to imageView: UIImageView, image: UIImage) {
+            guard ImageAnalyzer.isSupported else { return }
+            let interaction = ImageAnalysisInteraction()
+            interaction.preferredInteractionTypes = [.textSelection, .dataDetectors]
+            imageView.addInteraction(interaction)
+            liveTextInteraction = interaction
+            liveTextAnalyzer = ImageAnalyzer()
+            analyzeLiveTextIfSupported(image: image)
+        }
+
+        @MainActor
+        func analyzeLiveTextIfSupported(image: UIImage) {
+            guard ImageAnalyzer.isSupported,
+                  let interaction = liveTextInteraction,
+                  let analyzer = liveTextAnalyzer else { return }
+            liveTextTask?.cancel()
+            liveTextTask = Task { @MainActor in
+                let config = ImageAnalyzer.Configuration([.text, .machineReadableCode])
+                if let analysis = try? await analyzer.analyze(image, configuration: config), !Task.isCancelled {
+                    interaction.analysis = analysis
+                }
+            }
+        }
         var onZoomChanged: (CGFloat) -> Void
         var onSingleTap: () -> Void
         var onDismissDragChanged: (CGFloat) -> Void

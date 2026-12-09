@@ -99,11 +99,16 @@ final class LunaNotificationManager: NSObject, @unchecked Sendable {
     nonisolated static let errorCategoryIdentifier = "LUNA_ERROR_ACTION"
     nonisolated static let actionFixIdentifier = "LUNA_ACTION_FIX"
     nonisolated static let actionInvestigateIdentifier = "LUNA_ACTION_INVESTIGATE"
+    nonisolated static let decisionCategoryIdentifier = "LUNA_DECISION_ACTION"
+    nonisolated static let actionDecisionApproveIdentifier = "LUNA_DECISION_APPROVE"
+    nonisolated static let actionDecisionPauseIdentifier = "LUNA_DECISION_PAUSE"
+    nonisolated static let actionDecisionReplyIdentifier = "LUNA_DECISION_REPLY"
 
     var authorizationStatus: UNAuthorizationStatus = .notDetermined
     var activeCompletionBanner: LunaTaskCompletionBannerItem? = nil
 
     var onErrorQuickAction: ((_ action: String, _ kind: String, _ targetId: String, _ title: String, _ body: String) async -> String)?
+    var onDecisionQuickAction: ((_ action: String, _ replyText: String?, _ botId: String, _ threadId: String) async -> Bool)?
     var onOpenTaskNotification: ((_ botId: String, _ threadId: String, _ isPrimary: Bool) -> Void)?
 
     private var hasRequestedAuthThisSession = false
@@ -115,20 +120,44 @@ final class LunaNotificationManager: NSObject, @unchecked Sendable {
         super.init()
         let center = UNUserNotificationCenter.current()
         center.delegate = self
-        center.setNotificationCategories([UNNotificationCategory(
-            identifier: Self.errorCategoryIdentifier,
-            actions: [
-                UNNotificationAction(identifier: Self.actionFixIdentifier, title: "一键修复", options: []),
-                UNNotificationAction(identifier: Self.actionInvestigateIdentifier, title: "探明原因", options: [])
-            ],
-            intentIdentifiers: [], options: []
-        )])
+        center.setNotificationCategories([
+            UNNotificationCategory(
+                identifier: Self.errorCategoryIdentifier,
+                actions: [
+                    UNNotificationAction(identifier: Self.actionFixIdentifier, title: "一键修复", options: []),
+                    UNNotificationAction(identifier: Self.actionInvestigateIdentifier, title: "探明原因", options: [])
+                ],
+                intentIdentifiers: [], options: []
+            ),
+            UNNotificationCategory(
+                identifier: Self.decisionCategoryIdentifier,
+                actions: [
+                    UNNotificationAction(identifier: Self.actionDecisionApproveIdentifier, title: "按推荐执行", options: []),
+                    UNNotificationAction(identifier: Self.actionDecisionPauseIdentifier, title: "先暂停", options: []),
+                    UNTextInputNotificationAction(
+                        identifier: Self.actionDecisionReplyIdentifier,
+                        title: "直接回复…",
+                        options: [],
+                        textInputButtonTitle: "发送",
+                        textInputPlaceholder: "输入你的指示…"
+                    )
+                ],
+                intentIdentifiers: [], options: []
+            )
+        ])
         Task { await refreshAuthorizationStatus() }
     }
 
     func handleErrorQuickAction(action: String, kind: String, targetId: String, title: String, body: String) async -> String {
         if let handler = onErrorQuickAction { return await handler(action, kind, targetId, title, body) }
         return "手机端尚未就绪，请打开 Luna Agent 后重试"
+    }
+
+    func handleDecisionQuickAction(action: String, replyText: String?, botId: String, threadId: String) async -> Bool {
+        if let handler = onDecisionQuickAction {
+            return await handler(action, replyText, botId, threadId)
+        }
+        return false
     }
 
     func refreshAuthorizationStatus() async {
@@ -334,6 +363,9 @@ final class LunaNotificationManager: NSObject, @unchecked Sendable {
             }
             content.body = formatted.body
             content.sound = .default
+            if outcome == .needsInput {
+                content.categoryIdentifier = Self.decisionCategoryIdentifier
+            }
             content.userInfo = [
                 Self.userInfoKindKey: "task_transition", Self.userInfoTaskBotIdKey: botId,
                 Self.userInfoTaskThreadIdKey: threadId, Self.userInfoTaskIsPrimaryKey: isPrimary
@@ -357,6 +389,25 @@ extension LunaNotificationManager: UNUserNotificationCenterDelegate {
                 targetId: (info[Self.userInfoTargetIdKey] as? String) ?? "",
                 title: (info[Self.userInfoTitleKey] as? String) ?? response.notification.request.content.title,
                 body: (info[Self.userInfoBodyKey] as? String) ?? response.notification.request.content.body
+            )
+            return
+        }
+        if actionId == Self.actionDecisionApproveIdentifier || actionId == Self.actionDecisionPauseIdentifier || actionId == Self.actionDecisionReplyIdentifier {
+            let botId = (info[Self.userInfoTaskBotIdKey] as? String) ?? ""
+            let threadId = (info[Self.userInfoTaskThreadIdKey] as? String) ?? ""
+            let replyText = (response as? UNTextInputNotificationResponse)?.userText
+            let decisionKind: String = {
+                switch actionId {
+                case Self.actionDecisionApproveIdentifier: return "approve"
+                case Self.actionDecisionPauseIdentifier: return "pause"
+                default: return "reply"
+                }
+            }()
+            _ = await LunaNotificationManager.shared.handleDecisionQuickAction(
+                action: decisionKind,
+                replyText: replyText,
+                botId: botId,
+                threadId: threadId
             )
             return
         }
