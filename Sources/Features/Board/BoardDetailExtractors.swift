@@ -528,6 +528,8 @@ struct LunaBoardTrackedPlanStep: Identifiable, Codable, Hashable, Sendable {
     var isDone: Bool
     var isRemoved: Bool
     var previousTitle: String?
+    /// 完整标题演变历史（按时间从最早到最新只追加不擦除，向后兼容老缓存可选字段）
+    var titleHistory: [String]?
     var changeKind: LunaBoardPlanChangeKind?
     var revisionCount: Int
     var updatedAt: Date?
@@ -538,6 +540,7 @@ struct LunaBoardTrackedPlanStep: Identifiable, Codable, Hashable, Sendable {
         isDone: Bool,
         isRemoved: Bool = false,
         previousTitle: String? = nil,
+        titleHistory: [String]? = nil,
         changeKind: LunaBoardPlanChangeKind? = nil,
         revisionCount: Int = 0,
         updatedAt: Date? = nil
@@ -547,6 +550,7 @@ struct LunaBoardTrackedPlanStep: Identifiable, Codable, Hashable, Sendable {
         self.isDone = isDone
         self.isRemoved = isRemoved
         self.previousTitle = previousTitle
+        self.titleHistory = titleHistory
         self.changeKind = changeKind
         self.revisionCount = revisionCount
         self.updatedAt = updatedAt
@@ -559,9 +563,24 @@ struct LunaBoardTrackedPlanStep: Identifiable, Codable, Hashable, Sendable {
         isDone = try c.decodeIfPresent(Bool.self, forKey: .isDone) ?? false
         isRemoved = try c.decodeIfPresent(Bool.self, forKey: .isRemoved) ?? false
         previousTitle = try c.decodeIfPresent(String.self, forKey: .previousTitle)
+        titleHistory = try c.decodeIfPresent([String].self, forKey: .titleHistory)
         changeKind = try c.decodeIfPresent(LunaBoardPlanChangeKind.self, forKey: .changeKind)
         revisionCount = try c.decodeIfPresent(Int.self, forKey: .revisionCount) ?? 0
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt)
+    }
+
+    /// 汇总该步骤全部历史旧标题（从最早到最近，自动兼容仅有 previousTitle 的老缓存）
+    var fullPreviousTitles: [String] {
+        var list: [String] = []
+        if let history = titleHistory {
+            for item in history where !item.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && item != title {
+                if !list.contains(item) { list.append(item) }
+            }
+        }
+        if let prev = previousTitle, !prev.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, prev != title {
+            if !list.contains(prev) { list.append(prev) }
+        }
+        return list
     }
 }
 
@@ -806,9 +825,9 @@ public struct LunaBoardSessionLedger: Codable, Hashable, Sendable {
 // MARK: - 会话任务增量合并与改动留痕引擎
 
 enum LunaBoardSessionHistoryMerger {
-    private static let maxPersistedRounds = 24
-    private static let maxPlanRevisionsPerRound = 40
-    private static let maxDeliverableRevisionsPerRound = 12
+    private static let maxPersistedRounds = 60
+    private static let maxPlanRevisionsPerRound = 200
+    private static let maxDeliverableRevisionsPerRound = 50
 
     private static func normalizedKey(_ text: String) -> String {
         text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -896,6 +915,14 @@ enum LunaBoardSessionHistoryMerger {
                 let statusChanged = updated.isDone != newStep.isDone
                 if titleChanged {
                     let oldTitle = updated.title
+                    var history = updated.titleHistory ?? []
+                    if let prev = updated.previousTitle, !prev.isEmpty, !history.contains(prev) {
+                        history.append(prev)
+                    }
+                    if !oldTitle.isEmpty, !history.contains(oldTitle) {
+                        history.append(oldTitle)
+                    }
+                    updated.titleHistory = history
                     updated.previousTitle = oldTitle
                     updated.title = newStep.title
                     updated.isDone = newStep.isDone

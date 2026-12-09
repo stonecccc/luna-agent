@@ -80,8 +80,8 @@ expect(
 
 expect(
     detailView.contains("历史任务记录")
-        && detailView.contains("改动记录")
-        && detailView.contains("previousTitle")
+        && (detailView.contains("计划变更过程") || detailView.contains("改动记录"))
+        && (detailView.contains("fullPreviousTitles") || detailView.contains("previousTitle"))
         && detailView.contains("isRemoved")
         && detailView.contains("previousDeliverables"),
     "06-iOS BoardDetailView 已支持历史轮次折叠展开、计划修订对比、移除删除线与交付历史版本"
@@ -89,8 +89,8 @@ expect(
 
 expect(
     macPanel.contains("历史任务记录")
-        && macPanel.contains("改动记录")
-        && macPanel.contains("previousTitle")
+        && (macPanel.contains("计划变更过程") || macPanel.contains("改动记录"))
+        && (macPanel.contains("fullPreviousTitles") || macPanel.contains("previousTitle"))
         && macPanel.contains("isRemoved")
         && macPanel.contains("previousDeliverables"),
     "07-macOS MacBoardTaskDetailPanel 已同步支持历史轮次折叠展开、计划修订对比与交付历史版本"

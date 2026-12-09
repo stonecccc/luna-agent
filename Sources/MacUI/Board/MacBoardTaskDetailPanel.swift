@@ -24,9 +24,9 @@ struct MacBoardTaskDetailPanel: View {
     @State private var hasUserToggledThinking = false
     @State private var isShowingAllThinkingHistory = false
     @State private var isShowingAllPlanSteps = false
-    @State private var isPlanRevisionsExpanded = false
+    @State private var isPlanRevisionsExpanded = true
     @State private var isDeliverableDetailExpanded = false
-    @State private var isDeliverableRevisionsExpanded = false
+    @State private var isDeliverableRevisionsExpanded = true
     @State private var expandedThinkingIds: Set<String> = []
     @State private var expandedHistoricalRoundIds: Set<String> = []
     @State private var sendErrorNotice: String? = nil
@@ -60,7 +60,7 @@ struct MacBoardTaskDetailPanel: View {
         self.onDeleteOrHide = onDeleteOrHide
         self.onDrilldownItem = onDrilldownItem
         self._currentColumn = State(initialValue: item.column)
-        self._isThinkingSectionExpanded = State(initialValue: item.isWorking)
+        self._isThinkingSectionExpanded = State(initialValue: true)
         self._derivedSnapshot = State(initialValue: .placeholder(isWorking: item.isWorking, column: item.column, title: item.title))
     }
 
@@ -243,10 +243,9 @@ struct MacBoardTaskDetailPanel: View {
         }
         .onChange(of: isWorking) { _, busy in
             workingStartedAt = busy ? (workingStartedAt ?? Date()) : nil
-            if !hasUserToggledThinking {
+            if busy && !hasUserToggledThinking {
                 withAnimation(.easeOut(duration: 0.18)) {
-                    isThinkingSectionExpanded = busy
-                    isShowingAllThinkingHistory = false
+                    isThinkingSectionExpanded = true
                 }
             }
         }
@@ -458,7 +457,7 @@ struct MacBoardTaskDetailPanel: View {
                 Image(systemName: "quote.opening")
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(Color.accentColor)
-                Text("任务指令")
+                Text("任务原文")
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(MacNativeColors.label)
                 Spacer()
@@ -620,7 +619,7 @@ struct MacBoardTaskDetailPanel: View {
                                         macPlanChangeBadge(kind)
                                     }
                                 }
-                                if let prev = step.previousTitle, !prev.isEmpty, prev != step.title {
+                                ForEach(Array(step.fullPreviousTitles.enumerated()), id: \.offset) { _, prev in
                                     Text("原：\(LunaBoardInlineTextRenderer.plainText(for: prev))")
                                         .font(.system(size: 11.5))
                                         .foregroundStyle(MacNativeColors.tertiaryLabel)
@@ -656,7 +655,7 @@ struct MacBoardTaskDetailPanel: View {
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "clock.arrow.circlepath").font(.system(size: 11))
-                            Text(isPlanRevisionsExpanded ? "收起改动记录" : "改动记录（\(planRevisions.count) 处）")
+                            Text(isPlanRevisionsExpanded ? "计划变更过程（\(planRevisions.count) 处）" : "展开计划变更过程（\(planRevisions.count) 处）")
                                 .font(.system(size: 12, weight: .medium))
                             Image(systemName: isPlanRevisionsExpanded ? "chevron.up" : "chevron.down")
                                 .font(.system(size: 10.5, weight: .semibold))
@@ -667,7 +666,7 @@ struct MacBoardTaskDetailPanel: View {
 
                     if isPlanRevisionsExpanded {
                         VStack(alignment: .leading, spacing: 5) {
-                            ForEach(planRevisions.reversed()) { rev in
+                            ForEach(planRevisions) { rev in
                                 HStack(alignment: .top, spacing: 6) {
                                     macPlanChangeBadge(rev.kind)
                                     Text(rev.summary)
@@ -1023,6 +1022,15 @@ struct MacBoardTaskDetailPanel: View {
 
                     if isExpanded {
                         VStack(alignment: .leading, spacing: 8) {
+                            if let instr = round.userInstruction, !instr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("原文").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(MacNativeColors.secondaryLabel)
+                                    Text(LunaBoardInlineTextRenderer.plainText(for: instr))
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(MacNativeColors.label)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
                             if !round.planSteps.isEmpty {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text("计划").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(MacNativeColors.secondaryLabel)
@@ -1040,13 +1048,29 @@ struct MacBoardTaskDetailPanel: View {
                                                     macPlanChangeBadge(kind)
                                                 }
                                             }
-                                            if let prev = step.previousTitle, !prev.isEmpty, prev != step.title {
+                                            ForEach(Array(step.fullPreviousTitles.enumerated()), id: \.offset) { _, prev in
                                                 Text("原：\(LunaBoardInlineTextRenderer.plainText(for: prev))")
                                                     .font(.system(size: 11))
                                                     .foregroundStyle(MacNativeColors.tertiaryLabel)
                                                     .strikethrough(true, color: MacNativeColors.tertiaryLabel)
                                                     .padding(.leading, 16)
                                             }
+                                        }
+                                    }
+                                }
+                            }
+                            if !round.planRevisions.isEmpty {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("计划变更过程（\(round.planRevisions.count) 处）")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(MacNativeColors.secondaryLabel)
+                                    ForEach(round.planRevisions) { rev in
+                                        HStack(alignment: .top, spacing: 5) {
+                                            macPlanChangeBadge(rev.kind)
+                                            Text(rev.summary)
+                                                .font(.system(size: 11.5))
+                                                .foregroundStyle(MacNativeColors.secondaryLabel)
+                                                .fixedSize(horizontal: false, vertical: true)
                                         }
                                     }
                                 }
