@@ -152,19 +152,37 @@ codesign --force --options runtime "${CODESIGN_TIMESTAMP_FLAGS[@]}" \
 echo "[6/7] Verifying signature, non-sandbox entitlements, and Hardened Runtime Node subprocess..."
 codesign --verify --deep --strict --verbose=2 "$STAGED_APP"
 
-APP_ENT="$(codesign -d --entitlements - --xml "$STAGED_APP" 2>&1)"
-if echo "$APP_ENT" | grep -A1 "com.apple.security.app-sandbox" | grep -q "<true/>"; then
-  echo "ERROR: Direct macOS app still has app-sandbox=true!" >&2
-  exit 1
-fi
+APP_ENT="$(codesign -d --entitlements - --xml "$STAGED_APP" 2>/dev/null)"
+python3 - "$APP_ENT" <<'PY'
+import plistlib, sys
+data = sys.argv[1].encode("utf-8")
+start = data.find(b"<?xml")
+if start < 0:
+    raise SystemExit("ERROR: Failed to extract XML entitlements from Direct macOS app")
+ent = plistlib.loads(data[start:])
+if ent.get("com.apple.security.app-sandbox") is True:
+    raise SystemExit("ERROR: Direct macOS app still has com.apple.security.app-sandbox=true!")
+print("  App entitlements verified: app-sandbox =", ent.get("com.apple.security.app-sandbox", False))
+PY
 
-NODE_ENT="$(codesign -d --entitlements - --xml "$EMBEDDED_NODE_DIR/bin/node" 2>&1)"
-for req in "com.apple.security.cs.allow-jit" "com.apple.security.cs.allow-unsigned-executable-memory" "com.apple.security.cs.disable-library-validation"; do
-  if ! echo "$NODE_ENT" | grep -q "$req"; then
-    echo "ERROR: Embedded node binary missing required Hardened Runtime entitlement: $req" >&2
-    exit 1
-  fi
-done
+NODE_ENT="$(codesign -d --entitlements - --xml "$EMBEDDED_NODE_DIR/bin/node" 2>/dev/null)"
+python3 - "$NODE_ENT" <<'PY'
+import plistlib, sys
+data = sys.argv[1].encode("utf-8")
+start = data.find(b"<?xml")
+if start < 0:
+    raise SystemExit("ERROR: Failed to extract XML entitlements from embedded node binary")
+ent = plistlib.loads(data[start:])
+required = [
+    "com.apple.security.cs.allow-jit",
+    "com.apple.security.cs.allow-unsigned-executable-memory",
+    "com.apple.security.cs.disable-library-validation",
+]
+for key in required:
+    if ent.get(key) is not True:
+        raise SystemExit(f"ERROR: Embedded node binary missing required Hardened Runtime entitlement: {key}")
+print("  Node entitlements verified:", ", ".join(required))
+PY
 
 NODE_PROBE_JSON="$(PATH="/usr/bin:/bin:/usr/sbin:/sbin" "$EMBEDDED_NODE_DIR/bin/node" -e "const s=require('node:sqlite'); const db=new s.DatabaseSync(':memory:'); db.exec('CREATE TABLE t(x INT); INSERT INTO t VALUES (42);'); const row=db.prepare('SELECT x FROM t').get(); console.log(JSON.stringify({version:process.version, sqliteValue:row.x}));")"
 echo "  Embedded Node subprocess check: $NODE_PROBE_JSON"
