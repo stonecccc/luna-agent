@@ -59,15 +59,40 @@ public struct LunaTaskNetworkCollabContext: Sendable {
     public var flowStages: [LunaCollabFlowStageDTO]
     public var handoffs: [LunaCollabHandoffDTO]
     public var artifacts: [LunaCollabArtifactItem]
+    public var collabDir: String?
+    public var summaryText: String?
+    public var blockerReason: String?
+    public var members: [LunaCollabMemberDTO]
+
+    public var hasBlackboard: Bool {
+        if let dir = collabDir?.trimmingCharacters(in: .whitespacesAndNewlines), !dir.isEmpty {
+            return true
+        }
+        if !artifacts.isEmpty {
+            return true
+        }
+        if let summary = summaryText?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
+            return true
+        }
+        return false
+    }
 
     public init(
         flowStages: [LunaCollabFlowStageDTO] = [],
         handoffs: [LunaCollabHandoffDTO] = [],
-        artifacts: [LunaCollabArtifactItem] = []
+        artifacts: [LunaCollabArtifactItem] = [],
+        collabDir: String? = nil,
+        summaryText: String? = nil,
+        blockerReason: String? = nil,
+        members: [LunaCollabMemberDTO] = []
     ) {
         self.flowStages = flowStages
         self.handoffs = handoffs
         self.artifacts = artifacts
+        self.collabDir = collabDir
+        self.summaryText = summaryText
+        self.blockerReason = blockerReason
+        self.members = members
     }
 }
 

@@ -242,7 +242,19 @@ struct LunaMindmapTreeView: View {
                                 .foregroundStyle(isUrgent ? LunaColors.danger : LunaColors.warning)
                         }
 
-                        if task.artifactCount > 0 {
+                        if task.hasBlackboard {
+                            Spacer(minLength: 4)
+                            HStack(spacing: 4) {
+                                Image(systemName: "rectangle.and.text.magnifyingglass")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                Text(task.blackboardDocCount > 0 ? "协同黑板 · \(task.blackboardDocCount)份" : "协同黑板")
+                                    .font(.system(size: 11, weight: .semibold))
+                            }
+                            .foregroundStyle(LunaColors.accent)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(LunaColors.accent.opacity(0.12), in: Capsule())
+                        } else if task.artifactCount > 0 {
                             Spacer(minLength: 4)
                             Label("\(task.artifactCount)", systemImage: "doc.text")
                                 .font(.system(size: 11.5, weight: .medium))
@@ -404,6 +416,7 @@ struct LunaMindmapTreeView: View {
         switch kind {
         case .blocked: return LunaColors.danger
         case .inProgress: return LunaColors.accent
+        case .blackboard: return Color.indigo
         case .issues: return LunaColors.warning
         case .completed: return LunaColors.success
         case .project: return LunaColors.accent
@@ -461,9 +474,14 @@ private struct TreeBranchConnector: View {
 struct LunaMindmapSideDetailDrawer: View {
     let task: LunaMindmapTaskNode
     let artifacts: [LunaCollabArtifactItem]
+    var isLoadingBlackboard: Bool = false
+    var openingArtifactId: String? = nil
+    var artifactErrorMessage: String? = nil
+    var onPreviewArtifact: ((LunaCollabArtifactItem) -> Void)? = nil
+    var onRetryPreviewArtifact: (() -> Void)? = nil
     let onClose: () -> Void
-    let onJumpToConversation: () -> Void
-    let onOpenFullDetail: () -> Void
+    var onJumpToConversation: (() -> Void)? = nil
+    var onOpenFullDetail: (() -> Void)? = nil
     let onResumeGroup: (() -> Void)?
 
     private var statusAccent: Color {
@@ -550,8 +568,158 @@ struct LunaMindmapSideDetailDrawer: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
-                    // 多专员分支现状
-                    if task.isMultiBotCollab && task.leaves.count >= 2 {
+                    // 团队协同黑板（有黑板数据时展示，无数据时静默隐藏）
+                    if task.hasBlackboard || !artifacts.isEmpty || isLoadingBlackboard {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "rectangle.and.text.magnifyingglass")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(LunaColors.accent)
+                                Text("团队协同黑板")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(LunaColors.primaryText)
+                                Spacer()
+                                if isLoadingBlackboard {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                } else if !artifacts.isEmpty {
+                                    Text("\(artifacts.count) 份报告")
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(LunaColors.secondaryText)
+                                }
+                            }
+
+                            if let bbSummary = task.blackboardSummary,
+                               !bbSummary.isEmpty,
+                               bbSummary != task.plainSummary {
+                                Text(bbSummary)
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(LunaColors.secondaryText)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+
+                            // 专员分工状态
+                            if !task.blackboardMembers.isEmpty {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text("专员分工")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(LunaColors.tertiaryText)
+                                    ForEach(task.blackboardMembers.prefix(8)) { member in
+                                        HStack(alignment: .top, spacing: 8) {
+                                            Text(member.botInitial)
+                                                .font(.system(size: 10, weight: .bold))
+                                                .foregroundStyle(.white)
+                                                .frame(width: 20, height: 20)
+                                                .background(memberStatusColor(member.status), in: Circle())
+                                                .padding(.top, 1)
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                HStack(spacing: 6) {
+                                                    Text(member.botName)
+                                                        .font(.system(size: 12.5, weight: .semibold))
+                                                        .foregroundStyle(LunaColors.primaryText)
+                                                    Text(member.statusLabel)
+                                                        .font(.system(size: 10.5, weight: .semibold))
+                                                        .foregroundStyle(memberStatusColor(member.status))
+                                                        .padding(.horizontal, 6)
+                                                        .padding(.vertical, 1.5)
+                                                        .background(memberStatusColor(member.status).opacity(0.13), in: Capsule())
+                                                }
+                                                Text(member.summary)
+                                                    .font(.system(size: 12))
+                                                    .foregroundStyle(LunaColors.secondaryText)
+                                                    .lineLimit(2)
+                                                    .fixedSize(horizontal: false, vertical: true)
+                                            }
+                                            Spacer(minLength: 0)
+                                        }
+                                    }
+                                }
+                            }
+
+                            if let err = artifactErrorMessage, !err.isEmpty {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(LunaColors.warning)
+                                    Text(err)
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(LunaColors.primaryText)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Spacer(minLength: 4)
+                                    if let onRetryPreviewArtifact {
+                                        Button("重试") {
+                                            onRetryPreviewArtifact()
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
+                                    }
+                                }
+                                .padding(8)
+                                .background(LunaColors.cardBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+
+                            // 黑板报告文档列表（一键原生 Markdown 预览）
+                            if !artifacts.isEmpty {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text("黑板报告与交付物")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(LunaColors.tertiaryText)
+                                    ForEach(artifacts.prefix(8)) { art in
+                                        let isOpening = openingArtifactId == art.id
+                                        Button {
+                                            if let onPreviewArtifact {
+                                                onPreviewArtifact(art)
+                                            } else {
+                                                onOpenFullDetail?()
+                                            }
+                                        } label: {
+                                            HStack(spacing: 8) {
+                                                Image(systemName: art.isImageLike ? "photo" : "doc.text.fill")
+                                                    .font(.system(size: 13))
+                                                    .foregroundStyle(LunaColors.accent)
+                                                VStack(alignment: .leading, spacing: 2) {
+                                                    Text(art.resolvedTitle)
+                                                        .font(.system(size: 13, weight: .medium))
+                                                        .foregroundStyle(LunaColors.primaryText)
+                                                        .lineLimit(1)
+                                                    HStack(spacing: 4) {
+                                                        if let bot = art.botName, !bot.isEmpty {
+                                                            Text(bot)
+                                                            Text("·")
+                                                        }
+                                                        Text(art.sourceLabel)
+                                                    }
+                                                    .font(.system(size: 11))
+                                                    .foregroundStyle(LunaColors.secondaryText)
+                                                    .lineLimit(1)
+                                                }
+                                                Spacer()
+                                                if isOpening {
+                                                    ProgressView()
+                                                        .controlSize(.small)
+                                                } else {
+                                                    Text("预览")
+                                                        .font(.system(size: 11.5, weight: .semibold))
+                                                        .foregroundStyle(LunaColors.accent)
+                                                    Image(systemName: "chevron.right")
+                                                        .font(.system(size: 10.5))
+                                                        .foregroundStyle(LunaColors.tertiaryText)
+                                                }
+                                            }
+                                            .padding(9)
+                                            .background(LunaColors.cardBackground, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                        }
+                                        .buttonStyle(.plain)
+                                        .disabled(openingArtifactId != nil)
+                                    }
+                                }
+                            }
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    } else if task.isMultiBotCollab && task.leaves.count >= 2 {
+                        // 无黑板数据时的旧版多专员分支现状（100% 向后兼容）
                         VStack(alignment: .leading, spacing: 8) {
                             Text("协作专员进展")
                                 .font(.system(size: 12.5, weight: .semibold))
@@ -573,83 +741,66 @@ struct LunaMindmapSideDetailDrawer: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
-
-                    // 交付物
-                    if !artifacts.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("交付物（\(artifacts.count)）")
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundStyle(LunaColors.secondaryText)
-                            ForEach(artifacts.prefix(5)) { art in
-                                Button {
-                                    onOpenFullDetail()
-                                } label: {
-                                    HStack(spacing: 8) {
-                                        Image(systemName: art.isImageLike ? "photo" : "doc.text")
-                                            .font(.system(size: 13))
-                                            .foregroundStyle(LunaColors.accent)
-                                        Text(art.resolvedTitle)
-                                            .font(.system(size: 13, weight: .medium))
-                                            .foregroundStyle(LunaColors.primaryText)
-                                            .lineLimit(1)
-                                        Spacer()
-                                        Image(systemName: "chevron.right")
-                                            .font(.system(size: 11))
-                                            .foregroundStyle(LunaColors.tertiaryText)
-                                    }
-                                    .padding(9)
-                                    .background(LunaColors.cardBackground, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    }
                 }
                 .padding(16)
             }
 
-            Divider()
+            // 底部主操作区（严格 ≤ 2 主按钮 + 可选续跑；纯黑板节点无对应会话时自动收起）
+            if onJumpToConversation != nil || onOpenFullDetail != nil || (task.isInterrupted && onResumeGroup != nil) {
+                Divider()
 
-            // 底部主操作区（严格 ≤ 2 主按钮 + 可选续跑）
-            VStack(spacing: 8) {
-                Button {
-                    onJumpToConversation()
-                } label: {
-                    Label("进入对应会话", systemImage: "bubble.left.and.bubble.right.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                }
-                .buttonStyle(.borderedProminent)
-
-                Button {
-                    onOpenFullDetail()
-                } label: {
-                    Label("查看完整详情与成果", systemImage: "doc.text.magnifyingglass")
-                        .font(.system(size: 13.5, weight: .medium))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 7)
-                }
-                .buttonStyle(.bordered)
-
-                if task.isInterrupted, let onResumeGroup {
-                    Button {
-                        onResumeGroup()
-                    } label: {
-                        Label("一键续跑中断任务", systemImage: "play.fill")
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 7)
+                VStack(spacing: 8) {
+                    if let onJumpToConversation {
+                        Button {
+                            onJumpToConversation()
+                        } label: {
+                            Label("进入对应会话", systemImage: "bubble.left.and.bubble.right.fill")
+                                .font(.system(size: 14, weight: .semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                        }
+                        .buttonStyle(.borderedProminent)
                     }
-                    .buttonStyle(.bordered)
-                    .tint(LunaColors.warning)
+
+                    if let onOpenFullDetail {
+                        Button {
+                            onOpenFullDetail()
+                        } label: {
+                            Label("查看完整详情与成果", systemImage: "doc.text.magnifyingglass")
+                                .font(.system(size: 13.5, weight: .medium))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 7)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+
+                    if task.isInterrupted, let onResumeGroup {
+                        Button {
+                            onResumeGroup()
+                        } label: {
+                            Label("一键续跑中断任务", systemImage: "play.fill")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 7)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(LunaColors.warning)
+                    }
                 }
+                .padding(14)
             }
-            .padding(14)
         }
         .background(LunaColors.cardBackground)
+    }
+
+    private func memberStatusColor(_ status: LunaMindmapNodeStatus) -> Color {
+        switch status {
+        case .interrupted: return LunaColors.danger
+        case .decision: return LunaColors.warning
+        case .working: return LunaColors.accent
+        case .issue: return LunaColors.warning
+        case .todo: return LunaColors.secondaryText
+        case .done: return LunaColors.success
+        }
     }
 }

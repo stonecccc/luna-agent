@@ -230,6 +230,190 @@ struct LunaCollabArtifactDetailEnvelope: Codable, Sendable {
     let artifact: LunaCollabArtifactDetailBody?
 }
 
+// MARK: - 全局协同黑板契约模型（GET /api/collab/blackboards & /file，100% 向后兼容）
+
+public struct LunaCollabBlackboardFileDTO: Codable, Hashable, Sendable, Identifiable {
+    public var name: String?
+    public var relPath: String?
+    public var size: Int?
+    public var ext: String?
+    public var previewable: Bool?
+    public var updatedAt: String?
+    public var previewUrl: String?
+
+    public var id: String {
+        relPath ?? name ?? UUID().uuidString
+    }
+
+    public var resolvedName: String {
+        let n = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !n.isEmpty { return n }
+        return (relPath ?? "黑板文档")
+    }
+}
+
+public struct LunaCollabBlackboardStepDTO: Codable, Hashable, Sendable, Identifiable {
+    public var id: String?
+    public var title: String?
+    public var owner: String?
+    public var status: String?
+    public var statusLabel: String?
+    public var dependsOn: [String]?
+    public var artifactRelPath: String?
+    public var artifactPreviewUrl: String?
+    public var blocker: String?
+    public var summary: String?
+    public var updatedAt: String?
+
+    public var resolvedId: String {
+        id ?? title ?? UUID().uuidString
+    }
+}
+
+public struct LunaCollabBlackboardBlockerDTO: Codable, Hashable, Sendable {
+    public var id: String?
+    public var title: String?
+    public var owner: String?
+    public var status: String?
+    public var statusLabel: String?
+    public var blocker: String?
+}
+
+public struct LunaCollabBlackboardCountsDTO: Codable, Hashable, Sendable {
+    public var pending: Int?
+    public var running: Int?
+    public var blocked: Int?
+    public var waiting_decision: Int?
+    public var done: Int?
+}
+
+public struct LunaCollabBlackboardDTO: Codable, Hashable, Sendable, Identifiable {
+    public var taskId: String?
+    public var dirName: String?
+    public var goal: String?
+    public var owner: String?
+    public var status: String?
+    public var statusLabel: String?
+    public var hasStateJson: Bool?
+    public var updatedAt: String?
+    public var totalSteps: Int?
+    public var doneSteps: Int?
+    public var blockedCount: Int?
+    public var waitingDecisionCount: Int?
+    public var counts: LunaCollabBlackboardCountsDTO?
+    public var readySteps: [String]?
+    public var activeBlockers: [LunaCollabBlackboardBlockerDTO]?
+    public var steps: [LunaCollabBlackboardStepDTO]?
+    public var fileCount: Int?
+    public var files: [LunaCollabBlackboardFileDTO]?
+    public var detailUrl: String?
+
+    public var id: String {
+        let raw = (taskId ?? dirName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw.isEmpty ? UUID().uuidString : raw
+    }
+
+    public var resolvedTaskId: String {
+        let raw = (taskId ?? dirName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw
+    }
+
+    public var resolvedTitle: String {
+        let g = (goal ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !g.isEmpty { return g }
+        return resolvedTaskId.isEmpty ? "协同项目" : resolvedTaskId
+    }
+
+    public var resolvedDoneSteps: Int {
+        if let d = doneSteps { return d }
+        if let c = counts?.done { return c }
+        return (steps ?? []).filter { ($0.status ?? "").lowercased() == "done" }.count
+    }
+
+    public var resolvedTotalSteps: Int {
+        if let t = totalSteps, t > 0 { return t }
+        return steps?.count ?? 0
+    }
+
+    public var resolvedFileCount: Int {
+        if let fc = fileCount { return fc }
+        return files?.count ?? 0
+    }
+
+    public var updatedAtMs: Double {
+        guard let raw = updatedAt?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return 0
+        }
+        let isoFrac = ISO8601DateFormatter()
+        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = isoFrac.date(from: raw) {
+            return d.timeIntervalSince1970 * 1000.0
+        }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+        if let d = iso.date(from: raw) {
+            return d.timeIntervalSince1970 * 1000.0
+        }
+        return 0
+    }
+
+    /// 转换为通用交付物数组，便于抽屉一键预览
+    public func toArtifactItems() -> [LunaCollabArtifactItem] {
+        let tid = resolvedTaskId
+        return (files ?? []).map { file in
+            let fileName = file.resolvedName
+            let relPath = file.relPath ?? fileName
+            let fallbackUrl: String? = {
+                guard file.previewable != false, !tid.isEmpty else { return nil }
+                let encId = tid.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? tid
+                let encPath = relPath.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? relPath
+                return "/api/collab/blackboards/\(encId)/file?path=\(encPath)"
+            }()
+            return LunaCollabArtifactItem(
+                id: "bb-file:\(tid)/\(relPath)",
+                source: "blackboard_file",
+                title: fileName.replacingOccurrences(of: ".md", with: ""),
+                fileName: fileName,
+                ext: file.ext,
+                mimeType: file.ext == ".md" ? "text/markdown" : "text/plain",
+                sizeBytes: file.size,
+                updatedAt: file.updatedAt,
+                updatedAtMs: nil,
+                summary: nil,
+                relativePath: relPath,
+                contentUrl: file.previewUrl ?? fallbackUrl,
+                threadId: nil,
+                botName: nil
+            )
+        }
+    }
+}
+
+public struct LunaCollabBlackboardsListResponse: Codable, Sendable {
+    public var ok: Bool?
+    public var updatedAt: String?
+    public var count: Int?
+    public var total: Int?
+    public var blackboards: [LunaCollabBlackboardDTO]?
+}
+
+public struct LunaCollabBlackboardDetailResponse: Codable, Sendable {
+    public var ok: Bool?
+    public var updatedAt: String?
+    public var blackboard: LunaCollabBlackboardDTO?
+}
+
+public struct LunaCollabBlackboardFileContentResponse: Codable, Sendable {
+    public var ok: Bool?
+    public var taskId: String?
+    public var relPath: String?
+    public var name: String?
+    public var size: Int?
+    public var truncated: Bool?
+    public var updatedAt: String?
+    public var content: String?
+}
+
 // MARK: - 统一展示模型
 
 public enum LunaCollabMemberState: String, Hashable, Sendable {
