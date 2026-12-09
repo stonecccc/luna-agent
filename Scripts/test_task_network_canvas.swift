@@ -1,0 +1,61 @@
+#!/usr/bin/env swift
+import Foundation
+
+var passed = 0
+var failed = 0
+
+func expect(_ condition: Bool, _ message: String) {
+    if condition {
+        passed += 1
+        print("  ✓ \(message)")
+    } else {
+        failed += 1
+        print("  ✗ FAIL: \(message)")
+    }
+}
+
+let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+
+func read(_ rel: String) -> String {
+    (try? String(contentsOf: root.appendingPathComponent(rel), encoding: .utf8)) ?? ""
+}
+
+print("▶ 1. 离线 React Flow 底座兼容与全局任务网络扩展门禁")
+let html = read("Sources/Features/Chat/Resources/luna-xyflow-canvas.html")
+expect(!html.isEmpty, "luna-xyflow-canvas.html 存在且非空")
+expect(html.utf8.count < 650_000, "离线包体积控制在 650KB 以内（当前 \(html.utf8.count) B）")
+expect(html.contains("lunaUpdateGraph") && html.contains("lunaVideoCanvas"), "保留视频工坊桥接入口")
+expect(html.contains("lunaTaskCanvas") && html.contains("lunaFitView"), "新增全局任务网络消息通道与一键全景居中")
+expect(html.contains("taskGroup:TG") && html.contains("taskNode:TN"), "注册 React.memo 封装的 taskGroup 与 taskNode")
+expect(html.contains("onlyRenderVisibleElements:!0"), "开启视口虚拟化 onlyRenderVisibleElements")
+expect(html.contains("touch-action: none"), "设置 touch-action: none 防止移动端缩放手势打架")
+expect(!html.contains("<video") && !html.contains("<script src=\"http"), "严禁外网 CDN 与内嵌 video 标签")
+
+print("▶ 2. 全局 DAG 拓扑布局与 3 态聚焦滤镜门禁")
+let builder = read("Sources/Features/Board/Whiteboard/LunaTaskNetworkGraphBuilder.swift")
+expect(builder.contains("enum LunaTaskNetworkFilter") && builder.contains("case all") && builder.contains("case inProgress") && builder.contains("case needsDecision"), "定义 3 态聚焦滤镜（全部 / 进行中 / 等你拍板）")
+expect(builder.contains("computeTopologicalColumns") && builder.contains("flowStages") && builder.contains("handoffs"), "拓扑列计算优先复用 FlowStages 与 Handoffs Kahn 分层")
+expect(builder.contains("taskGroup") && builder.contains("taskNode") && builder.contains("smoothstep"), "输出项目分组框、活态任务节点与平滑连线")
+expect(builder.contains("artifactCount") && builder.contains("独立任务线"), "展示成果数量胶囊并为独立任务生成泳道与隐式连线")
+
+print("▶ 3. 极简原生外壳、防白屏降级与原生详情抽屉门禁")
+let canvas = read("Sources/Features/Board/Whiteboard/LunaTaskNetworkCanvasView.swift")
+let whiteboard = read("Sources/Features/Board/Whiteboard/LunaWhiteboardView.swift")
+expect(canvas.contains("LunaBoardModeSegmentedSwitch") && canvas.contains("threeStateFilterCapsule") && canvas.contains("viewfinder"), "顶栏收口为工坊切换 + 3 态滤镜 + 一键全景居中")
+expect(canvas.contains("isScrollEnabled = false") && canvas.contains("bounces = false"), "iOS WKWebView 关闭滚动与回弹防手势冲突")
+expect(canvas.contains("nativeFallbackListView") && canvas.contains("onLoadFailed"), "WebKit 异常时自动平滑降级原生任务线视图防白屏")
+expect(canvas.contains("LunaTaskNetworkNodeDrawerSheet") && canvas.contains("直达对应会话") && canvas.contains("查看完整详情与成果"), "点击节点弹出原生抽屉查看成果并一键直达会话")
+expect(whiteboard.contains("canvasFlavor: CanvasFlavor = .taskNetwork") && whiteboard.contains("LunaTaskNetworkCanvasView"), "白板与任务默认进入全局任务网络画布，保留自由便签切换入口")
+
+print("▶ 4. Xcode 工程 Target 挂载校验（仅 Phone/Mac，不含 Watch）")
+let pbx = read("PiLink.xcodeproj/project.pbxproj")
+expect(pbx.contains("LunaTaskNetworkGraphBuilder.swift") && pbx.contains("LunaTaskNetworkCanvasView.swift"), "两个新源码文件已注册进 project.pbxproj")
+
+print("▶ 5. 视频工坊即时反馈机制（0.1s 加载态 + 顶部提示条 + 查看进度 + 失败重试）")
+let videoWorkbench = read("Sources/Features/Chat/VideoStudioCanvasWorkbench.swift")
+expect(videoWorkbench.contains("dispatchStudioCommand(") && videoWorkbench.contains("videoDispatchFeedbackBanner("), "视频工坊具备统一即时反馈派发入口与顶部提示条")
+expect(videoWorkbench.contains("已派发・处理中") && videoWorkbench.contains("查看进度") && videoWorkbench.contains("onBackToChat()"), "派发瞬间切加载态，顶部提示条带「查看进度」直达会话")
+expect(videoWorkbench.contains("没发出去，请检查网络后重试") && videoWorkbench.contains("retryAction"), "接口报错提供大白话提示与一键重试按钮")
+
+print("\nSummary: \(passed) passed, \(failed) failed")
+if failed > 0 { exit(1) }

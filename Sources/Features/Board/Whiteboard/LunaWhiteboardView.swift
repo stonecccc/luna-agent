@@ -197,6 +197,12 @@ struct LunaWhiteboardView: View {
         case selectForAI
     }
 
+    private enum CanvasFlavor: Equatable {
+        case taskNetwork
+        case freeformSticky
+    }
+
+    @State private var canvasFlavor: CanvasFlavor = .taskNetwork
     @State private var interactionMode: InteractionMode = .browse
     @State private var connectSourceId: String? = nil
     @State private var selectedNodeIds: Set<String> = []
@@ -279,6 +285,29 @@ struct LunaWhiteboardView: View {
     }
 
     var body: some View {
+        Group {
+            if canvasFlavor == .taskNetwork {
+                LunaTaskNetworkCanvasView(
+                    displayMode: $displayMode,
+                    boardItems: boardItems,
+                    collabGroups: collabGroups,
+                    onOpenTaskDetail: onOpenTaskDetail,
+                    onOpenCollabGroup: onOpenCollabGroup,
+                    onResumeGroup: onResumeGroup,
+                    onRefresh: onRefresh,
+                    onSwitchToFreeformSticky: {
+                        withAnimation(LunaMotion.snappy) {
+                            canvasFlavor = .freeformSticky
+                        }
+                    }
+                )
+            } else {
+                freeformWhiteboardBody
+            }
+        }
+    }
+
+    private var freeformWhiteboardBody: some View {
         ZStack {
             // 1. 原生 120Hz 缩放漫游画布
             GeometryReader { geo in
@@ -690,6 +719,14 @@ struct LunaWhiteboardView: View {
             .accessibilityLabel("一键居中")
 
             Menu {
+                Button {
+                    withAnimation(LunaMotion.snappy) {
+                        canvasFlavor = .taskNetwork
+                    }
+                } label: {
+                    Label("切回全局任务网络画布", systemImage: "point.3.connected.trianglepath.dotted")
+                }
+                Divider()
                 Button {
                     triggerManualRefresh(forceIncludeDismissed: true)
                 } label: {
