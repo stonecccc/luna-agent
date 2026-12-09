@@ -298,12 +298,7 @@ struct MacChatCanvasView: View {
                     textInjection: composerTextInjection,
                     draftReplacement: composerDraftReplacement,
                     externalDrop: externalDrop,
-                    modelDisplayText: bot.modelDisplayText,
-                    onModelCapsuleTap: { showQuickModelPicker = true },
                     queuedFollowUps: queuedFollowUpsByThread[currentThreadId] ?? [],
-                    onSteerQueuedItem: { item in
-                        steerQueuedFollowUp(item, in: currentThreadId)
-                    },
                     onRemoveQueuedItem: { item in
                         removeQueuedFollowUp(item, in: currentThreadId)
                     },
@@ -1205,7 +1200,7 @@ struct MacChatCanvasView: View {
         return nil
     }
 
-    // MARK: - 排队追问管理（FIFO 自动出队 + 立即插队 + 撤回）
+    // MARK: - 排队追问管理（FIFO 自动出队 + 撤回）
 
     private func enqueueFollowUp(
         text: String,
@@ -1234,18 +1229,6 @@ struct MacChatCanvasView: View {
         }
     }
 
-    private func steerQueuedFollowUp(_ item: MacQueuedFollowUpItem, in threadId: String) {
-        removeQueuedFollowUp(item, in: threadId)
-        Task { @MainActor in
-            let err = await performSend(text: item.text, images: item.images, files: item.files)
-            if err != nil {
-                var list = queuedFollowUpsByThread[threadId] ?? []
-                list.insert(item, at: 0)
-                queuedFollowUpsByThread[threadId] = list
-            }
-        }
-    }
-
     private func drainNextQueuedFollowUpIfReady(for threadId: String) {
         guard !isDrainingQueue, !isThreadBusy else { return }
         guard var list = queuedFollowUpsByThread[threadId], !list.isEmpty else { return }
@@ -1262,7 +1245,7 @@ struct MacChatCanvasView: View {
             defer { isDrainingQueue = false }
             let err = await performSend(text: next.text, images: next.images, files: next.files)
             if err != nil {
-                // 发送失败不盲目自动重试，放回队首等待用户手动插队或撤回
+                // 发送失败不盲目自动重试，放回队首等待下一轮或用户撤回
                 var current = queuedFollowUpsByThread[threadId] ?? []
                 current.insert(next, at: 0)
                 queuedFollowUpsByThread[threadId] = current

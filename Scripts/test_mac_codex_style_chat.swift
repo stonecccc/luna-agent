@@ -77,8 +77,8 @@ let rootSrc = readSource("Sources/MacUI/Shell/MacRootWindowView.swift")
 print("3. 源码关键改造契约核验")
 check(dockSrc.contains("struct MacQueuedFollowUpsBar"), "MacFloatingComposerDock 包含 MacQueuedFollowUpsBar 排队追问条")
 check(dockSrc.contains("if isBusy && hasDraftContent"), "运行中打字并排保留「停止 ■」+「排队发 ↑」")
-check(dockSrc.contains("onModelCapsuleTap"), "左下角接入极简当前模型轻胶囊（主入口 ≤3）")
-check(dockSrc.contains("排队等待中") && dockSrc.contains("插队"), "排队追问条使用纯大白话中文文案")
+check(!dockSrc.contains("onModelCapsuleTap") && !dockSrc.contains("modelDisplayText"), "底部输入框已移除重复的模型选择胶囊（顶部工具栏已有，左下角仅留 + 和 @）")
+check(dockSrc.contains("排队等待中") && !dockSrc.contains("\"插队\""), "排队追问条使用纯大白话中文文案且已移除多余的「插队」按钮")
 check(canvasSrc.contains("queuedFollowUpsByThread") && canvasSrc.contains("drainNextQueuedFollowUpIfReady"), "MacChatCanvasView 接通按线程隔离的 FIFO 自动出队")
 check(canvasSrc.contains("completedProcessRecord(for: msg"), "MacChatCanvasView 为历史回复传入 completedProcessRecord")
 check(rowSrc.contains("struct MacCompletedProcessCapsuleView"), "MacMessageRowView 包含历史回复单行折叠过程胶囊")
@@ -87,7 +87,7 @@ check(sidebarSrc.contains("MacSidebarThreadOrder") && sidebarSrc.contains("归�
 check(rootSrc.contains("onSelectBotThread"), "MacRootWindowView 接通侧边栏子话题精准切换")
 
 // 4. 零黑话检查：确保新增视图文案中不出现 MCP/JSON/Token/Worktree 等工程术语
-let newUITexts = ["排队等待中", "上一轮结束后自动发送", "插队", "有事项等你拍板", "归档此话题", "置顶话题", "展开查看刚才的执行步骤"]
+let newUITexts = ["排队等待中", "上一轮结束后自动发送", "撤回排队追问", "有事项等你拍板", "归档此话题", "置顶话题", "展开查看刚才的执行步骤"]
 for phrase in newUITexts {
     let hasTechJargon = ["MCP", "JSON", "Token", "Worktree", "Diff", "stdout"].contains { phrase.localizedCaseInsensitiveContains($0) }
     check(!hasTechJargon, "新增文案无技术黑话：\(phrase)")
