@@ -140,6 +140,8 @@
 		A772FEF84C0710E8E0000F17 /* Features/Board/Studio/LunaWebStudioView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 248BAFAD3EF9879EFD854E78 /* Features/Board/Studio/LunaWebStudioView.swift */; };
 		F1893657E39E7AD73485D97D /* Features/Board/Whiteboard/LunaMindmapTreeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C19E595BCAE991DAB3D21765 /* Features/Board/Whiteboard/LunaMindmapTreeView.swift */; };
 		C924CE8112938C65043DBA43 /* Features/Board/Whiteboard/LunaMindmapTreeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C19E595BCAE991DAB3D21765 /* Features/Board/Whiteboard/LunaMindmapTreeView.swift */; };
+		D2DA4505256D00C98F9643BD /* Features/Board/Whiteboard/LunaProjectOverviewModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7230814A95349C075E08E34 /* Features/Board/Whiteboard/LunaProjectOverviewModels.swift */; };
+		30F4786A39BADD6F813389C3 /* Features/Board/Whiteboard/LunaProjectOverviewModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7230814A95349C075E08E34 /* Features/Board/Whiteboard/LunaProjectOverviewModels.swift */; };
 		E291AB7BF104A30C326D2EAA /* Features/Board/Whiteboard/LunaTaskMindmapBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E3D773FC35B34AFC3DCBF6E /* Features/Board/Whiteboard/LunaTaskMindmapBuilder.swift */; };
 		539AB76F9A8DF278E8973CCC /* Features/Board/Whiteboard/LunaTaskMindmapBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E3D773FC35B34AFC3DCBF6E /* Features/Board/Whiteboard/LunaTaskMindmapBuilder.swift */; };
 		41EBE5E3EFD956ADE0C142B0 /* Features/Board/Whiteboard/LunaTaskNetworkCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73B4049F1198DB6EFA1C84E8 /* Features/Board/Whiteboard/LunaTaskNetworkCanvasView.swift */; };
@@ -563,6 +565,7 @@
 		FC1ED3B9009239CE6A128EBC /* Features/Board/MausBoardSheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Board/MausBoardSheets.swift"; sourceTree = "<group>"; };
 		248BAFAD3EF9879EFD854E78 /* Features/Board/Studio/LunaWebStudioView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Board/Studio/LunaWebStudioView.swift"; sourceTree = "<group>"; };
 		C19E595BCAE991DAB3D21765 /* Features/Board/Whiteboard/LunaMindmapTreeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Board/Whiteboard/LunaMindmapTreeView.swift"; sourceTree = "<group>"; };
+		F7230814A95349C075E08E34 /* Features/Board/Whiteboard/LunaProjectOverviewModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Board/Whiteboard/LunaProjectOverviewModels.swift"; sourceTree = "<group>"; };
 		6E3D773FC35B34AFC3DCBF6E /* Features/Board/Whiteboard/LunaTaskMindmapBuilder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Board/Whiteboard/LunaTaskMindmapBuilder.swift"; sourceTree = "<group>"; };
 		73B4049F1198DB6EFA1C84E8 /* Features/Board/Whiteboard/LunaTaskNetworkCanvasView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Board/Whiteboard/LunaTaskNetworkCanvasView.swift"; sourceTree = "<group>"; };
 		4C9337181341C5BB98AF5263 /* Features/Board/Whiteboard/LunaTaskNetworkGraphBuilder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Board/Whiteboard/LunaTaskNetworkGraphBuilder.swift"; sourceTree = "<group>"; };
@@ -911,6 +914,7 @@
 				FC1ED3B9009239CE6A128EBC /* Features/Board/MausBoardSheets.swift */,
 				248BAFAD3EF9879EFD854E78 /* Features/Board/Studio/LunaWebStudioView.swift */,
 				C19E595BCAE991DAB3D21765 /* Features/Board/Whiteboard/LunaMindmapTreeView.swift */,
+				F7230814A95349C075E08E34 /* Features/Board/Whiteboard/LunaProjectOverviewModels.swift */,
 				6E3D773FC35B34AFC3DCBF6E /* Features/Board/Whiteboard/LunaTaskMindmapBuilder.swift */,
 				73B4049F1198DB6EFA1C84E8 /* Features/Board/Whiteboard/LunaTaskNetworkCanvasView.swift */,
 				4C9337181341C5BB98AF5263 /* Features/Board/Whiteboard/LunaTaskNetworkGraphBuilder.swift */,
@@ -1381,6 +1385,7 @@
 				F6CE7D60C9007504C9847FC9 /* Features/Board/MausBoardSheets.swift in Sources */,
 				3029C394AF88A7F6B9601059 /* Features/Board/Studio/LunaWebStudioView.swift in Sources */,
 				F1893657E39E7AD73485D97D /* Features/Board/Whiteboard/LunaMindmapTreeView.swift in Sources */,
+				D2DA4505256D00C98F9643BD /* Features/Board/Whiteboard/LunaProjectOverviewModels.swift in Sources */,
 				E291AB7BF104A30C326D2EAA /* Features/Board/Whiteboard/LunaTaskMindmapBuilder.swift in Sources */,
 				41EBE5E3EFD956ADE0C142B0 /* Features/Board/Whiteboard/LunaTaskNetworkCanvasView.swift in Sources */,
 				5723426B2042338E6EE9123F /* Features/Board/Whiteboard/LunaTaskNetworkGraphBuilder.swift in Sources */,
@@ -1593,6 +1598,7 @@
 				FB5F33095F1CF434A189BF0F /* Features/Board/MausBoardSheets.swift in Sources */,
 				A772FEF84C0710E8E0000F17 /* Features/Board/Studio/LunaWebStudioView.swift in Sources */,
 				C924CE8112938C65043DBA43 /* Features/Board/Whiteboard/LunaMindmapTreeView.swift in Sources */,
+				30F4786A39BADD6F813389C3 /* Features/Board/Whiteboard/LunaProjectOverviewModels.swift in Sources */,
 				539AB76F9A8DF278E8973CCC /* Features/Board/Whiteboard/LunaTaskMindmapBuilder.swift in Sources */,
 				B11858FE7F28AF47578102F0 /* Features/Board/Whiteboard/LunaTaskNetworkCanvasView.swift in Sources */,
 				E4B948ED9ABA07BA5244F57F /* Features/Board/Whiteboard/LunaTaskNetworkGraphBuilder.swift in Sources */,

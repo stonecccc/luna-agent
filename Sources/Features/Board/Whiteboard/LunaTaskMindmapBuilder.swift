@@ -173,6 +173,83 @@ public struct LunaMindmapTaskNode: Identifiable, Hashable, Sendable {
     public let isInterrupted: Bool
     public let updatedAtMs: Double
     public let leaves: [LunaMindmapLeafNode]
+    // 三级研发白板扩展字段（默认空值，100% 兼容原有任务节点）
+    public let gitStatusLabel: String?
+    public let gitStatusToneHex: String?
+    public let gitReleaseBuild: String?
+    public let gitBranches: [LunaGitBranchStatus]
+    public let isProjectFeatureNode: Bool
+    public let featureDefaultCollapsed: Bool
+
+    public init(
+        id: String,
+        itemId: String,
+        groupId: String,
+        threadId: String,
+        botId: String,
+        title: String,
+        projectName: String,
+        timeBucket: LunaMindmapTimeBucket,
+        botName: String,
+        botInitial: String,
+        avatarColorHex: String,
+        status: LunaMindmapNodeStatus,
+        statusLabel: String,
+        plainSummary: String,
+        durationText: String?,
+        actionLabel: String,
+        artifactCount: Int,
+        hasBlackboard: Bool,
+        blackboardTaskId: String?,
+        blackboardDocCount: Int,
+        blackboardSummary: String?,
+        blackboardMembers: [LunaMindmapBlackboardMember],
+        isMultiBotCollab: Bool,
+        specialistCount: Int,
+        isInterrupted: Bool,
+        updatedAtMs: Double,
+        leaves: [LunaMindmapLeafNode],
+        gitStatusLabel: String? = nil,
+        gitStatusToneHex: String? = nil,
+        gitReleaseBuild: String? = nil,
+        gitBranches: [LunaGitBranchStatus] = [],
+        isProjectFeatureNode: Bool = false,
+        featureDefaultCollapsed: Bool = false
+    ) {
+        self.id = id
+        self.itemId = itemId
+        self.groupId = groupId
+        self.threadId = threadId
+        self.botId = botId
+        self.title = title
+        self.projectName = projectName
+        self.timeBucket = timeBucket
+        self.botName = botName
+        self.botInitial = botInitial
+        self.avatarColorHex = avatarColorHex
+        self.status = status
+        self.statusLabel = statusLabel
+        self.plainSummary = plainSummary
+        self.durationText = durationText
+        self.actionLabel = actionLabel
+        self.artifactCount = artifactCount
+        self.hasBlackboard = hasBlackboard
+        self.blackboardTaskId = blackboardTaskId
+        self.blackboardDocCount = blackboardDocCount
+        self.blackboardSummary = blackboardSummary
+        self.blackboardMembers = blackboardMembers
+        self.isMultiBotCollab = isMultiBotCollab
+        self.specialistCount = specialistCount
+        self.isInterrupted = isInterrupted
+        self.updatedAtMs = updatedAtMs
+        self.leaves = leaves
+        self.gitStatusLabel = gitStatusLabel
+        self.gitStatusToneHex = gitStatusToneHex
+        self.gitReleaseBuild = gitReleaseBuild
+        self.gitBranches = gitBranches
+        self.isProjectFeatureNode = isProjectFeatureNode
+        self.featureDefaultCollapsed = featureDefaultCollapsed
+    }
 }
 
 public struct LunaMindmapBranch: Identifiable, Hashable, Sendable {
@@ -185,10 +262,62 @@ public struct LunaMindmapBranch: Identifiable, Hashable, Sendable {
     public let activeCount: Int
     public let defaultExpanded: Bool
     public let tasks: [LunaMindmapTaskNode]
+    // Level 1 App 项目元数据（纯 OpenMausBot 降级时为空）
+    public let projectIcon: String?
+    public let latestReleaseBuild: String?
+    public let projectStatusLabel: String?
+    public let activeWorktreeCount: Int
+    public let unmergedBranchCount: Int
+    public let repoCount: Int
+    public let isProjectOverviewBranch: Bool
+
+    public init(
+        id: String,
+        kind: LunaMindmapBranchKind,
+        title: String,
+        subtitle: String,
+        completedCount: Int,
+        pendingDecisionCount: Int,
+        activeCount: Int,
+        defaultExpanded: Bool,
+        tasks: [LunaMindmapTaskNode],
+        projectIcon: String? = nil,
+        latestReleaseBuild: String? = nil,
+        projectStatusLabel: String? = nil,
+        activeWorktreeCount: Int = 0,
+        unmergedBranchCount: Int = 0,
+        repoCount: Int = 0,
+        isProjectOverviewBranch: Bool = false
+    ) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.subtitle = subtitle
+        self.completedCount = completedCount
+        self.pendingDecisionCount = pendingDecisionCount
+        self.activeCount = activeCount
+        self.defaultExpanded = defaultExpanded
+        self.tasks = tasks
+        self.projectIcon = projectIcon
+        self.latestReleaseBuild = latestReleaseBuild
+        self.projectStatusLabel = projectStatusLabel
+        self.activeWorktreeCount = activeWorktreeCount
+        self.unmergedBranchCount = unmergedBranchCount
+        self.repoCount = repoCount
+        self.isProjectOverviewBranch = isProjectOverviewBranch
+    }
 
     public var count: Int { tasks.count }
     public var isAllCompleted: Bool { !tasks.isEmpty && completedCount == tasks.count }
-    public var progressText: String { "\(completedCount)/\(tasks.count)" }
+    public var progressText: String {
+        if isProjectOverviewBranch {
+            if activeCount > 0 {
+                return "\(activeCount) 活跃"
+            }
+            return "\(completedCount)/\(tasks.count)"
+        }
+        return "\(completedCount)/\(tasks.count)"
+    }
 }
 
 public struct LunaMindmapTree: Sendable {
@@ -203,8 +332,43 @@ public struct LunaMindmapTree: Sendable {
     public let issuesCount: Int
     public let completedCount: Int
     public let branches: [LunaMindmapBranch]
+    public let isProjectOverviewActive: Bool
+    public let unmergedBranchCount: Int
+    public let activeWorktreeCount: Int
 
-    public var isEmpty: Bool { totalTaskCount == 0 }
+    public init(
+        groupingMode: LunaMindmapGroupingMode,
+        onlyBlocked: Bool,
+        rootTitle: String,
+        rootSummary: String,
+        totalTaskCount: Int,
+        visibleTaskCount: Int,
+        blockedCount: Int,
+        inProgressCount: Int,
+        issuesCount: Int,
+        completedCount: Int,
+        branches: [LunaMindmapBranch],
+        isProjectOverviewActive: Bool = false,
+        unmergedBranchCount: Int = 0,
+        activeWorktreeCount: Int = 0
+    ) {
+        self.groupingMode = groupingMode
+        self.onlyBlocked = onlyBlocked
+        self.rootTitle = rootTitle
+        self.rootSummary = rootSummary
+        self.totalTaskCount = totalTaskCount
+        self.visibleTaskCount = visibleTaskCount
+        self.blockedCount = blockedCount
+        self.inProgressCount = inProgressCount
+        self.issuesCount = issuesCount
+        self.completedCount = completedCount
+        self.branches = branches
+        self.isProjectOverviewActive = isProjectOverviewActive
+        self.unmergedBranchCount = unmergedBranchCount
+        self.activeWorktreeCount = activeWorktreeCount
+    }
+
+    public var isEmpty: Bool { totalTaskCount == 0 && branches.isEmpty }
 }
 
 public struct LunaMindmapGraphPayload {
@@ -474,11 +638,25 @@ public enum LunaTaskMindmapBuilder {
         collabGroups: [LunaBoardCollabGroup],
         collabContexts: [String: LunaTaskNetworkCollabContext] = [:],
         blackboards: [LunaCollabBlackboardDTO] = [],
+        projectsOverview: LunaProjectsOverviewResponse? = nil,
         groupingMode: LunaMindmapGroupingMode = .byProject,
         onlyBlocked: Bool = false,
         now: Date = Date(),
         calendar: Calendar = .current
     ) -> LunaMindmapTree {
+        // 0. 当后端已配置三级项目总览且处于「按项目」视角时，构建「App 项目 → 功能 → 多 Git 分支」三级树
+        if groupingMode == .byProject,
+           let overview = projectsOverview,
+           overview.hasConfiguredProjects {
+            return buildProjectOverviewTree(
+                overview: overview,
+                blackboards: blackboards,
+                onlyBlocked: onlyBlocked,
+                now: now,
+                calendar: calendar
+            )
+        }
+
         // 1. 归一化协同任务组、独立任务与独立协同黑板为统一任务节点列表
         var groupedItemIds = Set<String>()
         var allTasks: [LunaMindmapTaskNode] = []
@@ -687,11 +865,367 @@ public enum LunaTaskMindmapBuilder {
         return branches
     }
 
-    // MARK: - 横向 xyflow 思维导图载荷（左根 → 右项目/时间枝干 → 任务节点[带状态色点/徽章] → 叶子）
+    // MARK: - 三级「App 项目 → 功能 → 多 Git 状态」树构建器（后端未配置或 404 时无感降级）
+
+    /// 将功能节点状态与多分支汇总格式化为老板可读大白话 Git/发版状态胶囊（零技术黑话）
+    public static func formatFeatureGitCapsule(feature: LunaFeatureOverviewItem) -> (label: String, toneHex: String) {
+        let bs = feature.branchSummary
+        let conflictCount = max(bs.conflict, feature.gitBranches.filter { $0.hasConflict || $0.mergeState == "conflict" }.count)
+        if conflictCount > 0 {
+            return (conflictCount > 1 ? "\(conflictCount) 条分支有合并冲突" : "有合并冲突", "#FF3B30")
+        }
+
+        switch feature.status {
+        case "blocked":
+            return ("受阻待处理", "#FF3B30")
+        case "waiting_decision":
+            return ("等你拍板", "#FF9500")
+        case "released":
+            if let build = feature.releaseBuild?.trimmingCharacters(in: .whitespacesAndNewlines), !build.isEmpty {
+                return ("已上 Build \(build)", "#34C759")
+            }
+            if !feature.statusLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return (feature.statusLabel, "#34C759")
+            }
+            return ("已上线", "#34C759")
+        case "merged_unreleased":
+            if bs.total > 1 {
+                return ("\(bs.mergedUnreleased)/\(bs.total) 已合主干 · 待发版", "#D97706")
+            }
+            return ("已合主干 · 待发版", "#D97706")
+        case "ready_to_merge":
+            let count = max(bs.readyToMerge, bs.total)
+            return (count > 1 ? "\(count) 个分支待合主干" : "待合入主干", "#8B5CF6")
+        default:
+            let devCount = max(bs.developing, feature.gitBranches.filter { $0.mergeState == "developing" }.count)
+            if devCount > 0 {
+                return ("\(devCount) 个分支开发中", "#007AFF")
+            }
+            let trimmed = feature.statusLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return (trimmed, "#007AFF")
+            }
+            return ("开发中", "#007AFF")
+        }
+    }
+
+    private static func mapFeatureStatus(_ feature: LunaFeatureOverviewItem) -> LunaMindmapNodeStatus {
+        if feature.branchSummary.conflict > 0 || feature.gitBranches.contains(where: { $0.hasConflict || $0.mergeState == "conflict" }) {
+            return .interrupted
+        }
+        switch feature.status {
+        case "blocked": return .interrupted
+        case "waiting_decision": return .decision
+        case "released": return .done
+        case "developing", "ready_to_merge", "merged_unreleased": return .working
+        default: return .working
+        }
+    }
+
+    private static func buildProjectOverviewTree(
+        overview: LunaProjectsOverviewResponse,
+        blackboards: [LunaCollabBlackboardDTO],
+        onlyBlocked: Bool,
+        now: Date,
+        calendar: Calendar
+    ) -> LunaMindmapTree {
+        let projects = overview.projects ?? []
+        let bbLookup: [String: LunaCollabBlackboardDTO] = Dictionary(
+            uniqueKeysWithValues: blackboards.compactMap { bb in
+                let tid = bb.resolvedTaskId
+                return tid.isEmpty ? nil : (tid, bb)
+            }
+        )
+
+        let allBranches = buildProjectOverviewBranches(
+            projects: projects,
+            bbLookup: bbLookup,
+            onlyBlocked: false,
+            now: now,
+            calendar: calendar
+        )
+        let allFeatures = allBranches.flatMap(\.tasks)
+        let totalCount = allFeatures.count
+        let blockedCount = allFeatures.filter { $0.status.isBlockedGroup }.count
+        let inProgressCount = allFeatures.filter { $0.status == .working || $0.status == .todo }.count
+        let issuesCount = allFeatures.filter { $0.status == .issue }.count
+        let completedCount = allFeatures.filter { $0.status == .done }.count
+
+        let visibleBranches = onlyBlocked
+            ? buildProjectOverviewBranches(
+                projects: projects,
+                bbLookup: bbLookup,
+                onlyBlocked: true,
+                now: now,
+                calendar: calendar
+            )
+            : allBranches
+        let visibleCount = visibleBranches.reduce(0) { $0 + $1.tasks.count }
+
+        let unmergedBranches = overview.summary?.unmergedBranchCount
+            ?? projects.reduce(0) { $0 + $1.rollup.unmergedBranchCount }
+        let activeWorktrees = overview.summary?.activeWorktreeCount
+            ?? projects.reduce(0) { $0 + $1.activeWorktreeCount }
+
+        let rootTitle = onlyBlocked ? "等你拍板与受阻" : "项目总览"
+        let rootSummary: String = {
+            if projects.isEmpty {
+                return "暂未配置研发项目"
+            }
+            if onlyBlocked {
+                return blockedCount == 0
+                    ? "当前没有需要拍板或有冲突的功能"
+                    : "\(blockedCount) 个功能需要你拍板或处理"
+            }
+            var parts: [String] = ["\(projects.count) 个项目"]
+            if blockedCount > 0 {
+                parts.append("\(blockedCount) 项待拍板")
+            }
+            if inProgressCount > 0 {
+                parts.append("\(inProgressCount) 个活跃功能")
+            }
+            if unmergedBranches > 0 {
+                parts.append("\(unmergedBranches) 条分支未合入")
+            } else if completedCount > 0 {
+                parts.append("已完成 \(completedCount)")
+            }
+            return parts.joined(separator: " · ")
+        }()
+
+        return LunaMindmapTree(
+            groupingMode: .byProject,
+            onlyBlocked: onlyBlocked,
+            rootTitle: rootTitle,
+            rootSummary: rootSummary,
+            totalTaskCount: totalCount,
+            visibleTaskCount: visibleCount,
+            blockedCount: blockedCount,
+            inProgressCount: inProgressCount,
+            issuesCount: issuesCount,
+            completedCount: completedCount,
+            branches: visibleBranches,
+            isProjectOverviewActive: true,
+            unmergedBranchCount: unmergedBranches,
+            activeWorktreeCount: activeWorktrees
+        )
+    }
+
+    private static func buildProjectOverviewBranches(
+        projects: [LunaProjectOverviewItem],
+        bbLookup: [String: LunaCollabBlackboardDTO],
+        onlyBlocked: Bool,
+        now: Date,
+        calendar: Calendar
+    ) -> [LunaMindmapBranch] {
+        var result: [LunaMindmapBranch] = []
+        for project in projects {
+            var featureNodes: [LunaMindmapTaskNode] = []
+            for feature in project.features {
+                let node = buildFeatureTaskNode(
+                    feature: feature,
+                    project: project,
+                    bbLookup: bbLookup,
+                    now: now,
+                    calendar: calendar
+                )
+                if onlyBlocked && !node.status.isBlockedGroup {
+                    continue
+                }
+                featureNodes.append(node)
+            }
+            if onlyBlocked && featureNodes.isEmpty {
+                continue
+            }
+
+            let doneCount = featureNodes.filter { $0.status == .done }.count
+            let pendingCount = featureNodes.filter { $0.status.isBlockedGroup }.count
+            let activeCount = featureNodes.count - doneCount - pendingCount
+            let allDone = !featureNodes.isEmpty && doneCount == featureNodes.count
+
+            let lockLabel = project.activeLocks.first?.label?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let subtitle: String = {
+                if let lockLabel, !lockLabel.isEmpty {
+                    return lockLabel
+                }
+                if onlyBlocked {
+                    return "\(pendingCount) 个功能等你拍板或处理"
+                }
+                var parts: [String] = []
+                if let build = project.latestReleaseBuild, !build.isEmpty {
+                    parts.append("Build \(build)")
+                }
+                if pendingCount > 0 {
+                    parts.append("\(pendingCount) 待拍板")
+                } else if activeCount > 0 {
+                    parts.append("\(activeCount) 活跃功能")
+                } else if allDone {
+                    parts.append("全部已上线")
+                }
+                if project.rollup.unmergedBranchCount > 0 {
+                    parts.append("\(project.rollup.unmergedBranchCount) 分支未合")
+                }
+                if parts.isEmpty {
+                    return project.statusLabel.isEmpty ? "暂无活跃功能" : project.statusLabel
+                }
+                return parts.joined(separator: " · ")
+            }()
+
+            let kind: LunaMindmapBranchKind = {
+                if pendingCount > 0 || project.status == "blocked" || project.status == "waiting_decision" {
+                    return .blocked
+                }
+                if allDone || (featureNodes.isEmpty && project.status == "released") {
+                    return .completed
+                }
+                return .project
+            }()
+
+            let defaultExpanded = onlyBlocked ? true : !allDone
+            result.append(LunaMindmapBranch(
+                id: "proj-ov-\(project.id)",
+                kind: kind,
+                title: project.displayName,
+                subtitle: subtitle,
+                completedCount: doneCount,
+                pendingDecisionCount: pendingCount,
+                activeCount: max(activeCount, 0),
+                defaultExpanded: defaultExpanded,
+                tasks: featureNodes,
+                projectIcon: project.icon,
+                latestReleaseBuild: project.latestReleaseBuild,
+                projectStatusLabel: (lockLabel?.isEmpty == false ? lockLabel : (project.statusLabel.isEmpty ? nil : project.statusLabel)),
+                activeWorktreeCount: project.activeWorktreeCount,
+                unmergedBranchCount: project.rollup.unmergedBranchCount,
+                repoCount: project.repos.count,
+                isProjectOverviewBranch: true
+            ))
+        }
+        return result
+    }
+
+    private static func buildFeatureTaskNode(
+        feature: LunaFeatureOverviewItem,
+        project: LunaProjectOverviewItem,
+        bbLookup: [String: LunaCollabBlackboardDTO],
+        now: Date,
+        calendar: Calendar
+    ) -> LunaMindmapTaskNode {
+        let status = mapFeatureStatus(feature)
+        let capsule = formatFeatureGitCapsule(feature: feature)
+        let primaryBBId = feature.blackboardTaskIds.first ?? feature.blackboards.first?.taskId
+        let matchedBB = primaryBBId.flatMap { bbLookup[$0] }
+
+        let ownerName: String = {
+            if let bbOwner = feature.blackboards.first?.owner?.trimmingCharacters(in: .whitespacesAndNewlines), !bbOwner.isEmpty {
+                return bbOwner
+            }
+            if let branchOwner = feature.gitBranches.compactMap(\.ownerBotName).first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+                return branchOwner
+            }
+            if let matchedOwner = matchedBB?.owner?.trimmingCharacters(in: .whitespacesAndNewlines), !matchedOwner.isEmpty {
+                return matchedOwner
+            }
+            return "研发推进"
+        }()
+
+        let plainSummary: String = {
+            if let goal = feature.blackboards.first?.goal?.trimmingCharacters(in: .whitespacesAndNewlines), !goal.isEmpty {
+                return sanitizePlainLanguage(goal, fallback: capsule.label, maxLength: 48)
+            }
+            if let latestCommit = feature.gitBranches.first?.lastCommitSummary.trimmingCharacters(in: .whitespacesAndNewlines), !latestCommit.isEmpty {
+                return sanitizePlainLanguage(latestCommit, fallback: capsule.label, maxLength: 48)
+            }
+            let total = feature.gitBranches.count
+            if total > 0 {
+                return "关联 \(total) 条分支 · 点击展开查看合入与发版进展"
+            }
+            return capsule.label
+        }()
+
+        let bbMembers: [LunaMindmapBlackboardMember] = (matchedBB?.steps ?? []).enumerated().map { idx, step in
+            let name = step.owner?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? step.owner! : "专员"
+            let st: LunaMindmapNodeStatus = {
+                switch (step.status ?? "").lowercased() {
+                case "done", "completed": return .done
+                case "blocked", "failed": return .interrupted
+                case "waiting_decision", "pending_approval": return .decision
+                case "running", "in_progress": return .working
+                default: return .todo
+                }
+            }()
+            let summary = sanitizePlainLanguage(step.summary ?? step.title ?? st.label, fallback: st.label, maxLength: 44)
+            return LunaMindmapBlackboardMember(
+                id: "f-bbm-\(feature.id)-\(idx)",
+                botName: name,
+                botInitial: LunaTaskNetworkGraphBuilder.botInitial(for: name),
+                status: st,
+                statusLabel: st.label,
+                summary: summary,
+                isOrchestrator: false
+            )
+        }
+
+        let updatedMs = feature.updatedAtMs
+            ?? feature.gitBranches.compactMap(\.updatedAtMs).max()
+            ?? project.latestReleaseAtMs
+            ?? 0
+
+        let bbDocCount = matchedBB?.toArtifactItems().count ?? 0
+        let hasBB = (primaryBBId?.isEmpty == false) || !feature.blackboards.isEmpty
+
+        let itemId: String = {
+            if let primaryBBId, !primaryBBId.isEmpty {
+                return "bb:\(primaryBBId)"
+            }
+            return "feature:\(feature.id)"
+        }()
+
+        let cleanTitle = sanitizePlainLanguage(feature.title, fallback: feature.title, maxLength: 32)
+        let actionLabel = feature.gitBranches.isEmpty ? status.actionLabel : "看 \(feature.gitBranches.count) 条分支"
+
+        return LunaMindmapTaskNode(
+            id: "feat-\(feature.id)",
+            itemId: itemId,
+            groupId: "",
+            threadId: "",
+            botId: "",
+            title: cleanTitle,
+            projectName: project.displayName,
+            timeBucket: classifyTimeBucket(updatedAtMs: updatedMs, now: now, calendar: calendar),
+            botName: ownerName,
+            botInitial: LunaTaskNetworkGraphBuilder.botInitial(for: ownerName),
+            avatarColorHex: LunaTaskNetworkGraphBuilder.avatarColorHex(for: ownerName),
+            status: status,
+            statusLabel: status.label,
+            plainSummary: plainSummary,
+            durationText: nil,
+            actionLabel: actionLabel,
+            artifactCount: bbDocCount,
+            hasBlackboard: hasBB,
+            blackboardTaskId: primaryBBId,
+            blackboardDocCount: bbDocCount,
+            blackboardSummary: feature.blackboards.first?.goal,
+            blackboardMembers: bbMembers,
+            isMultiBotCollab: bbMembers.count >= 2,
+            specialistCount: max(1, bbMembers.count),
+            isInterrupted: status == .interrupted,
+            updatedAtMs: updatedMs,
+            leaves: [],
+            gitStatusLabel: capsule.label,
+            gitStatusToneHex: capsule.toneHex,
+            gitReleaseBuild: feature.releaseBuild,
+            gitBranches: feature.gitBranches,
+            isProjectFeatureNode: true,
+            featureDefaultCollapsed: feature.defaultCollapsed
+        )
+    }
+
+    // MARK: - 横向 xyflow 思维导图载荷（左根 → 右项目/时间枝干 → 任务/功能节点 → 分支/叶子下钻）
 
     public static func buildXYFlowPayload(
         tree: LunaMindmapTree,
         collapsedBranchIds: Set<String>,
+        expandedFeatureIds: Set<String> = [],
         isDark: Bool,
         showMiniMap: Bool
     ) -> LunaMindmapGraphPayload {
@@ -734,12 +1268,16 @@ public enum LunaTaskMindmapBuilder {
             }
             var tLayouts: [TaskLayout] = []
             for task in branch.tasks {
-                let showLeaves = task.leaves.count >= 2
-                let visibleLeavesCount = showLeaves ? min(task.leaves.count, 4) : 0
+                let showGitBranches = task.isProjectFeatureNode && !task.gitBranches.isEmpty && expandedFeatureIds.contains(task.id)
+                let showLeaves = showGitBranches || (!task.isProjectFeatureNode && task.leaves.count >= 2)
+                let visibleLeavesCount = showGitBranches
+                    ? min(task.gitBranches.count, 8)
+                    : (showLeaves ? min(task.leaves.count, 4) : 0)
                 let leavesTotalH = visibleLeavesCount > 0
                     ? Double(visibleLeavesCount) * leafHeight + Double(max(0, visibleLeavesCount - 1)) * leafGapY
                     : 0
-                let h = max(taskHeight, leavesTotalH)
+                let baseTaskH = task.isProjectFeatureNode ? max(taskHeight, 122.0) : taskHeight
+                let h = max(baseTaskH, leavesTotalH)
                 tLayouts.append(TaskLayout(task: task, showLeaves: showLeaves, height: h))
             }
             let tasksTotalH = tLayouts.reduce(0.0) { $0 + $1.height } + Double(max(0, tLayouts.count - 1)) * taskGapY
@@ -791,7 +1329,13 @@ public enum LunaTaskMindmapBuilder {
                     "pendingDecisionCount": branch.pendingDecisionCount,
                     "count": branch.count,
                     "expanded": bl.isExpanded,
-                    "toneHex": branchColor
+                    "toneHex": branchColor,
+                    "latestReleaseBuild": branch.latestReleaseBuild ?? "",
+                    "projectStatusLabel": branch.projectStatusLabel ?? "",
+                    "unmergedBranchCount": branch.unmergedBranchCount,
+                    "activeWorktreeCount": branch.activeWorktreeCount,
+                    "repoCount": branch.repoCount,
+                    "isProjectOverviewBranch": branch.isProjectOverviewBranch
                 ]
             ])
 
@@ -815,11 +1359,13 @@ public enum LunaTaskMindmapBuilder {
                     let taskNodeId = "mm-task-\(task.id)"
                     let taskY = taskCursorY + (tl.height - taskHeight) / 2.0
 
+                    let isFeatureExpanded = task.isProjectFeatureNode && expandedFeatureIds.contains(task.id)
                     nodes.append([
                         "id": taskNodeId,
                         "type": "mindmapTask",
                         "position": ["x": taskX, "y": taskY],
                         "data": [
+                            "nodeId": task.id,
                             "itemId": task.itemId,
                             "groupId": task.groupId,
                             "threadId": task.threadId,
@@ -842,7 +1388,12 @@ public enum LunaTaskMindmapBuilder {
                             "blackboardSummary": task.blackboardSummary ?? "",
                             "specialistCount": task.specialistCount,
                             "isMultiBotCollab": task.isMultiBotCollab,
-                            "accentHex": task.status.accentHex
+                            "accentHex": task.gitStatusToneHex ?? task.status.accentHex,
+                            "gitStatusLabel": task.gitStatusLabel ?? "",
+                            "gitStatusToneHex": task.gitStatusToneHex ?? "",
+                            "gitBranchCount": task.gitBranches.count,
+                            "branchesExpanded": isFeatureExpanded,
+                            "isProjectFeatureNode": task.isProjectFeatureNode
                         ]
                     ])
 
@@ -860,44 +1411,90 @@ public enum LunaTaskMindmapBuilder {
                     ])
 
                     if tl.showLeaves {
-                        let visibleLeaves = Array(task.leaves.prefix(4))
-                        let leavesTotalH = Double(visibleLeaves.count) * leafHeight + Double(max(0, visibleLeaves.count - 1)) * leafGapY
-                        var leafCursorY = taskCursorY + max(0, (tl.height - leavesTotalH) / 2.0)
+                        if task.isProjectFeatureNode && !task.gitBranches.isEmpty {
+                            let visibleBranches = Array(task.gitBranches.prefix(8))
+                            let leavesTotalH = Double(visibleBranches.count) * leafHeight + Double(max(0, visibleBranches.count - 1)) * leafGapY
+                            var leafCursorY = taskCursorY + max(0, (tl.height - leavesTotalH) / 2.0)
 
-                        for leaf in visibleLeaves {
-                            let leafNodeId = "mm-leaf-\(leaf.id)"
-                            nodes.append([
-                                "id": leafNodeId,
-                                "type": "mindmapLeaf",
-                                "position": ["x": leafX, "y": leafCursorY],
-                                "data": [
-                                    "itemId": leaf.itemId,
-                                    "groupId": leaf.groupId,
-                                    "branchKey": branch.id,
-                                    "botName": leaf.botName,
-                                    "botInitial": leaf.botInitial,
-                                    "avatarColor": leaf.avatarColorHex,
-                                    "text": leaf.text,
-                                    "status": leaf.status.rawValue,
-                                    "durationText": leaf.durationText ?? "",
-                                    "accentHex": leaf.status.accentHex
-                                ]
-                            ])
+                            for gb in visibleBranches {
+                                let leafNodeId = "mm-git-\(task.id)-\(gb.id)"
+                                let prefixRepo = gb.repoLabel.isEmpty ? "" : "[\(gb.repoLabel)] "
+                                let wtSuffix = gb.worktreeActive ? " · 活跃副本" : ""
+                                let displayText = "\(prefixRepo)\(gb.branchName) · \(gb.plainStatusLabel)\(wtSuffix)"
+                                nodes.append([
+                                    "id": leafNodeId,
+                                    "type": "mindmapLeaf",
+                                    "position": ["x": leafX, "y": leafCursorY],
+                                    "data": [
+                                        "nodeId": task.id,
+                                        "itemId": task.itemId,
+                                        "groupId": task.groupId,
+                                        "branchKey": branch.id,
+                                        "botName": gb.ownerBotName ?? "",
+                                        "botInitial": LunaTaskNetworkGraphBuilder.botInitial(for: gb.ownerBotName ?? "支"),
+                                        "avatarColor": gb.mergeStateToneHex,
+                                        "text": displayText,
+                                        "status": gb.mergeState,
+                                        "durationText": "",
+                                        "accentHex": gb.mergeStateToneHex
+                                    ]
+                                ])
 
-                            edges.append([
-                                "id": "e-\(taskNodeId)-\(leafNodeId)",
-                                "source": taskNodeId,
-                                "target": leafNodeId,
-                                "type": "default",
-                                "animated": leaf.status == .working || leaf.status.isBlockedGroup,
-                                "data": ["branchKey": branch.id],
-                                "style": [
-                                    "stroke": isDark ? "#52525B" : "#C7C7CC",
-                                    "strokeWidth": 1.3
-                                ]
-                            ])
+                                edges.append([
+                                    "id": "e-\(taskNodeId)-\(leafNodeId)",
+                                    "source": taskNodeId,
+                                    "target": leafNodeId,
+                                    "type": "default",
+                                    "animated": gb.mergeState == "developing" || gb.hasConflict,
+                                    "data": ["branchKey": branch.id],
+                                    "style": [
+                                        "stroke": gb.mergeStateToneHex,
+                                        "strokeWidth": gb.hasConflict ? 2.0 : 1.4
+                                    ]
+                                ])
 
-                            leafCursorY += leafHeight + leafGapY
+                                leafCursorY += leafHeight + leafGapY
+                            }
+                        } else {
+                            let visibleLeaves = Array(task.leaves.prefix(4))
+                            let leavesTotalH = Double(visibleLeaves.count) * leafHeight + Double(max(0, visibleLeaves.count - 1)) * leafGapY
+                            var leafCursorY = taskCursorY + max(0, (tl.height - leavesTotalH) / 2.0)
+
+                            for leaf in visibleLeaves {
+                                let leafNodeId = "mm-leaf-\(leaf.id)"
+                                nodes.append([
+                                    "id": leafNodeId,
+                                    "type": "mindmapLeaf",
+                                    "position": ["x": leafX, "y": leafCursorY],
+                                    "data": [
+                                        "itemId": leaf.itemId,
+                                        "groupId": leaf.groupId,
+                                        "branchKey": branch.id,
+                                        "botName": leaf.botName,
+                                        "botInitial": leaf.botInitial,
+                                        "avatarColor": leaf.avatarColorHex,
+                                        "text": leaf.text,
+                                        "status": leaf.status.rawValue,
+                                        "durationText": leaf.durationText ?? "",
+                                        "accentHex": leaf.status.accentHex
+                                    ]
+                                ])
+
+                                edges.append([
+                                    "id": "e-\(taskNodeId)-\(leafNodeId)",
+                                    "source": taskNodeId,
+                                    "target": leafNodeId,
+                                    "type": "default",
+                                    "animated": leaf.status == .working || leaf.status.isBlockedGroup,
+                                    "data": ["branchKey": branch.id],
+                                    "style": [
+                                        "stroke": isDark ? "#52525B" : "#C7C7CC",
+                                        "strokeWidth": 1.3
+                                    ]
+                                ])
+
+                                leafCursorY += leafHeight + leafGapY
+                            }
                         }
                     }
 
