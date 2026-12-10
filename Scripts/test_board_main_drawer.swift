@@ -155,7 +155,110 @@ enum BoardMainDrawerRuntimeTest {
             "已发版 Tag 小旗子与日常小提交折叠胶囊双语并存"
         )
 
-        print("▶ 4. 工程注册与画布样式门禁校验")
+        print("▶ 4. 完整历史多版本 releaseBuild 分组与无截断校验")
+        let multiBuildCommits: [LunaMainlineMergedSummary] = [
+            LunaMainlineMergedSummary(sha: "c001", summary: "未发版新功能", isInLatestRelease: false, releaseBuild: nil),
+            LunaMainlineMergedSummary(
+                sha: "c002",
+                summary: "白板全量历史视图",
+                isInLatestRelease: true,
+                releaseBuild: "2026121007"
+            ),
+            LunaMainlineMergedSummary(
+                sha: "c003",
+                summary: "左右分治抽屉上线",
+                isInLatestRelease: true,
+                releaseBuild: "2026121006"
+            ),
+            LunaMainlineMergedSummary(
+                sha: "c004",
+                summary: "地铁轨道图卡片优化",
+                isInLatestRelease: true,
+                releaseBuild: "2026121005"
+            ),
+            LunaMainlineMergedSummary(
+                sha: "c005",
+                summary: "主线基座显式展示",
+                isInLatestRelease: true,
+                releaseBuild: "2026121004"
+            ),
+            LunaMainlineMergedSummary(
+                sha: "c006",
+                summary: "跨设备同步底座",
+                isInLatestRelease: false,
+                releaseBuild: "2026121003"
+            ),
+        ] + (1 ... 10).map { idx in
+            LunaMainlineMergedSummary(
+                sha: "bulk\(idx)",
+                summary: "历史批量优化提交 \(idx)",
+                isInLatestRelease: true,
+                releaseBuild: "2026121007"
+            )
+        }
+        let multiBuildMainline = LunaProjectMainline(
+            branchName: "main",
+            latestReleaseBuild: "2026121007",
+            unreleasedCommitCount: 1,
+            status: "ready_to_release",
+            recentMergedSummaries: multiBuildCommits,
+            releaseMilestones: [
+                LunaMainlineReleaseMilestone(build: "2026121007", sha: "c002", commitCount: 11),
+                LunaMainlineReleaseMilestone(build: "2026121002", sha: "c000", commitCount: 0),
+            ]
+        )
+        let multiBranch = LunaMindmapBranch(
+            id: "p-full", kind: .project, title: "FullHistoryApp", subtitle: "全历史演示",
+            completedCount: 6, pendingDecisionCount: 0, activeCount: 0, defaultExpanded: true,
+            tasks: [], latestReleaseBuild: "2026121007", isProjectOverviewBranch: true, mainline: multiBuildMainline
+        )
+        let fullSnap = LunaGitMainDrawerBuilder.buildSnapshot(for: multiBranch)
+        let releasedTags = fullSnap.tagMilestones.filter { !$0.isPendingRelease }.map(\.tagLabel)
+        expect(
+            releasedTags == [
+                "Build 2026121007",
+                "Build 2026121006",
+                "Build 2026121005",
+                "Build 2026121004",
+                "Build 2026121003",
+                "Build 2026121002",
+            ],
+            "按每条提交的真实 releaseBuild 分组并按 Build 倒序展示全部 6 个历史里程碑（不归入 fallbackTag）"
+        )
+        let pendingMilestone = fullSnap.tagMilestones.first(where: \.isPendingRelease)
+        expect(
+            pendingMilestone?.commits.count == 1 && pendingMilestone?.commits.first?.summary == "未发版新功能",
+            "带 releaseBuild 的历史提交不会误入待发版里程碑"
+        )
+        let build07 = fullSnap.tagMilestones.first { $0.tagLabel == "Build 2026121007" }
+        expect(
+            (build07?.commits.count ?? 0) == 11,
+            "单个里程碑胶囊保留全部 11 笔提交（不截断为 6 或 8 条）"
+        )
+
+        let jsonWithReleaseBuild = """
+        {
+          "branchName": "main",
+          "latestReleaseBuild": "2026121007",
+          "recentMergedSummaries": [
+            {"sha": "abc1234", "summary": "测试版本字段", "isInLatestRelease": true, "releaseBuild": "2026121005"}
+          ],
+          "releaseMilestones": [
+            {"build": "2026121005", "sha": "abc1234", "commitCount": 3}
+          ]
+        }
+        """
+        let decodedMainline = try? JSONDecoder().decode(
+            LunaProjectMainline.self,
+            from: Data(jsonWithReleaseBuild.utf8)
+        )
+        expect(
+            decodedMainline?.recentMergedSummaries.first?.releaseBuild == "2026121005"
+                && decodedMainline?.releaseMilestones.first?.build == "2026121005",
+            "JSON 解码正确消费 recentMergedSummaries[].releaseBuild 与 releaseMilestones"
+        )
+
+        print("▶ 5. 工程注册、画布样式与无硬截断门禁校验")
         let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
         func read(_ rel: String) -> String {
             (try? String(contentsOf: root.appendingPathComponent(rel), encoding: .utf8)) ?? ""
@@ -174,6 +277,26 @@ enum BoardMainDrawerRuntimeTest {
                 && html.contains("is-tag-milestone")
                 && html.contains("is-commit-capsule"),
             "XYFlow 画布包含抽屉、三层隔板、Tag 小旗子与提交胶囊样式"
+        )
+        let drawerPayloadSrc = read("Sources/Features/Board/Whiteboard/LunaGitDrawerGraphPayload.swift")
+        let metroPayloadSrc = read("Sources/Features/Board/Whiteboard/LunaGitMetroGraphPayload.swift")
+        let drawerSectionSrc = read("Sources/Features/Board/Whiteboard/LunaGitMainDrawerSectionView.swift")
+        expect(
+            !drawerPayloadSrc.contains("tagMilestones.prefix(3)")
+                && !drawerPayloadSrc.contains("milestone.commits.prefix(6)")
+                && !drawerPayloadSrc.contains("min(milestone.commits.count, 6)"),
+            "LunaGitDrawerGraphPayload 已解除 3 个里程碑与 6 条胶囊硬截断"
+        )
+        expect(
+            !metroPayloadSrc.contains("tagMilestones.prefix(3)")
+                && !metroPayloadSrc.contains("min(milestone.commits.count, 6)"),
+            "LunaGitMetroGraphPayload 已解除 3 个里程碑与 6 条胶囊高度硬截断"
+        )
+        expect(
+            !drawerSectionSrc.contains("milestone.commits.prefix(8)")
+                && drawerSectionSrc.contains("expandedLayerKeys")
+                && drawerSectionSrc.contains("showAllMilestones"),
+            "LunaGitMainDrawerSectionView 已解除 8 条胶囊硬截断并支持三层与里程碑点开看全量"
         )
 
         print("\n左右分治白板单测汇总：通过 \(passed) 项，失败 \(failed) 项")

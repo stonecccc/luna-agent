@@ -8,6 +8,7 @@ struct LunaGitMainCabinetSectionView: View {
     let onSelectTask: (LunaMindmapTaskNode) -> Void
 
     @State private var expandedDrawerIds: Set<String> = []
+    @State private var expandedLayerKeys: Set<String> = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -150,15 +151,20 @@ struct LunaGitMainCabinetSectionView: View {
             ForEach(LunaMainDrawerLayer.allCases) { layer in
                 let layerItems = module.items(in: layer)
                 if !layerItems.isEmpty {
-                    layerShelfRow(layer: layer, items: layerItems)
+                    layerShelfRow(moduleId: module.id, layer: layer, items: layerItems)
                 }
             }
         }
         .padding(.top, 2)
     }
 
-    private func layerShelfRow(layer: LunaMainDrawerLayer, items: [LunaMainDrawerItem]) -> some View {
+    private func layerShelfRow(moduleId: String, layer: LunaMainDrawerLayer, items: [LunaMainDrawerItem]) -> some View {
         let layerColor = drawerHexColor(layer.toneHex) ?? LunaColors.secondaryText
+        let layerKey = "\(moduleId)::\(layer.rawValue)"
+        let isExpanded = expandedLayerKeys.contains(layerKey)
+        let visibleItems = isExpanded ? items : Array(items.prefix(6))
+        let hiddenCount = max(0, items.count - visibleItems.count)
+
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 5) {
                 Image(systemName: layer.symbolName)
@@ -169,14 +175,54 @@ struct LunaGitMainCabinetSectionView: View {
                     .foregroundStyle(layerColor)
             }
 
-            ForEach(items.prefix(6)) { item in
+            ForEach(visibleItems) { item in
                 drawerItemRow(item: item, layerColor: layerColor)
+            }
+
+            if hiddenCount > 0 || (isExpanded && items.count > 6) {
+                layerExpandButton(
+                    layerKey: layerKey,
+                    isExpanded: isExpanded,
+                    totalCount: items.count,
+                    hiddenCount: hiddenCount,
+                    tint: layerColor
+                )
             }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(LunaColors.cardBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private func layerExpandButton(
+        layerKey: String,
+        isExpanded: Bool,
+        totalCount: Int,
+        hiddenCount: Int,
+        tint: Color
+    ) -> some View {
+        Button {
+            LunaHaptics.selection()
+            withAnimation(LunaMotion.snappy) {
+                if isExpanded {
+                    expandedLayerKeys.remove(layerKey)
+                } else {
+                    expandedLayerKeys.insert(layerKey)
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(isExpanded ? "收起部分条目" : "展开全部 \(totalCount) 项（还有 \(hiddenCount) 项）")
+                    .font(.system(size: 11, weight: .semibold))
+                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 9, weight: .bold))
+            }
+            .foregroundStyle(tint)
+            .padding(.top, 2)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder
@@ -224,8 +270,16 @@ struct LunaGitTimelineMilestonesSectionView: View {
     let onSelectTask: (LunaMindmapTaskNode) -> Void
 
     @State private var expandedMilestoneIds: Set<String> = []
+    @State private var showAllMilestones = false
+
+    private let defaultVisibleMilestoneLimit = 6
 
     var body: some View {
+        let visibleMilestones = showAllMilestones
+            ? snapshot.tagMilestones
+            : Array(snapshot.tagMilestones.prefix(defaultVisibleMilestoneLimit))
+        let hiddenMilestoneCount = max(0, snapshot.tagMilestones.count - visibleMilestones.count)
+
         VStack(alignment: .leading, spacing: 8) {
             timelineHeader
 
@@ -233,10 +287,18 @@ struct LunaGitTimelineMilestonesSectionView: View {
                 cleanedBranchNotice
             }
 
-            if !snapshot.tagMilestones.isEmpty {
+            if !visibleMilestones.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    ForEach(snapshot.tagMilestones) { milestone in
+                    ForEach(visibleMilestones) { milestone in
                         milestoneRow(milestone)
+                    }
+                    if hiddenMilestoneCount > 0 ||
+                        (showAllMilestones && snapshot.tagMilestones.count > defaultVisibleMilestoneLimit)
+                    {
+                        milestoneToggleAllButton(
+                            totalCount: snapshot.tagMilestones.count,
+                            hiddenCount: hiddenMilestoneCount
+                        )
                     }
                 }
             }
@@ -248,6 +310,33 @@ struct LunaGitTimelineMilestonesSectionView: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(LunaColors.separator.opacity(0.65), lineWidth: 0.6)
         )
+    }
+
+    private func milestoneToggleAllButton(totalCount: Int, hiddenCount: Int) -> some View {
+        Button {
+            LunaHaptics.selection()
+            withAnimation(LunaMotion.snappy) {
+                showAllMilestones.toggle()
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: showAllMilestones ? "chevron.up" : "clock.arrow.circlepath")
+                    .font(.system(size: 10.5, weight: .semibold))
+                Text(
+                    showAllMilestones
+                        ? "收起更早里程碑"
+                        : "展开全部 \(totalCount) 个里程碑（还有 \(hiddenCount) 个更早版本）"
+                )
+                .font(.system(size: 11.5, weight: .semibold))
+                Spacer(minLength: 4)
+            }
+            .foregroundStyle(LunaColors.accent)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .background(LunaColors.accent.opacity(0.09), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private var timelineHeader: some View {
@@ -292,7 +381,7 @@ struct LunaGitTimelineMilestonesSectionView: View {
 
             if isOpen {
                 VStack(alignment: .leading, spacing: 4) {
-                    ForEach(milestone.commits.prefix(8)) { entry in
+                    ForEach(milestone.commits) { entry in
                         commitEntryRow(entry, color: color)
                     }
                 }

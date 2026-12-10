@@ -288,6 +288,7 @@ public enum LunaGitMainDrawerBuilder {
             ))
         }
 
+        let defaultBuild = branch.mainline?.latestReleaseBuild ?? branch.latestReleaseBuild
         let recentCommits = collectAllRecentCommits(for: branch)
         for commit in recentCommits {
             let cleanTitle = commit.summary.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -296,12 +297,16 @@ public enum LunaGitMainDrawerBuilder {
             if seenTitles.contains(key) { continue }
             seenTitles.insert(key)
             let layer = classifyLayer(title: cleanTitle, branchHint: commit.rawSubject)
+            let commitBuild = nonEmpty(commit.releaseBuild)
+            let isReleased = commit.isInLatestRelease || commitBuild != nil
+            let releaseTag = commitBuild.map { "Build \($0)" }
+                ?? (commit.isInLatestRelease ? nonEmpty(defaultBuild).map { "Build \($0)" } : nil)
             items.append(LunaMainDrawerItem(
                 id: "commit-\(commit.id)",
                 title: cleanTitle,
                 layer: layer,
-                isNewlyMerged: !commit.isInLatestRelease,
-                releaseTag: commit.isInLatestRelease ? branch.latestReleaseBuild.map { "Build \($0)" } : nil,
+                isNewlyMerged: !isReleased,
+                releaseTag: releaseTag,
                 sourceTask: nil
             ))
         }
@@ -387,7 +392,7 @@ public enum LunaGitMainDrawerBuilder {
                 sourceTask: task
             ))
         }
-        for commit in recentCommits where !commit.isInLatestRelease {
+        for commit in recentCommits where !commit.isInLatestRelease && nonEmpty(commit.releaseBuild) == nil {
             let text = commit.summary.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty, !seen.contains(normalizeTitleKey(text)) else { continue }
             seen.insert(normalizeTitleKey(text))
@@ -408,44 +413,35 @@ public enum LunaGitMainDrawerBuilder {
         recentCommits: [LunaMainlineMergedSummary]
     ) -> [LunaTimelineTagMilestone] {
         let defaultBuild = branch.mainline?.latestReleaseBuild ?? branch.latestReleaseBuild
+        let fallbackTag = nonEmpty(defaultBuild).map { "Build \($0)" } ?? "当前正式版"
         var grouped: [String: [LunaTimelineCommitEntry]] = [:]
         var order: [String] = []
         var seen = Set<String>()
 
-        func appendEntry(tag: String, entry: LunaTimelineCommitEntry) {
-            if grouped[tag] == nil { order.append(tag) }
-            grouped[tag, default: []].append(entry)
+        appendReleasedTasks(
+            mergedTasks,
+            fallbackTag: fallbackTag,
+            grouped: &grouped,
+            order: &order,
+            seen: &seen
+        )
+        appendReleasedCommits(
+            recentCommits,
+            fallbackTag: fallbackTag,
+            grouped: &grouped,
+            order: &order,
+            seen: &seen
+        )
+        for milestone in collectAllReleaseMilestones(for: branch) {
+            guard let build = nonEmpty(milestone.build) else { continue }
+            let tag = "Build \(build)"
+            if grouped[tag] == nil {
+                order.append(tag)
+                grouped[tag] = []
+            }
         }
 
-        for task in mergedTasks where LunaGitMetroPresentation.lane(for: task) == .released {
-            let tag = nonEmpty(task.gitReleaseBuild).map { "Build \($0)" }
-                ?? nonEmpty(defaultBuild).map { "Build \($0)" }
-                ?? "当前正式版"
-            seen.insert(normalizeTitleKey(task.title))
-            appendEntry(tag: tag, entry: LunaTimelineCommitEntry(
-                id: "rel-task-\(task.id)",
-                summary: task.title,
-                shortSha: nil,
-                isReleased: true,
-                sourceTask: task
-            ))
-        }
-
-        let fallbackTag = nonEmpty(defaultBuild).map { "Build \($0)" } ?? "当前正式版"
-        for commit in recentCommits where commit.isInLatestRelease {
-            let text = commit.summary.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty, !seen.contains(normalizeTitleKey(text)) else { continue }
-            seen.insert(normalizeTitleKey(text))
-            appendEntry(tag: fallbackTag, entry: LunaTimelineCommitEntry(
-                id: "rel-commit-\(commit.id)",
-                summary: text,
-                shortSha: commit.sha.map { String($0.prefix(7)) },
-                isReleased: true,
-                sourceTask: nil
-            ))
-        }
-
-        return order.map { tag in
+        return sortedReleaseTags(order).map { tag in
             let entries = grouped[tag] ?? []
             return LunaTimelineTagMilestone(
                 id: "tag-\(branch.id)-\(tag)",
@@ -457,6 +453,75 @@ public enum LunaGitMainDrawerBuilder {
                 toneHex: LunaGitMetroLaneKind.released.toneHex
             )
         }
+    }
+
+    private static func appendReleasedTasks(
+        _ mergedTasks: [LunaMindmapTaskNode],
+        fallbackTag: String,
+        grouped: inout [String: [LunaTimelineCommitEntry]],
+        order: inout [String],
+        seen: inout Set<String>
+    ) {
+        for task in mergedTasks where LunaGitMetroPresentation.lane(for: task) == .released {
+            let tag = nonEmpty(task.gitReleaseBuild).map { "Build \($0)" } ?? fallbackTag
+            seen.insert(normalizeTitleKey(task.title))
+            if grouped[tag] == nil { order.append(tag) }
+            grouped[tag, default: []].append(LunaTimelineCommitEntry(
+                id: "rel-task-\(task.id)",
+                summary: task.title,
+                shortSha: nil,
+                isReleased: true,
+                sourceTask: task
+            ))
+        }
+    }
+
+    private static func appendReleasedCommits(
+        _ recentCommits: [LunaMainlineMergedSummary],
+        fallbackTag: String,
+        grouped: inout [String: [LunaTimelineCommitEntry]],
+        order: inout [String],
+        seen: inout Set<String>
+    ) {
+        for commit in recentCommits where commit.isInLatestRelease || nonEmpty(commit.releaseBuild) != nil {
+            let text = commit.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, !seen.contains(normalizeTitleKey(text)) else { continue }
+            seen.insert(normalizeTitleKey(text))
+            let tag = nonEmpty(commit.releaseBuild).map { "Build \($0)" } ?? fallbackTag
+            if grouped[tag] == nil { order.append(tag) }
+            grouped[tag, default: []].append(LunaTimelineCommitEntry(
+                id: "rel-commit-\(commit.id)",
+                summary: text,
+                shortSha: commit.sha.map { String($0.prefix(7)) },
+                isReleased: true,
+                sourceTask: nil
+            ))
+        }
+    }
+
+    private static func collectAllReleaseMilestones(for branch: LunaMindmapBranch) -> [LunaMainlineReleaseMilestone] {
+        if branch.mainlineRepos.count > 1 {
+            return branch.mainlineRepos.flatMap { $0.mainline?.releaseMilestones ?? [] }
+        }
+        return branch.mainline?.releaseMilestones ?? []
+    }
+
+    private static func sortedReleaseTags(_ tags: [String]) -> [String] {
+        let indexed = Array(tags.enumerated())
+        return indexed.sorted { lhs, rhs in
+            let leftBuild = extractBuildNumber(from: lhs.element)
+            let rightBuild = extractBuildNumber(from: rhs.element)
+            if let leftBuild, let rightBuild, leftBuild != rightBuild {
+                return leftBuild > rightBuild
+            }
+            return lhs.offset < rhs.offset
+        }.map(\.element)
+    }
+
+    private static func extractBuildNumber(from tag: String) -> String? {
+        guard tag.hasPrefix("Build ") else { return nil }
+        let value = String(tag.dropFirst("Build ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty ? nil : value
     }
 
     private static func collectAllRecentCommits(for branch: LunaMindmapBranch) -> [LunaMainlineMergedSummary] {

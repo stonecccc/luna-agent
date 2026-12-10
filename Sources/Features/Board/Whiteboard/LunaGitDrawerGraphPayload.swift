@@ -213,7 +213,7 @@ extension LunaTaskMindmapBuilder {
         edges: inout [[String: Any]]
     ) -> Double {
         var rowY = startY
-        for milestone in snapshot.tagMilestones.prefix(3) {
+        for milestone in snapshot.tagMilestones {
             let isExpanded = expandedFeatureIds.contains(milestone.id)
             let nodeId = "mm-tag-\(milestone.id)"
             nodes.append(makeTimelineTagMilestoneNode(
@@ -314,7 +314,7 @@ extension LunaTaskMindmapBuilder {
             nodes: &nodes,
             edges: &edges
         )
-        let leavesH = Double(min(milestone.commits.count, 6))
+        let leavesH = Double(milestone.commits.count)
             * (DrawerSplitXYMetrics.layerLeafHeight + DrawerSplitXYMetrics.leafGapY)
         return max(DrawerSplitXYMetrics.milestoneHeight, leavesH) + DrawerSplitXYMetrics.rowGapY
     }
@@ -328,7 +328,7 @@ extension LunaTaskMindmapBuilder {
         edges: inout [[String: Any]]
     ) {
         var leafY = startY
-        for entry in milestone.commits.prefix(6) {
+        for entry in milestone.commits {
             let leafId = "mm-cap-\(milestone.id)-\(entry.id)"
             let shaSuffix = entry.shortSha.map { " (\($0))" } ?? ""
             nodes.append([

@@ -102,12 +102,12 @@ extension LunaTaskMindmapBuilder {
                 expandedFeatureIds: expandedFeatureIds
             )
         }
-        for milestone in snapshot.tagMilestones.prefix(3) {
+        for milestone in snapshot.tagMilestones {
             let isOpen = expandedFeatureIds.contains(milestone.id)
             let capH = isOpen
                 ? max(
                     DrawerSplitXYMetrics.milestoneHeight,
-                    Double(min(milestone.commits.count, 6))
+                    Double(milestone.commits.count)
                         * (DrawerSplitXYMetrics.layerLeafHeight + DrawerSplitXYMetrics.leafGapY)
                 )
                 : DrawerSplitXYMetrics.milestoneHeight
