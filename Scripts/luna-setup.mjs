@@ -9,415 +9,76 @@
  *   doctor  一键 7 项体检（加 --fix 自动安全自愈，绝不拉起已主动停用的服务）
  *   status  查看本机助手运行状态与手机可达通道
  *   devices 查看已连接手机列表（加 --revoke <id> 独立吊销单台设备）
- *
- * 安全红线：
- * - 严禁把 127.0.0.1 / localhost / ::1 写入配对二维码
- * - 严禁把长期主 Token 写入二维码，仅使用原生 /api/auth/pairing 签发的 5 分钟一次性凭证
- * - 零明文 PNG 落盘，微页仅监听 127.0.0.1 随机端口并在配对完成后自动销毁
- * - 先探测既有实例，绝不覆盖或重启老用户现有配置
  */
 
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import crypto from 'node:crypto';
-import fs from 'node:fs';
-import http from 'node:http';
+import { execFileSync, spawn } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
-import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import {
+  checkMacSleepPolicy,
+  findOpenMausBotBinary,
+  inspectLaunchAgents,
+  printDoctorResults,
+  runDoctorChecks,
+} from './lib/setup-diagnostics.mjs';
+import {
+  appendLog,
+  collectReachableEndpoints,
+  DEFAULT_PORT,
+  detectTailscaleDNSName,
+  fetchJson,
+  isLoopbackOrInvalidHost,
+  isPrivateIPv4,
+  normalizeEndpointURL,
+  redactSecrets,
+} from './lib/setup-network.mjs';
+import {
+  buildLunaPairV3Payload,
+  checkModelsReady,
+  createPairingMicroServer,
+  decodeLunaPairV3URI,
+  encodeLunaPairV3URI,
+  formatSafetyCode,
+  guideFirstModelSetup,
+  isAllowedMicroPageHost,
+  isAllowedMicroPageOrigin,
+  listOpenPairings,
+  listSessions,
+  mintPairingCode,
+  probeLocalEngine,
+} from './lib/setup-pairing.mjs';
 import { renderQRSvg, renderQRTerminal } from './luna-qr-terminal.mjs';
 import { buildMicroPageHTML, PAIRING_TTL_MS } from './luna-setup-html.mjs';
 
-export { buildMicroPageHTML };
+export {
+  buildLunaPairV3Payload,
+  buildMicroPageHTML,
+  checkMacSleepPolicy,
+  checkModelsReady,
+  collectReachableEndpoints,
+  createPairingMicroServer,
+  decodeLunaPairV3URI,
+  detectTailscaleDNSName,
+  encodeLunaPairV3URI,
+  findOpenMausBotBinary,
+  formatSafetyCode,
+  guideFirstModelSetup,
+  inspectLaunchAgents,
+  isAllowedMicroPageHost,
+  isAllowedMicroPageOrigin,
+  isLoopbackOrInvalidHost,
+  isPrivateIPv4,
+  listOpenPairings,
+  listSessions,
+  mintPairingCode,
+  normalizeEndpointURL,
+  probeLocalEngine,
+  redactSecrets,
+  runDoctorChecks,
+};
 
-const DEFAULT_PORT = 8799;
 const MICRO_PAGE_MAX_LIFETIME_MS = 15 * 60 * 1000; // 15 分钟兜底自动销毁
-const LOG_FILE = path.join(os.tmpdir(), 'luna-setup.log');
-
-// MARK: - 安全日志（绝不记录凭证与 Token 明文）
-
-export function redactSecrets(text) {
-  return String(text || '')
-    .replace(/omb_pair_[A-Za-z0-9_-]+/g, 'omb_pair_[REDACTED]')
-    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
-    .replace(
-      /"(credential|token|mausBotToken|pairCode|apiKey)"\s*:\s*"[^"]*"/gi,
-      '"$1":"[REDACTED]"',
-    );
-}
-
-function appendLog(line) {
-  try {
-    const entry = `[${new Date().toISOString()}] ${redactSecrets(line)}\n`;
-    fs.appendFileSync(LOG_FILE, entry, { mode: 0o600 });
-  } catch (err) {
-    if (process.env.LUNA_DEBUG)
-      console.error('[luna-setup] log write failed:', err?.message || err);
-  }
-}
-
-// MARK: - 地址校验与端点采集（严禁回环入码）
-
-export function isLoopbackOrInvalidHost(rawHost) {
-  if (!rawHost || typeof rawHost !== 'string') return true;
-  const host = rawHost
-    .trim()
-    .toLowerCase()
-    .replace(/^\[|\]$/g, '');
-  if (!host) return true;
-  if (host === 'localhost' || host === '::1' || host === '0.0.0.0' || host === '::') return true;
-  if (host.endsWith('.localhost')) return true;
-  if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
-  if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
-  if (/^fe80:/i.test(host)) return true;
-  return false;
-}
-
-export function isPrivateIPv4(ip) {
-  if (typeof ip !== 'string') return false;
-  const parts = ip.split('.').map(Number);
-  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255))
-    return false;
-  const [a, b] = parts;
-  if (a === 10) return true;
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 192 && b === 168) return true;
-  return false;
-}
-
-export function normalizeEndpointURL(rawUrl, kind) {
-  if (!rawUrl || typeof rawUrl !== 'string') return null;
-  let parsed;
-  try {
-    parsed = new URL(rawUrl.trim());
-  } catch {
-    return null;
-  }
-  if (!['http:', 'https:'].includes(parsed.protocol)) return null;
-  if (isLoopbackOrInvalidHost(parsed.hostname)) return null;
-
-  const isLocalKind = kind === 'lan' || kind === 'bonjour';
-  if (!isLocalKind && parsed.protocol !== 'https:') {
-    // 非局域网通道（tailnet / tunnel / public）强制 HTTPS
-    return null;
-  }
-  if (isLocalKind && parsed.protocol === 'http:') {
-    const h = parsed.hostname.toLowerCase();
-    if (!isPrivateIPv4(h) && !h.endsWith('.local')) {
-      return null;
-    }
-  }
-  return parsed.origin;
-}
-
-export function detectTailscaleDNSName(execFn = execFileSync) {
-  try {
-    const out = execFn('tailscale', ['status', '--json'], {
-      timeout: 2000,
-      stdio: ['ignore', 'pipe', 'ignore'],
-      encoding: 'utf8',
-    });
-    const parsed = JSON.parse(out);
-    if (parsed?.BackendState !== 'Running') return null;
-    const rawDns = String(parsed?.Self?.DNSName || '')
-      .replace(/\.$/, '')
-      .trim();
-    if (!rawDns?.includes('.')) return null;
-    return rawDns;
-  } catch {
-    return null;
-  }
-}
-
-export function collectReachableEndpoints({
-  port = DEFAULT_PORT,
-  networkInterfaces = os.networkInterfaces(),
-  hostname = os.hostname(),
-  tailscaleDnsName = null,
-  publicUrl = null,
-  extraEndpoints = [],
-} = {}) {
-  const candidates = [];
-  const seen = new Set();
-
-  const pushCandidate = (kind, rawUrl, p) => {
-    const normalized = normalizeEndpointURL(rawUrl, kind);
-    if (!normalized || seen.has(normalized)) return;
-    seen.add(normalized);
-    candidates.push({ kind, url: normalized, p });
-  };
-
-  // 1. 局域网 IPv4（优先 en0 / en1 Wi-Fi）
-  const ifaceEntries = Object.entries(networkInterfaces || {}).sort(([a], [b]) => {
-    const score = (name) =>
-      name === 'en0' ? 0 : name === 'en1' ? 1 : name.startsWith('en') ? 2 : 5;
-    return score(a) - score(b);
-  });
-
-  let lanPriority = 10;
-  for (const [, addrs] of ifaceEntries) {
-    for (const addr of addrs || []) {
-      const fam = addr.family === 'IPv4' || addr.family === 4;
-      if (!fam || addr.internal) continue;
-      if (!isPrivateIPv4(addr.address)) continue;
-      pushCandidate('lan', `http://${addr.address}:${port}`, lanPriority);
-      lanPriority += 1;
-    }
-  }
-
-  // 2. Bonjour / mDNS (.local)
-  const cleanHost = String(hostname || '')
-    .trim()
-    .replace(/\.local$/i, '')
-    .replace(/[^A-Za-z0-9-]/g, '-');
-  if (cleanHost && !isLoopbackOrInvalidHost(cleanHost)) {
-    pushCandidate('bonjour', `http://${cleanHost}.local:${port}`, 20);
-  }
-
-  // 3. Tailscale HTTPS
-  if (tailscaleDnsName) {
-    const dns = String(tailscaleDnsName)
-      .replace(/\.$/, '')
-      .replace(/^https?:\/\//i, '');
-    pushCandidate('tailnet', `https://${dns}`, 30);
-  }
-
-  // 4. 官方隧道 / 公网 HTTPS（来自上游 pairing.publicUrl 或显式参数）
-  if (publicUrl) {
-    pushCandidate('tunnel', publicUrl, 40);
-  }
-
-  // 5. 额外自定义通道
-  for (const item of extraEndpoints) {
-    if (item && typeof item === 'object' && item.url) {
-      pushCandidate(item.kind || 'public', item.url, Number(item.p) || 50);
-    }
-  }
-
-  return candidates.sort((a, b) => a.p - b.p);
-}
-
-// MARK: - luna-pair-v3 紧凑协议编解码
-
-export function buildLunaPairV3Payload({
-  pairCode,
-  expiresAt,
-  envId = '',
-  host = '',
-  endpoints = [],
-  e2ee = null,
-  extra = null,
-}) {
-  if (!pairCode || typeof pairCode !== 'string') {
-    throw new Error('缺少一次性配对凭证');
-  }
-  const safeEndpoints = (endpoints || [])
-    .map((ep) => {
-      const url = normalizeEndpointURL(ep.url, ep.kind);
-      return url ? { kind: ep.kind || 'lan', url, p: Number(ep.p) || 10 } : null;
-    })
-    .filter(Boolean);
-
-  if (safeEndpoints.length === 0) {
-    throw new Error('未找到手机可达的网络地址（已拒绝回环地址）');
-  }
-
-  const expSeconds =
-    typeof expiresAt === 'number'
-      ? expiresAt > 1e12
-        ? Math.floor(expiresAt / 1000)
-        : Math.floor(expiresAt)
-      : Math.floor(Date.parse(expiresAt || '') / 1000) ||
-        Math.floor((Date.now() + PAIRING_TTL_MS) / 1000);
-
-  const payload = {
-    v: 3,
-    type: 'luna-direct-pair',
-    pairCode,
-    exp: expSeconds,
-    host: (host || os.hostname() || 'My Mac').replace(/\.local$/i, ''),
-    endpoints: safeEndpoints,
-  };
-  if (envId) payload.envId = String(envId);
-  if (e2ee?.pub) payload.e2ee = e2ee;
-  if (extra && typeof extra === 'object') payload.extra = extra;
-  return payload;
-}
-
-export function encodeLunaPairV3URI(payload) {
-  const json = JSON.stringify(payload);
-  const b64url = Buffer.from(json, 'utf8').toString('base64url');
-  return `luna-agent://pair?v=3&d=${b64url}`;
-}
-
-export function decodeLunaPairV3URI(uri) {
-  const parsed = new URL(uri);
-  if (parsed.protocol !== 'luna-agent:' || parsed.hostname !== 'pair') {
-    throw new Error('不是有效的 luna-agent 配对链接');
-  }
-  const ver = parsed.searchParams.get('v');
-  const encoded = parsed.searchParams.get('d');
-  if (ver !== '3' || !encoded) {
-    throw new Error('不支持的配对协议版本或缺少数据');
-  }
-  const raw = Buffer.from(encoded, 'base64url').toString('utf8');
-  return JSON.parse(raw);
-}
-
-export function formatSafetyCode(rawCode, pairCode) {
-  if (rawCode && typeof rawCode === 'string' && rawCode.trim()) {
-    return rawCode.trim().toUpperCase();
-  }
-  const digest = crypto
-    .createHash('sha256')
-    .update(String(pairCode || ''))
-    .digest('hex')
-    .toUpperCase();
-  return `${digest.slice(0, 4)}-${digest.slice(4, 8)}`;
-}
-
-// MARK: - 上游 OpenMausBot 本机回环接口调用
-
-async function fetchJson(url, options = {}, timeoutMs = 4000) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, {
-      ...options,
-      signal: controller.signal,
-      headers: {
-        Accept: 'application/json',
-        ...(options.body ? { 'Content-Type': 'application/json' } : {}),
-        ...(options.headers || {}),
-      },
-    });
-    const text = await res.text();
-    let body = null;
-    try {
-      body = text ? JSON.parse(text) : null;
-    } catch {
-      body = { raw: text };
-    }
-    return { ok: res.ok, status: res.status, body };
-  } catch (err) {
-    return { ok: false, status: 0, error: err?.message || String(err), body: null };
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-export async function probeLocalEngine(port = DEFAULT_PORT, fetchImpl = fetchJson) {
-  const base = `http://127.0.0.1:${port}`;
-  const health = await fetchImpl(`${base}/api/health`, {}, 2000);
-  if (health.ok) {
-    const env = await fetchImpl(`${base}/.well-known/openmausbot/environment`, {}, 2000);
-    return {
-      running: true,
-      base,
-      environmentId: env.body?.environmentId || env.body?.id || '',
-      serverName: env.body?.label || env.body?.computerName || '',
-    };
-  }
-  const bots = await fetchImpl(`${base}/api/bots?messages=0`, {}, 2000);
-  if (bots.ok) {
-    return { running: true, base, environmentId: '', serverName: '' };
-  }
-  return { running: false, base, environmentId: '', serverName: '' };
-}
-
-export async function mintPairingCode(port = DEFAULT_PORT, options = {}, fetchImpl = fetchJson) {
-  const base = `http://127.0.0.1:${port}`;
-  const res = await fetchImpl(
-    `${base}/api/auth/pairing`,
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        label: options.label || 'Luna Agent',
-        scopes: ['admin', 'client'],
-        ttlMs: options.ttlMs || PAIRING_TTL_MS,
-      }),
-    },
-    5000,
-  );
-
-  if (!res.ok || !res.body?.credential) {
-    const detail = res.body?.error || res.error || `状态异常 (${res.status})`;
-    appendLog(`mintPairingCode failed: ${detail}`);
-    throw new Error('暂时无法生成配对码，请确认电脑端助手引擎正在运行。');
-  }
-  return {
-    id: res.body.id || '',
-    code: res.body.code || '',
-    credential: res.body.credential,
-    expiresAt: res.body.expiresAt || new Date(Date.now() + PAIRING_TTL_MS).toISOString(),
-    serverName: res.body.serverName || '',
-    publicUrl: res.body.url ? new URL(res.body.url).origin : res.body.publicUrl || null,
-  };
-}
-
-export async function listSessions(port = DEFAULT_PORT, fetchImpl = fetchJson) {
-  const res = await fetchImpl(`http://127.0.0.1:${port}/api/auth/sessions`, {}, 3000);
-  if (!res.ok || !Array.isArray(res.body?.sessions)) return [];
-  return res.body.sessions;
-}
-
-export async function listOpenPairings(port = DEFAULT_PORT, fetchImpl = fetchJson) {
-  const res = await fetchImpl(`http://127.0.0.1:${port}/api/auth/pairing`, {}, 3000);
-  if (!res.ok) return { pairings: [], publicUrl: null };
-  return {
-    pairings: Array.isArray(res.body?.pairings) ? res.body.pairings : [],
-    publicUrl: res.body?.publicUrl || null,
-  };
-}
-
-// MARK: - 检测本机 launchd 状态（严禁覆盖老用户配置，严禁拉起已停用服务）
-
-export function inspectLaunchAgents(homeDir = os.homedir()) {
-  const dir = path.join(homeDir, 'Library', 'LaunchAgents');
-  const found = [];
-  if (!fs.existsSync(dir)) return found;
-  for (const name of fs.readdirSync(dir)) {
-    if (!/openmausbot|mausbot|luna/i.test(name) || !name.endsWith('.plist')) continue;
-    const full = path.join(dir, name);
-    let disabled = false;
-    try {
-      const content = fs.readFileSync(full, 'utf8');
-      if (/<key>Disabled<\/key>\s*<true\s*\/>/i.test(content)) disabled = true;
-    } catch (err) {
-      appendLog(`inspectLaunchAgents read skipped (${name}): ${err?.message || err}`);
-    }
-    found.push({ name, path: full, disabled });
-  }
-  return found;
-}
-
-export function findOpenMausBotBinary() {
-  const isolatedBin = path.join(
-    os.homedir(),
-    '.local',
-    'share',
-    'luna-agent',
-    'runtime',
-    'node_modules',
-    '.bin',
-    'openmausbot',
-  );
-  if (fs.existsSync(isolatedBin)) return isolatedBin;
-  const userBin = path.join(os.homedir(), '.local', 'bin', 'openmausbot');
-  if (fs.existsSync(userBin)) return userBin;
-  try {
-    const resolved = execFileSync('which', ['openmausbot'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim();
-    if (resolved) return resolved;
-  } catch (err) {
-    appendLog(`openmausbot not found in PATH: ${err?.message || err}`);
-  }
-  return null;
-}
-
-// MARK: - 终端 4 步人话进度输出
 
 function printHeader() {
   console.log('');
@@ -430,104 +91,14 @@ function printStep(index, status, text) {
   console.log(`  ${icon}  [${index}/4] ${text}`);
 }
 
-// MARK: - 启动内存态配对微页 + 轮询配对成功
-
-export function isAllowedMicroPageHost(hostHeader, port) {
-  if (!hostHeader || !port) return false;
-  const normalized = String(hostHeader).trim().toLowerCase();
-  return normalized === `127.0.0.1:${port}` || normalized === `localhost:${port}`;
-}
-
-export function isAllowedMicroPageOrigin(originHeader, port) {
-  if (originHeader === undefined || originHeader === '') return true;
-  if (!port) return false;
-  const normalized = String(originHeader).trim().toLowerCase();
-  return normalized === `http://127.0.0.1:${port}` || normalized === `http://localhost:${port}`;
-}
-
-export function createPairingMicroServer({
-  getState,
-  getPairedStatus,
-  onRefresh,
-  modelNotice = null,
-}) {
-  const server = http.createServer(async (req, res) => {
-    const addr = server.address();
-    const boundPort = typeof addr === 'object' && addr ? addr.port : null;
-
-    if (!isAllowedMicroPageHost(req.headers.host, boundPort)) {
-      res.writeHead(403, {
-        'Content-Type': 'text/plain; charset=utf-8',
-        'Cache-Control': 'no-store',
-      });
-      res.end('Forbidden');
-      return;
-    }
-    if (req.method === 'POST' || req.headers.origin !== undefined) {
-      if (!isAllowedMicroPageOrigin(req.headers.origin, boundPort)) {
-        res.writeHead(403, {
-          'Content-Type': 'text/plain; charset=utf-8',
-          'Cache-Control': 'no-store',
-        });
-        res.end('Forbidden');
-        return;
-      }
-    }
-
-    const reqUrl = new URL(req.url || '/', `http://127.0.0.1:${boundPort || 80}`);
-    const state = getState();
-    if (req.method === 'GET' && reqUrl.pathname === '/') {
-      res.writeHead(200, {
-        'Content-Type': 'text/html; charset=utf-8',
-        'Cache-Control': 'no-store',
-      });
-      res.end(
-        buildMicroPageHTML({
-          hostName: state.hostName,
-          safetyCode: state.safetyCode,
-          initialSvg: state.svg,
-          expiresAtMs: state.expiresAtMs,
-          channelSummary: state.channelSummary,
-          modelNotice,
-        }),
-      );
-      return;
-    }
-    if (req.method === 'GET' && reqUrl.pathname === '/api/status') {
-      const status = getPairedStatus();
-      res.writeHead(200, {
-        'Content-Type': 'application/json; charset=utf-8',
-        'Cache-Control': 'no-store',
-      });
-      res.end(
-        JSON.stringify({ paired: Boolean(status.paired), deviceLabel: status.deviceLabel || '' }),
-      );
-      return;
-    }
-    if (req.method === 'POST' && reqUrl.pathname === '/api/refresh') {
-      try {
-        const fresh = await onRefresh();
-        res.writeHead(200, {
-          'Content-Type': 'application/json; charset=utf-8',
-          'Cache-Control': 'no-store',
-        });
-        res.end(
-          JSON.stringify({
-            svg: fresh.svg,
-            safetyCode: fresh.safetyCode,
-            expiresAtMs: fresh.expiresAtMs,
-          }),
-        );
-      } catch (err) {
-        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ error: err.message }));
-      }
-      return;
-    }
-    res.writeHead(404);
-    res.end('Not found');
-  });
-  return server;
+function openMicroPageInBrowser(pageUrl) {
+  if (process.platform !== 'darwin') return;
+  try {
+    const opener = spawn('open', [pageUrl], { detached: true, stdio: 'ignore' });
+    opener.unref();
+  } catch (err) {
+    appendLog(`open micro-page browser fallback to terminal QR: ${err?.message || err}`);
+  }
 }
 
 async function runPairFlow(opts) {
@@ -553,8 +124,7 @@ async function runPairFlow(opts) {
   const modelNotice = finalModelStatus.ready
     ? ''
     : '小贴士：连上后在设置里登录 1 个 AI 账号或填入 Key，就能马上开聊';
-  const baselineSessions = await listSessions(port);
-  const baselineIds = new Set(baselineSessions.map((s) => s.id));
+  const baselineIds = new Set((await listSessions(port)).map((s) => s.id));
 
   let currentState = null;
   let isPaired = false;
@@ -580,31 +150,24 @@ async function runPairFlow(opts) {
       endpoints,
     });
     const uri = encodeLunaPairV3URI(payload);
-    const svg = renderQRSvg(uri, { ecLevel: 'M', sizePx: 248 });
-    const safetyCode = formatSafetyCode(minted.code, minted.credential);
-    const expiresAtMs = Date.parse(minted.expiresAt) || Date.now() + PAIRING_TTL_MS;
     const hasRemote = endpoints.some((e) => e.kind === 'tailnet' || e.kind === 'tunnel');
-    const channelSummary = hasRemote
-      ? '同 Wi-Fi 局域网直连 · 外出自动切加密通道'
-      : '同 Wi-Fi 局域网直连（手机与电脑连同一个 Wi-Fi 即可）';
     currentState = {
       id: minted.id,
       uri,
-      svg,
-      safetyCode,
-      expiresAtMs,
+      svg: renderQRSvg(uri, { ecLevel: 'M', sizePx: 248 }),
+      safetyCode: formatSafetyCode(minted.code, minted.credential),
+      expiresAtMs: Date.parse(minted.expiresAt) || Date.now() + PAIRING_TTL_MS,
       hostName: payload.host,
-      channelSummary,
+      channelSummary: hasRemote
+        ? '同 Wi-Fi 局域网直连 · 外出自动切加密通道'
+        : '同 Wi-Fi 局域网直连（手机与电脑连同一个 Wi-Fi 即可）',
       endpoints,
     };
     return currentState;
   };
 
   await issueFreshPairing();
-
-  if (opts.stepOutput) {
-    printStep(4, 'done', '手机配对二维码已弹出');
-  }
+  if (opts.stepOutput) printStep(4, 'done', '手机配对二维码已弹出');
 
   console.log('');
   console.log('  ✓  电脑端已就绪，二维码已弹出！');
@@ -616,9 +179,7 @@ async function runPairFlow(opts) {
   console.log('');
   console.log('  以后想再看二维码，输入 luna-pair 即可。');
 
-  if (opts.once) {
-    return;
-  }
+  if (opts.once) return;
 
   const server = createPairingMicroServer({
     getState: () => currentState,
@@ -629,16 +190,7 @@ async function runPairFlow(opts) {
 
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const addr = server.address();
-  const pageUrl = `http://127.0.0.1:${addr.port}/`;
-
-  if (!opts.noOpen && process.platform === 'darwin') {
-    try {
-      const opener = spawn('open', [pageUrl], { detached: true, stdio: 'ignore' });
-      opener.unref();
-    } catch (err) {
-      appendLog(`open micro-page browser fallback to terminal QR: ${err?.message || err}`);
-    }
-  }
+  if (!opts.noOpen) openMicroPageInBrowser(`http://127.0.0.1:${addr.port}/`);
 
   let closed = false;
   const cleanup = () => {
@@ -654,14 +206,12 @@ async function runPairFlow(opts) {
     }
   };
 
-  process.once('SIGINT', () => {
+  const exitCleanly = () => {
     cleanup();
     process.exit(0);
-  });
-  process.once('SIGTERM', () => {
-    cleanup();
-    process.exit(0);
-  });
+  };
+  process.once('SIGINT', exitCleanly);
+  process.once('SIGTERM', exitCleanly);
 
   const pollTimer = setInterval(async () => {
     try {
@@ -671,13 +221,9 @@ async function runPairFlow(opts) {
         isPaired = true;
         pairedDeviceLabel = newlyPaired.label || '你的手机';
         console.log(`\n  ✓  已连上 ${pairedDeviceLabel}！正在收起二维码窗口…\n`);
-        setTimeout(() => {
-          cleanup();
-          process.exit(0);
-        }, 4500);
+        setTimeout(exitCleanly, 4500);
         return;
       }
-      // 过期自动静默续签（兼容纯终端无人点刷新场景）
       if (currentState && Date.now() >= currentState.expiresAtMs - 10_000) {
         await issueFreshPairing();
       }
@@ -688,380 +234,24 @@ async function runPairFlow(opts) {
 
   const maxTimer = setTimeout(() => {
     console.log('\n  二维码窗口已自动安全关闭，如需再次配对请输入 luna-pair。\n');
-    cleanup();
-    process.exit(0);
+    exitCleanly();
   }, MICRO_PAGE_MAX_LIFETIME_MS);
 }
 
-// MARK: - AI 模型首配检查与 Mac 防休眠检查
-
-export async function checkModelsReady(port = DEFAULT_PORT, fetchImpl = fetchJson) {
-  const inst = await fetchImpl(`http://127.0.0.1:${port}/api/instances`, {}, 2500);
-  if (!inst.ok) return { ready: false, count: 0 };
-  const rawList = Array.isArray(inst.body) ? inst.body : inst.body?.instances || [];
-  const usable = rawList.filter((item) => item && item.disabled !== true && item.unusable !== true);
-  return { ready: usable.length > 0, count: usable.length };
+async function waitForEngineReady(port, maxSeconds = 15) {
+  for (let i = 0; i < maxSeconds; i += 1) {
+    await new Promise((r) => setTimeout(r, 1000));
+    const check = await probeLocalEngine(port);
+    if (check.running) return true;
+  }
+  return false;
 }
-
-function askQuestionTTY(promptText) {
-  return new Promise((resolve) => {
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-    rl.question(promptText, (answer) => {
-      rl.close();
-      resolve(String(answer || '').trim());
-    });
-  });
-}
-
-export async function guideFirstModelSetup({
-  port = DEFAULT_PORT,
-  bin = null,
-  interactive = false,
-  askFn = askQuestionTTY,
-  runSetupFn = null,
-} = {}) {
-  if (!interactive) {
-    console.log('');
-    console.log('  !  提示：电脑端还没有登录 AI 账号（先继续为你生成手机二维码）。');
-    console.log('     手机扫码连上后，在设置里登录 1 个 AI 账号或粘贴 API Key 就能开始聊天。');
-    return { action: 'skipped-non-tty' };
-  }
-
-  console.log('');
-  console.log('  还差 1 小步：给 Luna Agent 连上 1 个 AI 账号（连上后就能发消息）');
-  console.log('  ──────────────────────────────────────────');
-  console.log('    1. 登录已有 AI 账号（推荐，按提示几秒完成）');
-  console.log('    2. 粘贴 1 个 API Key（支持主流 AI 平台）');
-  console.log('    3. 先跳过，稍后在手机或电脑设置里再配');
-  console.log('');
-
-  const choice = await askFn('  请输入数字（直接回车默认选 3 先跳过）：');
-  if (choice === '1' || choice === '2') {
-    const runner =
-      runSetupFn ||
-      ((binary) => {
-        if (!binary) return false;
-        const res = spawnSync(binary, ['setup'], { stdio: 'inherit' });
-        return res.status === 0;
-      });
-    if (choice === '2') {
-      console.log(
-        '\n  接下来会打开本机安全配置向导，按提示粘贴你的 API Key 即可（不会保存到任何日志）。\n',
-      );
-    } else {
-      console.log('\n  正在为你打开 AI 账号登录向导…\n');
-    }
-    const ok = runner(bin, { mode: choice === '1' ? 'login' : 'apikey', port });
-    if (ok) {
-      console.log('  ✓  AI 账号配置完成，继续为你弹出手机二维码！');
-      return { action: choice === '1' ? 'login' : 'apikey', configured: true };
-    }
-    console.log('  !  暂未完成 AI 账号配置，先继续为你弹出二维码；连上后可随时在设置里补配。');
-    return { action: choice === '1' ? 'login' : 'apikey', configured: false };
-  }
-
-  console.log(
-    '  !  已跳过 AI 账号配置：手机扫码连上后，在设置里登录 1 个 AI 账号或填入 Key 就能开始聊天。',
-  );
-  return { action: 'skip', configured: false };
-}
-
-export function checkMacSleepPolicy({ platform = process.platform, execFn = execFileSync } = {}) {
-  if (platform !== 'darwin') {
-    return {
-      id: 'sleep',
-      status: 'ok',
-      title: '电源防休眠检查已跳过',
-      detail: '如需手机随时连上电脑，请保持电脑不自动休眠',
-    };
-  }
-  try {
-    const out = execFn('pmset', ['-g', 'custom'], {
-      timeout: 2000,
-      stdio: ['ignore', 'pipe', 'ignore'],
-      encoding: 'utf8',
-    });
-    // 解析 AC Power 段的 sleep 数值
-    const acSection = out.split(/AC Power:/i)[1] || out;
-    const match = acSection.match(/^\s*sleep\s+(\d+)/m);
-    const sleepMinutes = match ? Number(match[1]) : null;
-    if (sleepMinutes === 0) {
-      return {
-        id: 'sleep',
-        status: 'ok',
-        title: 'Mac 插电防休眠已开启',
-        detail: '离开电脑或熄屏时，手机也能稳定保持在线',
-      };
-    }
-    if (typeof sleepMinutes === 'number' && sleepMinutes > 0) {
-      return {
-        id: 'sleep',
-        status: 'warn',
-        title: `Mac 插电闲置 ${sleepMinutes} 分钟后会自动休眠`,
-        detail:
-          '休眠后手机会暂时连不上；建议在「系统设置 → 电池 / 节能」开启“显示器关闭时防止自动进入睡眠”',
-      };
-    }
-  } catch (err) {
-    appendLog(`pmset sleep check fallback: ${err?.message || err}`);
-  }
-  return {
-    id: 'sleep',
-    status: 'warn',
-    title: '建议开启 Mac 插电防休眠',
-    detail: '在「系统设置 → 电池 / 节能」开启“显示器关闭时防止自动进入睡眠”，可避免熄屏后手机断连',
-  };
-}
-
-// MARK: - 8 项一键体检与自愈（doctor [--fix]）
-
-export async function runDoctorChecks({
-  port = DEFAULT_PORT,
-  fix = false,
-  nodeVersion = process.versions.node,
-  probeFn = probeLocalEngine,
-  fetchFn = fetchJson,
-  launchAgentsFn = inspectLaunchAgents,
-  endpointsFn = collectReachableEndpoints,
-  tailscaleFn = detectTailscaleDNSName,
-  binaryFn = findOpenMausBotBinary,
-  sleepCheckFn = checkMacSleepPolicy,
-} = {}) {
-  const results = [];
-
-  // 1. Node 版本
-  const nodeMajor = Number(String(nodeVersion).split('.')[0]) || 0;
-  if (nodeMajor >= 24) {
-    results.push({
-      id: 'node',
-      status: 'ok',
-      title: '运行环境正常',
-      detail: `Node v${nodeVersion}`,
-    });
-  } else if (nodeMajor >= 22) {
-    results.push({
-      id: 'node',
-      status: 'warn',
-      title: '运行环境可用（建议升级）',
-      detail: `当前 v${nodeVersion}，官方助手引擎推荐 24+`,
-    });
-  } else {
-    results.push({
-      id: 'node',
-      status: 'fail',
-      title: '运行环境版本偏低',
-      detail: '请重新运行一键安装命令自动补齐隔离运行环境',
-    });
-  }
-
-  // 2. 助手引擎存活
-  let probe = await probeFn(port);
-  const agents = launchAgentsFn();
-  const hasExplicitlyDisabledAgent = agents.some((a) => a.disabled);
-
-  if (!probe.running && fix) {
-    if (hasExplicitlyDisabledAgent) {
-      results.push({
-        id: 'engine',
-        status: 'warn',
-        title: '检测到你曾主动停用电脑端助手',
-        detail: '已尊重你的停用设置，不会自动拉起；如需恢复请手动启动',
-      });
-    } else {
-      const bin = binaryFn();
-      if (bin) {
-        try {
-          const child = spawn(bin, ['serve', '--lan', '--port', String(port)], {
-            detached: true,
-            stdio: 'ignore',
-          });
-          child.unref();
-          await new Promise((r) => setTimeout(r, 2500));
-          probe = await probeFn(port);
-        } catch (err) {
-          appendLog(`doctor fix start engine error: ${err?.message || err}`);
-        }
-      }
-    }
-  }
-
-  if (!results.some((r) => r.id === 'engine')) {
-    if (probe.running) {
-      results.push({
-        id: 'engine',
-        status: 'ok',
-        title: '电脑端助手引擎在线',
-        detail: '本机服务响应正常',
-      });
-    } else {
-      results.push({
-        id: 'engine',
-        status: 'fail',
-        title: '电脑端助手引擎未运行',
-        detail: '运行 luna doctor --fix 可自动拉起，或重新执行一键安装',
-      });
-    }
-  }
-
-  // 3. AI 模型就绪
-  if (probe.running) {
-    const modelState = await checkModelsReady(port, fetchFn);
-    if (modelState.ready) {
-      results.push({
-        id: 'models',
-        status: 'ok',
-        title: 'AI 账号与模型已就绪',
-        detail: `已配置 ${modelState.count} 组可用模型通道`,
-      });
-    } else {
-      results.push({
-        id: 'models',
-        status: 'warn',
-        title: '还没有连上 AI 账号（暂无法回复消息）',
-        detail: fix
-          ? '请运行 luna setup 选择「登录已有 AI 账号」或「粘贴 API Key」，也可在手机设置里直接配置'
-          : '运行 luna setup 可 1 步登录 AI 账号或粘贴 API Key，连上即可发消息',
-      });
-    }
-  } else {
-    results.push({
-      id: 'models',
-      status: 'warn',
-      title: 'AI 账号暂无法检查',
-      detail: '需先启动电脑端助手引擎',
-    });
-  }
-
-  // 4. 开机自启保活
-  if (agents.length > 0 && !hasExplicitlyDisabledAgent) {
-    results.push({
-      id: 'service',
-      status: 'ok',
-      title: '开机自动保持在线已开启',
-      detail: '电脑重启后手机也能直接连上',
-    });
-  } else if (hasExplicitlyDisabledAgent) {
-    results.push({
-      id: 'service',
-      status: 'warn',
-      title: '开机自启已被手动停用',
-      detail: '保持停用状态，未自动改动',
-    });
-  } else {
-    results.push({
-      id: 'service',
-      status: 'warn',
-      title: '尚未开启开机自动运行',
-      detail: '重启电脑后需手动启动；重新运行 luna setup 可自动开启开机保持在线',
-    });
-  }
-
-  // 5. 配对接口可用性
-  let pairingPublicUrl = null;
-  if (probe.running) {
-    const pInfo = await fetchFn(`http://127.0.0.1:${port}/api/auth/pairing`, {}, 2500);
-    if (pInfo.ok) {
-      pairingPublicUrl = pInfo.body?.publicUrl || null;
-      results.push({
-        id: 'pairing',
-        status: 'ok',
-        title: '安全扫码配对功能正常',
-        detail: '支持 5 分钟一次性安全码',
-      });
-    } else {
-      results.push({
-        id: 'pairing',
-        status: 'fail',
-        title: '安全扫码配对接口异常',
-        detail: '请升级本机助手引擎到最新版本后重试',
-      });
-    }
-  } else {
-    results.push({
-      id: 'pairing',
-      status: 'warn',
-      title: '扫码配对暂无法检查',
-      detail: '需先启动电脑端助手引擎',
-    });
-  }
-
-  // 6. 手机可达通道（严禁 127.0.0.1）
-  const tsDns = tailscaleFn();
-  const endpoints = endpointsFn({ port, tailscaleDnsName: tsDns, publicUrl: pairingPublicUrl });
-  if (endpoints.length > 0) {
-    const hasRemote = endpoints.some((e) => e.kind === 'tailnet' || e.kind === 'tunnel');
-    results.push({
-      id: 'network',
-      status: 'ok',
-      title: hasRemote ? '局域网与外出双通道已打通' : '同 Wi-Fi 局域网直连已就绪',
-      detail: `已就绪 ${endpoints.length} 条手机可达通道（已自动过滤仅本机地址）`,
-    });
-  } else {
-    results.push({
-      id: 'network',
-      status: 'fail',
-      title: '未找到手机可达的网络通道',
-      detail: '请确认电脑已连上 Wi-Fi，或开启 Tailscale / 外出访问通道',
-    });
-  }
-
-  // 7. 已连接设备概况
-  if (probe.running) {
-    const sessions = await fetchFn(`http://127.0.0.1:${port}/api/auth/sessions`, {}, 2500);
-    const count = Array.isArray(sessions.body?.sessions) ? sessions.body.sessions.length : 0;
-    results.push({
-      id: 'devices',
-      status: 'ok',
-      title: `当前已配对 ${count} 台设备`,
-      detail:
-        count > 0
-          ? '随时可用 luna devices 管理或单独移除设备'
-          : '运行 luna-pair 即可让手机扫码直连',
-    });
-  } else {
-    results.push({
-      id: 'devices',
-      status: 'warn',
-      title: '设备列表暂无法读取',
-      detail: '需先启动电脑端助手引擎',
-    });
-  }
-
-  // 8. Mac 防休眠建议
-  results.push(sleepCheckFn());
-
-  return results;
-}
-
-function printDoctorResults(results) {
-  console.log('');
-  console.log('  Luna Agent 电脑端体检结果');
-  console.log('  ──────────────────────────────────────────');
-  for (const r of results) {
-    const icon = r.status === 'ok' ? '✓' : r.status === 'warn' ? '!' : '✗';
-    console.log(`  ${icon}  ${r.title}`);
-    if (r.detail) console.log(`     ${r.detail}`);
-  }
-  const hasFail = results.some((r) => r.status === 'fail');
-  console.log('');
-  if (hasFail) {
-    console.log('  建议：运行 luna doctor --fix 尝试自动修复，或按上方提示检查网络。');
-  } else {
-    console.log('  一切就绪！输入 luna-pair 即可弹出手机扫码二维码。');
-  }
-  console.log('');
-}
-
-// MARK: - 主流程（setup / status / devices）
 
 async function runSetupFlow(opts) {
   printHeader();
-
-  // [1/4] 环境检查
   const nodeMajor = Number(process.versions.node.split('.')[0]) || 0;
   printStep(1, nodeMajor >= 22 ? 'done' : 'warn', '电脑环境检查完成');
 
-  // [2/4] 先探测既有实例，绝不覆盖破坏老用户配置
   const port = Number(opts.port || DEFAULT_PORT);
   const probe = await probeLocalEngine(port);
   if (probe.running) {
@@ -1071,9 +261,7 @@ async function runSetupFlow(opts) {
     return;
   }
 
-  // 未运行则尝试拉起本机 openmausbot（且先检查是否被用户主动停用）
-  const agents = inspectLaunchAgents();
-  if (agents.some((a) => a.disabled)) {
+  if (inspectLaunchAgents().some((a) => a.disabled)) {
     printStep(2, 'warn', '检测到电脑端服务处于手动停用状态，未自动改动');
     console.log('\n  如需恢复，请手动启动助手引擎后再运行 luna-pair。\n');
     return;
@@ -1090,7 +278,6 @@ async function runSetupFlow(opts) {
   printStep(2, 'done', '助手引擎已装好并自动配通');
   printStep(3, 'active', '正在开启手机扫码直连通道…');
 
-  // 安装开机保活（可选跳过）
   if (!opts.noService) {
     try {
       execFileSync(bin, ['service', 'install'], { timeout: 15_000, stdio: 'ignore' });
@@ -1099,24 +286,13 @@ async function runSetupFlow(opts) {
     }
   }
 
-  // 后台启动本机服务（监听局域网可达）
   const child = spawn(bin, ['serve', '--lan', '--port', String(port)], {
     detached: true,
     stdio: 'ignore',
   });
   child.unref();
 
-  let ready = false;
-  for (let i = 0; i < 15; i += 1) {
-    await new Promise((r) => setTimeout(r, 1000));
-    const check = await probeLocalEngine(port);
-    if (check.running) {
-      ready = true;
-      break;
-    }
-  }
-
-  if (!ready) {
+  if (!(await waitForEngineReady(port))) {
     printStep(3, 'fail', '助手引擎启动超时');
     console.error('\n  怎么解决：请运行 luna doctor --fix 查看原因并自动修复。\n');
     process.exitCode = 1;
@@ -1131,9 +307,7 @@ async function runDevicesFlow(opts) {
   if (opts.revoke) {
     const res = await fetchJson(
       `http://127.0.0.1:${port}/api/auth/sessions/${encodeURIComponent(opts.revoke)}`,
-      {
-        method: 'DELETE',
-      },
+      { method: 'DELETE' },
     );
     if (res.ok) {
       console.log('  ✓  已移除该设备的连接权限，不影响其他已连设备。');
@@ -1161,8 +335,10 @@ async function runDevicesFlow(opts) {
 async function runStatusFlow(opts) {
   const port = Number(opts.port || DEFAULT_PORT);
   const probe = await probeLocalEngine(port);
-  const tsDns = detectTailscaleDNSName();
-  const endpoints = collectReachableEndpoints({ port, tailscaleDnsName: tsDns });
+  const endpoints = collectReachableEndpoints({
+    port,
+    tailscaleDnsName: detectTailscaleDNSName(),
+  });
   console.log('');
   console.log('  Luna Agent 电脑端状态');
   console.log('  ──────────────────────────────────────────');
@@ -1177,6 +353,31 @@ async function runStatusFlow(opts) {
     console.log(`  ✓  已配对手机：${sessions.length} 台`);
   }
   console.log('');
+}
+
+const BOOL_CLI_FLAGS = {
+  '--fix': 'fix',
+  '--no-open': 'noOpen',
+  '--no-service': 'noService',
+  '--skip-service': 'noService',
+  '--once': 'once',
+  '--skip-model-guide': 'skipModelGuide',
+};
+
+const VALUE_CLI_FLAGS = {
+  '--public-url': 'publicUrl',
+  '--revoke': 'revoke',
+};
+
+function parsePortValue(rawPort) {
+  if (!rawPort || !/^[1-9][0-9]*$/.test(rawPort)) {
+    throw new Error(`端口号无效：${rawPort ?? '(空)'}（请填写 1 到 65535 之间的整数）`);
+  }
+  const parsedPort = Number(rawPort);
+  if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+    throw new Error(`端口号超出范围：${rawPort}（请填写 1 到 65535 之间的整数）`);
+  }
+  return parsedPort;
 }
 
 export function parseCLIArgs(argv) {
@@ -1198,23 +399,14 @@ export function parseCLIArgs(argv) {
   for (let i = 0; i < args.length; i += 1) {
     const a = args[i];
     if (a === '--port') {
-      const rawPort = args[++i];
-      if (!rawPort || !/^[1-9][0-9]*$/.test(rawPort)) {
-        throw new Error(`端口号无效：${rawPort ?? '(空)'}（请填写 1 到 65535 之间的整数）`);
-      }
-      const parsedPort = Number(rawPort);
-      if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
-        throw new Error(`端口号超出范围：${rawPort}（请填写 1 到 65535 之间的整数）`);
-      }
-      opts.port = parsedPort;
-    } else if (a === '--fix') opts.fix = true;
-    else if (a === '--no-open') opts.noOpen = true;
-    else if (a === '--no-service' || a === '--skip-service') opts.noService = true;
-    else if (a === '--once') opts.once = true;
-    else if (a === '--skip-model-guide') opts.skipModelGuide = true;
-    else if (a === '--public-url' && args[i + 1]) opts.publicUrl = args[++i];
-    else if (a === '--revoke' && args[i + 1]) opts.revoke = args[++i];
-    else if (a === '-h' || a === '--help') opts.command = 'help';
+      opts.port = parsePortValue(args[++i]);
+    } else if (Object.hasOwn(BOOL_CLI_FLAGS, a)) {
+      opts[BOOL_CLI_FLAGS[a]] = true;
+    } else if (Object.hasOwn(VALUE_CLI_FLAGS, a) && args[i + 1]) {
+      opts[VALUE_CLI_FLAGS[a]] = args[++i];
+    } else if (a === '-h' || a === '--help') {
+      opts.command = 'help';
+    }
   }
   return opts;
 }
@@ -1237,24 +429,27 @@ function printHelp() {
 `);
 }
 
+async function runDoctorCommand(opts) {
+  const res = await runDoctorChecks({ port: opts.port, fix: opts.fix });
+  printDoctorResults(res);
+  if (res.some((r) => r.status === 'fail')) process.exitCode = 1;
+}
+
+const COMMAND_HANDLERS = {
+  help: printHelp,
+  pair: runPairFlow,
+  doctor: runDoctorCommand,
+  status: runStatusFlow,
+  devices: runDevicesFlow,
+};
+
 async function main() {
   const opts = parseCLIArgs(process.argv.slice(2));
   try {
-    if (opts.command === 'help') {
-      printHelp();
-    } else if (opts.command === 'pair') {
-      await runPairFlow(opts);
-    } else if (opts.command === 'doctor') {
-      const res = await runDoctorChecks({ port: opts.port, fix: opts.fix });
-      printDoctorResults(res);
-      if (res.some((r) => r.status === 'fail')) process.exitCode = 1;
-    } else if (opts.command === 'status') {
-      await runStatusFlow(opts);
-    } else if (opts.command === 'devices') {
-      await runDevicesFlow(opts);
-    } else {
-      await runSetupFlow(opts);
-    }
+    const handler = Object.hasOwn(COMMAND_HANDLERS, opts.command)
+      ? COMMAND_HANDLERS[opts.command]
+      : runSetupFlow;
+    await handler(opts);
   } catch (err) {
     appendLog(`CLI error: ${err?.stack || err?.message || err}`);
     console.error(`\n  ✗  ${err?.message || '操作遇到一点问题'}`);

@@ -38,40 +38,51 @@ const PATH_KEYS = new Set([
   'recordsFile',
 ]);
 
-const OFFICE_KEYS = new Set([
-  'id',
-  'name',
-  'deviceLabel',
-  'workspaceId',
-  'appearanceRaw',
-  'isEnabled',
-  'note',
-]);
+const OFFICE_SPEC = {
+  singular: 'office',
+  plural: 'offices',
+  maxItems: 64,
+  keys: new Set(['id', 'name', 'deviceLabel', 'workspaceId', 'appearanceRaw', 'isEnabled', 'note']),
+  defaults: () => ({
+    id: '',
+    name: '',
+    deviceLabel: '',
+    workspaceId: '',
+    appearanceRaw: 'studio',
+    isEnabled: true,
+    note: '',
+  }),
+  requiredFields: ['id', 'name'],
+  requiredError: 'office requires id and name',
+};
 
-const EMPLOYEE_KEYS = new Set([
-  'id',
-  'officeId',
-  'name',
-  'roleRaw',
-  'providerSlug',
-  'modelId',
-  'isEnabled',
-  'note',
-]);
-
-const ROOT_KEYS = new Set([
-  'schemaVersion',
-  'profileId',
-  'profileName',
-  'userNickname',
-  'appDisplayName',
-  'updatedAt',
-  'api',
-  'offices',
-  'employees',
-  'customPaths',
-  'agentCatalog',
-]);
+const EMPLOYEE_SPEC = {
+  singular: 'employee',
+  plural: 'employees',
+  maxItems: 128,
+  keys: new Set([
+    'id',
+    'officeId',
+    'name',
+    'roleRaw',
+    'providerSlug',
+    'modelId',
+    'isEnabled',
+    'note',
+  ]),
+  defaults: () => ({
+    id: '',
+    officeId: '',
+    name: '',
+    roleRaw: 'sub',
+    providerSlug: 'codex',
+    modelId: '',
+    isEnabled: true,
+    note: '',
+  }),
+  requiredFields: ['id', 'officeId', 'name'],
+  requiredError: 'employee requires id, officeId and name',
+};
 
 export function isPlainObject(v) {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
@@ -128,154 +139,181 @@ export function validateURL(key, val) {
   return null;
 }
 
+function validateSchemaVersion(v) {
+  if (!Number.isInteger(v) || v < 1 || v > 10) return { error: 'invalid schemaVersion' };
+  return { value: v };
+}
+
+function validateRootString(key, v) {
+  if (typeof v !== 'string' || v.length > 128) return { error: `invalid ${key}` };
+  if (key === 'profileId' && !isValidProfileId(v)) return { error: 'invalid profileId' };
+  return { value: v.trim() };
+}
+
+function validateApiSection(v) {
+  if (!isPlainObject(v)) return { error: 'api must be an object' };
+  const apiOut = {};
+  for (const [ak, av] of Object.entries(v)) {
+    if (!API_KEYS.has(ak)) return { error: `unknown api field: ${ak}` };
+    if (typeof av !== 'string' || av.length > 1024) return { error: `invalid api.${ak}` };
+    const trimmed = av.trim();
+    if (ak.endsWith('URL')) {
+      const urlErr = validateURL(ak, trimmed);
+      if (urlErr) return { error: urlErr };
+    }
+    apiOut[ak] = trimmed;
+  }
+  return { value: apiOut };
+}
+
+function validateCustomPaths(v) {
+  if (!isPlainObject(v)) return { error: 'customPaths must be an object' };
+  const pOut = {};
+  for (const [pk, pv] of Object.entries(v)) {
+    if (!PATH_KEYS.has(pk)) return { error: `unknown customPaths field: ${pk}` };
+    if (typeof pv !== 'string' || pv.length > 512) return { error: `invalid customPaths.${pk}` };
+    pOut[pk] = pv.trim();
+  }
+  return { value: pOut };
+}
+
+function assignEntityField(entry, field, val, spec) {
+  if (!spec.keys.has(field)) return `unknown ${spec.singular} field: ${field}`;
+  if (field === 'isEnabled') {
+    if (typeof val !== 'boolean') return `${spec.singular}.isEnabled must be boolean`;
+    entry.isEnabled = val;
+    return null;
+  }
+  if (typeof val !== 'string' || val.length > 256) return `invalid ${spec.singular}.${field}`;
+  entry[field] = val.trim();
+  return null;
+}
+
+function validateEntityItem(item, spec) {
+  if (!isPlainObject(item)) return { error: `each ${spec.singular} must be an object` };
+  const entry = spec.defaults();
+  for (const [field, val] of Object.entries(item)) {
+    const fieldErr = assignEntityField(entry, field, val, spec);
+    if (fieldErr) return { error: fieldErr };
+  }
+  for (const reqField of spec.requiredFields) {
+    if (!entry[reqField]) return { error: spec.requiredError };
+  }
+  return { value: entry };
+}
+
+function validateEntityList(v, spec) {
+  if (!Array.isArray(v) || v.length > spec.maxItems) {
+    return { error: `${spec.plural} must be an array (max ${spec.maxItems})` };
+  }
+  const list = [];
+  for (const item of v) {
+    const res = validateEntityItem(item, spec);
+    if (res.error) return res;
+    list.push(res.value);
+  }
+  return { value: list };
+}
+
+function sanitizeStringArray(arr, maxLen) {
+  if (!Array.isArray(arr)) return [];
+  return arr
+    .slice(0, maxLen)
+    .map((m) => String(m || '').trim())
+    .filter(Boolean);
+}
+
+function sanitizeCustomAgent(a) {
+  return {
+    id: String(a.id || '')
+      .trim()
+      .slice(0, 80),
+    displayName: String(a.displayName || '')
+      .trim()
+      .slice(0, 120),
+    cliPath: String(a.cliPath || '')
+      .trim()
+      .slice(0, 256),
+    defaultModel: String(a.defaultModel || '')
+      .trim()
+      .slice(0, 160),
+    customModels: sanitizeStringArray(a.customModels, 64),
+    isEnabled: typeof a.isEnabled === 'boolean' ? a.isEnabled : true,
+  };
+}
+
+function validateAgentCatalog(v) {
+  if (!isPlainObject(v)) return { error: 'agentCatalog must be an object' };
+  const customAgents = Array.isArray(v.customAgents)
+    ? v.customAgents
+        .slice(0, 64)
+        .filter(isPlainObject)
+        .map(sanitizeCustomAgent)
+        .filter((a) => a.id)
+    : [];
+  const customModelsByInstance = {};
+  if (isPlainObject(v.customModelsByInstance)) {
+    for (const [instId, models] of Object.entries(v.customModelsByInstance)) {
+      if (Array.isArray(models)) {
+        customModelsByInstance[String(instId).slice(0, 80)] = sanitizeStringArray(models, 64);
+      }
+    }
+  }
+  const updatedAt =
+    typeof v.updatedAt === 'string' ? v.updatedAt.slice(0, 64) : new Date().toISOString();
+  return { value: { customAgents, customModelsByInstance, updatedAt } };
+}
+
+const ROOT_VALIDATORS = {
+  schemaVersion: (v) => validateSchemaVersion(v),
+  profileId: (v) => validateRootString('profileId', v),
+  profileName: (v) => validateRootString('profileName', v),
+  userNickname: (v) => validateRootString('userNickname', v),
+  appDisplayName: (v) => validateRootString('appDisplayName', v),
+  updatedAt: (v) => validateRootString('updatedAt', v),
+  api: validateApiSection,
+  customPaths: validateCustomPaths,
+  offices: (v) => validateEntityList(v, OFFICE_SPEC),
+  employees: (v) => validateEntityList(v, EMPLOYEE_SPEC),
+  agentCatalog: validateAgentCatalog,
+};
+
 export function validateConfigPatch(input, { full = false } = {}) {
   if (!isPlainObject(input)) return { error: 'config must be a JSON object' };
   const out = {};
   for (const [k, v] of Object.entries(input)) {
-    if (!ROOT_KEYS.has(k)) return { error: `unknown field: ${k}` };
-    if (k === 'schemaVersion') {
-      if (!Number.isInteger(v) || v < 1 || v > 10) return { error: 'invalid schemaVersion' };
-      out.schemaVersion = v;
-    } else if (
-      ['profileId', 'profileName', 'userNickname', 'appDisplayName', 'updatedAt'].includes(k)
-    ) {
-      if (typeof v !== 'string' || v.length > 128) return { error: `invalid ${k}` };
-      if (k === 'profileId' && !isValidProfileId(v)) return { error: 'invalid profileId' };
-      out[k] = v.trim();
-    } else if (k === 'api') {
-      if (!isPlainObject(v)) return { error: 'api must be an object' };
-      const apiOut = {};
-      for (const [ak, av] of Object.entries(v)) {
-        if (!API_KEYS.has(ak)) return { error: `unknown api field: ${ak}` };
-        if (typeof av !== 'string' || av.length > 1024) return { error: `invalid api.${ak}` };
-        const trimmed = av.trim();
-        if (ak.endsWith('URL')) {
-          const urlErr = validateURL(ak, trimmed);
-          if (urlErr) return { error: urlErr };
-        }
-        apiOut[ak] = trimmed;
-      }
-      out.api = apiOut;
-    } else if (k === 'customPaths') {
-      if (!isPlainObject(v)) return { error: 'customPaths must be an object' };
-      const pOut = {};
-      for (const [pk, pv] of Object.entries(v)) {
-        if (!PATH_KEYS.has(pk)) return { error: `unknown customPaths field: ${pk}` };
-        if (typeof pv !== 'string' || pv.length > 512)
-          return { error: `invalid customPaths.${pk}` };
-        pOut[pk] = pv.trim();
-      }
-      out.customPaths = pOut;
-    } else if (k === 'offices') {
-      if (!Array.isArray(v) || v.length > 64) return { error: 'offices must be an array (max 64)' };
-      const list = [];
-      for (const item of v) {
-        if (!isPlainObject(item)) return { error: 'each office must be an object' };
-        const o = {
-          id: '',
-          name: '',
-          deviceLabel: '',
-          workspaceId: '',
-          appearanceRaw: 'studio',
-          isEnabled: true,
-          note: '',
-        };
-        for (const [ok, ov] of Object.entries(item)) {
-          if (!OFFICE_KEYS.has(ok)) return { error: `unknown office field: ${ok}` };
-          if (ok === 'isEnabled') {
-            if (typeof ov !== 'boolean') return { error: 'office.isEnabled must be boolean' };
-            o.isEnabled = ov;
-          } else {
-            if (typeof ov !== 'string' || ov.length > 256) return { error: `invalid office.${ok}` };
-            o[ok] = ov.trim();
-          }
-        }
-        if (!o.id || !o.name) return { error: 'office requires id and name' };
-        list.push(o);
-      }
-      out.offices = list;
-    } else if (k === 'agentCatalog') {
-      if (!isPlainObject(v)) return { error: 'agentCatalog must be an object' };
-      const customAgents = Array.isArray(v.customAgents)
-        ? v.customAgents
-            .slice(0, 64)
-            .filter(isPlainObject)
-            .map((a) => ({
-              id: String(a.id || '')
-                .trim()
-                .slice(0, 80),
-              displayName: String(a.displayName || '')
-                .trim()
-                .slice(0, 120),
-              cliPath: String(a.cliPath || '')
-                .trim()
-                .slice(0, 256),
-              defaultModel: String(a.defaultModel || '')
-                .trim()
-                .slice(0, 160),
-              customModels: Array.isArray(a.customModels)
-                ? a.customModels
-                    .slice(0, 64)
-                    .map((m) => String(m || '').trim())
-                    .filter(Boolean)
-                : [],
-              isEnabled: typeof a.isEnabled === 'boolean' ? a.isEnabled : true,
-            }))
-            .filter((a) => a.id)
-        : [];
-      const customModelsByInstance = {};
-      if (isPlainObject(v.customModelsByInstance)) {
-        for (const [instId, models] of Object.entries(v.customModelsByInstance)) {
-          if (Array.isArray(models)) {
-            customModelsByInstance[String(instId).slice(0, 80)] = models
-              .slice(0, 64)
-              .map((m) => String(m || '').trim())
-              .filter(Boolean);
-          }
-        }
-      }
-      out.agentCatalog = {
-        customAgents,
-        customModelsByInstance,
-        updatedAt:
-          typeof v.updatedAt === 'string' ? v.updatedAt.slice(0, 64) : new Date().toISOString(),
-      };
-    } else if (k === 'employees') {
-      if (!Array.isArray(v) || v.length > 128)
-        return { error: 'employees must be an array (max 128)' };
-      const list = [];
-      for (const item of v) {
-        if (!isPlainObject(item)) return { error: 'each employee must be an object' };
-        const e = {
-          id: '',
-          officeId: '',
-          name: '',
-          roleRaw: 'sub',
-          providerSlug: 'codex',
-          modelId: '',
-          isEnabled: true,
-          note: '',
-        };
-        for (const [ek, ev] of Object.entries(item)) {
-          if (!EMPLOYEE_KEYS.has(ek)) return { error: `unknown employee field: ${ek}` };
-          if (ek === 'isEnabled') {
-            if (typeof ev !== 'boolean') return { error: 'employee.isEnabled must be boolean' };
-            e.isEnabled = ev;
-          } else {
-            if (typeof ev !== 'string' || ev.length > 256)
-              return { error: `invalid employee.${ek}` };
-            e[ek] = ev.trim();
-          }
-        }
-        if (!e.id || !e.officeId || !e.name)
-          return { error: 'employee requires id, officeId and name' };
-        list.push(e);
-      }
-      out.employees = list;
-    }
+    const validator = Object.hasOwn(ROOT_VALIDATORS, k) ? ROOT_VALIDATORS[k] : null;
+    if (!validator) return { error: `unknown field: ${k}` };
+    const checked = validator(v);
+    if (checked.error) return checked;
+    out[k] = checked.value;
   }
   if (full && !out.api) out.api = {};
   return { value: out };
+}
+
+function trimmedStringOr(val, fallback = '') {
+  return typeof val === 'string' && val.trim() ? val.trim() : fallback;
+}
+
+export function validateAnnouncement(body) {
+  if (!isPlainObject(body)) return { error: 'announcement must be a JSON object' };
+  const id = trimmedStringOr(body.id, `ann-${Date.now()}`);
+  const version = trimmedStringOr(body.version);
+  const build = trimmedStringOr(body.build);
+  const title = trimmedStringOr(body.title);
+  const publishedAt = trimmedStringOr(body.publishedAt, new Date().toISOString());
+  const actionHint = trimmedStringOr(body.actionHint);
+  const highlights = Array.isArray(body.highlights)
+    ? body.highlights
+        .filter((x) => typeof x === 'string' && x.trim())
+        .map((x) => x.trim())
+        .slice(0, 12)
+    : [];
+  if (!title || highlights.length === 0) {
+    return { error: 'title and non-empty highlights are required' };
+  }
+  return { value: { id, version, build, title, publishedAt, highlights, actionHint } };
 }
 
 export function redactConfig(cfg) {

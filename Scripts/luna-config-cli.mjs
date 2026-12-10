@@ -18,25 +18,33 @@
  */
 import fs from 'node:fs';
 
+const VALUE_FLAG_MAP = {
+  '--url': 'url',
+  '--token': 'token',
+  '--profile': 'profile',
+  '--by': 'by',
+  '--summary': 'summary',
+  '--json': 'json',
+  '--file': 'file',
+  '--version': 'version',
+  '--build': 'build',
+  '--id': 'id',
+  '--title': 'title',
+  '--hint': 'hint',
+};
+
 function parseArgs(argv) {
   const [cmd, ...rest] = argv;
   const opts = { highlights: [] };
   for (let i = 0; i < rest.length; i += 1) {
     const a = rest[i];
-    if (a === '--url') opts.url = rest[++i];
-    else if (a === '--token') opts.token = rest[++i];
-    else if (a === '--profile') opts.profile = rest[++i];
-    else if (a === '--by') opts.by = rest[++i];
-    else if (a === '--summary') opts.summary = rest[++i];
-    else if (a === '--json') opts.json = rest[++i];
-    else if (a === '--file') opts.file = rest[++i];
-    else if (a === '--version') opts.version = rest[++i];
-    else if (a === '--build') opts.build = rest[++i];
-    else if (a === '--id') opts.id = rest[++i];
-    else if (a === '--title') opts.title = rest[++i];
-    else if (a === '--hint') opts.hint = rest[++i];
-    else if (a === '--highlight') opts.highlights.push(rest[++i]);
-    else if (a === '--include-secrets') opts.includeSecrets = true;
+    if (Object.hasOwn(VALUE_FLAG_MAP, a)) {
+      opts[VALUE_FLAG_MAP[a]] = rest[++i];
+    } else if (a === '--highlight') {
+      opts.highlights.push(rest[++i]);
+    } else if (a === '--include-secrets') {
+      opts.includeSecrets = true;
+    }
   }
   return { cmd, opts };
 }
@@ -52,74 +60,100 @@ function usage() {
   process.exit(2);
 }
 
+function failWithUsageError(message) {
+  console.error(message);
+  process.exit(2);
+}
+
+function buildWriteConfigRequest(cmd, ctx) {
+  const raw = ctx.opts.file ? fs.readFileSync(ctx.opts.file, 'utf8') : ctx.opts.json;
+  if (!raw) failWithUsageError('Provide --json or --file');
+  return {
+    endpoint: `${ctx.baseURL}/api/luna-config?profile=${ctx.encodedProfile}`,
+    method: cmd.toUpperCase(),
+    body: JSON.stringify({
+      updatedBy: ctx.actor,
+      summary: ctx.opts.summary || '',
+      config: JSON.parse(raw),
+    }),
+  };
+}
+
+function buildAnnounceRequest(ctx) {
+  if (!ctx.opts.title || ctx.opts.highlights.length === 0) {
+    failWithUsageError('announce requires --title and at least one --highlight');
+  }
+  return {
+    endpoint: `${ctx.baseURL}/api/luna-announcements?profile=${ctx.encodedProfile}`,
+    method: 'POST',
+    body: JSON.stringify({
+      id: ctx.opts.id || `ann-${Date.now()}`,
+      version: ctx.opts.version || '',
+      build: ctx.opts.build || '',
+      title: ctx.opts.title,
+      highlights: ctx.opts.highlights,
+      actionHint: ctx.opts.hint || '',
+    }),
+  };
+}
+
+const REQUEST_BUILDERS = {
+  get: (ctx) => ({
+    endpoint: `${ctx.baseURL}/api/luna-config?profile=${ctx.encodedProfile}${ctx.opts.includeSecrets ? '&includeSecrets=1' : ''}`,
+    method: 'GET',
+  }),
+  patch: (ctx) => buildWriteConfigRequest('patch', ctx),
+  put: (ctx) => buildWriteConfigRequest('put', ctx),
+  history: (ctx) => ({
+    endpoint: `${ctx.baseURL}/api/luna-config/history?profile=${ctx.encodedProfile}`,
+    method: 'GET',
+  }),
+  rollback: (ctx) => {
+    const payload = { updatedBy: ctx.actor };
+    if (ctx.opts.version !== undefined) payload.targetVersion = Number(ctx.opts.version);
+    return {
+      endpoint: `${ctx.baseURL}/api/luna-config/rollback?profile=${ctx.encodedProfile}`,
+      method: 'POST',
+      body: JSON.stringify(payload),
+    };
+  },
+  announcements: (ctx) => ({
+    endpoint: `${ctx.baseURL}/api/luna-announcements`,
+    method: 'GET',
+  }),
+  announce: buildAnnounceRequest,
+};
+
 async function main() {
   const { cmd, opts } = parseArgs(process.argv.slice(2));
-  if (!cmd || ['-h', '--help'].includes(cmd)) usage();
+  if (!cmd || ['-h', '--help'].includes(cmd) || !Object.hasOwn(REQUEST_BUILDERS, cmd)) {
+    usage();
+  }
 
   const baseURL = (opts.url || process.env.LUNA_CONFIG_API_URL || '').replace(/\/+$/, '');
   const token = (opts.token || process.env.LUNA_CONFIG_API_TOKEN || '').trim();
   const profile = (opts.profile || process.env.LUNA_CONFIG_PROFILE || 'default').trim();
   const actor = (opts.by || process.env.LUNA_CONFIG_ACTOR || 'ai:assistant').trim();
 
-  if (!baseURL) {
-    console.error('Missing --url or LUNA_CONFIG_API_URL');
-    process.exit(2);
-  }
+  if (!baseURL) failWithUsageError('Missing --url or LUNA_CONFIG_API_URL');
   if (cmd !== 'announcements' && !token) {
-    console.error('Missing --token or LUNA_CONFIG_API_TOKEN');
-    process.exit(2);
+    failWithUsageError('Missing --token or LUNA_CONFIG_API_TOKEN');
   }
 
   const headers = { 'Content-Type': 'application/json' };
   if (token) headers.Authorization = `Bearer ${token}`;
 
-  let endpoint = '';
-  let method = 'GET';
-  let body;
-
-  if (cmd === 'get') {
-    const sec = opts.includeSecrets ? '&includeSecrets=1' : '';
-    endpoint = `${baseURL}/api/luna-config?profile=${encodeURIComponent(profile)}${sec}`;
-  } else if (cmd === 'patch' || cmd === 'put') {
-    const raw = opts.file ? fs.readFileSync(opts.file, 'utf8') : opts.json;
-    if (!raw) {
-      console.error('Provide --json or --file');
-      process.exit(2);
-    }
-    const config = JSON.parse(raw);
-    endpoint = `${baseURL}/api/luna-config?profile=${encodeURIComponent(profile)}`;
-    method = cmd.toUpperCase();
-    body = JSON.stringify({ updatedBy: actor, summary: opts.summary || '', config });
-  } else if (cmd === 'history') {
-    endpoint = `${baseURL}/api/luna-config/history?profile=${encodeURIComponent(profile)}`;
-  } else if (cmd === 'rollback') {
-    endpoint = `${baseURL}/api/luna-config/rollback?profile=${encodeURIComponent(profile)}`;
-    method = 'POST';
-    const payload = { updatedBy: actor };
-    if (opts.version !== undefined) payload.targetVersion = Number(opts.version);
-    body = JSON.stringify(payload);
-  } else if (cmd === 'announcements') {
-    endpoint = `${baseURL}/api/luna-announcements`;
-  } else if (cmd === 'announce') {
-    if (!opts.title || opts.highlights.length === 0) {
-      console.error('announce requires --title and at least one --highlight');
-      process.exit(2);
-    }
-    endpoint = `${baseURL}/api/luna-announcements?profile=${encodeURIComponent(profile)}`;
-    method = 'POST';
-    body = JSON.stringify({
-      id: opts.id || `ann-${Date.now()}`,
-      version: opts.version || '',
-      build: opts.build || '',
-      title: opts.title,
-      highlights: opts.highlights,
-      actionHint: opts.hint || '',
-    });
-  } else {
-    usage();
-  }
-
-  const res = await fetch(endpoint, { method, headers, body });
+  const reqSpec = REQUEST_BUILDERS[cmd]({
+    baseURL,
+    actor,
+    opts,
+    encodedProfile: encodeURIComponent(profile),
+  });
+  const res = await fetch(reqSpec.endpoint, {
+    method: reqSpec.method,
+    headers,
+    body: reqSpec.body,
+  });
   const text = await res.text();
   if (!res.ok) {
     console.error(`HTTP ${res.status}: ${text}`);
