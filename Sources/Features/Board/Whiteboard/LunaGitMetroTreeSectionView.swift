@@ -9,18 +9,24 @@ struct LunaGitMetroTreeSectionView: View {
     let onSelectTask: (LunaMindmapTaskNode) -> Void
     let onPrimaryAction: (LunaMindmapTaskNode) -> Void
 
-    @State private var showReleasedHistory = false
+    #if os(iOS)
+        @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
 
-    private var sections: [(lane: LunaGitMetroLaneKind, tasks: [LunaMindmapTaskNode])] {
-        LunaGitMetroPresentation.groupedSections(from: branch.tasks)
+    private var splitSnapshot: LunaGitWorkspaceSplitSnapshot {
+        LunaGitMainDrawerBuilder.buildSnapshot(for: branch)
     }
 
     private var activeSections: [(lane: LunaGitMetroLaneKind, tasks: [LunaMindmapTaskNode])] {
-        sections.filter { $0.lane != .released }
+        LunaGitMetroPresentation.groupedSections(from: splitSnapshot.activeBranches)
     }
 
-    private var releasedTasks: [LunaMindmapTaskNode] {
-        sections.first(where: { $0.lane == .released })?.tasks ?? []
+    private var useSideBySideSplit: Bool {
+        #if os(macOS)
+            true
+        #else
+            horizontalSizeClass == .regular
+        #endif
     }
 
     private var spineColor: Color {
@@ -28,34 +34,50 @@ struct LunaGitMetroTreeSectionView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if branch.hasMainlineTreeNode {
-                HStack(alignment: .top, spacing: 0) {
-                    MetroSpineAnchorRail(
-                        color: spineColor,
-                        continuesDown: !activeSections.isEmpty || !releasedTasks.isEmpty
-                    )
-                    .frame(width: 26)
-
-                    LunaMindmapMainlineTreeCard(
-                        branch: branch,
-                        isExpanded: expandedFeatureIds.contains(branch.mainlineNodeId),
-                        onToggleExpand: { onToggleFeatureBranches?(branch.mainlineNodeId) }
-                    )
+        let snapshot = splitSnapshot
+        Group {
+            if useSideBySideSplit {
+                HStack(alignment: .top, spacing: 14) {
+                    leftCabinetColumn(snapshot: snapshot)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                    rightTimelineColumn(snapshot: snapshot)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
                 }
-            }
-
-            ForEach(Array(activeSections.enumerated()), id: \.element.lane) { sIdx, group in
-                let hasMoreBelow = sIdx < activeSections.count - 1 || !releasedTasks.isEmpty
-                metroLaneGroup(lane: group.lane, tasks: group.tasks, continuesDown: hasMoreBelow)
-            }
-
-            if !releasedTasks.isEmpty {
-                releasedHistoryDisclosure
+            } else {
+                VStack(alignment: .leading, spacing: 12) {
+                    leftCabinetColumn(snapshot: snapshot)
+                    rightTimelineColumn(snapshot: snapshot)
+                }
             }
         }
         .padding(.leading, 6)
         .padding(.top, 6)
+    }
+
+    private func leftCabinetColumn(snapshot: LunaGitWorkspaceSplitSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if branch.hasMainlineTreeNode {
+                LunaMindmapMainlineTreeCard(
+                    branch: branch,
+                    isExpanded: expandedFeatureIds.contains(branch.mainlineNodeId),
+                    onToggleExpand: { onToggleFeatureBranches?(branch.mainlineNodeId) }
+                )
+            }
+            LunaGitMainCabinetSectionView(snapshot: snapshot, onSelectTask: onSelectTask)
+        }
+    }
+
+    private func rightTimelineColumn(snapshot: LunaGitWorkspaceSplitSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            LunaGitTimelineMilestonesSectionView(snapshot: snapshot, onSelectTask: onSelectTask)
+
+            if !activeSections.isEmpty {
+                ForEach(Array(activeSections.enumerated()), id: \.element.lane) { sIdx, group in
+                    let hasMoreBelow = sIdx < activeSections.count - 1
+                    metroLaneGroup(lane: group.lane, tasks: group.tasks, continuesDown: hasMoreBelow)
+                }
+            }
+        }
     }
 
     // MARK: - 单个地铁轨道分组（红灯置顶 / 琥珀待并入 / 蓝色施工 / 青绿已并入）
@@ -339,70 +361,6 @@ struct LunaGitMetroTreeSectionView: View {
             LunaColors.secondaryBackground.opacity(0.75),
             in: RoundedRectangle(cornerRadius: 7, style: .continuous)
         )
-    }
-
-    // MARK: - 底部默认折叠「近期已上线（Released）」历史胶囊
-
-    private var releasedHistoryDisclosure: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .center, spacing: 0) {
-                MetroBranchTrackRail(
-                    spineColor: spineColor,
-                    laneColor: LunaColors.success,
-                    lane: .released,
-                    isLast: !showReleasedHistory
-                )
-                .frame(width: 26, height: 34)
-
-                Button {
-                    LunaHaptics.selection()
-                    withAnimation(LunaMotion.snappy) {
-                        showReleasedHistory.toggle()
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(LunaColors.success)
-                        Text("近期已上线（Released）· \(releasedTasks.count) 项")
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(LunaColors.primaryText)
-                        Spacer(minLength: 4)
-                        Text(showReleasedHistory ? "收起" : "点开看战果")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(LunaColors.secondaryText)
-                        Image(systemName: showReleasedHistory ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(LunaColors.tertiaryText)
-                    }
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 8)
-                    .background(
-                        LunaColors.secondaryBackground,
-                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    )
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-
-            if showReleasedHistory {
-                ForEach(Array(releasedTasks.enumerated()), id: \.element.id) { idx, task in
-                    HStack(alignment: .top, spacing: 0) {
-                        MetroBranchTrackRail(
-                            spineColor: spineColor,
-                            laneColor: LunaColors.success,
-                            lane: .released,
-                            isLast: idx == releasedTasks.count - 1
-                        )
-                        .frame(width: 26)
-
-                        metroFeatureCard(task: task, laneColor: LunaColors.success)
-                    }
-                }
-                .transition(.opacity.combined(with: .move(edge: .top)))
-            }
-        }
     }
 
     private func hexColor(_ hex: String?) -> Color? {

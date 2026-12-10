@@ -4,29 +4,28 @@ import LunaCore
 // MARK: - Mac / iPad 横向全景画布 · Git 地铁轨道图载荷构建器（正式版主干道 + 平行施工支路 + 弧线/虚线并回 + 红灯断线置顶）
 
 private enum MetroXYMetrics {
-    static let rootX: Double = 36
+    static let rootX: Double = 300
+    static let rootY: Double = -110
     static let projectX: Double = 300
-    static let mainlineAnchorX: Double = 600
-    static let branchCardX: Double = 600
-    static let mergeStationX: Double = 940
-    static let leafX: Double = 940
+    static let mainlineAnchorX: Double = 620
+    static let branchCardX: Double = 620
+    static let mergeStationX: Double = 960
+    static let leafX: Double = 960
     static let rootHeight: Double = 104
     static let projectHeight: Double = 128
     static let mainlineHeight: Double = 112
     static let taskHeight: Double = 118
-    static let releasedSummaryHeight: Double = 86
     static let leafHeight: Double = 54
     static let rowGapY: Double = 22
     static let leafGapY: Double = 12
-    static let projectGapY: Double = 46
+    static let projectGapY: Double = 52
 }
 
 private struct MetroProjectBand {
     let branch: LunaMindmapBranch
+    let snapshot: LunaGitWorkspaceSplitSnapshot
     let isExpanded: Bool
     let activeTasks: [LunaMindmapTaskNode]
-    let releasedTasks: [LunaMindmapTaskNode]
-    let showReleasedDetails: Bool
     let hasMergeStation: Bool
     let height: Double
 }
@@ -81,40 +80,43 @@ extension LunaTaskMindmapBuilder {
         expandedFeatureIds: Set<String>
     ) -> MetroProjectBand {
         let isExpanded = !collapsedBranchIds.contains(branch.id)
-        let sorted = LunaGitMetroPresentation.sortedByMetroPriority(branch.tasks)
-        let activeTasks = sorted.filter { LunaGitMetroPresentation.lane(for: $0) != .released }
-        let releasedTasks = sorted.filter { LunaGitMetroPresentation.lane(for: $0) == .released }
-        let showReleased = expandedFeatureIds.contains("metro-released-\(branch.id)")
+        let snapshot = LunaGitMainDrawerBuilder.buildSnapshot(for: branch)
+        let activeTasks = snapshot.activeBranches
         let hasMergeStation = activeTasks.contains {
             let lane = LunaGitMetroPresentation.lane(for: $0)
-            return lane == .conflict || lane == .readyToMerge || lane == .mergedUnreleased
-        } || (branch.mainline?.unreleasedSummaryText != nil)
+            return lane == .conflict || lane == .readyToMerge
+        } || (branch.mainline?.unreleasedSummaryText != nil) || snapshot.cleanedMergedBranchCount > 0
 
         guard isExpanded else {
             return MetroProjectBand(
-                branch: branch, isExpanded: false, activeTasks: [], releasedTasks: releasedTasks,
-                showReleasedDetails: false, hasMergeStation: false, height: MetroXYMetrics.projectHeight
+                branch: branch, snapshot: snapshot, isExpanded: false,
+                activeTasks: [], hasMergeStation: false, height: MetroXYMetrics.projectHeight
             )
         }
 
-        var rowsHeight = MetroXYMetrics.mainlineHeight
+        let leftHeight = computeLeftCabinetHeight(snapshot: snapshot, expandedFeatureIds: expandedFeatureIds)
+        var rightHeight = MetroXYMetrics.mainlineHeight
         for task in activeTasks {
-            rowsHeight += MetroXYMetrics.rowGapY + metroTaskRowHeight(
+            rightHeight += MetroXYMetrics.rowGapY + metroTaskRowHeight(
                 task: task,
                 expandedFeatureIds: expandedFeatureIds
             )
         }
-        if !releasedTasks.isEmpty {
-            rowsHeight += MetroXYMetrics.rowGapY + MetroXYMetrics.releasedSummaryHeight
-            if showReleased {
-                rowsHeight += Double(min(releasedTasks.count, 6)) *
-                    (MetroXYMetrics.leafHeight + MetroXYMetrics.leafGapY)
-            }
+        for milestone in snapshot.tagMilestones.prefix(3) {
+            let isOpen = expandedFeatureIds.contains(milestone.id)
+            let capH = isOpen
+                ? max(
+                    DrawerSplitXYMetrics.milestoneHeight,
+                    Double(min(milestone.commits.count, 6))
+                        * (DrawerSplitXYMetrics.layerLeafHeight + DrawerSplitXYMetrics.leafGapY)
+                )
+                : DrawerSplitXYMetrics.milestoneHeight
+            rightHeight += DrawerSplitXYMetrics.rowGapY + capH
         }
         return MetroProjectBand(
-            branch: branch, isExpanded: true, activeTasks: activeTasks, releasedTasks: releasedTasks,
-            showReleasedDetails: showReleased, hasMergeStation: hasMergeStation,
-            height: max(MetroXYMetrics.projectHeight, rowsHeight)
+            branch: branch, snapshot: snapshot, isExpanded: true, activeTasks: activeTasks,
+            hasMergeStation: hasMergeStation,
+            height: max(MetroXYMetrics.projectHeight, max(leftHeight, rightHeight))
         )
     }
 
@@ -125,12 +127,11 @@ extension LunaTaskMindmapBuilder {
         return max(MetroXYMetrics.taskHeight, leavesH)
     }
 
-    private static func makeMetroRootNode(tree: LunaMindmapTree, totalHeight: Double) -> [String: Any] {
-        let rootY = 40.0 + (totalHeight - MetroXYMetrics.rootHeight) / 2.0
-        return [
+    private static func makeMetroRootNode(tree: LunaMindmapTree, totalHeight _: Double) -> [String: Any] {
+        [
             "id": "mm-root",
             "type": "mindmapRoot",
-            "position": ["x": MetroXYMetrics.rootX, "y": rootY],
+            "position": ["x": MetroXYMetrics.rootX, "y": MetroXYMetrics.rootY],
             "data": [
                 "title": tree.rootTitle, "summary": tree.rootSummary,
                 "totalCount": tree.totalTaskCount, "blockedCount": tree.blockedCount, "branchKey": "root",
@@ -164,6 +165,18 @@ extension LunaTaskMindmapBuilder {
         ))
         guard band.isExpanded else { return }
 
+        // 左半边：空间收纳 · main 大衣柜（业务抽屉 + 三层隔板）
+        appendLeftMainCabinet(
+            snapshot: band.snapshot,
+            branch: branch,
+            projectNodeId: projectNodeId,
+            bandTopY: bandTopY,
+            expandedFeatureIds: expandedFeatureIds,
+            nodes: &nodes,
+            edges: &edges
+        )
+
+        // 右半边：时间演进 · main 主干道 + 仅活跃临时施工支线 + Tag 折叠胶囊
         let mergeTargetId = appendMetroMainlineSpine(
             band: band, projectNodeId: projectNodeId, y: bandTopY, mlPres: mlPres, nodes: &nodes, edges: &edges
         )
@@ -178,12 +191,15 @@ extension LunaTaskMindmapBuilder {
             )
             rowY += rowH + MetroXYMetrics.rowGapY
         }
-        if !band.releasedTasks.isEmpty {
-            appendMetroReleasedMilestone(
-                branch: branch, sourceId: projectNodeId, releasedTasks: band.releasedTasks,
-                showDetails: band.showReleasedDetails, rowY: rowY, nodes: &nodes, edges: &edges
-            )
-        }
+        _ = appendRightTimelineTagMilestones(
+            snapshot: band.snapshot,
+            branch: branch,
+            sourceId: projectNodeId,
+            startY: rowY,
+            expandedFeatureIds: expandedFeatureIds,
+            nodes: &nodes,
+            edges: &edges
+        )
     }
 
     private static func appendMetroMainlineSpine(
@@ -204,7 +220,8 @@ extension LunaTaskMindmapBuilder {
         guard band.hasMergeStation else { return mainlineNodeId }
         let mergeStationId = "mm-metro-merge-\(branch.id)"
         nodes.append(makeMetroMergeStationNode(
-            branch: branch, nodeId: mergeStationId, y: y, presentation: mlPres, activeTasks: band.activeTasks
+            branch: branch, nodeId: mergeStationId, y: y, presentation: mlPres,
+            activeTasks: band.activeTasks, cleanedCount: band.snapshot.cleanedMergedBranchCount
         ))
         edges.append(makeMetroEdge(
             id: "e-spine-\(mainlineNodeId)-\(mergeStationId)", source: mainlineNodeId, target: mergeStationId,
@@ -299,11 +316,11 @@ extension LunaTaskMindmapBuilder {
         nodeId: String,
         y: Double,
         presentation: LunaGitMetroMainlinePresentation,
-        activeTasks: [LunaMindmapTaskNode]
+        activeTasks: [LunaMindmapTaskNode],
+        cleanedCount: Int
     ) -> [String: Any] {
         let conflictCount = activeTasks.filter { LunaGitMetroPresentation.lane(for: $0) == .conflict }.count
         let readyCount = activeTasks.filter { LunaGitMetroPresentation.lane(for: $0) == .readyToMerge }.count
-        let mergedCount = activeTasks.filter { LunaGitMetroPresentation.lane(for: $0) == .mergedUnreleased }.count
 
         let title: String
         let statusLabel: String
@@ -312,9 +329,9 @@ extension LunaTaskMindmapBuilder {
             title = "并道检查口（Merge Gate）"
             statusLabel = "\(conflictCount) 处撞车待拍板（Conflict）"
             toneHex = LunaGitMetroLaneKind.conflict.toneHex
-        } else if mergedCount > 0 || presentation.unreleasedText != nil {
-            title = "已并入 · 待发版（Next Release）"
-            statusLabel = presentation.unreleasedText.map { "\($0)（Merged）" } ?? "已并入待发版（Merged）"
+        } else if cleanedCount > 0 || presentation.unreleasedText != nil {
+            title = "已入左柜 · 支线已擦（Merged & Cleaned）"
+            statusLabel = cleanedCount > 0 ? "已收纳并擦除 \(cleanedCount) 条支线" : (presentation.unreleasedText ?? "已并入待发版")
             toneHex = LunaGitMetroLaneKind.mergedUnreleased.toneHex
         } else {
             title = "等待并入主线（Merge Queue）"
@@ -465,74 +482,6 @@ extension LunaTaskMindmapBuilder {
                 id: "e-\(taskNodeId)-\(leafId)", source: taskNodeId, target: leafId,
                 branchKey: branchId, stroke: gbLane.toneHex, width: 1.5, animated: gbLane == .conflict
             ))
-            leafY += MetroXYMetrics.leafHeight + MetroXYMetrics.leafGapY
-        }
-    }
-
-    private static func appendMetroReleasedMilestone(
-        branch: LunaMindmapBranch,
-        sourceId: String,
-        releasedTasks: [LunaMindmapTaskNode],
-        showDetails: Bool,
-        rowY: Double,
-        nodes: inout [[String: Any]],
-        edges: inout [[String: Any]]
-    ) {
-        let toggleId = "metro-released-\(branch.id)"
-        let milestoneNodeId = "mm-task-\(toggleId)"
-        let toneHex = LunaGitMetroLaneKind.released.toneHex
-        nodes.append([
-            "id": milestoneNodeId, "type": "mindmapTask", "position": ["x": MetroXYMetrics.branchCardX, "y": rowY],
-            "data": [
-                "nodeId": toggleId, "itemId": "mainline:\(branch.mainlineNodeId)", "groupId": "",
-                "threadId": "", "botId": "", "branchKey": branch.id,
-                "title": "近期已上线（Released）· \(releasedTasks.count) 项", "projectName": branch.title,
-                "botName": "主线里程碑", "botInitial": "✓", "avatarColor": toneHex, "status": "done",
-                "statusLabel": "已并入主线（Released）", "summary": "已安全合回正式版并收口，点按展开查看战果",
-                "durationText": "", "actionLabel": showDetails ? "收起历史" : "点开看战果", "accentHex": toneHex,
-                "gitStatusLabel": "已上线 · \(releasedTasks.count) 项（Released）", "gitStatusToneHex": toneHex,
-                "gitBranchCount": releasedTasks.count, "branchesExpanded": showDetails,
-                "isProjectFeatureNode": true, "missingDescription": false,
-            ],
-        ])
-        edges.append([
-            "id": "e-released-\(sourceId)-\(milestoneNodeId)", "source": sourceId, "target": milestoneNodeId,
-            "type": "smoothstep", "animated": false, "data": ["branchKey": branch.id],
-            "style": ["stroke": toneHex, "strokeWidth": 1.6, "opacity": 0.72],
-        ])
-        guard showDetails else { return }
-        appendMetroReleasedLeaves(
-            milestoneNodeId: milestoneNodeId, branchId: branch.id, releasedTasks: releasedTasks,
-            toneHex: toneHex, startY: rowY, nodes: &nodes, edges: &edges
-        )
-    }
-
-    private static func appendMetroReleasedLeaves(
-        milestoneNodeId: String,
-        branchId: String,
-        releasedTasks: [LunaMindmapTaskNode],
-        toneHex: String,
-        startY: Double,
-        nodes: inout [[String: Any]],
-        edges: inout [[String: Any]]
-    ) {
-        var leafY = startY
-        for item in releasedTasks.prefix(6) {
-            let leafId = "mm-rel-leaf-\(item.id)"
-            let badge = LunaGitMetroPresentation.cardBadge(for: item)
-            nodes.append([
-                "id": leafId, "type": "mindmapLeaf", "position": ["x": MetroXYMetrics.leafX, "y": leafY],
-                "data": [
-                    "nodeId": item.id, "itemId": item.itemId, "groupId": item.groupId,
-                    "branchKey": branchId, "text": "\(item.title) · \(badge.bilingualStatusLabel)",
-                    "status": "done", "accentHex": toneHex, "missingDescription": item.missingDescription,
-                ],
-            ])
-            edges.append([
-                "id": "e-\(milestoneNodeId)-\(leafId)", "source": milestoneNodeId, "target": leafId,
-                "type": "smoothstep", "animated": false, "data": ["branchKey": branchId],
-                "style": ["stroke": toneHex, "strokeWidth": 1.3, "opacity": 0.65],
-            ])
             leafY += MetroXYMetrics.leafHeight + MetroXYMetrics.leafGapY
         }
     }
