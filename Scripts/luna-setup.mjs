@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+
 /**
  * Luna Agent 电脑端一键安装、扫码直连（luna-pair-v3）与一键体检 CLI
  *
@@ -16,18 +17,20 @@
  * - 先探测既有实例，绝不覆盖或重启老用户现有配置
  */
 
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
-import fs from 'node:fs';
 import path from 'node:path';
-import crypto from 'node:crypto';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { renderQRSvg, renderQRTerminal } from './luna-qr-terminal.mjs';
+import { buildMicroPageHTML, PAIRING_TTL_MS } from './luna-setup-html.mjs';
+
+export { buildMicroPageHTML };
 
 const DEFAULT_PORT = 8799;
-const PAIRING_TTL_MS = 300_000; // 5 分钟一次即焚
 const MICRO_PAGE_MAX_LIFETIME_MS = 15 * 60 * 1000; // 15 分钟兜底自动销毁
 const LOG_FILE = path.join(os.tmpdir(), 'luna-setup.log');
 
@@ -37,15 +40,19 @@ export function redactSecrets(text) {
   return String(text || '')
     .replace(/omb_pair_[A-Za-z0-9_-]+/g, 'omb_pair_[REDACTED]')
     .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
-    .replace(/"(credential|token|mausBotToken|pairCode|apiKey)"\s*:\s*"[^"]*"/gi, '"$1":"[REDACTED]"');
+    .replace(
+      /"(credential|token|mausBotToken|pairCode|apiKey)"\s*:\s*"[^"]*"/gi,
+      '"$1":"[REDACTED]"',
+    );
 }
 
 function appendLog(line) {
   try {
     const entry = `[${new Date().toISOString()}] ${redactSecrets(line)}\n`;
     fs.appendFileSync(LOG_FILE, entry, { mode: 0o600 });
-  } catch {
-    // 忽略临时目录写入失败
+  } catch (err) {
+    if (process.env.LUNA_DEBUG)
+      console.error('[luna-setup] log write failed:', err?.message || err);
   }
 }
 
@@ -53,7 +60,10 @@ function appendLog(line) {
 
 export function isLoopbackOrInvalidHost(rawHost) {
   if (!rawHost || typeof rawHost !== 'string') return true;
-  const host = rawHost.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  const host = rawHost
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '');
   if (!host) return true;
   if (host === 'localhost' || host === '::1' || host === '0.0.0.0' || host === '::') return true;
   if (host.endsWith('.localhost')) return true;
@@ -66,7 +76,8 @@ export function isLoopbackOrInvalidHost(rawHost) {
 export function isPrivateIPv4(ip) {
   if (typeof ip !== 'string') return false;
   const parts = ip.split('.').map(Number);
-  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255))
+    return false;
   const [a, b] = parts;
   if (a === 10) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
@@ -108,8 +119,10 @@ export function detectTailscaleDNSName(execFn = execFileSync) {
     });
     const parsed = JSON.parse(out);
     if (parsed?.BackendState !== 'Running') return null;
-    const rawDns = String(parsed?.Self?.DNSName || '').replace(/\.$/, '').trim();
-    if (!rawDns || !rawDns.includes('.')) return null;
+    const rawDns = String(parsed?.Self?.DNSName || '')
+      .replace(/\.$/, '')
+      .trim();
+    if (!rawDns?.includes('.')) return null;
     return rawDns;
   } catch {
     return null;
@@ -136,7 +149,8 @@ export function collectReachableEndpoints({
 
   // 1. 局域网 IPv4（优先 en0 / en1 Wi-Fi）
   const ifaceEntries = Object.entries(networkInterfaces || {}).sort(([a], [b]) => {
-    const score = (name) => (name === 'en0' ? 0 : name === 'en1' ? 1 : name.startsWith('en') ? 2 : 5);
+    const score = (name) =>
+      name === 'en0' ? 0 : name === 'en1' ? 1 : name.startsWith('en') ? 2 : 5;
     return score(a) - score(b);
   });
 
@@ -162,7 +176,9 @@ export function collectReachableEndpoints({
 
   // 3. Tailscale HTTPS
   if (tailscaleDnsName) {
-    const dns = String(tailscaleDnsName).replace(/\.$/, '').replace(/^https?:\/\//i, '');
+    const dns = String(tailscaleDnsName)
+      .replace(/\.$/, '')
+      .replace(/^https?:\/\//i, '');
     pushCandidate('tailnet', `https://${dns}`, 30);
   }
 
@@ -208,8 +224,11 @@ export function buildLunaPairV3Payload({
 
   const expSeconds =
     typeof expiresAt === 'number'
-      ? (expiresAt > 1e12 ? Math.floor(expiresAt / 1000) : Math.floor(expiresAt))
-      : Math.floor(Date.parse(expiresAt || '') / 1000) || Math.floor((Date.now() + PAIRING_TTL_MS) / 1000);
+      ? expiresAt > 1e12
+        ? Math.floor(expiresAt / 1000)
+        : Math.floor(expiresAt)
+      : Math.floor(Date.parse(expiresAt || '') / 1000) ||
+        Math.floor((Date.now() + PAIRING_TTL_MS) / 1000);
 
   const payload = {
     v: 3,
@@ -220,7 +239,7 @@ export function buildLunaPairV3Payload({
     endpoints: safeEndpoints,
   };
   if (envId) payload.envId = String(envId);
-  if (e2ee && e2ee.pub) payload.e2ee = e2ee;
+  if (e2ee?.pub) payload.e2ee = e2ee;
   if (extra && typeof extra === 'object') payload.extra = extra;
   return payload;
 }
@@ -249,7 +268,11 @@ export function formatSafetyCode(rawCode, pairCode) {
   if (rawCode && typeof rawCode === 'string' && rawCode.trim()) {
     return rawCode.trim().toUpperCase();
   }
-  const digest = crypto.createHash('sha256').update(String(pairCode || '')).digest('hex').toUpperCase();
+  const digest = crypto
+    .createHash('sha256')
+    .update(String(pairCode || ''))
+    .digest('hex')
+    .toUpperCase();
   return `${digest.slice(0, 4)}-${digest.slice(4, 8)}`;
 }
 
@@ -314,7 +337,7 @@ export async function mintPairingCode(port = DEFAULT_PORT, options = {}, fetchIm
         ttlMs: options.ttlMs || PAIRING_TTL_MS,
       }),
     },
-    5000
+    5000,
   );
 
   if (!res.ok || !res.body?.credential) {
@@ -328,7 +351,7 @@ export async function mintPairingCode(port = DEFAULT_PORT, options = {}, fetchIm
     credential: res.body.credential,
     expiresAt: res.body.expiresAt || new Date(Date.now() + PAIRING_TTL_MS).toISOString(),
     serverName: res.body.serverName || '',
-    publicUrl: res.body.url ? new URL(res.body.url).origin : (res.body.publicUrl || null),
+    publicUrl: res.body.url ? new URL(res.body.url).origin : res.body.publicUrl || null,
   };
 }
 
@@ -360,8 +383,8 @@ export function inspectLaunchAgents(homeDir = os.homedir()) {
     try {
       const content = fs.readFileSync(full, 'utf8');
       if (/<key>Disabled<\/key>\s*<true\s*\/>/i.test(content)) disabled = true;
-    } catch {
-      // ignore
+    } catch (err) {
+      appendLog(`inspectLaunchAgents read skipped (${name}): ${err?.message || err}`);
     }
     found.push({ name, path: full, disabled });
   }
@@ -369,289 +392,29 @@ export function inspectLaunchAgents(homeDir = os.homedir()) {
 }
 
 export function findOpenMausBotBinary() {
-  const isolatedBin = path.join(os.homedir(), '.local', 'share', 'luna-agent', 'runtime', 'node_modules', '.bin', 'openmausbot');
+  const isolatedBin = path.join(
+    os.homedir(),
+    '.local',
+    'share',
+    'luna-agent',
+    'runtime',
+    'node_modules',
+    '.bin',
+    'openmausbot',
+  );
   if (fs.existsSync(isolatedBin)) return isolatedBin;
   const userBin = path.join(os.homedir(), '.local', 'bin', 'openmausbot');
   if (fs.existsSync(userBin)) return userBin;
   try {
-    const resolved = execFileSync('which', ['openmausbot'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    const resolved = execFileSync('which', ['openmausbot'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
     if (resolved) return resolved;
-  } catch {
-    // not in PATH
+  } catch (err) {
+    appendLog(`openmausbot not found in PATH: ${err?.message || err}`);
   }
   return null;
-}
-
-// MARK: - 内存态高清二维码临时微页（Apple Pro Titanium 暗色规范，零落盘）
-
-export function buildMicroPageHTML({ hostName, safetyCode, initialSvg, expiresAtMs, channelSummary, modelNotice = '' }) {
-  const safeHost = String(hostName || '这台电脑').replace(/[<>&"]/g, '');
-  const safeCode = String(safetyCode || '').replace(/[<>&"]/g, '');
-  const safeSummary = String(channelSummary || '同 Wi-Fi 毫秒级直连').replace(/[<>&"]/g, '');
-  const safeNotice = String(modelNotice || '').replace(/[<>&"]/g, '');
-  return `<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Luna Agent · 手机扫码直连</title>
-<style>
-  :root {
-    color-scheme: dark;
-    --bg: #0B0B0C;
-    --card: #161617;
-    --border: rgba(255,255,255,0.09);
-    --text: #F5F5F7;
-    --muted: #86868B;
-    --blue: #2997FF;
-    --green: #30D158;
-    --amber: #FF9F0A;
-  }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  body {
-    min-height: 100vh;
-    background: radial-gradient(circle at 50% 0%, #1A1D24 0%, var(--bg) 62%);
-    color: var(--text);
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 24px;
-    -webkit-font-smoothing: antialiased;
-  }
-  .card {
-    width: 100%;
-    max-width: 420px;
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 28px;
-    padding: 32px 28px 26px;
-    text-align: center;
-    box-shadow: 0 24px 64px rgba(0,0,0,0.55);
-  }
-  .badge {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    padding: 6px 14px;
-    border-radius: 999px;
-    background: rgba(41,151,255,0.12);
-    color: var(--blue);
-    font-size: 13px;
-    font-weight: 600;
-    margin-bottom: 16px;
-  }
-  h1 {
-    font-size: 24px;
-    font-weight: 600;
-    letter-spacing: -0.02em;
-    margin-bottom: 8px;
-  }
-  .subtitle {
-    font-size: 14px;
-    color: var(--muted);
-    line-height: 1.5;
-    margin-bottom: 24px;
-  }
-  .qr-shell {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    padding: 16px;
-    border-radius: 22px;
-    background: #FFFFFF;
-    box-shadow: 0 12px 32px rgba(0,0,0,0.35);
-    transition: transform 0.34s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.28s ease;
-  }
-  .qr-shell svg { display: block; width: 248px; height: 248px; }
-  .status-row {
-    margin-top: 20px;
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 14px;
-    font-weight: 500;
-    color: var(--text);
-  }
-  .dot {
-    width: 9px;
-    height: 9px;
-    border-radius: 50%;
-    background: var(--green);
-    box-shadow: 0 0 10px var(--green);
-    animation: pulse 1.8s ease-in-out infinite;
-  }
-  @keyframes pulse {
-    0%, 100% { opacity: 1; transform: scale(1); }
-    50% { opacity: 0.45; transform: scale(0.82); }
-  }
-  .progress-wrap {
-    margin: 14px auto 0;
-    width: 248px;
-    height: 4px;
-    border-radius: 999px;
-    background: rgba(255,255,255,0.08);
-    overflow: hidden;
-  }
-  .progress-bar {
-    height: 100%;
-    width: 100%;
-    background: var(--blue);
-    transition: width 0.8s linear;
-  }
-  .meta {
-    margin-top: 14px;
-    font-size: 13px;
-    color: var(--muted);
-    line-height: 1.6;
-  }
-  .meta strong { color: var(--text); font-weight: 600; }
-  .actions {
-    margin-top: 20px;
-    display: flex;
-    justify-content: center;
-    gap: 10px;
-  }
-  button {
-    appearance: none;
-    border: 0;
-    border-radius: 12px;
-    padding: 10px 18px;
-    font-size: 14px;
-    font-weight: 500;
-    cursor: pointer;
-    background: #2C2C2E;
-    color: var(--text);
-    transition: background 0.18s ease, transform 0.12s ease;
-  }
-  button:hover { background: #3A3A3C; }
-  button:active { transform: scale(0.97); }
-  .success-panel {
-    display: none;
-    padding: 28px 12px 12px;
-  }
-  .check-circle {
-    width: 72px;
-    height: 72px;
-    margin: 0 auto 18px;
-    border-radius: 50%;
-    background: rgba(48,209,88,0.16);
-    color: var(--green);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 36px;
-    font-weight: 700;
-  }
-  .paired .qr-section { display: none; }
-  .paired .success-panel { display: block; }
-</style>
-</head>
-<body>
-  <main class="card" id="card">
-    <div class="badge">Luna Agent · ${safeHost}</div>
-    <section class="qr-section">
-      <h1>手机扫一扫，3 秒直连</h1>
-      <p class="subtitle">打开手机上的 Luna 对准下方二维码，自动校验连通并进入聊天</p>
-      <div class="qr-shell" id="qrBox">${initialSvg}</div>
-      <div class="status-row">
-        <span class="dot" id="statusDot"></span>
-        <span id="statusText">等待手机扫码直连…</span>
-      </div>
-      <div class="progress-wrap"><div class="progress-bar" id="progressBar"></div></div>
-      <div class="meta">
-        <div>安全码：<strong id="safetyCode">${safeCode}</strong> · <span id="countdown">05:00</span> 后自动换新码</div>
-        <div>${safeSummary}</div>
-        ${safeNotice ? `<div style="margin-top:8px;color:var(--amber);">${safeNotice}</div>` : ''}
-      </div>
-      <div class="actions">
-        <button id="refreshBtn" type="button">刷新二维码</button>
-      </div>
-    </section>
-    <section class="success-panel">
-      <div class="check-circle">✓</div>
-      <h1 id="pairedTitle">手机已直连！</h1>
-      <p class="subtitle" id="pairedSub">连接已加密保存，现在就可以在手机上开始聊天。本窗口稍后自动关闭。</p>
-    </section>
-  </main>
-<script>
-(() => {
-  let expiresAt = ${Number(expiresAtMs) || Date.now() + PAIRING_TTL_MS};
-  const ttlMs = ${PAIRING_TTL_MS};
-  let refreshing = false;
-  let paired = false;
-
-  const card = document.getElementById('card');
-  const qrBox = document.getElementById('qrBox');
-  const statusText = document.getElementById('statusText');
-  const safetyCodeEl = document.getElementById('safetyCode');
-  const countdownEl = document.getElementById('countdown');
-  const progressBar = document.getElementById('progressBar');
-  const refreshBtn = document.getElementById('refreshBtn');
-  const pairedTitle = document.getElementById('pairedTitle');
-
-  function formatRemain(ms) {
-    const s = Math.max(0, Math.ceil(ms / 1000));
-    const m = Math.floor(s / 60);
-    const r = s % 60;
-    return String(m).padStart(2, '0') + ':' + String(r).padStart(2, '0');
-  }
-
-  async function refreshCode() {
-    if (refreshing || paired) return;
-    refreshing = true;
-    statusText.textContent = '正在为你更新安全二维码…';
-    try {
-      const res = await fetch('/api/refresh', { method: 'POST' });
-      if (res.ok) {
-        const data = await res.json();
-        qrBox.innerHTML = data.svg;
-        safetyCodeEl.textContent = data.safetyCode;
-        expiresAt = data.expiresAtMs;
-        statusText.textContent = '等待手机扫码直连…';
-      }
-    } catch (_) {
-      statusText.textContent = '刷新遇到小波动，稍后再试…';
-    } finally {
-      refreshing = false;
-    }
-  }
-
-  refreshBtn.addEventListener('click', refreshCode);
-
-  async function tick() {
-    if (paired) return;
-    const remain = expiresAt - Date.now();
-    countdownEl.textContent = formatRemain(remain);
-    const pct = Math.max(0, Math.min(100, (remain / ttlMs) * 100));
-    progressBar.style.width = pct.toFixed(1) + '%';
-    if (remain <= 15000 && !refreshing) {
-      await refreshCode();
-      return;
-    }
-    try {
-      const res = await fetch('/api/status');
-      if (res.ok) {
-        const data = await res.json();
-        if (data.paired) {
-          paired = true;
-          card.classList.add('paired');
-          if (data.deviceLabel) {
-            pairedTitle.textContent = '已连上 ' + data.deviceLabel + '！';
-          }
-          clearInterval(timer);
-          setTimeout(() => { try { window.close(); } catch (_) {} }, 3500);
-        }
-      }
-    } catch (_) {}
-  }
-
-  const timer = setInterval(tick, 1000);
-  tick();
-})();
-</script>
-</body>
-</html>`;
 }
 
 // MARK: - 终端 4 步人话进度输出
@@ -693,13 +456,19 @@ export function createPairingMicroServer({
     const boundPort = typeof addr === 'object' && addr ? addr.port : null;
 
     if (!isAllowedMicroPageHost(req.headers.host, boundPort)) {
-      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.writeHead(403, {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
       res.end('Forbidden');
       return;
     }
     if (req.method === 'POST' || req.headers.origin !== undefined) {
       if (!isAllowedMicroPageOrigin(req.headers.origin, boundPort)) {
-        res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.writeHead(403, {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'no-store',
+        });
         res.end('Forbidden');
         return;
       }
@@ -708,7 +477,10 @@ export function createPairingMicroServer({
     const reqUrl = new URL(req.url || '/', `http://127.0.0.1:${boundPort || 80}`);
     const state = getState();
     if (req.method === 'GET' && reqUrl.pathname === '/') {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
       res.end(
         buildMicroPageHTML({
           hostName: state.hostName,
@@ -717,26 +489,34 @@ export function createPairingMicroServer({
           expiresAtMs: state.expiresAtMs,
           channelSummary: state.channelSummary,
           modelNotice,
-        })
+        }),
       );
       return;
     }
     if (req.method === 'GET' && reqUrl.pathname === '/api/status') {
       const status = getPairedStatus();
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-      res.end(JSON.stringify({ paired: Boolean(status.paired), deviceLabel: status.deviceLabel || '' }));
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
+      res.end(
+        JSON.stringify({ paired: Boolean(status.paired), deviceLabel: status.deviceLabel || '' }),
+      );
       return;
     }
     if (req.method === 'POST' && reqUrl.pathname === '/api/refresh') {
       try {
         const fresh = await onRefresh();
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+        });
         res.end(
           JSON.stringify({
             svg: fresh.svg,
             safetyCode: fresh.safetyCode,
             expiresAtMs: fresh.expiresAtMs,
-          })
+          }),
         );
       } catch (err) {
         res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -788,7 +568,9 @@ async function runPairFlow(opts) {
       publicUrl: opts.publicUrl || minted.publicUrl || null,
     });
     if (endpoints.length === 0) {
-      throw new Error('当前电脑没有检测到手机可访问的网络地址，请先连接 Wi-Fi 或开启外出通道后重试。');
+      throw new Error(
+        '当前电脑没有检测到手机可访问的网络地址，请先连接 Wi-Fi 或开启外出通道后重试。',
+      );
     }
     const payload = buildLunaPairV3Payload({
       pairCode: minted.credential,
@@ -800,7 +582,7 @@ async function runPairFlow(opts) {
     const uri = encodeLunaPairV3URI(payload);
     const svg = renderQRSvg(uri, { ecLevel: 'M', sizePx: 248 });
     const safetyCode = formatSafetyCode(minted.code, minted.credential);
-    const expiresAtMs = Date.parse(minted.expiresAt) || (Date.now() + PAIRING_TTL_MS);
+    const expiresAtMs = Date.parse(minted.expiresAt) || Date.now() + PAIRING_TTL_MS;
     const hasRemote = endpoints.some((e) => e.kind === 'tailnet' || e.kind === 'tunnel');
     const channelSummary = hasRemote
       ? '同 Wi-Fi 局域网直连 · 外出自动切加密通道'
@@ -853,8 +635,8 @@ async function runPairFlow(opts) {
     try {
       const opener = spawn('open', [pageUrl], { detached: true, stdio: 'ignore' });
       opener.unref();
-    } catch {
-      // 忽略打开浏览器失败，终端二维码已作为兜底
+    } catch (err) {
+      appendLog(`open micro-page browser fallback to terminal QR: ${err?.message || err}`);
     }
   }
 
@@ -867,8 +649,8 @@ async function runPairFlow(opts) {
     currentState = null;
     try {
       server.close();
-    } catch {
-      // ignore
+    } catch (err) {
+      appendLog(`micro-page server close skipped: ${err?.message || err}`);
     }
   };
 
@@ -899,8 +681,8 @@ async function runPairFlow(opts) {
       if (currentState && Date.now() >= currentState.expiresAtMs - 10_000) {
         await issueFreshPairing();
       }
-    } catch {
-      // 忽略瞬时轮询抖动
+    } catch (err) {
+      appendLog(`pairing poll transient error: ${err?.message || err}`);
     }
   }, 1000);
 
@@ -916,7 +698,7 @@ async function runPairFlow(opts) {
 export async function checkModelsReady(port = DEFAULT_PORT, fetchImpl = fetchJson) {
   const inst = await fetchImpl(`http://127.0.0.1:${port}/api/instances`, {}, 2500);
   if (!inst.ok) return { ready: false, count: 0 };
-  const rawList = Array.isArray(inst.body) ? inst.body : (inst.body?.instances || []);
+  const rawList = Array.isArray(inst.body) ? inst.body : inst.body?.instances || [];
   const usable = rawList.filter((item) => item && item.disabled !== true && item.unusable !== true);
   return { ready: usable.length > 0, count: usable.length };
 }
@@ -955,13 +737,17 @@ export async function guideFirstModelSetup({
 
   const choice = await askFn('  请输入数字（直接回车默认选 3 先跳过）：');
   if (choice === '1' || choice === '2') {
-    const runner = runSetupFn || ((binary) => {
-      if (!binary) return false;
-      const res = spawnSync(binary, ['setup'], { stdio: 'inherit' });
-      return res.status === 0;
-    });
+    const runner =
+      runSetupFn ||
+      ((binary) => {
+        if (!binary) return false;
+        const res = spawnSync(binary, ['setup'], { stdio: 'inherit' });
+        return res.status === 0;
+      });
     if (choice === '2') {
-      console.log('\n  接下来会打开本机安全配置向导，按提示粘贴你的 API Key 即可（不会保存到任何日志）。\n');
+      console.log(
+        '\n  接下来会打开本机安全配置向导，按提示粘贴你的 API Key 即可（不会保存到任何日志）。\n',
+      );
     } else {
       console.log('\n  正在为你打开 AI 账号登录向导…\n');
     }
@@ -974,14 +760,13 @@ export async function guideFirstModelSetup({
     return { action: choice === '1' ? 'login' : 'apikey', configured: false };
   }
 
-  console.log('  !  已跳过 AI 账号配置：手机扫码连上后，在设置里登录 1 个 AI 账号或填入 Key 就能开始聊天。');
+  console.log(
+    '  !  已跳过 AI 账号配置：手机扫码连上后，在设置里登录 1 个 AI 账号或填入 Key 就能开始聊天。',
+  );
   return { action: 'skip', configured: false };
 }
 
-export function checkMacSleepPolicy({
-  platform = process.platform,
-  execFn = execFileSync,
-} = {}) {
+export function checkMacSleepPolicy({ platform = process.platform, execFn = execFileSync } = {}) {
   if (platform !== 'darwin') {
     return {
       id: 'sleep',
@@ -1013,11 +798,12 @@ export function checkMacSleepPolicy({
         id: 'sleep',
         status: 'warn',
         title: `Mac 插电闲置 ${sleepMinutes} 分钟后会自动休眠`,
-        detail: '休眠后手机会暂时连不上；建议在「系统设置 → 电池 / 节能」开启“显示器关闭时防止自动进入睡眠”',
+        detail:
+          '休眠后手机会暂时连不上；建议在「系统设置 → 电池 / 节能」开启“显示器关闭时防止自动进入睡眠”',
       };
     }
-  } catch {
-    // 忽略 pmset 读取失败
+  } catch (err) {
+    appendLog(`pmset sleep check fallback: ${err?.message || err}`);
   }
   return {
     id: 'sleep',
@@ -1046,11 +832,26 @@ export async function runDoctorChecks({
   // 1. Node 版本
   const nodeMajor = Number(String(nodeVersion).split('.')[0]) || 0;
   if (nodeMajor >= 24) {
-    results.push({ id: 'node', status: 'ok', title: '运行环境正常', detail: `Node v${nodeVersion}` });
+    results.push({
+      id: 'node',
+      status: 'ok',
+      title: '运行环境正常',
+      detail: `Node v${nodeVersion}`,
+    });
   } else if (nodeMajor >= 22) {
-    results.push({ id: 'node', status: 'warn', title: '运行环境可用（建议升级）', detail: `当前 v${nodeVersion}，官方助手引擎推荐 24+` });
+    results.push({
+      id: 'node',
+      status: 'warn',
+      title: '运行环境可用（建议升级）',
+      detail: `当前 v${nodeVersion}，官方助手引擎推荐 24+`,
+    });
   } else {
-    results.push({ id: 'node', status: 'fail', title: '运行环境版本偏低', detail: '请重新运行一键安装命令自动补齐隔离运行环境' });
+    results.push({
+      id: 'node',
+      status: 'fail',
+      title: '运行环境版本偏低',
+      detail: '请重新运行一键安装命令自动补齐隔离运行环境',
+    });
   }
 
   // 2. 助手引擎存活
@@ -1086,7 +887,12 @@ export async function runDoctorChecks({
 
   if (!results.some((r) => r.id === 'engine')) {
     if (probe.running) {
-      results.push({ id: 'engine', status: 'ok', title: '电脑端助手引擎在线', detail: '本机服务响应正常' });
+      results.push({
+        id: 'engine',
+        status: 'ok',
+        title: '电脑端助手引擎在线',
+        detail: '本机服务响应正常',
+      });
     } else {
       results.push({
         id: 'engine',
@@ -1101,7 +907,12 @@ export async function runDoctorChecks({
   if (probe.running) {
     const modelState = await checkModelsReady(port, fetchFn);
     if (modelState.ready) {
-      results.push({ id: 'models', status: 'ok', title: 'AI 账号与模型已就绪', detail: `已配置 ${modelState.count} 组可用模型通道` });
+      results.push({
+        id: 'models',
+        status: 'ok',
+        title: 'AI 账号与模型已就绪',
+        detail: `已配置 ${modelState.count} 组可用模型通道`,
+      });
     } else {
       results.push({
         id: 'models',
@@ -1113,16 +924,36 @@ export async function runDoctorChecks({
       });
     }
   } else {
-    results.push({ id: 'models', status: 'warn', title: 'AI 账号暂无法检查', detail: '需先启动电脑端助手引擎' });
+    results.push({
+      id: 'models',
+      status: 'warn',
+      title: 'AI 账号暂无法检查',
+      detail: '需先启动电脑端助手引擎',
+    });
   }
 
   // 4. 开机自启保活
   if (agents.length > 0 && !hasExplicitlyDisabledAgent) {
-    results.push({ id: 'service', status: 'ok', title: '开机自动保持在线已开启', detail: '电脑重启后手机也能直接连上' });
+    results.push({
+      id: 'service',
+      status: 'ok',
+      title: '开机自动保持在线已开启',
+      detail: '电脑重启后手机也能直接连上',
+    });
   } else if (hasExplicitlyDisabledAgent) {
-    results.push({ id: 'service', status: 'warn', title: '开机自启已被手动停用', detail: '保持停用状态，未自动改动' });
+    results.push({
+      id: 'service',
+      status: 'warn',
+      title: '开机自启已被手动停用',
+      detail: '保持停用状态，未自动改动',
+    });
   } else {
-    results.push({ id: 'service', status: 'warn', title: '尚未开启开机自动运行', detail: '重启电脑后需手动启动；重新运行 luna setup 可自动开启开机保持在线' });
+    results.push({
+      id: 'service',
+      status: 'warn',
+      title: '尚未开启开机自动运行',
+      detail: '重启电脑后需手动启动；重新运行 luna setup 可自动开启开机保持在线',
+    });
   }
 
   // 5. 配对接口可用性
@@ -1131,12 +962,27 @@ export async function runDoctorChecks({
     const pInfo = await fetchFn(`http://127.0.0.1:${port}/api/auth/pairing`, {}, 2500);
     if (pInfo.ok) {
       pairingPublicUrl = pInfo.body?.publicUrl || null;
-      results.push({ id: 'pairing', status: 'ok', title: '安全扫码配对功能正常', detail: '支持 5 分钟一次性安全码' });
+      results.push({
+        id: 'pairing',
+        status: 'ok',
+        title: '安全扫码配对功能正常',
+        detail: '支持 5 分钟一次性安全码',
+      });
     } else {
-      results.push({ id: 'pairing', status: 'fail', title: '安全扫码配对接口异常', detail: '请升级本机助手引擎到最新版本后重试' });
+      results.push({
+        id: 'pairing',
+        status: 'fail',
+        title: '安全扫码配对接口异常',
+        detail: '请升级本机助手引擎到最新版本后重试',
+      });
     }
   } else {
-    results.push({ id: 'pairing', status: 'warn', title: '扫码配对暂无法检查', detail: '需先启动电脑端助手引擎' });
+    results.push({
+      id: 'pairing',
+      status: 'warn',
+      title: '扫码配对暂无法检查',
+      detail: '需先启动电脑端助手引擎',
+    });
   }
 
   // 6. 手机可达通道（严禁 127.0.0.1）
@@ -1167,10 +1013,18 @@ export async function runDoctorChecks({
       id: 'devices',
       status: 'ok',
       title: `当前已配对 ${count} 台设备`,
-      detail: count > 0 ? '随时可用 luna devices 管理或单独移除设备' : '运行 luna-pair 即可让手机扫码直连',
+      detail:
+        count > 0
+          ? '随时可用 luna devices 管理或单独移除设备'
+          : '运行 luna-pair 即可让手机扫码直连',
     });
   } else {
-    results.push({ id: 'devices', status: 'warn', title: '设备列表暂无法读取', detail: '需先启动电脑端助手引擎' });
+    results.push({
+      id: 'devices',
+      status: 'warn',
+      title: '设备列表暂无法读取',
+      detail: '需先启动电脑端助手引擎',
+    });
   }
 
   // 8. Mac 防休眠建议
@@ -1275,9 +1129,12 @@ async function runSetupFlow(opts) {
 async function runDevicesFlow(opts) {
   const port = Number(opts.port || DEFAULT_PORT);
   if (opts.revoke) {
-    const res = await fetchJson(`http://127.0.0.1:${port}/api/auth/sessions/${encodeURIComponent(opts.revoke)}`, {
-      method: 'DELETE',
-    });
+    const res = await fetchJson(
+      `http://127.0.0.1:${port}/api/auth/sessions/${encodeURIComponent(opts.revoke)}`,
+      {
+        method: 'DELETE',
+      },
+    );
     if (res.ok) {
       console.log('  ✓  已移除该设备的连接权限，不影响其他已连设备。');
     } else {
@@ -1309,8 +1166,12 @@ async function runStatusFlow(opts) {
   console.log('');
   console.log('  Luna Agent 电脑端状态');
   console.log('  ──────────────────────────────────────────');
-  console.log(`  ${probe.running ? '✓' : '✗'}  助手引擎：${probe.running ? '在线运行中' : '未运行'}`);
-  console.log(`  ${endpoints.length > 0 ? '✓' : '!'}  手机可达通道：${endpoints.length > 0 ? `${endpoints.length} 条就绪` : '未检测到可用网络'}`);
+  console.log(
+    `  ${probe.running ? '✓' : '✗'}  助手引擎：${probe.running ? '在线运行中' : '未运行'}`,
+  );
+  console.log(
+    `  ${endpoints.length > 0 ? '✓' : '!'}  手机可达通道：${endpoints.length > 0 ? `${endpoints.length} 条就绪` : '未检测到可用网络'}`,
+  );
   if (probe.running) {
     const sessions = await listSessions(port);
     console.log(`  ✓  已配对手机：${sessions.length} 台`);
@@ -1346,8 +1207,7 @@ export function parseCLIArgs(argv) {
         throw new Error(`端口号超出范围：${rawPort}（请填写 1 到 65535 之间的整数）`);
       }
       opts.port = parsedPort;
-    }
-    else if (a === '--fix') opts.fix = true;
+    } else if (a === '--fix') opts.fix = true;
     else if (a === '--no-open') opts.noOpen = true;
     else if (a === '--no-service' || a === '--skip-service') opts.noService = true;
     else if (a === '--once') opts.once = true;
@@ -1403,7 +1263,8 @@ async function main() {
   }
 }
 
-const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+const isDirectRun =
+  process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 if (isDirectRun) {
   main();
 }

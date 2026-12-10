@@ -1,8 +1,8 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import test from 'node:test';
 import { createRelay } from '../src/server.mjs';
 
 async function startTestServer() {
@@ -31,10 +31,15 @@ test('config API enforces bearer auth and supports GET/PATCH/ETag/history/rollba
     // 1. Missing / wrong token rejected
     const unauth = await fetch(`${srv.base}/api/luna-config`);
     assert.equal(unauth.status, 401);
-    const wrong = await fetch(`${srv.base}/api/luna-config`, { headers: { Authorization: 'Bearer wrong' } });
+    const wrong = await fetch(`${srv.base}/api/luna-config`, {
+      headers: { Authorization: 'Bearer wrong' },
+    });
     assert.equal(wrong.status, 403);
 
-    const authHeaders = { Authorization: 'Bearer test-secret-token-01', 'Content-Type': 'application/json' };
+    const authHeaders = {
+      Authorization: 'Bearer test-secret-token-01',
+      'Content-Type': 'application/json',
+    };
 
     // 2. Initial GET returns v0 and ETag
     const g0 = await fetch(`${srv.base}/api/luna-config`, { headers: authHeaders });
@@ -44,7 +49,9 @@ test('config API enforces bearer auth and supports GET/PATCH/ETag/history/rollba
     assert.equal(j0.configVersion, 0);
 
     // 3. ETag 304 zero-payload check
-    const g304 = await fetch(`${srv.base}/api/luna-config`, { headers: { ...authHeaders, 'If-None-Match': '"v0"' } });
+    const g304 = await fetch(`${srv.base}/api/luna-config`, {
+      headers: { ...authHeaders, 'If-None-Match': '"v0"' },
+    });
     assert.equal(g304.status, 304);
 
     // 4. Invalid field rejected without mutating state
@@ -88,7 +95,9 @@ test('config API enforces bearer auth and supports GET/PATCH/ETag/history/rollba
     assert.equal(j1.config.api.multicaToken, '***');
 
     // 7. GET with includeSecrets=1 returns full secret for authorized app sync
-    const gFull = await fetch(`${srv.base}/api/luna-config?includeSecrets=1`, { headers: authHeaders });
+    const gFull = await fetch(`${srv.base}/api/luna-config?includeSecrets=1`, {
+      headers: authHeaders,
+    });
     const jFull = await gFull.json();
     assert.equal(jFull.config.api.multicaToken, 'tok_demo_secret_123');
 
@@ -124,7 +133,9 @@ test('config API enforces bearer auth and supports GET/PATCH/ETag/history/rollba
     assert.equal(jRb.config.api.groupBoardURL, 'https://board.example.com');
 
     // 9. Profile isolation
-    const cross = await fetch(`${srv.base}/api/luna-config?profile=userB`, { headers: authHeaders });
+    const cross = await fetch(`${srv.base}/api/luna-config?profile=userB`, {
+      headers: authHeaders,
+    });
     assert.equal(cross.status, 403);
     const userBOk = await fetch(`${srv.base}/api/luna-config?profile=userB`, {
       headers: { Authorization: 'Bearer user-b-token-02' },
@@ -167,7 +178,9 @@ test('announcements API supports publish with auth and ETag polling', async () =
     assert.equal(jList.announcements.length, 1);
     assert.equal(jList.announcements[0].id, 'ann-2026-12');
 
-    const list304 = await fetch(`${srv.base}/api/luna-announcements`, { headers: { 'If-None-Match': etag } });
+    const list304 = await fetch(`${srv.base}/api/luna-announcements`, {
+      headers: { 'If-None-Match': etag },
+    });
     assert.equal(list304.status, 304);
   } finally {
     await srv.close();
@@ -223,11 +236,17 @@ test('P1-3 regression: concurrent PATCH updates to different fields lose zero up
       assert.equal(state.config.userNickname, nick, `round ${i} lost userNickname`);
       assert.equal(state.config.api.groupBoardURL, boardUrl, `round ${i} lost groupBoardURL`);
       assert.equal(state.config.profileName, profileName, `round ${i} lost profileName`);
-      assert.equal(state.config.api.multicaServerURL, multicaUrl, `round ${i} lost multicaServerURL`);
+      assert.equal(
+        state.config.api.multicaServerURL,
+        multicaUrl,
+        `round ${i} lost multicaServerURL`,
+      );
     }
 
     // Verify persisted disk file matches final state
-    const diskState = JSON.parse(fs.readFileSync(path.join(srv.dir, 'profile-default.json'), 'utf8'));
+    const diskState = JSON.parse(
+      fs.readFileSync(path.join(srv.dir, 'profile-default.json'), 'utf8'),
+    );
     assert.equal(diskState.configVersion, rounds * 2);
     assert.equal(diskState.config.userNickname, `用户_${rounds}`);
     assert.equal(diskState.config.profileName, `环境_${rounds}`);

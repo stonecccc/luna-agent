@@ -1,36 +1,37 @@
 #!/usr/bin/env node
+
 /**
  * Luna Agent P0 电脑端一键安装、luna-pair-v3 配对与 Schema v4 自动化单测
  * 运行方式：node --test Scripts/test_luna_setup.mjs
  */
 
-import test from 'node:test';
 import assert from 'node:assert/strict';
-import http from 'node:http';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
+import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { encodeQRMatrix, renderQRSvg, renderQRTerminal } from './luna-qr-terminal.mjs';
 import {
-  isLoopbackOrInvalidHost,
-  normalizeEndpointURL,
-  collectReachableEndpoints,
   buildLunaPairV3Payload,
-  encodeLunaPairV3URI,
-  decodeLunaPairV3URI,
-  redactSecrets,
-  probeLocalEngine,
-  mintPairingCode,
-  checkModelsReady,
-  guideFirstModelSetup,
-  checkMacSleepPolicy,
-  runDoctorChecks,
   buildMicroPageHTML,
+  checkMacSleepPolicy,
+  checkModelsReady,
+  collectReachableEndpoints,
+  createPairingMicroServer,
+  decodeLunaPairV3URI,
+  encodeLunaPairV3URI,
+  guideFirstModelSetup,
   isAllowedMicroPageHost,
   isAllowedMicroPageOrigin,
-  createPairingMicroServer,
+  isLoopbackOrInvalidHost,
+  mintPairingCode,
+  normalizeEndpointURL,
   parseCLIArgs,
+  probeLocalEngine,
+  redactSecrets,
+  runDoctorChecks,
 } from './luna-setup.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -81,12 +82,21 @@ test('回环与非法地址硬过滤：严禁 127.0.0.1 / localhost / 公网明�
   assert.equal(normalizeEndpointURL('http://localhost:8799', 'lan'), null);
   // 局域网允许 RFC1918 HTTP 与 .local HTTP
   assert.equal(normalizeEndpointURL('http://10.0.0.42:8799', 'lan'), 'http://10.0.0.42:8799');
-  assert.equal(normalizeEndpointURL('http://my-mac.local:8799', 'bonjour'), 'http://my-mac.local:8799');
+  assert.equal(
+    normalizeEndpointURL('http://my-mac.local:8799', 'bonjour'),
+    'http://my-mac.local:8799',
+  );
   // 公网 / Tailscale / Tunnel 强制 HTTPS
   assert.equal(normalizeEndpointURL('http://my-mac.tailnet.ts.net', 'tailnet'), null);
-  assert.equal(normalizeEndpointURL('https://my-mac.tailnet.ts.net', 'tailnet'), 'https://my-mac.tailnet.ts.net');
+  assert.equal(
+    normalizeEndpointURL('https://my-mac.tailnet.ts.net', 'tailnet'),
+    'https://my-mac.tailnet.ts.net',
+  );
   assert.equal(normalizeEndpointURL('http://c-demo.example.com', 'tunnel'), null);
-  assert.equal(normalizeEndpointURL('https://c-demo.example.com', 'tunnel'), 'https://c-demo.example.com');
+  assert.equal(
+    normalizeEndpointURL('https://c-demo.example.com', 'tunnel'),
+    'https://c-demo.example.com',
+  );
 });
 
 test('端点自动采集排序：en0 局域网优先 → Bonjour → Tailscale → Tunnel，零回环地址', () => {
@@ -111,9 +121,12 @@ test('端点自动采集排序：en0 局域网优先 → Bonjour → Tailscale �
       ['bonjour', 'http://studio-mac.local:8799'],
       ['tailnet', 'https://studio-mac.tailnet.ts.net'],
       ['tunnel', 'https://c-demo.luna-agent.example'],
-    ]
+    ],
   );
-  assert.equal(endpoints.some((e) => e.url.includes('127.0.0.1') || e.url.includes('localhost')), false);
+  assert.equal(
+    endpoints.some((e) => e.url.includes('127.0.0.1') || e.url.includes('localhost')),
+    false,
+  );
 });
 
 test('luna-pair-v3 载荷编解码与安全拦截', () => {
@@ -151,7 +164,9 @@ test('luna-pair-v3 载荷编解码与安全拦截', () => {
 });
 
 test('日志脱敏与微页零技术黑话检查', () => {
-  const redacted = redactSecrets('Authorization: Bearer secret-tok-123 credential omb_pair_abcdef123456');
+  const redacted = redactSecrets(
+    'Authorization: Bearer secret-tok-123 credential omb_pair_abcdef123456',
+  );
   assert.equal(redacted.includes('secret-tok-123'), false);
   assert.equal(redacted.includes('omb_pair_abcdef123456'), false);
 
@@ -222,10 +237,18 @@ test('端到端模拟 Luna Agent 本机引擎回环接口：探测、签码、7 
       launchAgentsFn: () => [{ name: 'com.openmausbot.daemon.plist', disabled: false }],
       endpointsFn: () => [{ kind: 'lan', url: `http://10.0.0.42:${port}`, p: 10 }],
       tailscaleFn: () => null,
-      sleepCheckFn: () => ({ id: 'sleep', status: 'ok', title: 'Mac 插电防休眠已开启', detail: '' }),
+      sleepCheckFn: () => ({
+        id: 'sleep',
+        status: 'ok',
+        title: 'Mac 插电防休眠已开启',
+        detail: '',
+      }),
     });
     assert.equal(checks.length, 8);
-    assert.equal(checks.every((c) => c.status === 'ok'), true);
+    assert.equal(
+      checks.every((c) => c.status === 'ok'),
+      true,
+    );
 
     // 验证：若服务未运行且被用户主动停用，doctor --fix 绝不自动拉起
     const stoppedChecks = await runDoctorChecks({
@@ -342,7 +365,7 @@ function rawHttpRequest({ port, method = 'GET', pathName = '/', headers = {} }) 
           body += chunk;
         });
         res.on('end', () => resolve({ statusCode: res.statusCode, body }));
-      }
+      },
     );
     req.on('error', reject);
     req.end();
@@ -510,6 +533,7 @@ test('--port 正整数范围校验（1-65535）与 install-mac.sh mktemp 模板�
   assert.equal(parseCLIArgs(['setup', '--port', '65535']).port, 65535);
 
   const installSh = fs.readFileSync(path.join(REPO_ROOT, 'Scripts/install-mac.sh'), 'utf8');
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion literal
   assert.ok(installSh.includes('mktemp "${TMPDIR:-/tmp}/luna-node.tar.gz.XXXXXX"'));
   assert.equal(installSh.includes('XXXXXX.tar.gz'), false);
 });

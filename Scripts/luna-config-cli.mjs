@@ -42,11 +42,13 @@ function parseArgs(argv) {
 }
 
 function usage() {
-  console.error([
-    'Usage: luna-config-cli.mjs <get|patch|put|history|rollback|announce|announcements> [options]',
-    'Options: --url <baseURL> --token <bearer> --profile <id> --by <actor> --summary <text>',
-    '         --json <json> | --file <path> | --version <n|ver> | --id <id> --title <t> --highlight <h>',
-  ].join('\n'));
+  console.error(
+    [
+      'Usage: luna-config-cli.mjs <get|patch|put|history|rollback|announce|announcements> [options]',
+      'Options: --url <baseURL> --token <bearer> --profile <id> --by <actor> --summary <text>',
+      '         --json <json> | --file <path> | --version <n|ver> | --id <id> --title <t> --highlight <h>',
+    ].join('\n'),
+  );
   process.exit(2);
 }
 
@@ -59,8 +61,14 @@ async function main() {
   const profile = (opts.profile || process.env.LUNA_CONFIG_PROFILE || 'default').trim();
   const actor = (opts.by || process.env.LUNA_CONFIG_ACTOR || 'ai:assistant').trim();
 
-  if (!baseURL) { console.error('Missing --url or LUNA_CONFIG_API_URL'); process.exit(2); }
-  if (cmd !== 'announcements' && !token) { console.error('Missing --token or LUNA_CONFIG_API_TOKEN'); process.exit(2); }
+  if (!baseURL) {
+    console.error('Missing --url or LUNA_CONFIG_API_URL');
+    process.exit(2);
+  }
+  if (cmd !== 'announcements' && !token) {
+    console.error('Missing --token or LUNA_CONFIG_API_TOKEN');
+    process.exit(2);
+  }
 
   const headers = { 'Content-Type': 'application/json' };
   if (token) headers.Authorization = `Bearer ${token}`;
@@ -74,7 +82,10 @@ async function main() {
     endpoint = `${baseURL}/api/luna-config?profile=${encodeURIComponent(profile)}${sec}`;
   } else if (cmd === 'patch' || cmd === 'put') {
     const raw = opts.file ? fs.readFileSync(opts.file, 'utf8') : opts.json;
-    if (!raw) { console.error('Provide --json or --file'); process.exit(2); }
+    if (!raw) {
+      console.error('Provide --json or --file');
+      process.exit(2);
+    }
     const config = JSON.parse(raw);
     endpoint = `${baseURL}/api/luna-config?profile=${encodeURIComponent(profile)}`;
     method = cmd.toUpperCase();
@@ -117,4 +128,7 @@ async function main() {
   console.log(text);
 }
 
-main().catch(err => { console.error(err.message || String(err)); process.exit(1); });
+main().catch((err) => {
+  console.error(err.message || String(err));
+  process.exit(1);
+});

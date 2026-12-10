@@ -40,9 +40,9 @@ run_swift_checks() {
 
   if command -v swiftformat >/dev/null 2>&1; then
     if [[ $AUTO_FIX -eq 1 ]]; then
-      swiftformat --config .swiftformat "${files[@]}"
+      swiftformat "${files[@]}" --config .swiftformat
     else
-      swiftformat --config .swiftformat --lint "${files[@]}"
+      swiftformat "${files[@]}" --config .swiftformat --lint
     fi
   else
     echo "⚠️ swiftformat not installed; skipping Swift formatting check"
