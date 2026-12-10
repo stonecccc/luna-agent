@@ -274,6 +274,7 @@ public struct LunaMindmapBranch: Identifiable, Hashable, Sendable {
     public let repoCount: Int
     public let isProjectOverviewBranch: Bool
     public let mainline: LunaProjectMainline?
+    public let repos: [LunaProjectRepoSummary]
     public let projectNote: String?
 
     public init(
@@ -294,6 +295,7 @@ public struct LunaMindmapBranch: Identifiable, Hashable, Sendable {
         repoCount: Int = 0,
         isProjectOverviewBranch: Bool = false,
         mainline: LunaProjectMainline? = nil,
+        repos: [LunaProjectRepoSummary] = [],
         projectNote: String? = nil
     ) {
         self.id = id
@@ -313,11 +315,40 @@ public struct LunaMindmapBranch: Identifiable, Hashable, Sendable {
         self.repoCount = repoCount
         self.isProjectOverviewBranch = isProjectOverviewBranch
         self.mainline = mainline
+        self.repos = repos
         self.projectNote = projectNote
     }
 
     public var count: Int { tasks.count }
     public var isAllCompleted: Bool { !tasks.isEmpty && completedCount == tasks.count }
+    public var mainlineNodeId: String { "mainline-\(id)" }
+    public var mainlineRepos: [LunaProjectRepoSummary] {
+        let availableWithMainline = repos.filter { $0.available && $0.mainline != nil }
+        if !availableWithMainline.isEmpty {
+            return availableWithMainline
+        }
+        if let mainline {
+            return [
+                LunaProjectRepoSummary(
+                    repoId: mainline.repoId ?? id,
+                    label: mainline.repoLabel ?? title,
+                    defaultBranch: mainline.branchName,
+                    available: true,
+                    latestReleaseBuild: mainline.latestReleaseBuild,
+                    latestReleaseAtMs: mainline.latestReleaseAtMs,
+                    activeWorktreeCount: activeWorktreeCount,
+                    branchCount: tasks.count,
+                    mainline: mainline
+                ),
+            ]
+        }
+        return []
+    }
+
+    public var hasMainlineTreeNode: Bool {
+        mainline != nil || !mainlineRepos.isEmpty
+    }
+
     public var progressText: String {
         if isProjectOverviewBranch {
             if activeCount > 0 {

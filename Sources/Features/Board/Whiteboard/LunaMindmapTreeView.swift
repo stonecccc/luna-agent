@@ -171,15 +171,29 @@ struct LunaMindmapTreeView: View {
             }
             .buttonStyle(.plain)
 
-            // 项目顶部固定 main 主线基座条（后端返回 mainline 时渲染；旧后端无此字段时静默跳过）
-            if let mainline = branch.mainline {
+            // 项目折叠时保留顶部紧凑 main 主线基座条；展开后在分支树首位以显式主线节点渲染
+            if !isExpanded, let mainline = branch.mainline {
                 projectMainlineStrip(mainline)
                     .padding(.top, 6)
             }
 
-            // 展开后的缩进折线任务树（与上方主线基座条清晰区分）
-            if isExpanded && !branch.tasks.isEmpty {
+            // 展开后的缩进折线分支树（首位显式展示各仓库 main 主线节点与近期提交，其后衔接活跃功能分支）
+            if isExpanded && (branch.hasMainlineTreeNode || !branch.tasks.isEmpty) {
                 VStack(alignment: .leading, spacing: 10) {
+                    if branch.hasMainlineTreeNode {
+                        HStack(alignment: .top, spacing: 0) {
+                            TreeBranchConnector(
+                                color: (hexColor(branch.mainline?.statusToneHex) ?? LunaColors.success).opacity(0.55),
+                                isLast: branch.tasks.isEmpty
+                            )
+                            .frame(width: 24)
+                            LunaMindmapMainlineTreeCard(
+                                branch: branch,
+                                isExpanded: expandedFeatureIds.contains(branch.mainlineNodeId),
+                                onToggleExpand: { onToggleFeatureBranches?(branch.mainlineNodeId) }
+                            )
+                        }
+                    }
                     ForEach(Array(branch.tasks.enumerated()), id: \.element.id) { idx, task in
                         let isLast = idx == branch.tasks.count - 1
                         HStack(alignment: .top, spacing: 0) {
@@ -194,95 +208,16 @@ struct LunaMindmapTreeView: View {
                     }
                 }
                 .padding(.leading, 8)
-                .padding(.top, branch.mainline != nil ? 8 : 4)
+                .padding(.top, 6)
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
     }
 
-    // MARK: - 项目顶部 main 主线基座条（最新稳定 Build + 最近合入摘要 + 更新时间 + 未发版合入数 + 状态胶囊）
+    // MARK: - 项目顶部 main 主线基座条（已抽离至 LunaMindmapMainlineView.swift）
 
     private func projectMainlineStrip(_ mainline: LunaProjectMainline) -> some View {
-        let tone = hexColor(mainline.statusToneHex) ?? LunaColors.success
-        let summaryText: String? = {
-            guard let raw = mainline.plainLatestSummary, !raw.isEmpty else { return nil }
-            return LunaTaskMindmapBuilder.sanitizePlainLanguage(raw, fallback: raw, maxLength: 48)
-        }()
-        let updatedText = mainline.relativeUpdatedText()
-        let unreleasedText = mainline.unreleasedSummaryText
-
-        return VStack(alignment: .leading, spacing: 5) {
-            HStack(alignment: .center, spacing: 6) {
-                HStack(spacing: 4) {
-                    Image(systemName: mainline.hasConflict ? "exclamationmark.triangle.fill" : "checkmark.shield.fill")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(tone)
-                    Text("主线 \(mainline.branchName)")
-                        .font(.system(size: 11.5, weight: .bold))
-                        .foregroundStyle(LunaColors.primaryText)
-                }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2.5)
-                .background(LunaColors.cardBackground, in: Capsule())
-
-                if let build = mainline.latestReleaseBuild, !build.isEmpty {
-                    Text("Build \(build)")
-                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(LunaColors.secondaryText)
-                        .lineLimit(1)
-                }
-
-                if let unreleasedText, !unreleasedText.isEmpty {
-                    Text(unreleasedText)
-                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(LunaColors.warning)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background(LunaColors.warning.opacity(0.14), in: Capsule())
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 4)
-
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(tone)
-                        .frame(width: 5.5, height: 5.5)
-                    Text(mainline.plainStatusLabel)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .lineLimit(1)
-                }
-                .foregroundStyle(tone)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .background(tone.opacity(0.13), in: Capsule())
-            }
-
-            if summaryText != nil || updatedText != nil {
-                HStack(alignment: .center, spacing: 8) {
-                    if let summaryText {
-                        Text(summaryText)
-                            .font(.system(size: 12))
-                            .foregroundStyle(LunaColors.secondaryText)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 4)
-                    if let updatedText {
-                        Text(updatedText)
-                            .font(.system(size: 11))
-                            .foregroundStyle(LunaColors.tertiaryText)
-                            .lineLimit(1)
-                    }
-                }
-            }
-        }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 8.5)
-        .background(LunaColors.secondaryBackground.opacity(0.85), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .strokeBorder(tone.opacity(0.24), lineWidth: 0.7)
-        )
+        LunaMindmapMainlineStrip(mainline: mainline)
     }
 
     // MARK: - 任务节点卡片（干净原生实底 + 左侧 3pt 语义强调边 + 叶子折线卡因）

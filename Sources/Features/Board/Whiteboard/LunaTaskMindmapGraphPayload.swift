@@ -83,7 +83,8 @@ extension LunaTaskMindmapBuilder {
         branches.map { branch in
             let isExpanded = !collapsedBranchIds.contains(branch.id)
             let effectiveBranchHeight = branch.mainline != nil ? 124.0 : MindmapXYLayoutMetrics.branchHeight
-            guard isExpanded, !branch.tasks.isEmpty else {
+            let displayTasks = buildDisplayTasks(for: branch)
+            guard isExpanded, !displayTasks.isEmpty else {
                 return MindmapBranchLayout(
                     branch: branch,
                     isExpanded: false,
@@ -91,7 +92,7 @@ extension LunaTaskMindmapBuilder {
                     height: effectiveBranchHeight
                 )
             }
-            let tLayouts = branch.tasks.map { computeTaskLayout($0, expandedFeatureIds: expandedFeatureIds) }
+            let tLayouts = displayTasks.map { computeTaskLayout($0, expandedFeatureIds: expandedFeatureIds) }
             let tasksTotalH = tLayouts.reduce(0.0) { $0 + $1.height }
                 + Double(max(0, tLayouts.count - 1)) * MindmapXYLayoutMetrics.taskGapY
             return MindmapBranchLayout(
@@ -107,11 +108,13 @@ extension LunaTaskMindmapBuilder {
         _ task: LunaMindmapTaskNode,
         expandedFeatureIds: Set<String>
     ) -> MindmapTaskLayout {
+        let isMainlineNode = task.id.hasPrefix("mainline-")
         let showGitBranches = task.isProjectFeatureNode && !task.gitBranches.isEmpty && expandedFeatureIds
             .contains(task.id)
-        let showLeaves = showGitBranches || (!task.isProjectFeatureNode && task.leaves.count >= 2)
+        let showMainlineLeaves = isMainlineNode && !task.leaves.isEmpty && expandedFeatureIds.contains(task.id)
+        let showLeaves = showGitBranches || showMainlineLeaves || (!task.isProjectFeatureNode && task.leaves.count >= 2)
         let visibleCount = showGitBranches ? min(task.gitBranches.count, 8) :
-            (showLeaves ? min(task.leaves.count, 4) : 0)
+            (showMainlineLeaves ? min(task.leaves.count, 8) : (showLeaves ? min(task.leaves.count, 4) : 0))
         let leavesTotalH = visibleCount > 0
             ? Double(visibleCount) * MindmapXYLayoutMetrics.leafHeight
             + Double(max(0, visibleCount - 1)) * MindmapXYLayoutMetrics.leafGapY
@@ -119,6 +122,118 @@ extension LunaTaskMindmapBuilder {
         let baseTaskH = task
             .isProjectFeatureNode ? max(MindmapXYLayoutMetrics.taskHeight, 122.0) : MindmapXYLayoutMetrics.taskHeight
         return MindmapTaskLayout(task: task, showLeaves: showLeaves, height: max(baseTaskH, leavesTotalH))
+    }
+
+    private static func buildDisplayTasks(for branch: LunaMindmapBranch) -> [LunaMindmapTaskNode] {
+        guard let mainlineNode = makeMainlineXYTaskNode(for: branch) else {
+            return branch.tasks
+        }
+        return [mainlineNode] + branch.tasks
+    }
+
+    private static func makeMainlineXYTaskNode(for branch: LunaMindmapBranch) -> LunaMindmapTaskNode? {
+        guard branch.hasMainlineTreeNode else { return nil }
+        let repos = branch.mainlineRepos
+        guard let primary = branch.mainline ?? repos.first?.mainline else { return nil }
+        let leaves = buildMainlineXYLeaves(for: branch, repos: repos, primary: primary)
+        let status: LunaMindmapNodeStatus = primary.hasConflict
+            ? .interrupted
+            : (primary.unreleasedSummaryText != nil ? .working : .done)
+        let buildSuffix = (primary.latestReleaseBuild?.isEmpty == false) ? " · Build \(primary.latestReleaseBuild!)" : ""
+        let ownerLabel = repos.count > 1 ? "\(repos.count) 个仓库主线" : (repos.first?.label ?? "项目主线")
+        let summaryText = primary.plainLatestSummary.map {
+            sanitizePlainLanguage($0, fallback: $0, maxLength: 48)
+        } ?? primary.plainStatusLabel
+
+        return LunaMindmapTaskNode(
+            id: branch.mainlineNodeId,
+            itemId: "mainline:\(branch.mainlineNodeId)",
+            groupId: "",
+            threadId: "",
+            botId: "",
+            title: "主线 \(primary.branchName)\(buildSuffix)",
+            projectName: branch.title,
+            timeBucket: .today,
+            botName: ownerLabel,
+            botInitial: "主",
+            avatarColorHex: primary.statusToneHex,
+            status: status,
+            statusLabel: primary.plainStatusLabel,
+            plainSummary: summaryText,
+            durationText: primary.relativeUpdatedText(),
+            actionLabel: leaves.isEmpty ? "主线状态" : "看主线动态",
+            artifactCount: 0,
+            hasBlackboard: false,
+            blackboardTaskId: nil,
+            blackboardDocCount: 0,
+            blackboardSummary: nil,
+            blackboardMembers: [],
+            isMultiBotCollab: false,
+            specialistCount: 1,
+            isInterrupted: primary.hasConflict,
+            updatedAtMs: primary.updatedAtMs ?? 0,
+            leaves: leaves,
+            gitStatusLabel: primary.plainStatusLabel,
+            gitStatusToneHex: primary.statusToneHex,
+            gitReleaseBuild: primary.latestReleaseBuild,
+            gitBranches: [],
+            isProjectFeatureNode: true,
+            featureDefaultCollapsed: false,
+            missingDescription: false
+        )
+    }
+
+    private static func buildMainlineXYLeaves(
+        for branch: LunaMindmapBranch,
+        repos: [LunaProjectRepoSummary],
+        primary: LunaProjectMainline
+    ) -> [LunaMindmapLeafNode] {
+        var result: [LunaMindmapLeafNode] = []
+        if repos.count > 1 {
+            for repo in repos {
+                guard let repoMainline = repo.mainline else { continue }
+                let repoName = repo.label.isEmpty ? repo.repoId : repo.label
+                let buildPart = (repoMainline.latestReleaseBuild?.isEmpty == false)
+                    ? " · Build \(repoMainline.latestReleaseBuild!)"
+                    : ""
+                let summaryPart = repoMainline.plainLatestSummary.map {
+                    " · \(sanitizePlainLanguage($0, fallback: $0, maxLength: 26))"
+                } ?? ""
+                let status: LunaMindmapNodeStatus = repoMainline.hasConflict
+                    ? .interrupted
+                    : (repoMainline.unreleasedSummaryText != nil ? .working : .done)
+                result.append(LunaMindmapLeafNode(
+                    id: "ml-repo-\(branch.id)-\(repo.repoId)",
+                    itemId: "mainline:\(branch.mainlineNodeId)",
+                    groupId: "",
+                    botName: repoName,
+                    botInitial: "仓",
+                    avatarColorHex: repoMainline.statusToneHex,
+                    text: "[\(repoName)] \(repoMainline.branchName)\(buildPart) · \(repoMainline.plainStatusLabel)\(summaryPart)",
+                    status: status,
+                    durationText: repoMainline.relativeUpdatedText(),
+                    isInterrupted: repoMainline.hasConflict
+                ))
+            }
+        }
+        let commits = primary.recentMergedSummaries.prefix(repos.count > 1 ? 4 : 5)
+        for (idx, commit) in commits.enumerated() {
+            let tag = commit.isInLatestRelease ? "已发版" : "待发版"
+            let clean = sanitizePlainLanguage(commit.summary, fallback: commit.summary, maxLength: 36)
+            result.append(LunaMindmapLeafNode(
+                id: "ml-commit-\(branch.id)-\(idx)-\(commit.id)",
+                itemId: "mainline:\(branch.mainlineNodeId)",
+                groupId: "",
+                botName: "主线提交",
+                botInitial: "主",
+                avatarColorHex: commit.isInLatestRelease ? "#34C759" : "#D97706",
+                text: "\(tag) · \(clean.isEmpty ? "主线更新" : clean)",
+                status: commit.isInLatestRelease ? .done : .working,
+                durationText: nil,
+                isInterrupted: false
+            ))
+        }
+        return Array(result.prefix(8))
     }
 
     private static func makeRootXYNode(tree: LunaMindmapTree, totalHeight: Double) -> [String: Any] {
@@ -322,7 +437,7 @@ extension LunaTaskMindmapBuilder {
                 "accentHex": task.gitStatusToneHex ?? task.status.accentHex,
                 "gitStatusLabel": task.gitStatusLabel ?? "",
                 "gitStatusToneHex": task.gitStatusToneHex ?? "",
-                "gitBranchCount": task.gitBranches.count,
+                "gitBranchCount": task.id.hasPrefix("mainline-") ? task.leaves.count : task.gitBranches.count,
                 "branchesExpanded": isFeatureExpanded,
                 "isProjectFeatureNode": task.isProjectFeatureNode,
                 "missingDescription": task.missingDescription,
@@ -396,7 +511,8 @@ extension LunaTaskMindmapBuilder {
         nodes: inout [[String: Any]],
         edges: inout [[String: Any]]
     ) {
-        let visibleLeaves = Array(task.leaves.prefix(4))
+        let maxVisible = task.id.hasPrefix("mainline-") ? 8 : 4
+        let visibleLeaves = Array(task.leaves.prefix(maxVisible))
         let leavesTotalH = Double(visibleLeaves.count) * MindmapXYLayoutMetrics.leafHeight
             + Double(max(0, visibleLeaves.count - 1)) * MindmapXYLayoutMetrics.leafGapY
         var leafCursorY = taskCursorY + max(0, (layoutHeight - leavesTotalH) / 2.0)

@@ -262,6 +262,7 @@ extension LunaTaskMindmapBuilder {
             repoCount: project.repos.count,
             isProjectOverviewBranch: true,
             mainline: project.mainline,
+            repos: project.repos,
             projectNote: project.note
         )
     }

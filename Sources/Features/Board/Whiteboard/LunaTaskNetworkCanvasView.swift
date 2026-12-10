@@ -579,11 +579,10 @@ struct LunaTaskNetworkCanvasView: View {
 
     private func handleSelectTaskNode(itemId: String, groupId: String, tree: LunaMindmapTree) {
         LunaHaptics.selection()
+        if itemId.hasPrefix("mainline:") { toggleFeatureBranches(String(itemId.dropFirst(9))); return }
         if itemId.hasPrefix("feature:") {
             let matchedTaskNode = tree.branches.flatMap(\.tasks).first(where: { $0.itemId == itemId })
-            if let matchedTaskNode, !matchedTaskNode.gitBranches.isEmpty {
-                toggleFeatureBranches(matchedTaskNode.id)
-            }
+            if let matchedTaskNode, !matchedTaskNode.gitBranches.isEmpty { toggleFeatureBranches(matchedTaskNode.id) }
             openDrawer(taskNode: matchedTaskNode, item: nil, group: nil, blackboardTaskId: matchedTaskNode?.blackboardTaskId)
             return
         }
