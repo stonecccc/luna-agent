@@ -52,8 +52,8 @@ struct LunaHealthScoreSectionView: View {
         let period = ai?.periodLabel ?? LunaHealthManager.currentPeriodLabel()
         let recColor: Color = s.recoveryTone == "green" ? LunaColors.success : (s.recoveryTone == "yellow" ? LunaColors.warning : (s.recoveryTone == "red" ? LunaColors.danger : LunaColors.secondaryText))
         let recLabel = s.recoveryTone == "green" ? "恢复良好" : (s.recoveryTone == "yellow" ? "状态平稳" : (s.recoveryTone == "red" ? "建议减负" : "今日状态"))
-        let actions: [String] = (ai?.actions?.isEmpty == false ? Array(ai!.actions!.prefix(3))
-            : (ai?.signals.isEmpty == false ? Array(ai!.signals.prefix(3)) : Array(context.crossDomainInsights(health: s).prefix(3))))
+        let lim = LunaUIConfigStore.shared.current.assistant.healthActionsLimit; let actions: [String] = (ai?.actions?.isEmpty == false ? Array(ai!.actions!.prefix(lim))
+            : (ai?.signals.isEmpty == false ? Array(ai!.signals.prefix(lim)) : Array(context.crossDomainInsights(health: s).prefix(lim))))
         let exLoad: Int = s.exerciseMinutes.flatMap { $0 > 0 ? Int($0.rounded()) : nil }
             ?? s.activeEnergyKcal.flatMap { $0 > 0 ? Int(($0 / 8.0).rounded()) : nil }
             ?? s.steps.flatMap { $0 > 0 ? min(100, Int((Double($0) / 120.0).rounded())) : nil } ?? 0
@@ -315,7 +315,7 @@ struct LunaHealthScoreSectionView: View {
                 PACardHeader(title: "近期航班与出行", icon: "airplane.departure", updatedAt: context.snapshot.calendarUpdatedAt)
                 LunaStatusBadge(text: "识别 \(context.snapshot.travelItems.count) 项", tone: .accent)
             }
-            ForEach(context.snapshot.travelItems.prefix(4)) { item in
+            ForEach(context.snapshot.travelItems.prefix(LunaUIConfigStore.shared.current.assistant.travelLimit)) { item in
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: item.kind.icon).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
                         .frame(width: 30, height: 30).background(item.kind == .flight ? Color.blue : Color.teal, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -515,7 +515,7 @@ struct LunaHealthScoreSectionView: View {
             if samples.isEmpty {
                 Text("暂无采样明细，请先在上方点击刷新健康状态。").font(.caption).foregroundStyle(LunaColors.secondaryText)
             } else {
-                ForEach(samples.prefix(20)) { s in
+                ForEach(samples.prefix(LunaUIConfigStore.shared.current.assistant.healthSamplesLimit)) { s in
                     HStack(alignment: .top, spacing: 8) {
                         Text(s.category).font(.caption2.weight(.bold)).padding(.horizontal, 6).padding(.vertical, 2)
                             .background(LunaColors.accent.opacity(0.14), in: Capsule()).foregroundStyle(LunaColors.accent)
@@ -585,7 +585,7 @@ struct LunaHealthScoreSectionView: View {
             if allEvents.isEmpty {
                 Text(context.usesPhoneAsSingleSource ? "暂无同步到的手机日历日程，在你的 iPhone 上打开一次 Luna Agent 后会自动同步。" : "暂无日历日程记录（如未授权，请点击上方「授权位置与日历」）。").font(.caption).foregroundStyle(LunaColors.secondaryText)
             } else {
-                ForEach(allEvents.prefix(15)) { ev in
+                ForEach(allEvents.prefix(LunaUIConfigStore.shared.current.assistant.eventsLimit)) { ev in
                     VStack(alignment: .leading, spacing: 2) {
                         HStack {
                             Text(ev.title.isEmpty ? "（无标题日程）" : ev.title).font(.caption.weight(.semibold)).foregroundStyle(LunaColors.primaryText)
@@ -600,7 +600,7 @@ struct LunaHealthScoreSectionView: View {
             if !ctx.pendingReminders.isEmpty {
                 Divider()
                 Text("未完成提醒事项（\(ctx.pendingReminders.count) 项）").font(.caption.weight(.semibold)).foregroundStyle(LunaColors.secondaryText)
-                ForEach(ctx.pendingReminders.prefix(10)) { r in
+                ForEach(ctx.pendingReminders.prefix(LunaUIConfigStore.shared.current.assistant.remindersLimit)) { r in
                     HStack {
                         Text("• \(r.title)").font(.caption).foregroundStyle(LunaColors.primaryText).lineLimit(1)
                         Spacer()
@@ -620,7 +620,7 @@ struct LunaHealthScoreSectionView: View {
             if medicalUploads.records.isEmpty {
                 Text("暂无上传记录，切换到「病历记忆」即可编辑健康要点或一键上传病历。").font(.caption).foregroundStyle(LunaColors.secondaryText)
             } else {
-                ForEach(medicalUploads.records.prefix(15)) { rec in
+                ForEach(medicalUploads.records.prefix(LunaUIConfigStore.shared.current.assistant.medicalRecordsLimit)) { rec in
                     VStack(alignment: .leading, spacing: 3) {
                         HStack {
                             LunaStatusBadge(text: rec.category, tone: .accent)

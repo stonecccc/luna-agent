@@ -760,11 +760,11 @@ final class LunaWatchDiaryManager: NSObject {
             guard !chosenModel.isEmpty else { lastError = "尚未选定助理模型，请先在「设置 → 系统模型设置」中选定主力模型。"; return nil }
             isGeneratingNote = true; lastError = nil; defer { isGeneratingNote = false }
             do {
-                let content = try await LunaDirectLLMClient.complete(
+                let p = LunaUIConfigStore.shared.current.prompts; let content = try await LunaDirectLLMClient.complete(
                     baseURL: baseURL, apiKey: effectiveKey, format: api.relayAPIFormat, model: chosenModel,
-                    systemPrompt: "你是用户的个人助理，请严格按用户给出的提示词要求，用简体中文大白话整理手表录音日记，结论清晰、不编造未提及的事实。如果录音里明确提到「应酬喝酒、晚吃、咖啡、出差、吃药/补剂、高强度运动」中的任何行为，请在结尾另起一行写「行为标签：标签1、标签2」（未提及则不要写这一行）。",
+                    systemPrompt: p.watchDiarySystemPrompt,
                     userPrompt: "提示词要求：\n\(prompt.instruction)\n日期：\(dayKey)\n范围：\(scopeLabel)\n录音文字：\n\(combined)",
-                    temperature: 0.3, maxTokens: 2048, timeout: 120
+                    temperature: p.watchDiaryTemperature, maxTokens: p.watchDiaryMaxTokens, timeout: TimeInterval(p.watchDiaryTimeoutSeconds)
                 )
                 let tags = PersonalAssistantBehaviorTag.extract(from: content + "\n" + combined)
                 if !tags.isEmpty { LunaHealthManager.shared.mergeBehaviorTags(tags, forDayKey: dayKey) }

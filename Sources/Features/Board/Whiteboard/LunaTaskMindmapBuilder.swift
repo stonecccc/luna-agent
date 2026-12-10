@@ -4,22 +4,15 @@ import LunaCore
 // MARK: - 构建器核心实现
 
 public enum LunaTaskMindmapBuilder {
-    /// 未标明项目来源的默认归类枝干（零硬编码个人项目名）
-    public static let defaultProjectBucketTitle: String = "日常与零散"
+    /// 未标明项目来源的默认归类枝干（零硬编码个人项目名，支持远程 uiConfig 热调）
+    public static var defaultProjectBucketTitle: String { LunaUIConfigStore.shared.current.board.defaultBucketTitle }
 
-    /// 静默超时判定阈值（分钟）：非已完成任务超过 30 分钟无推进判为有风险
-    public static let silentTimeoutThresholdMinutes: Int = 30
+    /// 静默超时判定阈值（分钟）：非已完成任务超过阈值无推进判为有风险（支持远程 uiConfig 热调）
+    public static var silentTimeoutThresholdMinutes: Int { LunaUIConfigStore.shared.current.board.silentTimeoutMinutes }
 
-    static let issueKeywords: [String] = [
-        "风险", "未验证", "超时", "延期", "失败", "警告", "异常", "重试", "需观察", "部分完成", "待排查", "未通过",
-    ]
+    static var issueKeywords: [String] { LunaUIConfigStore.shared.current.board.issueKeywords }
 
-    static let genericWorkspaceDirNames: Set<String> = [
-        "", "/", "~", ".", "..",
-        "tmp", "var", "etc", "usr", "opt", "home", "users", "root",
-        "desktop", "documents", "downloads", "workspace", "workspaces",
-        "default", "shared", "dev", "projects", "repos", "code",
-    ]
+    static var genericWorkspaceDirNames: Set<String> { LunaUIConfigStore.shared.current.board.genericWorkspaceDirNames }
 
     static let technicalTagPrefixes: [String] = [
         "thread:", "tool:", "id:", "err:", "code:", "api:", "bot:", "step ", "step:", "http",

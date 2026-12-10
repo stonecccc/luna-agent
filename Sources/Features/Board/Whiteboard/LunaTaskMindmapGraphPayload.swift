@@ -242,7 +242,7 @@ extension LunaTaskMindmapBuilder {
                 isInterrupted: false
             ))
         }
-        return Array(result.prefix(8))
+        return Array(result.prefix(LunaUIConfigStore.shared.current.board.mainlineLeavesLimit))
     }
 
     private static func makeRootXYNode(tree: LunaMindmapTree, totalHeight: Double) -> [String: Any] {
@@ -463,7 +463,7 @@ extension LunaTaskMindmapBuilder {
         nodes: inout [[String: Any]],
         edges: inout [[String: Any]]
     ) {
-        let visibleBranches = Array(task.gitBranches.prefix(8))
+        let visibleBranches = Array(task.gitBranches.prefix(LunaUIConfigStore.shared.current.board.branchesLimit))
         let leavesTotalH = Double(visibleBranches.count) * MindmapXYLayoutMetrics.leafHeight
             + Double(max(0, visibleBranches.count - 1)) * MindmapXYLayoutMetrics.leafGapY
         var leafCursorY = taskCursorY + max(0, (layoutHeight - leavesTotalH) / 2.0)
@@ -520,7 +520,8 @@ extension LunaTaskMindmapBuilder {
         nodes: inout [[String: Any]],
         edges: inout [[String: Any]]
     ) {
-        let maxVisible = task.id.hasPrefix("mainline-") ? 8 : 4
+        let boardCfg = LunaUIConfigStore.shared.current.board
+        let maxVisible = task.id.hasPrefix("mainline-") ? boardCfg.mainlineLeavesLimit : boardCfg.leavesLimit
         let visibleLeaves = Array(task.leaves.prefix(maxVisible))
         let leavesTotalH = Double(visibleLeaves.count) * MindmapXYLayoutMetrics.leafHeight
             + Double(max(0, visibleLeaves.count - 1)) * MindmapXYLayoutMetrics.leafGapY

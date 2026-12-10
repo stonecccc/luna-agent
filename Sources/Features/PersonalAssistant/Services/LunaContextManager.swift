@@ -74,16 +74,15 @@ struct LunaContextCrossDeviceEnvelope: Codable, Equatable, Sendable {
     init(snapshot: LunaContextSnapshot, sourceDeviceName: String = "你的 iPhone", syncedAt: Date = Date(), compactLimit: Bool = true) {
         var trimmed = snapshot
         if compactLimit {
+            let cfg = LunaUIConfigStore.shared.current.assistant
             trimmed.todayFootprints = Array(snapshot.todayFootprints.suffix(24))
-            trimmed.todayEvents = snapshot.todayEvents.prefix(25).map { Self.trimEvent($0) }
-            trimmed.upcomingEvents = snapshot.upcomingEvents.prefix(20).map { Self.trimEvent($0) }
+            trimmed.todayEvents = snapshot.todayEvents.prefix(cfg.contextTodayEventsLimit).map { Self.trimEvent($0) }
+            trimmed.upcomingEvents = snapshot.upcomingEvents.prefix(cfg.contextUpcomingEventsLimit).map { Self.trimEvent($0) }
             trimmed.recentPastEvents = snapshot.recentPastEvents.suffix(10).map { Self.trimEvent($0) }
-            trimmed.travelItems = snapshot.travelItems.prefix(12).map { item in
-                var copy = item
-                if copy.rawNotes.count > 160 { copy.rawNotes = String(copy.rawNotes.prefix(160)) }
-                return copy
+            trimmed.travelItems = snapshot.travelItems.prefix(cfg.contextTravelLimit).map { item in
+                var copy = item; if copy.rawNotes.count > cfg.contextNoteMaxChars { copy.rawNotes = String(copy.rawNotes.prefix(cfg.contextNoteMaxChars)) }; return copy
             }
-            trimmed.pendingReminders = Array(snapshot.pendingReminders.prefix(25))
+            trimmed.pendingReminders = Array(snapshot.pendingReminders.prefix(cfg.contextRemindersLimit))
         }
         self.snapshot = trimmed
         self.sourceDeviceName = sourceDeviceName
@@ -98,9 +97,8 @@ struct LunaContextCrossDeviceEnvelope: Codable, Equatable, Sendable {
     }
 
     private static func trimEvent(_ ev: LunaCalendarEventItem) -> LunaCalendarEventItem {
-        var copy = ev
-        if copy.notes.count > 160 { copy.notes = String(copy.notes.prefix(160)) }
-        return copy
+        let maxChars = LunaUIConfigStore.shared.current.assistant.contextNoteMaxChars
+        var copy = ev; if copy.notes.count > maxChars { copy.notes = String(copy.notes.prefix(maxChars)) }; return copy
     }
 
     /// 跨端合并：iPhone 采集端保留本机真值，Mac 只读消费端按时间戳无损合入手机位置与日历
@@ -651,16 +649,16 @@ final class LunaContextManager: NSObject {
     }
 
     func agentReadableContextSummary() -> String {
-        let s = snapshot
+        let s = snapshot, cfg = LunaUIConfigStore.shared.current.assistant
         var lines = ["## 个人情境快照（位置 · 运动 · 日历 · 航班）", "- 更新时间：\(s.contextUpdatedAt.map(Self.fullDateTime) ?? "未刷新")"]
         lines.append(s.currentLocation.map { "- 当前位置：\($0.shortDisplay) \(s.isAwayFromHome ? "【异地/出差】" : "【常驻城市】")（坐标 \(String(format: "%.4f, %.4f", $0.latitude, $0.longitude))，时区 \($0.timeZoneId)）" } ?? "- 当前位置：暂无（未授权或尚未定位）")
-        if !s.todayFootprints.isEmpty { lines.append("- 今日足迹：\(s.todayFootprints.prefix(6).map { "\(Self.timeOnly($0.timestamp)) \($0.shortDisplay)" }.joined(separator: " → "))") }
+        if !s.todayFootprints.isEmpty { lines.append("- 今日足迹：\(s.todayFootprints.prefix(cfg.summaryFootprintsLimit).map { "\(Self.timeOnly($0.timestamp)) \($0.shortDisplay)" }.joined(separator: " → "))") }
         if s.motionActivityLabel != "暂无" { lines.append("- 当前运动状态：\(s.motionActivityLabel)") }
         if let bat = s.batteryPct { lines.append("- 手机电量：\(bat)% \(s.batteryStateLabel)") }
-        lines.append(s.travelItems.isEmpty ? "- 近期航班/高铁：未来 7 天日历中未识别到" : "- 识别到的近期航班/高铁：\n" + s.travelItems.prefix(5).map { "  * [\($0.kind.rawValue)] \($0.code)｜\($0.title)｜\(Self.shortDateTime($0.startDate))（\($0.countdownText)）\($0.terminalOrStation.isEmpty ? "" : " | \($0.terminalOrStation)")" }.joined(separator: "\n"))
-        lines.append(s.todayEvents.isEmpty ? "- 今日日程：暂无" : "- 今日日程（共 \(s.todayEvents.count) 项）：\n" + s.todayEvents.prefix(8).map { "  * \(Self.timeOnly($0.startDate))-\(Self.timeOnly($0.endDate)) \($0.title)\($0.location.isEmpty ? "" : " @ \($0.location)")" }.joined(separator: "\n"))
-        if !s.upcomingEvents.isEmpty { lines.append("- 未来 7 天重要日程（前 6 项）：\n" + s.upcomingEvents.prefix(6).map { "  * \(Self.shortDateTime($0.startDate)) \($0.title)" }.joined(separator: "\n")) }
-        if !s.pendingReminders.isEmpty { lines.append("- 待办提醒（共 \(s.pendingReminders.count) 项）：\n" + s.pendingReminders.prefix(6).map { "  * \($0.title)\($0.dueDate.map { "（截止 \(Self.shortDateTime($0))）" } ?? "")" }.joined(separator: "\n")) }
+        lines.append(s.travelItems.isEmpty ? "- 近期航班/高铁：未来 7 天日历中未识别到" : "- 识别到的近期航班/高铁：\n" + s.travelItems.prefix(cfg.summaryTravelLimit).map { "  * [\($0.kind.rawValue)] \($0.code)｜\($0.title)｜\(Self.shortDateTime($0.startDate))（\($0.countdownText)）\($0.terminalOrStation.isEmpty ? "" : " | \($0.terminalOrStation)")" }.joined(separator: "\n"))
+        lines.append(s.todayEvents.isEmpty ? "- 今日日程：暂无" : "- 今日日程（共 \(s.todayEvents.count) 项）：\n" + s.todayEvents.prefix(cfg.summaryTodayEventsLimit).map { "  * \(Self.timeOnly($0.startDate))-\(Self.timeOnly($0.endDate)) \($0.title)\($0.location.isEmpty ? "" : " @ \($0.location)")" }.joined(separator: "\n"))
+        if !s.upcomingEvents.isEmpty { lines.append("- 未来 7 天重要日程（前 \(cfg.summaryUpcomingEventsLimit) 项）：\n" + s.upcomingEvents.prefix(cfg.summaryUpcomingEventsLimit).map { "  * \(Self.shortDateTime($0.startDate)) \($0.title)" }.joined(separator: "\n")) }
+        if !s.pendingReminders.isEmpty { lines.append("- 待办提醒（共 \(s.pendingReminders.count) 项）：\n" + s.pendingReminders.prefix(cfg.summaryRemindersLimit).map { "  * \($0.title)\($0.dueDate.map { "（截止 \(Self.shortDateTime($0))）" } ?? "")" }.joined(separator: "\n")) }
         return lines.joined(separator: "\n")
     }
 

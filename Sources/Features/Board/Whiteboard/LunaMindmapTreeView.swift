@@ -600,7 +600,7 @@ struct LunaMindmapSideDetailDrawer: View {
                                     Text("专员分工")
                                         .font(.system(size: 11.5, weight: .semibold))
                                         .foregroundStyle(LunaColors.tertiaryText)
-                                    ForEach(task.blackboardMembers.prefix(8)) { member in
+                                    ForEach(task.blackboardMembers.prefix(LunaUIConfigStore.shared.current.board.membersLimit)) { member in
                                         HStack(alignment: .top, spacing: 8) {
                                             Text(member.botInitial)
                                                 .font(.system(size: 10, weight: .bold))
@@ -666,7 +666,7 @@ struct LunaMindmapSideDetailDrawer: View {
                                     Text("黑板报告与交付物")
                                         .font(.system(size: 11.5, weight: .semibold))
                                         .foregroundStyle(LunaColors.tertiaryText)
-                                    ForEach(artifacts.prefix(8)) { art in
+                                    ForEach(artifacts.prefix(LunaUIConfigStore.shared.current.board.artifactsLimit)) { art in
                                         let isOpening = openingArtifactId == art.id
                                         Button {
                                             if let onPreviewArtifact {

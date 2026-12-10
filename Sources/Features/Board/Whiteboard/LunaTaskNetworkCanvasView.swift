@@ -96,7 +96,7 @@ struct LunaTaskNetworkCanvasView: View {
     }
 
     private var collabGroupsSignature: String {
-        collabGroups.prefix(8).map(\.id).joined(separator: ",")
+        collabGroups.prefix(LunaUIConfigStore.shared.current.board.collabGroupsLimit).map(\.id).joined(separator: ",")
     }
 
     private var collabContexts: [String: LunaTaskNetworkCollabContext] {
@@ -723,10 +723,10 @@ struct LunaTaskNetworkCanvasView: View {
         guard !blackboardAuthRejected else { return [] }
         if let bbId = blackboardTaskId, !bbId.isEmpty {
             if let detail = liveBlackboardDetails[bbId] {
-                return Array(detail.toArtifactItems().prefix(16))
+                return Array(detail.toArtifactItems().prefix(LunaUIConfigStore.shared.current.board.canvasArtifactsLimit))
             }
             if let bb = liveBlackboards.first(where: { $0.resolvedTaskId == bbId }) {
-                return Array(bb.toArtifactItems().prefix(16))
+                return Array(bb.toArtifactItems().prefix(LunaUIConfigStore.shared.current.board.canvasArtifactsLimit))
             }
             return []
         }
@@ -748,17 +748,17 @@ struct LunaTaskNetworkCanvasView: View {
             if !botName.isEmpty, art.botName?.lowercased() == botName { return true }
             return false
         }
-        if scoped.isEmpty { return Array(sourceArtifacts.prefix(12)) }
+        if scoped.isEmpty { return Array(sourceArtifacts.prefix(LunaUIConfigStore.shared.current.board.scopedArtifactsLimit)) }
         let scopedIds = Set(scoped.map(\.id))
         let rest = sourceArtifacts.filter { !scopedIds.contains($0.id) }
-        return Array((scoped + rest).prefix(12))
+        return Array((scoped + rest).prefix(LunaUIConfigStore.shared.current.board.scopedArtifactsLimit))
     }
 
     // MARK: - 协同黑板实时拉取与原生 Markdown 一键预览
 
     private func startBlackboardPrefetch(force: Bool) {
         blackboardPrefetchTask?.cancel()
-        let groupsToLoad = Array(collabGroups.prefix(8))
+        let groupsToLoad = Array(collabGroups.prefix(LunaUIConfigStore.shared.current.board.collabGroupsLimit))
         blackboardPrefetchTask = Task {
             // 0. 拉取三级项目总览（GET /api/projects/overview，旧后端 404 或未配置时静默降级）
             await fetchProjectsOverview(force: force)
@@ -932,7 +932,7 @@ struct LunaTaskNetworkCanvasView: View {
 
         let encodedGroup = group.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? group.id
         var queryItems: [String] = ["mode=digest", "limit=12", "perThreadLimit=6"]
-        let tids = Array(Set(group.items.compactMap(\.threadId).filter { !$0.isEmpty })).prefix(24)
+        let tids = Array(Set(group.items.compactMap(\.threadId).filter { !$0.isEmpty })).prefix(LunaUIConfigStore.shared.current.board.groupThreadsLimit)
         if !tids.isEmpty {
             queryItems.append("threadIds=\(tids.joined(separator: ","))")
         }
@@ -1441,7 +1441,7 @@ private struct LunaTaskNetworkNodeDrawerSheet: View {
                                     Text("专员分工")
                                         .font(.system(size: 12, weight: .semibold))
                                         .foregroundStyle(LunaColors.tertiaryText)
-                                    ForEach(members.prefix(8)) { member in
+                                    ForEach(members.prefix(LunaUIConfigStore.shared.current.board.membersLimit)) { member in
                                         HStack(alignment: .top, spacing: 8) {
                                             Text(member.botInitial)
                                                 .font(.system(size: 10.5, weight: .bold))
@@ -1500,7 +1500,7 @@ private struct LunaTaskNetworkNodeDrawerSheet: View {
                                     Text("黑板报告与交付物")
                                         .font(.system(size: 12, weight: .semibold))
                                         .foregroundStyle(LunaColors.tertiaryText)
-                                    ForEach(artifacts.prefix(8)) { art in
+                                    ForEach(artifacts.prefix(LunaUIConfigStore.shared.current.board.artifactsLimit)) { art in
                                         let isOpening = openingArtifactId == art.id
                                         Button {
                                             if let onPreviewArtifact {

@@ -114,6 +114,7 @@ final class LunaRemoteConfigSyncService {
                 merged.customPaths.projectDirs = existingPaths.effectiveProjectDirs
             }
             merged.normalize()
+            LunaUIConfigStore.shared.applyRemoteConfigPatch(merged.uiConfig)
             resolvedConfigStore.config = merged
             _ = resolvedConfigStore.save(message: "已同步远程配置 v\(env.configVersion)")
             store.applyImportedConfigFile(merged)

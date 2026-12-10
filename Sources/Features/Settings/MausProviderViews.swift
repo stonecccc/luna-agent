@@ -198,7 +198,7 @@ public struct LunaModelSourcesSections: View {
                             let opts = maus.effectiveModelOptions(for: inst.id)
                             let candidates = opts
                                 .isEmpty ? (inst.defaultModel.isEmpty ? [] : [inst.defaultModel]) :
-                                Array(opts.prefix(12))
+                                Array(opts.prefix(LunaUIConfigStore.shared.current.models.menuOptionsLimit))
                             if !candidates.isEmpty {
                                 Section(inst.cleanSourceName) {
                                     ForEach(candidates, id: \.self) { m in
@@ -512,8 +512,9 @@ public struct LunaModelSourcesSections: View {
                 .foregroundStyle(item.isAvailable ? LunaColors.secondaryText : .orange)
 
             if !item.models.isEmpty {
+                let previewLimit = LunaUIConfigStore.shared.current.models.providerPreviewLimit
                 Text(
-                    "可用模型（\(item.models.count)）：\(item.models.prefix(4).joined(separator: " · "))\(item.models.count > 4 ? " …" : "")"
+                    "可用模型（\(item.models.count)）：\(item.models.prefix(previewLimit).joined(separator: " · "))\(item.models.count > previewLimit ? " …" : "")"
                 )
                 .font(.caption2)
                 .foregroundStyle(LunaColors.secondaryText)

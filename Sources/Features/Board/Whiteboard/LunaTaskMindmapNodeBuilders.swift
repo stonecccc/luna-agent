@@ -400,7 +400,7 @@ extension LunaTaskMindmapBuilder {
             if a.updatedAtMs != b.updatedAtMs { return a.updatedAtMs > b.updatedAtMs }
             return a.id < b.id
         }
-        return Array(nodes.prefix(12))
+        return Array(nodes.prefix(LunaUIConfigStore.shared.current.board.blackboardNodesLimit))
     }
 
     private static func mapBlackboardStatus(_ raw: String?) -> LunaMindmapNodeStatus {

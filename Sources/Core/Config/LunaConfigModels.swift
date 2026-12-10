@@ -361,9 +361,10 @@ public struct LunaAgentModelCatalogConfig: Codable, Hashable, Sendable {
     }
 
     public static func defaultSeed() -> LunaAgentModelCatalogConfig {
-        let models = ["gemini-4-neon", "gemini-4-argon", "gemini-3.8-flash", "claude-sonnet-5-5"]
+        let models = LunaUIConfigStore.shared.current.models.defaultSeedModels
+        let primary = models.first ?? "gemini-4-neon"
         return LunaAgentModelCatalogConfig(
-            customAgents: [LunaConfigurableAgentProfile(id: "antigravity", displayName: "Antigravity CLI (agy)", cliPath: "agy", defaultModel: "gemini-4-neon", customModels: models)],
+            customAgents: [LunaConfigurableAgentProfile(id: "antigravity", displayName: "Antigravity CLI (agy)", cliPath: "agy", defaultModel: primary, customModels: models)],
             customModelsByInstance: ["antigravity": models], updatedAt: LunaAgentConfigFile.isoNow()
         )
     }
@@ -379,14 +380,15 @@ public struct LunaAgentConfigFile: Codable, Hashable, Sendable {
     public var api: LunaAPIConfig; public var offices: [LunaOfficeConfig]
     public var customPaths: LunaEnvCustomPaths; public var agentCatalog: LunaAgentModelCatalogConfig
     public var mesh: LunaMeshConfig
+    public var uiConfig: LunaRemoteUIConfigPatch?
     public var paths: LunaEnvCustomPaths { get { customPaths } set { customPaths = newValue } }
 
-    public init(schemaVersion: Int = Self.currentSchemaVersion, profileId: String = "default", profileName: String = "默认环境", userNickname: String = "", appDisplayName: String = "Luna Agent", updatedAt: String = Self.isoNow(), api: LunaAPIConfig = LunaAPIConfig(), offices: [LunaOfficeConfig] = Self.defaultOffices, customPaths: LunaEnvCustomPaths = LunaEnvCustomPaths(), agentCatalog: LunaAgentModelCatalogConfig = .defaultSeed(), mesh: LunaMeshConfig = .empty) {
+    public init(schemaVersion: Int = Self.currentSchemaVersion, profileId: String = "default", profileName: String = "默认环境", userNickname: String = "", appDisplayName: String = "Luna Agent", updatedAt: String = Self.isoNow(), api: LunaAPIConfig = LunaAPIConfig(), offices: [LunaOfficeConfig] = Self.defaultOffices, customPaths: LunaEnvCustomPaths = LunaEnvCustomPaths(), agentCatalog: LunaAgentModelCatalogConfig = .defaultSeed(), mesh: LunaMeshConfig = .empty, uiConfig: LunaRemoteUIConfigPatch? = nil) {
         self.schemaVersion = schemaVersion; self.profileId = profileId; self.profileName = profileName; self.userNickname = userNickname
-        self.appDisplayName = appDisplayName; self.updatedAt = updatedAt; self.api = api; self.offices = offices; self.customPaths = customPaths; self.agentCatalog = agentCatalog; self.mesh = mesh
+        self.appDisplayName = appDisplayName; self.updatedAt = updatedAt; self.api = api; self.offices = offices; self.customPaths = customPaths; self.agentCatalog = agentCatalog; self.mesh = mesh; self.uiConfig = uiConfig
     }
 
-    enum CodingKeys: String, CodingKey { case schemaVersion, profileId, profileName, userNickname, appDisplayName, updatedAt, api, offices, customPaths, agentCatalog, mesh }
+    enum CodingKeys: String, CodingKey { case schemaVersion, profileId, profileName, userNickname, appDisplayName, updatedAt, api, offices, customPaths, agentCatalog, mesh, uiConfig }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -401,6 +403,7 @@ public struct LunaAgentConfigFile: Codable, Hashable, Sendable {
         customPaths = (try? c.decode(LunaEnvCustomPaths.self, forKey: .customPaths)) ?? LunaEnvCustomPaths()
         agentCatalog = (try? c.decode(LunaAgentModelCatalogConfig.self, forKey: .agentCatalog)) ?? .defaultSeed()
         mesh = (try? c.decodeIfPresent(LunaMeshConfig.self, forKey: .mesh)) ?? .empty
+        uiConfig = try? c.decodeIfPresent(LunaRemoteUIConfigPatch.self, forKey: .uiConfig)
     }
 
     public static func isoNow() -> String { LunaFormatters.iso8601Basic.string(from: Date()) }
