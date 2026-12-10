@@ -521,7 +521,7 @@ private struct LunaIOSPagedZoomableImageCanvas: UIViewControllerRepresentable {
             view.backgroundColor = .clear
             safeAreaRegions = []
         }
-        @MainActor @objc required dynamic init?(coder aDecoder: NSCoder) { fatalError() }
+        @MainActor @objc required dynamic init?(coder aDecoder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     }
 
     final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate {

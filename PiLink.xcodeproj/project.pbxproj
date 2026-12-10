@@ -56,8 +56,6 @@
 		260C8E42121C5BB38DEB33C2 /* Core/Services/LunaAppIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3A4ABE7014BA318906C7AD9 /* Core/Services/LunaAppIntents.swift */; };
 		956D4E46FB8A449EF4697C35 /* Core/Services/LunaAppServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1971B1E452D0FFBA08039671 /* Core/Services/LunaAppServices.swift */; };
 		385828CDBDA658C78B53F42E /* Core/Services/LunaAppServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1971B1E452D0FFBA08039671 /* Core/Services/LunaAppServices.swift */; };
-		A6A2665911AD2FEC9B59676B /* Core/Services/LunaHandoffService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 739723E61E698DE8FBEF53E9 /* Core/Services/LunaHandoffService.swift */; };
-		E73051F5557E89E1DBBC9062 /* Core/Services/LunaHandoffService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 739723E61E698DE8FBEF53E9 /* Core/Services/LunaHandoffService.swift */; };
 		C52347BB738425025AF385B8 /* Core/Services/LunaSystemLiveActivityCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BA99A072EF16CD07536B2AC /* Core/Services/LunaSystemLiveActivityCoordinator.swift */; };
 		098519D082988899BC3ED551 /* Core/Services/LunaSystemLiveActivityCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BA99A072EF16CD07536B2AC /* Core/Services/LunaSystemLiveActivityCoordinator.swift */; };
 		6B89E16F42D300336E71AA6C /* Core/Sync/AppSyncCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = D52E467257CC80ED36AD8D9E /* Core/Sync/AppSyncCoordinator.swift */; };
@@ -527,7 +525,6 @@
 		14A10DB7BCB6841C0C6ACDE0 /* Core/Security/LunaKeychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Core/Security/LunaKeychain.swift"; sourceTree = "<group>"; };
 		F3A4ABE7014BA318906C7AD9 /* Core/Services/LunaAppIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Core/Services/LunaAppIntents.swift"; sourceTree = "<group>"; };
 		1971B1E452D0FFBA08039671 /* Core/Services/LunaAppServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Core/Services/LunaAppServices.swift"; sourceTree = "<group>"; };
-		739723E61E698DE8FBEF53E9 /* Core/Services/LunaHandoffService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Core/Services/LunaHandoffService.swift"; sourceTree = "<group>"; };
 		7BA99A072EF16CD07536B2AC /* Core/Services/LunaSystemLiveActivityCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Core/Services/LunaSystemLiveActivityCoordinator.swift"; sourceTree = "<group>"; };
 		D52E467257CC80ED36AD8D9E /* Core/Sync/AppSyncCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Core/Sync/AppSyncCoordinator.swift"; sourceTree = "<group>"; };
 		A62BF33D8D986B7BB3DBF05D /* Core/Sync/LunaICloudMeshCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Core/Sync/LunaICloudMeshCoordinator.swift"; sourceTree = "<group>"; };
@@ -878,7 +875,6 @@
 				14A10DB7BCB6841C0C6ACDE0 /* Core/Security/LunaKeychain.swift */,
 				F3A4ABE7014BA318906C7AD9 /* Core/Services/LunaAppIntents.swift */,
 				1971B1E452D0FFBA08039671 /* Core/Services/LunaAppServices.swift */,
-				739723E61E698DE8FBEF53E9 /* Core/Services/LunaHandoffService.swift */,
 				7BA99A072EF16CD07536B2AC /* Core/Services/LunaSystemLiveActivityCoordinator.swift */,
 				D52E467257CC80ED36AD8D9E /* Core/Sync/AppSyncCoordinator.swift */,
 				A62BF33D8D986B7BB3DBF05D /* Core/Sync/LunaICloudMeshCoordinator.swift */,
@@ -1351,7 +1347,6 @@
 				B50706CAA615EB95083684A1 /* Core/Security/LunaKeychain.swift in Sources */,
 				9E525310DBD62DA6EEE591F9 /* Core/Services/LunaAppIntents.swift in Sources */,
 				956D4E46FB8A449EF4697C35 /* Core/Services/LunaAppServices.swift in Sources */,
-				A6A2665911AD2FEC9B59676B /* Core/Services/LunaHandoffService.swift in Sources */,
 				C52347BB738425025AF385B8 /* Core/Services/LunaSystemLiveActivityCoordinator.swift in Sources */,
 				6B89E16F42D300336E71AA6C /* Core/Sync/AppSyncCoordinator.swift in Sources */,
 				0CE027ACB70443D87748222C /* Core/Sync/LunaICloudMeshCoordinator.swift in Sources */,
@@ -1566,7 +1561,6 @@
 				F453D9A14DB5737E79321FB1 /* Core/Security/LunaKeychain.swift in Sources */,
 				260C8E42121C5BB38DEB33C2 /* Core/Services/LunaAppIntents.swift in Sources */,
 				385828CDBDA658C78B53F42E /* Core/Services/LunaAppServices.swift in Sources */,
-				E73051F5557E89E1DBBC9062 /* Core/Services/LunaHandoffService.swift in Sources */,
 				098519D082988899BC3ED551 /* Core/Services/LunaSystemLiveActivityCoordinator.swift in Sources */,
 				A882531A533E2A9C46228F7C /* Core/Sync/AppSyncCoordinator.swift in Sources */,
 				3775045F44CED73242616C5D /* Core/Sync/LunaICloudMeshCoordinator.swift in Sources */,

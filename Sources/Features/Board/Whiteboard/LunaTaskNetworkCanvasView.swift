@@ -827,7 +827,7 @@ struct LunaTaskNetworkCanvasView: View {
             }
             projectsOverviewLastFetchedAt = Date()
         } catch {
-            // 网络波动静默跳过，保持上次视图或自动降级
+            LunaLog.ui.debug("whiteboard projectsOverview fetch ignored error: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -871,7 +871,7 @@ struct LunaTaskNetworkCanvasView: View {
             liveBlackboards = decoded.blackboards ?? []
             blackboardsLastFetchedAt = Date()
         } catch {
-            // 网络波动静默跳过
+            LunaLog.ui.debug("whiteboard blackboards fetch ignored error: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -913,7 +913,7 @@ struct LunaTaskNetworkCanvasView: View {
                 liveBlackboards[idx] = bb
             }
         } catch {
-            // 静默兜底
+            LunaLog.ui.debug("whiteboard blackboard detail fetch ignored error: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -987,7 +987,7 @@ struct LunaTaskNetworkCanvasView: View {
             liveCollabContexts[group.id] = ctx
             blackboardFetchedAt[group.id] = Date()
         } catch {
-            // 网络波动时静默跳过，不打扰主白板浏览
+            LunaLog.ui.debug("whiteboard collabContext fetch ignored error: \(error.localizedDescription, privacy: .public)")
         }
     }
 

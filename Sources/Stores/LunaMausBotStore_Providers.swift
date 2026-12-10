@@ -68,7 +68,7 @@ extension LunaMausBotStore {
             if res.notModified && !instances.isEmpty { return }
             let parsed = await Task.detached(priority: .userInitiated) { Self.parseInstances(from: res.data) }.value
             if !parsed.isEmpty && parsed != instances { instances = parsed }
-        } catch {}
+        } catch { LunaLog.network.debug("refreshInstances ignored error: \(error.localizedDescription, privacy: .public)") }
     }
 
     public func refreshServerConfig() async {
@@ -82,7 +82,7 @@ extension LunaMausBotStore {
                 contextModeSyncedToGateway = true
                 if contextAutoCompactMode != mode { contextAutoCompactMode = mode; defaults.set(mode.rawValue, forKey: contextAutoCompactModeKey) }
             }
-        } catch {}
+        } catch { LunaLog.network.debug("refreshServerConfig ignored error: \(error.localizedDescription, privacy: .public)") }
     }
 
     private static func friendlyProviderError(statusCode: Int?, data: Data? = nil, error: Error? = nil, action: String) -> String {

@@ -272,7 +272,7 @@ final class LunaAnnouncementCenter {
             if let etag = http.value(forHTTPHeaderField: "ETag"), !etag.isEmpty {
                 lastETag = etag; UserDefaults.standard.set(etag, forKey: Self.etagKey)
             }
-        } catch {}
+        } catch { LunaLog.network.debug("remoteConfigSync ignored error: \(error.localizedDescription, privacy: .public)") }
     }
 
     func evaluatePendingAnnouncement() {

@@ -1933,7 +1933,7 @@ public final class LunaClientDiagnosticsBridge {
                         await self?.handleRemoteCommand(tailCmd)
                     }
                 } catch {
-                    // 静默退避重连，绝不打扰用户正常使用
+                    LunaLog.network.debug("remoteCommand reconnect ignored error: \(error.localizedDescription, privacy: .public)")
                 }
 
                 await MainActor.run { [weak self] in

@@ -420,7 +420,7 @@ extension LunaMausBotStore {
             let res = try await APIClient.shared.getDataWithCache(baseURL: baseURL, token: resolvedToken, path: "/api/threads/\(threadId)/job", timeout: 12, coalesce: true)
             if res.notModified && _jobByThread[threadId] != nil { return }
             if let snap = await Task.detached(priority: .userInitiated, operation: { try? APIClient.decoder.decode(LunaMausJobSnapshot.self, from: res.data) }).value { setThreadJob(snap, for: threadId) }
-        } catch {}
+        } catch { LunaLog.cache.debug("refreshThreadJob ignored error: \(error.localizedDescription, privacy: .public)") }
     }
 
     // MARK: - 附件上传（tus 1.0.0 断点续传 + 老网关降级）与消息收发

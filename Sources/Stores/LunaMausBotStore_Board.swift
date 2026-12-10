@@ -613,7 +613,7 @@ public extension LunaMausBotStore {
                 if threadColumns != nextCols { threadColumns = nextCols }
             }
             LunaNotificationCenterStore.shared.scheduleRebuildFromLiveStores()
-        } catch {}
+        } catch { LunaLog.network.debug("refreshBoard ignored error: \(error.localizedDescription, privacy: .public)") }
     }
 
     @discardableResult
@@ -1499,7 +1499,7 @@ public extension LunaMausBotStore {
             taskQueueSummary = nil
             taskQueueLocks = .empty
         } catch {
-            // 网络短暂抖动时保留上次缓存，不打断用户看看板
+            LunaLog.network.debug("refreshTaskQueue ignored error: \(error.localizedDescription, privacy: .public)")
         }
     }
 

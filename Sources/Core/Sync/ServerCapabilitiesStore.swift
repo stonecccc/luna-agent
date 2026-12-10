@@ -539,7 +539,7 @@ public final class ServerCapabilitiesStore {
                 applyResult(baseURL: baseURL, profile: .coreOnly, payload: nil)
             }
         } catch {
-            // 弱网或离线：静默保留上次同服务器缓存，不弹错误
+            LunaLog.network.debug("serverCapabilities probe ignored error: \(error.localizedDescription, privacy: .public)")
         }
     }
 
