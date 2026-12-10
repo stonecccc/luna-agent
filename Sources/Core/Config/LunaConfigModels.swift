@@ -280,8 +280,7 @@ public struct LunaAPIConfig: Codable, Hashable, Sendable {
     public var isConfigured: Bool { !mausBotURL.isEmpty || !relayBaseURL.isEmpty || !remoteConfigURL.isEmpty }
 
     public static func isLoopbackHost(_ host: String) -> Bool {
-        let low = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return low == "127.0.0.1" || low == "localhost" || low == "::1" || low == "[::1]"
+        LunaSecureURLPolicy.isLoopbackHost(host)
     }
 
     public static func isLoopbackURL(_ raw: String) -> Bool {

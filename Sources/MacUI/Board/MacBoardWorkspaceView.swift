@@ -1200,19 +1200,18 @@ struct MacBoardWorkspaceView: View {
 
     private func triggerResume(items: [LunaMausUnifiedBoardItem], groupId: String? = nil, groupTitle: String? = nil) {
         Task {
-            let res = await maus.resumeInterruptedItems(items, groupId: groupId, groupTitle: groupTitle)
-            let isErr = res.succeeded == 0
+            let res = await maus.performResumeInterruptedAction(items: items, groupId: groupId, groupTitle: groupTitle)
             showFeedback(
                 res.message,
-                isError: isErr,
-                retryAction: isErr ? { triggerResume(items: items, groupId: groupId, groupTitle: groupTitle) } : nil
+                isError: !res.ok,
+                retryAction: (!res.ok && res.retryable) ? { triggerResume(items: items, groupId: groupId, groupTitle: groupTitle) } : nil
             )
         }
     }
 
     private func performUpdateQueuePriority(_ task: LunaTaskQueueItem, to priority: LunaMausBoardPriority) {
         Task {
-            let res = await maus.updateQueueTaskPriority(id: task.id, to: priority)
+            let res = await maus.performUpdateQueuePriorityAction(task, to: priority)
             showFeedback(
                 res.message,
                 isError: !res.ok,
@@ -1223,7 +1222,7 @@ struct MacBoardWorkspaceView: View {
 
     private func performCancelQueueTask(_ task: LunaTaskQueueItem) {
         Task {
-            let res = await maus.cancelQueueTask(id: task.id)
+            let res = await maus.performCancelQueueTaskAction(task)
             showFeedback(
                 res.message,
                 isError: !res.ok,

@@ -26,7 +26,7 @@ struct LunaChatBubbleImagesView: View, Equatable {
     @State private var fallbackThumbsById: [String: UIImage] = [:]
     @State private var progressById: [String: Double] = [:]
     @State private var errorById: [String: String] = [:]
-    @State private var saveToast: String? = nil
+    @State private var saveToast: LunaToastItem? = nil
 
     private func resetFullScreen() {
         activeIndex = nil; progressById = [:]; errorById = [:]
@@ -121,7 +121,7 @@ private struct LunaZoomableImageSheet: View {
     let imageForItem: (LunaChatAttachmentItem) -> UIImage?
     let progressForItem: (LunaChatAttachmentItem) -> Double?
     let errorForItem: (LunaChatAttachmentItem) -> String?
-    @Binding var saveToast: String?
+    @Binding var saveToast: LunaToastItem?
     let onRetryFullImage: (LunaChatAttachmentItem) -> Void
     let onDismiss: () -> Void
 
@@ -129,7 +129,6 @@ private struct LunaZoomableImageSheet: View {
     @State private var resetZoomToken: Int = 0
     @State private var showChrome: Bool = true
     @State private var dismissDragOffset: CGFloat = 0
-    @State private var toastHideTask: Task<Void, Never>? = nil
 
     private var currentItem: LunaChatAttachmentItem? {
         images.indices.contains(currentIndex) ? images[currentIndex] : images.first
@@ -149,14 +148,7 @@ private struct LunaZoomableImageSheet: View {
     }
 
     private func showToastMessage(_ message: String) {
-        toastHideTask?.cancel()
-        saveToast = message
-        toastHideTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(2200))
-            if !Task.isCancelled, saveToast == message {
-                withAnimation(.easeOut(duration: 0.2)) { saveToast = nil }
-            }
-        }
+        saveToast = LunaToastItem(message: message, duration: .milliseconds(2200))
     }
 
     private func saveImageToDiskOrPhotos() {
@@ -402,26 +394,13 @@ private struct LunaZoomableImageSheet: View {
                 .transition(.opacity)
             }
 
-            if let toast = saveToast {
-                VStack {
-                    Spacer()
-                    Text(toast)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(Color.black.opacity(0.78), in: Capsule())
-                        .padding(.bottom, 32)
-                }
-                .transition(.opacity)
-            }
         }
+        .lunaToastOverlay(item: $saveToast, bottomPadding: 32, animation: .easeOut(duration: 0.2))
         #if os(iOS)
         .statusBarHidden(!showChrome)
         #else
         .frame(minWidth: 720, minHeight: 540)
         #endif
-        .onDisappear { toastHideTask?.cancel() }
     }
 }
 

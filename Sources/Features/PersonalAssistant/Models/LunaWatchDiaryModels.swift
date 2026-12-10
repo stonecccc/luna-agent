@@ -1,5 +1,4 @@
 import Foundation
-import Security
 
 // MARK: - 手表日记数据模型与安全钥匙串存储
 
@@ -269,33 +268,8 @@ struct WatchDiaryPersistedState: Codable {
 // MARK: - 手表日记专用钥匙串
 
 enum WatchDiaryKeychain {
-    private static let service = "ai.luna.agent.watchdiary"
-    private static let sttAccount = "stt-api-key"
-    private static let summaryAccount = "summary-api-key"
-
-    static func loadSTTAPIKey() -> String { load(account: sttAccount) ?? "" }
-    static func saveSTTAPIKey(_ value: String) { save(value, account: sttAccount) }
-    static func loadSummaryAPIKey() -> String { load(account: summaryAccount) ?? "" }
-    static func saveSummaryAPIKey(_ value: String) { save(value, account: summaryAccount) }
-
-    private static func load(account: String) -> String? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-            kSecAttrAccount as String: account, kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-        var item: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let data = item as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
-    }
-
-    private static func save(_ rawValue: String, account: String) {
-        let cleaned = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account] as CFDictionary)
-        guard !cleaned.isEmpty, let data = cleaned.data(using: .utf8) else { return }
-        SecItemAdd([
-            kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-            kSecAttrAccount as String: account, kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        ] as CFDictionary, nil)
-    }
+    static func loadSTTAPIKey() -> String { LunaKeychain.loadWatchDiarySTTAPIKey() }
+    static func saveSTTAPIKey(_ value: String) { LunaKeychain.saveWatchDiarySTTAPIKey(value) }
+    static func loadSummaryAPIKey() -> String { LunaKeychain.loadWatchDiarySummaryAPIKey() }
+    static func saveSummaryAPIKey(_ value: String) { LunaKeychain.saveWatchDiarySummaryAPIKey(value) }
 }

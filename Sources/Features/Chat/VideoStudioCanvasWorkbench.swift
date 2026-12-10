@@ -81,7 +81,7 @@ struct LunaVideoStudioCanvasView: View {
     @State var composerText: String = ""
     @State var isSending = false
     @FocusState var isComposerFocused: Bool
-    @State var toastMessage: String? = nil
+    @State var toastItem: LunaToastItem? = nil
     @State var dispatchBanner: VideoDispatchBannerState? = nil
     @State var dispatchBannerTask: Task<Void, Never>? = nil
     @State var focusedFrameTarget: FocusedFrameTarget? = nil
@@ -271,8 +271,8 @@ struct LunaVideoStudioCanvasView: View {
                         .padding(.top, 10)
                         .transition(.move(edge: .top).combined(with: .opacity))
                         .zIndex(20)
-                } else if let toast = toastMessage {
-                    Text(toast)
+                } else if let toast = toastItem {
+                    Text(toast.message)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 14)
@@ -282,6 +282,7 @@ struct LunaVideoStudioCanvasView: View {
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
+            .lunaToastAutoDismiss(item: $toastItem, dismissAnimation: .easeOut(duration: 0.2))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             bottomOverlayDock

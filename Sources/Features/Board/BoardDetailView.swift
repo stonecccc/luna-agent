@@ -176,17 +176,12 @@ struct LunaMausBoardTaskDetailView: View {
     }
 
     private func sendQuickConfirmReply(_ text: String, dismissing messageId: String) {
-        threadState?.dismissFallbackConfirm(messageId: messageId)
-        guard let targetBot = bot else { return }
         sendErrorNotice = nil
         scrollRequestToken += 1
-        let tid = threadId
+        let (tid, targetBot, state) = (threadId, bot, threadState)
         Task {
-            let ok = await maus.sendMessage(to: targetBot, threadId: tid, text: text)
-            if !ok {
-                let err = maus.lastError ?? "发送失败，请检查网络连接"
-                sendErrorNotice = err
-            }
+            let res = await maus.performQuickConfirmReply(text, dismissing: messageId, threadState: state, to: targetBot, threadId: tid)
+            if !res.ok { sendErrorNotice = res.message }
         }
     }
 

@@ -203,7 +203,7 @@ public struct LunaTeamAssistantsView: View {
     @State private var query =
         ""; @State private var quickModelBot: LunaMausBot?; @State private var editingBot: LunaMausBot?
     @State private var showCreateBot = false; @State private var activeChatTarget: LunaMausBoardSessionItem?
-    @State private var feedbackToast: String? = nil; @State private var toastDismissTask: Task<Void, Never>? = nil
+    @State private var feedbackToast: LunaToastItem? = nil
     public init() {}
 
     private var filteredBots: [LunaMausBot] {
@@ -218,9 +218,9 @@ public struct LunaTeamAssistantsView: View {
 
     public var body: some View {
         List {
-            if let toast = feedbackToast, !toast.isEmpty {
+            if let toast = feedbackToast, !toast.message.isEmpty {
                 Section {
-                    LunaStatusBanner(icon: "checkmark.circle.fill", text: toast, tint: LunaColors.success) {
+                    LunaStatusBanner(icon: "checkmark.circle.fill", text: toast.message, tint: LunaColors.success) {
                         feedbackToast = nil
                     }.listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
                 }
@@ -284,7 +284,7 @@ public struct LunaTeamAssistantsView: View {
         ) }
         .sheet(item: $editingBot) { LunaMausBotModelEditorSheet(bot: $0, onSaved: showToast) }
         .sheet(isPresented: $showCreateBot) { LunaMausCreateBotSheet(onCreated: showToast) }
-        .onDisappear { toastDismissTask?.cancel() }
+        .lunaToastAutoDismiss(item: $feedbackToast, dismissAnimation: .easeOut(duration: 0.2))
     }
 
     private func assistantRow(_ bot: LunaMausBot) -> some View {
@@ -351,10 +351,8 @@ public struct LunaTeamAssistantsView: View {
     }
 
     private func showToast(_ message: String) {
-        toastDismissTask?.cancel(); withAnimation(.easeInOut(duration: 0.2)) { feedbackToast = message }
-        toastDismissTask = Task {
-            try? await Task.sleep(for: .seconds(3.2)); guard !Task.isCancelled
-            else { return }; withAnimation(.easeOut(duration: 0.2)) { feedbackToast = nil }
+        withAnimation(.easeInOut(duration: 0.2)) {
+            feedbackToast = LunaToastItem(message: message, duration: .seconds(3.2))
         }
     }
 }

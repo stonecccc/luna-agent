@@ -265,7 +265,7 @@ struct LunaVisualFullScreenView: View {
     @State private var requestedZoomTarget: CGFloat? = nil
     @State private var copiedCodeId: Int? = nil
     @State private var mermaidController = LunaMermaidWebController()
-    @State private var actionToast: String? = nil
+    @State private var actionToast: LunaToastItem? = nil
     #if os(iOS)
     private var orientationManager = LunaOrientationManager.shared
     #endif
@@ -293,19 +293,7 @@ struct LunaVisualFullScreenView: View {
             contentArea
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(LunaColors.background)
-                .overlay(alignment: .bottom) {
-                    if let toast = actionToast {
-                        Text(toast)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 7)
-                            .background(Color.black.opacity(0.78), in: Capsule())
-                            .padding(.bottom, 22)
-                            .transition(.opacity.combined(with: .move(edge: .bottom)))
-                    }
-                }
-                .animation(.easeInOut(duration: 0.18), value: actionToast)
+                .lunaToastOverlay(item: $actionToast)
         }
         .background(LunaColors.background.ignoresSafeArea())
         #if os(iOS)
@@ -315,11 +303,7 @@ struct LunaVisualFullScreenView: View {
     }
 
     private func showToast(_ text: String) {
-        actionToast = text
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(1600))
-            if actionToast == text { actionToast = nil }
-        }
+        actionToast = LunaToastItem(message: text, duration: .milliseconds(1600))
     }
 
     private func performZoomOut() {

@@ -213,6 +213,60 @@ enum LunaKeychain {
         return !key.isEmpty
     }
 
+    // MARK: - 手表日记专用钥匙串（严格沿用原 service/account，兼容老用户零迁移读取）
+
+    static let watchDiaryService = "ai.luna.agent.watchdiary"
+    static let watchDiarySTTAccount = "stt-api-key"
+    static let watchDiarySummaryAccount = "summary-api-key"
+
+    static func loadWatchDiarySTTAPIKey() -> String {
+        loadScopedSecret(service: watchDiaryService, account: watchDiarySTTAccount) ?? ""
+    }
+
+    static func saveWatchDiarySTTAPIKey(_ value: String) {
+        saveScopedSecret(value, service: watchDiaryService, account: watchDiarySTTAccount)
+    }
+
+    static func loadWatchDiarySummaryAPIKey() -> String {
+        loadScopedSecret(service: watchDiaryService, account: watchDiarySummaryAccount) ?? ""
+    }
+
+    static func saveWatchDiarySummaryAPIKey(_ value: String) {
+        saveScopedSecret(value, service: watchDiaryService, account: watchDiarySummaryAccount)
+    }
+
+    static func loadScopedSecret(service: String, account: String) -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var item: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let data = item as? Data else {
+            return nil
+        }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func saveScopedSecret(_ rawValue: String, service: String, account: String) {
+        let cleaned = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        SecItemDelete([
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ] as CFDictionary)
+        guard !cleaned.isEmpty, let data = cleaned.data(using: .utf8) else { return }
+        SecItemAdd([
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ] as CFDictionary, nil)
+    }
+
     private static func baseQuery(account: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
     }

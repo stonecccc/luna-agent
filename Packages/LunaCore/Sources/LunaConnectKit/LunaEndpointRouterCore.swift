@@ -426,8 +426,7 @@ public struct LunaParsedPairPayload: Equatable, Sendable {
 
 public enum LunaPairPayloadParser {
     public static func isLoopbackHost(_ host: String) -> Bool {
-        let low = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return low == "127.0.0.1" || low == "localhost" || low == "::1" || low == "[::1]"
+        LunaSecureURLPolicy.isLoopbackHost(host)
     }
 
     public static func isLocalNetworkHost(_ host: String) -> Bool {

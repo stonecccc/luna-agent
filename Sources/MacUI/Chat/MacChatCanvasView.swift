@@ -32,8 +32,7 @@ struct MacChatCanvasView: View {
     @State private var showMentionPicker = false
     @State private var showGeminiLiveCall = false
     @State private var sendErrorNotice: String? = nil
-    @State private var toastNotice: (text: String, isError: Bool)? = nil
-    @State private var toastDismissTask: Task<Void, Never>? = nil
+    @State private var toastNotice: LunaToastItem? = nil
     @State private var focusState: LunaChatScrollFocusState = .followingBottom
     @State private var isUserScrolling = false
     @State private var isHydratingThread = false
@@ -350,6 +349,7 @@ struct MacChatCanvasView: View {
             isHydratingThread = false
             maus.startEventStreamIfNeeded()
         }
+        .lunaToastAutoDismiss(item: $toastNotice, dismissAnimation: .easeOut(duration: 0.18))
         .onDisappear {
             trailingPinTask?.cancel()
         }
@@ -897,7 +897,7 @@ struct MacChatCanvasView: View {
                 Image(systemName: toastNotice.isError ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
                     .font(.system(size: 13))
                     .foregroundStyle(toastNotice.isError ? MacNativeColors.systemRed : MacNativeColors.systemGreen)
-                Text(toastNotice.text)
+                Text(toastNotice.message)
                     .font(MacTypography.metadataMedium)
                     .foregroundStyle(MacNativeColors.label)
             }
@@ -1294,16 +1294,8 @@ struct MacChatCanvasView: View {
     }
 
     private func showToast(_ text: String, isError: Bool) {
-        toastDismissTask?.cancel()
         withAnimation(.easeOut(duration: 0.18)) {
-            toastNotice = (text, isError)
-        }
-        toastDismissTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(2200))
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.18)) {
-                toastNotice = nil
-            }
+            toastNotice = LunaToastItem(message: text, isError: isError, duration: .milliseconds(2200))
         }
     }
 }

@@ -413,12 +413,8 @@ extension LunaVideoStudioCanvasView {
     }
 
     func showToast(_ text: String) {
-        withAnimation(.easeInOut(duration: 0.2)) { toastMessage = text }
-        Task {
-            try? await Task.sleep(for: .seconds(2.8))
-            if toastMessage == text {
-                withAnimation(.easeOut(duration: 0.2)) { toastMessage = nil }
-            }
+        withAnimation(.easeInOut(duration: 0.2)) {
+            toastItem = LunaToastItem(message: text, duration: .seconds(2.8))
         }
     }
 }

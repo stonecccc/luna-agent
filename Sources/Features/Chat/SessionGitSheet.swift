@@ -80,8 +80,12 @@ private struct SessionGitActionResponse: Decodable, Sendable { let ok: Bool?; le
 @Observable
 public final class SessionGitStore {
     public var status: SessionGitStatusResponse? = nil; public var isLoading = false; public var isPerformingAction = false
-    public var activeActionLabel: String? = nil; public var loadError: String? = nil; public var actionToast: LunaContextActionFeedback? = nil
-    @ObservationIgnored private var currentBotId = ""; @ObservationIgnored private var currentThreadId: String? = nil; @ObservationIgnored private var toastDismissTask: Task<Void, Never>? = nil
+    public var activeActionLabel: String? = nil; public var loadError: String? = nil
+    private let toastController = LunaToastController()
+    public var actionToast: LunaContextActionFeedback? {
+        toastController.current.map { LunaContextActionFeedback(message: $0.message, isError: $0.isError) }
+    }
+    @ObservationIgnored private var currentBotId = ""; @ObservationIgnored private var currentThreadId: String? = nil
 
     public init() {}
     public var isGitRepo: Bool { status?.ok == true && status?.isGitRepo == true }
@@ -140,10 +144,9 @@ public final class SessionGitStore {
     }
 
     public func showToast(_ feedback: LunaContextActionFeedback) {
-        toastDismissTask?.cancel(); withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) { actionToast = feedback }
-        toastDismissTask = Task { try? await Task.sleep(for: .seconds(3.0)); guard !Task.isCancelled else { return }; withAnimation(.easeOut(duration: 0.2)) { actionToast = nil } }
+        toastController.show(feedback.message, isError: feedback.isError, duration: .seconds(3.0))
     }
-    public func dismissToast() { toastDismissTask?.cancel(); withAnimation(.easeOut(duration: 0.18)) { actionToast = nil } }
+    public func dismissToast() { toastController.dismiss() }
 
     private static func buildPath(botId: String, suffix: String, queryItems: [URLQueryItem]) -> String {
         let enc = botId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? botId

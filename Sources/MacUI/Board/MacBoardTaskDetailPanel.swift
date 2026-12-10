@@ -31,8 +31,7 @@ struct MacBoardTaskDetailPanel: View {
     @State private var expandedHistoricalRoundIds: Set<String> = []
     @State private var sendErrorNotice: String? = nil
     @State private var lastFailedFollowUpText: String? = nil
-    @State private var contextToast: LunaContextActionFeedback? = nil
-    @State private var contextToastDismissTask: Task<Void, Never>? = nil
+    @State private var contextToast: LunaToastItem? = nil
     @State private var workingStartedAt: Date? = nil
     @State private var showQuickModelPicker = false
     @State private var showModelEditor = false
@@ -207,7 +206,7 @@ struct MacBoardTaskDetailPanel: View {
                 }
 
                 if let toast = contextToast {
-                    LunaContextToastPill(feedback: toast) {
+                    LunaContextToastPill(feedback: .init(message: toast.message, isError: toast.isError)) {
                         withAnimation(.easeOut(duration: 0.16)) { contextToast = nil }
                     }
                     .padding(.top, 10)
@@ -236,9 +235,9 @@ struct MacBoardTaskDetailPanel: View {
             if isWorking && workingStartedAt == nil { workingStartedAt = Date() }
             router.pushActiveTaskDetail(handoffToken)
         }
+        .lunaToastAutoDismiss(item: $contextToast, dismissAnimation: .easeOut(duration: 0.18))
         .onDisappear {
             router.popActiveTaskDetail(handoffToken)
-            contextToastDismissTask?.cancel()
             if let tid = threadId, !tid.isEmpty { maus.clearActiveThreadForLiveUpdates(ifMatching: tid) }
         }
         .onChange(of: isWorking) { _, busy in
@@ -1300,9 +1299,16 @@ struct MacBoardTaskDetailPanel: View {
     }
 
     private func sendQuickConfirmReply(_ text: String, dismissing messageId: String) {
-        threadState?.dismissFallbackConfirm(messageId: messageId)
-        guard let targetBot = bot else { return }
-        sendFollowUp(text: text, to: targetBot)
+        let payload = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        followUpDraft = ""; sendErrorNotice = nil; lastFailedFollowUpText = nil
+        let (tid, targetBot, state) = (threadId, bot, threadState)
+        Task {
+            let res = await maus.performQuickConfirmReply(
+                payload, dismissing: messageId, threadState: state, to: targetBot, threadId: tid,
+                clearLatchOnSend: true, fallbackErrorMessage: "没能发出补充指令，请检查网络后点右侧重试。"
+            )
+            if !res.ok { lastFailedFollowUpText = payload; sendErrorNotice = res.message }
+        }
     }
 
     private func refreshDetail(forceBotsRefresh: Bool) async {
@@ -1379,14 +1385,8 @@ struct MacBoardTaskDetailPanel: View {
     }
 
     private func showToast(_ message: String, isError: Bool) {
-        contextToastDismissTask?.cancel()
         withAnimation(.easeOut(duration: 0.18)) {
-            contextToast = .init(message: message, isError: isError)
-        }
-        contextToastDismissTask = Task {
-            try? await Task.sleep(for: .seconds(isError ? 4.5 : 3.2))
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.18)) { contextToast = nil }
+            contextToast = LunaToastItem(message: message, isError: isError, duration: .seconds(isError ? 4.5 : 3.2))
         }
     }
 }
