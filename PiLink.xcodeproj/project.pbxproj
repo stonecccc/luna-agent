@@ -380,6 +380,10 @@
 		AF6AB5258B1BDC1EA4FAE3D3 /* MacUI/Board/MacBoardTaskDetailPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F374FA6340BEF7A7644AF7CD /* MacUI/Board/MacBoardTaskDetailPanel.swift */; };
 		3A3F3937473ACD002E7B04A5 /* MacUI/Board/MacBoardWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11591378BB76749C891E49C3 /* MacUI/Board/MacBoardWorkspaceView.swift */; };
 		63E1C8940046EAAF28840F80 /* MacUI/Board/MacBoardWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11591378BB76749C891E49C3 /* MacUI/Board/MacBoardWorkspaceView.swift */; };
+		B4D201A01234567890ABCDEF /* MacUI/Board/MacBoardWorkspaceView+Drawer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4D201A11234567890ABCDEF /* MacUI/Board/MacBoardWorkspaceView+Drawer.swift */; };
+		B4D201A21234567890ABCDEF /* MacUI/Board/MacBoardWorkspaceView+Drawer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4D201A11234567890ABCDEF /* MacUI/Board/MacBoardWorkspaceView+Drawer.swift */; };
+		B4D201B01234567890ABCDEF /* MacUI/Board/MacBoardTaskDetailPanel+History.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4D201B11234567890ABCDEF /* MacUI/Board/MacBoardTaskDetailPanel+History.swift */; };
+		B4D201B21234567890ABCDEF /* MacUI/Board/MacBoardTaskDetailPanel+History.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4D201B11234567890ABCDEF /* MacUI/Board/MacBoardTaskDetailPanel+History.swift */; };
 		F0D027B31F7D75DB1AE5139D /* MacUI/Board/MacCreateVideoProjectSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F75CA3BB1CD6F79FCC0BCEC /* MacUI/Board/MacCreateVideoProjectSheet.swift */; };
 		90F77F0EFC3E337B6A376062 /* MacUI/Board/MacCreateVideoProjectSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F75CA3BB1CD6F79FCC0BCEC /* MacUI/Board/MacCreateVideoProjectSheet.swift */; };
 		A2EEB4BC37DB668ACB32BA63 /* MacUI/Board/MacVideoStudioWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 659D58C74E94B99359DCDD34 /* MacUI/Board/MacVideoStudioWorkspaceView.swift */; };
@@ -735,6 +739,8 @@
 		DB0FC9A83EF589C533DA258D /* MacUI/Board/MacBoardColumnView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Board/MacBoardColumnView.swift"; sourceTree = "<group>"; };
 		F374FA6340BEF7A7644AF7CD /* MacUI/Board/MacBoardTaskDetailPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Board/MacBoardTaskDetailPanel.swift"; sourceTree = "<group>"; };
 		11591378BB76749C891E49C3 /* MacUI/Board/MacBoardWorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Board/MacBoardWorkspaceView.swift"; sourceTree = "<group>"; };
+		B4D201A11234567890ABCDEF /* MacUI/Board/MacBoardWorkspaceView+Drawer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Board/MacBoardWorkspaceView+Drawer.swift"; sourceTree = "<group>"; };
+		B4D201B11234567890ABCDEF /* MacUI/Board/MacBoardTaskDetailPanel+History.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Board/MacBoardTaskDetailPanel+History.swift"; sourceTree = "<group>"; };
 		5F75CA3BB1CD6F79FCC0BCEC /* MacUI/Board/MacCreateVideoProjectSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Board/MacCreateVideoProjectSheet.swift"; sourceTree = "<group>"; };
 		659D58C74E94B99359DCDD34 /* MacUI/Board/MacVideoStudioWorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Board/MacVideoStudioWorkspaceView.swift"; sourceTree = "<group>"; };
 		D884F2EBC4DBF57CA94C24C2 /* MacUI/Bot/MacCreateBotSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Bot/MacCreateBotSheet.swift"; sourceTree = "<group>"; };
@@ -1109,6 +1115,8 @@
 				DB0FC9A83EF589C533DA258D /* MacUI/Board/MacBoardColumnView.swift */,
 				F374FA6340BEF7A7644AF7CD /* MacUI/Board/MacBoardTaskDetailPanel.swift */,
 				11591378BB76749C891E49C3 /* MacUI/Board/MacBoardWorkspaceView.swift */,
+				B4D201A11234567890ABCDEF /* MacUI/Board/MacBoardWorkspaceView+Drawer.swift */,
+				B4D201B11234567890ABCDEF /* MacUI/Board/MacBoardTaskDetailPanel+History.swift */,
 				5F75CA3BB1CD6F79FCC0BCEC /* MacUI/Board/MacCreateVideoProjectSheet.swift */,
 				659D58C74E94B99359DCDD34 /* MacUI/Board/MacVideoStudioWorkspaceView.swift */,
 				D884F2EBC4DBF57CA94C24C2 /* MacUI/Bot/MacCreateBotSheet.swift */,
@@ -1605,6 +1613,8 @@
 				C2145AEB47FABCE8D78C2864 /* MacUI/Board/MacBoardColumnView.swift in Sources */,
 				0521979361EDD07D6423FCCE /* MacUI/Board/MacBoardTaskDetailPanel.swift in Sources */,
 				3A3F3937473ACD002E7B04A5 /* MacUI/Board/MacBoardWorkspaceView.swift in Sources */,
+				B4D201A01234567890ABCDEF /* MacUI/Board/MacBoardWorkspaceView+Drawer.swift in Sources */,
+				B4D201B01234567890ABCDEF /* MacUI/Board/MacBoardTaskDetailPanel+History.swift in Sources */,
 				F0D027B31F7D75DB1AE5139D /* MacUI/Board/MacCreateVideoProjectSheet.swift in Sources */,
 				A2EEB4BC37DB668ACB32BA63 /* MacUI/Board/MacVideoStudioWorkspaceView.swift in Sources */,
 				68D7A97F328351D4DC8AC6EC /* MacUI/Bot/MacCreateBotSheet.swift in Sources */,
@@ -1843,6 +1853,8 @@
 				873DCA2A08E104C8C924CDB9 /* MacUI/Board/MacBoardColumnView.swift in Sources */,
 				AF6AB5258B1BDC1EA4FAE3D3 /* MacUI/Board/MacBoardTaskDetailPanel.swift in Sources */,
 				63E1C8940046EAAF28840F80 /* MacUI/Board/MacBoardWorkspaceView.swift in Sources */,
+				B4D201A21234567890ABCDEF /* MacUI/Board/MacBoardWorkspaceView+Drawer.swift in Sources */,
+				B4D201B21234567890ABCDEF /* MacUI/Board/MacBoardTaskDetailPanel+History.swift in Sources */,
 				90F77F0EFC3E337B6A376062 /* MacUI/Board/MacCreateVideoProjectSheet.swift in Sources */,
 				86AAE03E2880B01AF9AA93E5 /* MacUI/Board/MacVideoStudioWorkspaceView.swift in Sources */,
 				47DF1BAFE264272E88491383 /* MacUI/Bot/MacCreateBotSheet.swift in Sources */,
