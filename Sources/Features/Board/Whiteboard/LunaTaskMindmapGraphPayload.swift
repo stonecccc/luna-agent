@@ -38,6 +38,15 @@ extension LunaTaskMindmapBuilder {
         isDark: Bool,
         showMiniMap: Bool
     ) -> LunaMindmapGraphPayload {
+        if tree.isProjectOverviewActive {
+            return buildMetroXYFlowPayload(
+                tree: tree,
+                collapsedBranchIds: collapsedBranchIds,
+                expandedFeatureIds: expandedFeatureIds,
+                isDark: isDark,
+                showMiniMap: showMiniMap
+            )
+        }
         let branchLayouts = computeBranchLayouts(
             branches: tree.branches,
             collapsedBranchIds: collapsedBranchIds,

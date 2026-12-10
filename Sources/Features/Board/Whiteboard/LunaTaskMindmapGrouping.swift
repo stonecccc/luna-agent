@@ -4,7 +4,7 @@ import LunaCore
 extension LunaTaskMindmapBuilder {
     // MARK: - 三级「App 项目 → 功能 → 多 Git 状态」树构建器（后端未配置或 404 时无感降级）
 
-    /// 将功能节点状态与多分支汇总格式化为老板可读大白话 Git/发版状态胶囊（零技术黑话）
+    /// 将功能节点状态与多分支汇总格式化为「大白话 + 专业术语并存」Git/发版状态胶囊
     public static func formatFeatureGitCapsule(feature: LunaFeatureOverviewItem) -> (label: String, toneHex: String) {
         let bs = feature.branchSummary
         let conflictCount = max(
@@ -12,19 +12,29 @@ extension LunaTaskMindmapBuilder {
             feature.gitBranches.filter { $0.hasConflict || $0.mergeState == "conflict" }.count
         )
         if conflictCount > 0 {
-            return (conflictCount > 1 ? "\(conflictCount) 条分支有合并冲突" : "有合并冲突", "#FF3B30")
+            let text = conflictCount > 1
+                ? "\(conflictCount) 处改重·需拍板（Conflict）"
+                : "改重了·需拍板（Conflict）"
+            return (text, LunaGitMetroLaneKind.conflict.toneHex)
         }
         switch feature.status {
-        case "blocked": return ("受阻待处理", "#FF3B30")
-        case "waiting_decision": return ("等你拍板", "#FF9500")
-        case "released": return formatReleasedFeatureCapsule(feature)
+        case "blocked":
+            return ("受阻待处理（Blocked）", LunaGitMetroLaneKind.conflict.toneHex)
+        case "waiting_decision":
+            return ("等你拍板（Decision）", "#FF9500")
+        case "released":
+            return formatReleasedFeatureCapsule(feature)
         case "merged_unreleased":
-            let text = bs.total > 1 ? "\(bs.mergedUnreleased)/\(bs.total) 已合主干 · 待发版" : "已合主干 · 待发版"
-            return (text, "#D97706")
+            let text = bs.total > 1
+                ? "\(bs.mergedUnreleased)/\(bs.total) 已并入·待发版（Merged）"
+                : "已并入·待发版（Merged）"
+            return (text, LunaGitMetroLaneKind.mergedUnreleased.toneHex)
         case "ready_to_merge":
             let count = max(bs.readyToMerge, bs.total)
-            return (count > 1 ? "\(count) 个分支待合主干" : "待合入主干", "#8B5CF6")
-        default: return formatDevelopingFeatureCapsule(feature)
+            let text = count > 1 ? "\(count) 条做好待并入（Ready）" : "做好待并入（Ready）"
+            return (text, LunaGitMetroLaneKind.readyToMerge.toneHex)
+        default:
+            return formatDevelopingFeatureCapsule(feature)
         }
     }
 
@@ -32,26 +42,35 @@ extension LunaTaskMindmapBuilder {
         -> (label: String, toneHex: String)
     {
         if let build = feature.releaseBuild?.trimmingCharacters(in: .whitespacesAndNewlines), !build.isEmpty {
-            return ("已上 Build \(build)", "#34C759")
+            return ("已上线 Build \(build)（Released）", LunaGitMetroLaneKind.released.toneHex)
         }
         if !feature.statusLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return (feature.statusLabel, "#34C759")
+            return ("\(feature.statusLabel)（Released）", LunaGitMetroLaneKind.released.toneHex)
         }
-        return ("已上线", "#34C759")
+        return ("已上线（Released）", LunaGitMetroLaneKind.released.toneHex)
     }
 
     private static func formatDevelopingFeatureCapsule(_ feature: LunaFeatureOverviewItem)
         -> (label: String, toneHex: String)
     {
+        if let activeBranch = feature.gitBranches.first(where: { $0.mergeState == "developing" }) ?? feature.gitBranches
+            .first,
+           let shortRef = LunaGitMetroPresentation.compactBranchRef(activeBranch.branchName)
+        {
+            return ("正在施工（\(shortRef)）", LunaGitMetroLaneKind.developing.toneHex)
+        }
         let devCount = max(
             feature.branchSummary.developing,
             feature.gitBranches.filter { $0.mergeState == "developing" }.count
         )
         if devCount > 0 {
-            return ("\(devCount) 个分支开发中", "#007AFF")
+            return ("\(devCount) 条正在施工（In Progress）", LunaGitMetroLaneKind.developing.toneHex)
         }
         let trimmed = feature.statusLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (trimmed.isEmpty ? "开发中" : trimmed, "#007AFF")
+        return (
+            trimmed.isEmpty ? "正在施工（In Progress）" : "\(trimmed)（In Progress）",
+            LunaGitMetroLaneKind.developing.toneHex
+        )
     }
 
     static func mapFeatureStatus(_ feature: LunaFeatureOverviewItem) -> LunaMindmapNodeStatus {
@@ -199,7 +218,7 @@ extension LunaTaskMindmapBuilder {
         now: Date,
         calendar: Calendar
     ) -> [LunaMindmapTaskNode] {
-        project.features.compactMap { feature -> LunaMindmapTaskNode? in
+        let nodes = project.features.compactMap { feature -> LunaMindmapTaskNode? in
             let node = buildFeatureTaskNode(
                 feature: feature,
                 project: project,
@@ -209,6 +228,7 @@ extension LunaTaskMindmapBuilder {
             )
             return (onlyBlocked && !node.status.isBlockedGroup) ? nil : node
         }
+        return LunaGitMetroPresentation.sortedByMetroPriority(nodes)
     }
 
     private static func buildSingleProjectOverviewBranch(

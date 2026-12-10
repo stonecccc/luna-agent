@@ -61,23 +61,21 @@ struct LunaMindmapMainlineTreeCard: View {
 
     @ViewBuilder
     private func headerRow(mainline: LunaProjectMainline?) -> some View {
-        let branchName = mainline?.branchName ?? "main"
-        let hasConflict = mainline?.hasConflict ?? false
-        let statusLabel = mainline?.plainStatusLabel ?? "主线稳定"
+        let presentation = LunaGitMetroPresentation.mainlinePresentation(for: mainline)
 
         HStack(alignment: .center, spacing: 6) {
             HStack(spacing: 4) {
-                Image(systemName: hasConflict ? "exclamationmark.triangle.fill" : "checkmark.shield.fill")
-                    .font(.system(size: 11, weight: .semibold))
+                Image(systemName: presentation.hasConflict ? "exclamationmark.triangle.fill" : "checkmark.seal.fill")
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(accentColor)
-                Text("主线 \(branchName)")
+                Text(presentation.bilingualTitle)
                     .font(.system(size: 13.5, weight: .bold))
                     .foregroundStyle(LunaColors.primaryText)
                     .lineLimit(1)
             }
 
-            if let build = mainline?.latestReleaseBuild, !build.isEmpty {
-                Text("Build \(build)")
+            if let buildBadge = presentation.buildBadge {
+                Text(buildBadge)
                     .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
                     .foregroundStyle(LunaColors.secondaryText)
                     .padding(.horizontal, 6.5)
@@ -102,8 +100,8 @@ struct LunaMindmapMainlineTreeCard: View {
                 Circle()
                     .fill(accentColor)
                     .frame(width: 6, height: 6)
-                Text(statusLabel)
-                    .font(.system(size: 11, weight: .semibold))
+                Text(presentation.bilingualStatusLabel)
+                    .font(.system(size: 10.5, weight: .semibold))
                     .lineLimit(1)
             }
             .foregroundStyle(accentColor)
@@ -413,18 +411,20 @@ struct LunaMindmapMainlineStrip: View {
     }
 
     private func stripTopRow(tone: Color, unreleasedText: String?) -> some View {
-        HStack(alignment: .center, spacing: 6) {
+        let presentation = LunaGitMetroPresentation.mainlinePresentation(for: mainline)
+        return HStack(alignment: .center, spacing: 6) {
             HStack(spacing: 4) {
-                Image(systemName: mainline.hasConflict ? "exclamationmark.triangle.fill" : "checkmark.shield.fill")
+                Image(systemName: presentation.hasConflict ? "exclamationmark.triangle.fill" : "checkmark.seal.fill")
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(tone)
-                Text("主线 \(mainline.branchName)").font(.system(size: 11.5, weight: .bold))
+                Text(presentation.bilingualTitle).font(.system(size: 11.5, weight: .bold))
                     .foregroundStyle(LunaColors.primaryText)
+                    .lineLimit(1)
             }
             .padding(.horizontal, 7).padding(.vertical, 2.5).background(LunaColors.cardBackground, in: Capsule())
 
-            if let build = mainline.latestReleaseBuild, !build.isEmpty {
-                Text("Build \(build)").font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+            if let buildBadge = presentation.buildBadge {
+                Text(buildBadge).font(.system(size: 10.5, weight: .semibold).monospacedDigit())
                     .foregroundStyle(LunaColors.secondaryText).lineLimit(1)
             }
             if let unreleasedText, !unreleasedText.isEmpty {
@@ -435,7 +435,7 @@ struct LunaMindmapMainlineStrip: View {
             Spacer(minLength: 4)
             HStack(spacing: 4) {
                 Circle().fill(tone).frame(width: 5.5, height: 5.5)
-                Text(mainline.plainStatusLabel).font(.system(size: 10.5, weight: .semibold)).lineLimit(1)
+                Text(presentation.bilingualStatusLabel).font(.system(size: 10.5, weight: .semibold)).lineLimit(1)
             }
             .foregroundStyle(tone).padding(.horizontal, 7).padding(.vertical, 2).background(
                 tone.opacity(0.13),
