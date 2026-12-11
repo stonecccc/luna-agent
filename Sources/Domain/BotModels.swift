@@ -310,11 +310,8 @@ public struct LunaMausBot: Identifiable, Codable, Hashable {
     public var sortedTasks: [LunaMausTask] {
         (tasks ?? []).sorted { ($0.updatedAt ?? $0.createdAt ?? 0) > ($1.updatedAt ?? $1.createdAt ?? 0) }
     }
-    public var isBusy: Bool {
-        busy == true
-            || LunaMausTask.isWorkingActivity(activity)
-            || (tasks ?? []).contains(where: \.isTaskWorking)
-    }
+    public var isMainThreadBusy: Bool { busy == true || LunaMausTask.isWorkingActivity(activity) }
+    public var isBusy: Bool { isMainThreadBusy || (tasks ?? []).contains(where: \.isTaskWorking) }
     public var isWorking: Bool { isBusy }
     public var subtitleText: String {
         for raw in [title, description] {

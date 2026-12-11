@@ -414,12 +414,12 @@ extension LunaMausBotStore {
         return totalAdded
     }
 
-    public func loadJob(threadId: String) async {
-        guard !threadId.isEmpty, isConfigured else { return }
+    public func loadJob(threadId: String, bypassETagCache: Bool = false) async {
+        guard !threadId.isEmpty, isConfigured else { return }; let reqStartedAt = Date()
         do {
-            let res = try await APIClient.shared.getDataWithCache(baseURL: baseURL, token: resolvedToken, path: "/api/threads/\(threadId)/job", timeout: 12, coalesce: true)
-            if res.notModified && _jobByThread[threadId] != nil { return }
-            if let snap = await Task.detached(priority: .userInitiated, operation: { try? APIClient.decoder.decode(LunaMausJobSnapshot.self, from: res.data) }).value { setThreadJob(snap, for: threadId) }
+            let res = try await APIClient.shared.getDataWithCache(baseURL: baseURL, token: resolvedToken, path: "/api/threads/\(threadId)/job", timeout: 12, coalesce: !bypassETagCache, useETagCache: !bypassETagCache)
+            if res.notModified, let cached = _jobByThread[threadId] { setThreadJob(cached, for: threadId, fetchedAt: reqStartedAt); return }
+            if let snap = await Task.detached(priority: .userInitiated, operation: { try? APIClient.decoder.decode(LunaMausJobSnapshot.self, from: res.data) }).value { setThreadJob(snap, for: threadId, fetchedAt: reqStartedAt) }
         } catch { LunaLog.cache.debug("refreshThreadJob ignored error: \(error.localizedDescription, privacy: .public)") }
     }
 

@@ -1,4 +1,4 @@
-import Foundation
+import Foundation; import LunaConnectKit
 import Observation
 import OSLog
 import SwiftUI
@@ -511,11 +511,11 @@ public final class LunaMausBotStore {
             )
         }
     }
-    func setThreadJob(_ job: LunaMausJobSnapshot, for threadId: String) {
-        let prev = _jobByThread[threadId]
-        let prevLive = threadStates[threadId]?.liveActivity
+    func setThreadJob(_ job: LunaMausJobSnapshot, for threadId: String, fetchedAt: Date = Date()) {
+        let prev = _jobByThread[threadId], prevLive = threadStates[threadId]?.liveActivity
         let changed = (prev?.isActive == true) != job.isActive || (prev?.isAwaitingUserConfirmation == true) != job.isAwaitingUserConfirmation
-        _jobByThread[threadId] = job; threadStates[threadId]?.setJob(job)
+        if LunaThreadBusyPolicy.shouldSealStreamBubbleOnIdleJob(jobIsActive: job.isActive, isSending: _sendingThreadIds.contains(threadId), hasActiveStreamBubble: threadStates[threadId]?.activeStreamBubble.isActive == true, streamLastUpdatedAtMs: threadStates[threadId]?.activeStreamBubble.lastUpdatedAtMs ?? 0, jobFetchedAtMs: fetchedAt.timeIntervalSince1970 * 1000.0) { sealActiveStreamBubbles(for: threadId) }
+        _jobByThread[threadId] = job; threadStates[threadId]?.setJob(job, fetchedAt: fetchedAt)
         if changed { invalidateBoardCache() }
         reconcileTrackedTasksAndNotify()
         if prevLive != nil, threadStates[threadId]?.liveActivity == nil {

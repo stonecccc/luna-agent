@@ -1,5 +1,5 @@
 #if os(macOS)
-    import SwiftUI
+    import LunaConnectKit; import SwiftUI
     import UniformTypeIdentifiers
 
     // MARK: - ChatGPT Mac 级纯净对话画布（720pt 黄金列宽 + 零外框欢迎舞台 + 底部羽化渐隐 + 悬浮玻璃输入舱）
@@ -118,7 +118,7 @@
         }
 
         private var isThreadBusy: Bool {
-            threadState.job?.isActive == true || (currentThreadId == bot.activeThreadId && bot.isBusy)
+            LunaThreadBusyPolicy.resolveIsThreadBusy(hasJobSnapshot: threadState.job != nil, jobIsActive: threadState.job?.isActive == true, isMainThread: currentThreadId == bot.activeThreadId, botMainThreadBusy: bot.isMainThreadBusy)
         }
 
         private var contextDisplayState: LunaContextDisplayState {
@@ -298,7 +298,7 @@
                     }
 
                     MacFloatingComposerDock(
-                        placeholder: isThreadBusy ? "\(botDisplayName)正在忙，随时可以继续打字排队追问…" : "给 \(botDisplayName) 发消息…",
+                        placeholder: isThreadBusy ? (isPrimaryBot ? "\(botDisplayName)正在忙，随时可直接发送新消息…" : "\(botDisplayName)正在忙，随时可以继续打字排队追问…") : "给 \(botDisplayName) 发消息…",
                         isBusy: isThreadBusy,
                         isSending: threadState.isSending,
                         focusRequestToken: composerFocusToken,
@@ -306,13 +306,13 @@
                         textInjection: composerTextInjection,
                         draftReplacement: composerDraftReplacement,
                         externalDrop: externalDrop,
-                        queuedFollowUps: queuedFollowUpsByThread[currentThreadId] ?? [],
+                        queuedFollowUps: isPrimaryBot ? [] : (queuedFollowUpsByThread[currentThreadId] ?? []),
                         onRemoveQueuedItem: { item in
                             removeQueuedFollowUp(item, in: currentThreadId)
                         },
-                        onQueueFollowUp: { text, images, files in
+                        onQueueFollowUp: LunaThreadBusyPolicy.shouldQueueFollowUpLocally(isPrimaryBot: isPrimaryBot, isThreadBusy: isThreadBusy) ? { text, images, files in
                             enqueueFollowUp(text: text, images: images, files: files, in: currentThreadId)
-                        },
+                        } : nil,
                         onDraftTextChanged: { newText in
                             handleDraftTextChanged(newText)
                         },
