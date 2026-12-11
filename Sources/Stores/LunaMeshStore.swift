@@ -47,6 +47,8 @@ struct LunaMeshProbeResult: Sendable {
     let state: LunaMeshNodeRuntimeState
     let discoveredEndpoints: [LunaMeshNodeEndpoint]?
     let discoveredFingerprint: String?
+    let discoveredNodeName: String?
+    let discoveredPlatform: String?
 }
 
 /// 多节点对等互联总管家（对齐 OpenMausBot `allPlaces` 多地共管 + Apple 原生 iCloud KVS/Keychain 同步 + 三套独立链路）。
@@ -211,15 +213,8 @@ public final class LunaMeshStore {
             client: client,
             previousBots: previousBots
         )
-        nodeStates[result.nodeId] = result.state
-        if let endpoints = result.discoveredEndpoints, !endpoints.isEmpty,
-           updateNodeEndpointsInConfig(
-               nodeId: result.nodeId,
-               endpoints: endpoints,
-               certFingerprint: result.discoveredFingerprint
-           )
-        {
-            _ = AppConfigStore.shared.save(message: "已更新节点链路")
+        if applyProbeResult(result) {
+            _ = AppConfigStore.shared.save(message: "已更新节点链路与名称")
             pushNodesToICloud()
         }
     }
@@ -334,11 +329,12 @@ public final class LunaMeshStore {
 
     private func applyProbeResult(_ result: LunaMeshProbeResult) -> Bool {
         nodeStates[result.nodeId] = result.state
-        guard let endpoints = result.discoveredEndpoints, !endpoints.isEmpty else { return false }
         return updateNodeEndpointsInConfig(
             nodeId: result.nodeId,
-            endpoints: endpoints,
-            certFingerprint: result.discoveredFingerprint
+            endpoints: result.discoveredEndpoints ?? [],
+            certFingerprint: result.discoveredFingerprint,
+            discoveredNodeName: result.discoveredNodeName,
+            discoveredPlatform: result.discoveredPlatform
         )
     }
 

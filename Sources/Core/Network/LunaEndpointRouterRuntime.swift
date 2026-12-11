@@ -1623,9 +1623,9 @@ public final class LunaEndpointRouter {
 
             var envId: String? = apiCfg.serverEnvironmentId.isEmpty ? nil : apiCfg.serverEnvironmentId
             let serverId: String? = apiCfg.directConnectServerId.isEmpty ? nil : apiCfg.directConnectServerId
-            var hostName = "My Mac"
+            var hostName = URL(string: base)?.host ?? "远程主机"
             #if os(macOS)
-            if let localized = Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines), !localized.isEmpty {
+            if LunaAPIConfig.isLoopbackURL(base), let localized = Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines), !localized.isEmpty {
                 hostName = localized
             }
             #endif

@@ -67,7 +67,7 @@ public struct LunaTeamAssistantsEntryCard: View {
                                                 .padding(.horizontal, 5).padding(.vertical, 1)
                                                 .background(LunaColors.accentSoft, in: Capsule())
                                         }
-                                        if snap.isMultiNode {
+                                        if !item.nodeDisplayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                             LunaDeviceTagPill(
                                                 deviceName: item.nodeDisplayName,
                                                 deviceSymbol: LunaMeshNodeBotGroup.inferDeviceSymbol(
@@ -197,7 +197,7 @@ public struct LunaTeamAssistantsView: View {
                                 .foregroundStyle(LunaColors.secondaryText)
                         } else {
                             ForEach(group.items) { item in
-                                assistantRow(item, showDeviceTag: snap.isMultiNode && selectedNodeIdFilter == nil)
+                                assistantRow(item, showDeviceTag: !item.nodeDisplayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             }
                         }
                     } header: {

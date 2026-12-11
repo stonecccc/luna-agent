@@ -1,5 +1,4 @@
-import Darwin
-import Foundation
+import Darwin; import Foundation; import LunaConnectKit
 import Network
 import Observation
 
@@ -315,24 +314,15 @@ public final class LunaICloudMeshCoordinator {
             return Self.stableNodeId(serverEnvironmentId: "", directConnectServerId: "", primaryURL: rawBase)
         }()
 
-        let defaultDisplayName: String = {
-            #if os(macOS)
-            if let name = Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
-                return name
-            }
-            return "我的 Mac 主机"
-            #else
-            return configStore.config.profileName.isEmpty ? "我的主控主机" : configStore.config.profileName
-            #endif
-        }()
-
-        let platform: String = {
-            #if os(macOS)
-            return LunaAPIConfig.isLoopbackURL(rawBase) ? "macos" : "server"
-            #else
-            return "server"
-            #endif
-        }()
+        let isLoopback = LunaAPIConfig.isLoopbackURL(rawBase)
+        let existingName = (syncedNodes.first(where: { $0.nodeId == nodeId })?.displayName) ?? configStore.config.mesh.nodes.first(where: { $0.nodeId == nodeId })?.displayName
+        #if os(macOS)
+        let localClientHost = Host.current().localizedName
+        #else
+        let localClientHost: String? = nil
+        #endif
+        let defaultDisplayName = LunaMeshNodeIdentityPolicy.resolveNodeDisplayNameForRegistration(isLoopback: isLoopback, serverReportedName: nil, existingDisplayName: existingName, localClientHostName: localClientHost, remoteHostFromURL: parsedURL?.host)
+        let platform = isLoopback ? "macos" : ((syncedNodes.first(where: { $0.nodeId == nodeId })?.platform) ?? "server")
 
         var endpoints: [LunaMeshNodeEndpoint] = api.mausBotEndpoints.compactMap { ep in
             let clean = APIClient.trimBaseURL(ep.url)
@@ -352,7 +342,7 @@ public final class LunaICloudMeshCoordinator {
         // Mac 端自动采集最新局域网 IPv4 + 全局单播动态 IPv6，写回用户自己的 iCloud 私有库
         let collected = LunaLocalNetworkAddressCollector.collectCurrentAddresses()
         detectedGlobalIPv6 = collected.globalIPv6.first
-        let isLocalHost = LunaAPIConfig.isLoopbackURL(rawBase) || platform == "macos"
+        let isLocalHost = isLoopback
         if isLocalHost && (!collected.lanIPv4.isEmpty || !collected.globalIPv6.isEmpty) {
             endpoints = LunaLocalNetworkAddressCollector.mergeDynamicEndpoints(
                 existing: endpoints,

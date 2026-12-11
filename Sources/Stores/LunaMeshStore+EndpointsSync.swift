@@ -183,7 +183,9 @@ extension LunaMeshStore {
                 isAuthError: isAuthError
             ),
             discoveredEndpoints: nil,
-            discoveredFingerprint: nil
+            discoveredFingerprint: nil,
+            discoveredNodeName: nil,
+            discoveredPlatform: nil
         )
     }
 
@@ -217,16 +219,23 @@ extension LunaMeshStore {
             let latencyMs = max(1, Int(Date().timeIntervalSince(start) * 1000))
             let bots = (try? APIClient.decoder.decode(MausBotsEnvelope.self, from: res.data))?.bots ?? []
             let caps = await fetchCapabilitiesDelta(baseURL: bestURL, token: token, fallbackFP: node.certFingerprint)
+            let effectiveName = LunaMeshNodeIdentityPolicy.reconciledDisplayNameFromCapabilities(
+                currentDisplayName: node.displayName,
+                capabilitiesNodeName: caps.nodeName
+            ) ?? node.displayName
+            let effectivePlatform = caps.platform ?? node.platform
             return LunaMeshProbeResult(
                 nodeId: node.nodeId,
                 state: LunaMeshNodeRuntimeState(
-                    nodeId: node.nodeId, displayName: node.displayName, platform: node.platform,
+                    nodeId: node.nodeId, displayName: effectiveName, platform: effectivePlatform,
                     isPrimary: node.isPrimary, isOnline: true, isRefreshing: false,
                     activeEndpointURL: bestURL, activeRouteKind: routeKind, latencyMs: latencyMs,
                     bots: bots, lastSyncedAt: Date(), lastError: nil, isAuthError: false
                 ),
                 discoveredEndpoints: caps.endpoints,
-                discoveredFingerprint: caps.fingerprint
+                discoveredFingerprint: caps.fingerprint,
+                discoveredNodeName: caps.nodeName,
+                discoveredPlatform: caps.platform
             )
         } catch let APIClient.ClientError.httpStatus(code, _) where code == 401 || code == 403 {
             return makeOfflineProbeResult(
@@ -260,17 +269,18 @@ extension LunaMeshStore {
         baseURL: String,
         token: String,
         fallbackFP: String
-    ) async -> (endpoints: [LunaMeshNodeEndpoint]?, fingerprint: String?) {
+    ) async -> (endpoints: [LunaMeshNodeEndpoint]?, fingerprint: String?, nodeName: String?, platform: String?) {
         guard let capRes = try? await APIClient.shared.getDataWithCache(
             baseURL: baseURL, token: token, path: "/api/capabilities",
             timeout: 6, coalesce: false, useETagCache: false
         ), let obj = try? JSONSerialization.jsonObject(with: capRes.data) as? [String: Any] else {
-            return (nil, nil)
+            return (nil, nil, nil, nil)
         }
         let fp = (obj["certFingerprint"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let latestFP = (fp?.isEmpty == false) ? fp : nil
         let parsed = parseEndpoints(from: obj, fallbackFingerprint: latestFP ?? fallbackFP)
-        return (parsed.isEmpty ? nil : parsed, latestFP)
+        let identity = LunaMeshNodeIdentityPolicy.extractCapabilitiesIdentity(from: obj)
+        return (parsed.isEmpty ? nil : parsed, latestFP, identity.nodeName, identity.platform)
     }
 
     static func parseEndpoints(from obj: [String: Any], fallbackFingerprint: String) -> [LunaMeshNodeEndpoint] {
@@ -306,19 +316,32 @@ extension LunaMeshStore {
     func updateNodeEndpointsInConfig(
         nodeId: String,
         endpoints: [LunaMeshNodeEndpoint],
-        certFingerprint: String?
+        certFingerprint: String?,
+        discoveredNodeName: String? = nil,
+        discoveredPlatform: String? = nil
     ) -> Bool {
         guard let idx = AppConfigStore.shared.config.mesh.nodes.firstIndex(where: { $0.nodeId == nodeId }) else {
             return false
         }
         var node = AppConfigStore.shared.config.mesh.nodes[idx]
         var changed = false
-        if node.endpoints != endpoints {
+        if !endpoints.isEmpty, node.endpoints != endpoints {
             node.endpoints = endpoints
             changed = true
         }
         if let fp = certFingerprint, !fp.isEmpty, node.certFingerprint != fp {
             node.certFingerprint = fp
+            changed = true
+        }
+        if let healedName = LunaMeshNodeIdentityPolicy.reconciledDisplayNameFromCapabilities(
+            currentDisplayName: node.displayName,
+            capabilitiesNodeName: discoveredNodeName
+        ) {
+            node.displayName = healedName
+            changed = true
+        }
+        if let p = discoveredPlatform, !p.isEmpty, node.platform != p {
+            node.platform = p
             changed = true
         }
         if changed {

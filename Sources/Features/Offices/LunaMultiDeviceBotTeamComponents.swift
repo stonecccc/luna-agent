@@ -1,3 +1,4 @@
+import LunaConnectKit
 import SwiftUI
 
 // MARK: - 多设备助理团队共用原生组件（iOS / iPadOS / macOS 共用，遵循 Apple PM UX v2）
@@ -146,7 +147,7 @@ struct LunaDeviceTagPill: View {
                 .frame(width: 5.5, height: 5.5)
             Image(systemName: deviceSymbol)
                 .font(.system(size: 9.5, weight: .semibold))
-            Text(deviceName)
+            Text(LunaMeshNodeIdentityPolicy.formattedDeviceTag(deviceName))
                 .font(.caption2.weight(.medium))
                 .lineLimit(1)
         }
