@@ -303,9 +303,7 @@ public struct LunaMeshConfig: Codable, Hashable, Sendable {
         } else {
             nodes.append(node)
         }
-        if activeNodeId == nil {
-            activeNodeId = primaryNode?.nodeId ?? node.nodeId
-        }
+        normalize()
     }
 
     public mutating func removeNode(nodeId: String) {
@@ -317,8 +315,11 @@ public struct LunaMeshConfig: Codable, Hashable, Sendable {
 
     public mutating func normalize() {
         networkId = networkId.trimmingCharacters(in: .whitespacesAndNewlines)
-        var seen: Set<String> = []
-        nodes = nodes.filter { !$0.nodeId.isEmpty && seen.insert($0.nodeId).inserted }
+        let dedup = LunaMeshNodeDeduplicator.deduplicateAndMerge(nodes, activeNodeId: activeNodeId)
+        nodes = dedup.nodes
+        if let remapped = dedup.remappedActiveNodeId {
+            activeNodeId = remapped
+        }
         if !nodes.isEmpty && !nodes.contains(where: \.isPrimary) {
             nodes[0].isPrimary = true
         }

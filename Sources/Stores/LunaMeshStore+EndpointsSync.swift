@@ -185,7 +185,9 @@ extension LunaMeshStore {
             discoveredEndpoints: nil,
             discoveredFingerprint: nil,
             discoveredNodeName: nil,
-            discoveredPlatform: nil
+            discoveredPlatform: nil,
+            discoveredServerId: nil,
+            discoveredPeerNodes: []
         )
     }
 
@@ -235,7 +237,9 @@ extension LunaMeshStore {
                 discoveredEndpoints: caps.endpoints,
                 discoveredFingerprint: caps.fingerprint,
                 discoveredNodeName: caps.nodeName,
-                discoveredPlatform: caps.platform
+                discoveredPlatform: caps.platform,
+                discoveredServerId: caps.serverId,
+                discoveredPeerNodes: caps.peerNodes
             )
         } catch let APIClient.ClientError.httpStatus(code, _) where code == 401 || code == 403 {
             return makeOfflineProbeResult(
@@ -269,18 +273,29 @@ extension LunaMeshStore {
         baseURL: String,
         token: String,
         fallbackFP: String
-    ) async -> (endpoints: [LunaMeshNodeEndpoint]?, fingerprint: String?, nodeName: String?, platform: String?) {
+    ) async -> (
+        endpoints: [LunaMeshNodeEndpoint]?,
+        fingerprint: String?,
+        nodeName: String?,
+        platform: String?,
+        serverId: String?,
+        peerNodes: [LunaMeshNodeProfile]
+    ) {
         guard let capRes = try? await APIClient.shared.getDataWithCache(
             baseURL: baseURL, token: token, path: "/api/capabilities",
             timeout: 6, coalesce: false, useETagCache: false
         ), let obj = try? JSONSerialization.jsonObject(with: capRes.data) as? [String: Any] else {
-            return (nil, nil, nil, nil)
+            return (nil, nil, nil, nil, nil, [])
         }
         let fp = (obj["certFingerprint"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let latestFP = (fp?.isEmpty == false) ? fp : nil
         let parsed = parseEndpoints(from: obj, fallbackFingerprint: latestFP ?? fallbackFP)
         let identity = LunaMeshNodeIdentityPolicy.extractCapabilitiesIdentity(from: obj)
-        return (parsed.isEmpty ? nil : parsed, latestFP, identity.nodeName, identity.platform)
+        let rawServerId = ((obj["serverId"] as? String) ?? (obj["environmentId"] as? String) ?? (obj["envId"] as? String))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let serverId = (rawServerId?.isEmpty == false) ? rawServerId : nil
+        let peerNodes = LunaMeshNodeDeduplicator.extractCapabilitiesPeerNodes(from: obj)
+        return (parsed.isEmpty ? nil : parsed, latestFP, identity.nodeName, identity.platform, serverId, peerNodes)
     }
 
     static func parseEndpoints(from obj: [String: Any], fallbackFingerprint: String) -> [LunaMeshNodeEndpoint] {
@@ -318,7 +333,9 @@ extension LunaMeshStore {
         endpoints: [LunaMeshNodeEndpoint],
         certFingerprint: String?,
         discoveredNodeName: String? = nil,
-        discoveredPlatform: String? = nil
+        discoveredPlatform: String? = nil,
+        discoveredServerId: String? = nil,
+        discoveredPeerNodes: [LunaMeshNodeProfile] = []
     ) -> Bool {
         guard let idx = AppConfigStore.shared.config.mesh.nodes.firstIndex(where: { $0.nodeId == nodeId }) else {
             return false
@@ -344,12 +361,68 @@ extension LunaMeshStore {
             node.platform = p
             changed = true
         }
+        if let sid = discoveredServerId, !sid.isEmpty, node.serverEnvironmentId != sid {
+            node.serverEnvironmentId = sid
+            changed = true
+        }
         if changed {
             node.lastSeenAt = Date()
             AppConfigStore.shared.config.mesh.nodes[idx] = node
+        }
+        for peer in discoveredPeerNodes {
+            let exists = AppConfigStore.shared.config.mesh.nodes.contains {
+                LunaMeshNodeDeduplicator.representsSamePhysicalHost($0, peer)
+            }
+            if !exists {
+                AppConfigStore.shared.config.mesh.upsertNode(peer)
+                changed = true
+            }
+        }
+        let dedup = LunaMeshNodeDeduplicator.deduplicateAndMerge(
+            AppConfigStore.shared.config.mesh.nodes,
+            activeNodeId: AppConfigStore.shared.config.mesh.activeNodeId
+        )
+        if !dedup.mergedNodeIdMap.isEmpty {
+            applyDeduplicationCleanup(dedup)
+            changed = true
+        }
+        if changed {
             LunaEndpointRouter.shared.syncTLSPinsFromConfig()
         }
         return changed
+    }
+
+    /// 执行重复节点折叠清理：迁移旧重复 nodeId 的 Keychain Token 到规范 nodeId、移除旧运行态与连接池并重映射活跃节点。
+    func applyDeduplicationCleanup(_ dedup: LunaMeshNodeDedupResult) {
+        for (droppedId, canonicalId) in dedup.mergedNodeIdMap {
+            if LunaKeychain.loadNodeToken(nodeId: canonicalId, fallbackToLegacy: false) == nil,
+               let oldToken = LunaKeychain.loadNodeToken(nodeId: droppedId, fallbackToLegacy: false),
+               !oldToken.isEmpty {
+                LunaKeychain.saveNodeToken(oldToken, nodeId: canonicalId)
+            }
+            if nodeStates[canonicalId] == nil, let oldState = nodeStates[droppedId] {
+                nodeStates[canonicalId] = LunaMeshNodeRuntimeState(
+                    nodeId: canonicalId, displayName: oldState.displayName, platform: oldState.platform,
+                    isPrimary: oldState.isPrimary, isOnline: oldState.isOnline, isRefreshing: oldState.isRefreshing,
+                    activeEndpointURL: oldState.activeEndpointURL, activeRouteKind: oldState.activeRouteKind,
+                    latencyMs: oldState.latencyMs, bots: oldState.bots, lastSyncedAt: oldState.lastSyncedAt,
+                    lastError: oldState.lastError, isAuthError: oldState.isAuthError
+                )
+            }
+            nodeStates.removeValue(forKey: droppedId)
+            clientsByNodeId.removeValue(forKey: droppedId)
+            if activeNodeId == droppedId {
+                activeNodeId = canonicalId
+            }
+        }
+        AppConfigStore.shared.config.mesh.nodes = dedup.nodes
+        if let remapped = dedup.remappedActiveNodeId {
+            AppConfigStore.shared.config.mesh.activeNodeId = remapped
+            if activeNodeId.isEmpty || dedup.mergedNodeIdMap[activeNodeId] != nil {
+                activeNodeId = remapped
+            }
+        }
+        _ = AppConfigStore.shared.save(message: "已自动合并重复设备节点")
     }
 
     // MARK: - Apple 原生 iCloud KVS 节点目录同步（严格零密钥，按 nodeId 并集合并）
@@ -374,33 +447,26 @@ extension LunaMeshStore {
               let remote = try? JSONDecoder().decode(LunaMeshICloudDirectoryPayload.self, from: data),
               !remote.nodes.isEmpty else { return }
 
-        var changed = false
-        for remoteNode in remote.nodes {
-            guard !remoteNode.nodeId.isEmpty else { continue }
-            if let idx = AppConfigStore.shared.config.mesh.nodes.firstIndex(where: { $0.nodeId == remoteNode.nodeId }) {
-                let local = AppConfigStore.shared.config.mesh.nodes[idx]
-                let remoteSeen = remoteNode.lastSeenAt ?? .distantPast
-                let localSeen = local.lastSeenAt ?? .distantPast
-                if remoteSeen > localSeen,
-                   local.endpoints != remoteNode.endpoints || local.displayName != remoteNode.displayName
-                {
-                    var merged = remoteNode
-                    merged.isPrimary = local.isPrimary
-                    merged.isLocalHost = local.isLocalHost
-                    AppConfigStore.shared.config.mesh.nodes[idx] = merged
-                    changed = true
-                }
-            } else {
-                var added = remoteNode
-                added.isPrimary = false
-                added.isLocalHost = false
-                AppConfigStore.shared.config.mesh.upsertNode(added)
-                changed = true
-            }
+        var combined = AppConfigStore.shared.config.mesh.nodes
+        let beforeSnapshot = combined
+        for remoteNode in remote.nodes where !remoteNode.nodeId.isEmpty {
+            var incoming = remoteNode
+            incoming.isPrimary = false
+            incoming.isLocalHost = false
+            combined.append(incoming)
         }
+        let dedup = LunaMeshNodeDeduplicator.deduplicateAndMerge(
+            combined,
+            activeNodeId: AppConfigStore.shared.config.mesh.activeNodeId
+        )
+        let changed = dedup.nodes != beforeSnapshot || !dedup.mergedNodeIdMap.isEmpty
         if changed {
-            _ = AppConfigStore.shared.save(message: "已从 iCloud 同步多设备节点目录")
+            applyDeduplicationCleanup(dedup)
             LunaEndpointRouter.shared.syncTLSPinsFromConfig()
+            // 若云端目录本身存在历史重复节点，回写干净去重后的目录同步至全部设备
+            if remote.nodes.count > dedup.nodes.count {
+                pushNodesToICloud()
+            }
         }
     }
 }

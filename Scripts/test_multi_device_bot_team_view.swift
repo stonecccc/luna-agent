@@ -9,9 +9,11 @@ import Foundation
 
 let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
 let aggregatorPath = root.appendingPathComponent("Sources/Stores/LunaMeshBotTeamAggregator.swift").path
+let dedupPath = root.appendingPathComponent("Packages/LunaCore/Sources/LunaConnectKit/LunaMeshNodeDeduplicator.swift").path
+let identityPath = root.appendingPathComponent("Packages/LunaCore/Sources/LunaConnectKit/LunaMeshNodeIdentityPolicy.swift").path
 let meshModelsPath = root.appendingPathComponent("Packages/LunaCore/Sources/LunaConnectKit/LunaMeshModels.swift").path
 let secureURLPath = root.appendingPathComponent("Packages/LunaCore/Sources/LunaConnectKit/LunaSecureURLPolicy.swift").path
-let transportPath = root.appendingPathComponent("Packages/LunaCore/Sources/LunaConnectKit/LunaNetworkTransport.swift").path
+let endpointCorePath = root.appendingPathComponent("Packages/LunaCore/Sources/LunaConnectKit/LunaEndpointRouterCore.swift").path
 
 let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("luna-bot-team-test-\(UUID().uuidString)")
 try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
@@ -57,12 +59,40 @@ public struct LunaMeshNodeRuntimeState: Equatable, Identifiable, Sendable {
     public var routeSymbolName: String { isOnline ? "bolt.fill" : "wifi.slash" }
 }
 
+public struct LunaMeshNodeEndpoint: Equatable, Hashable, Sendable {
+    public var kindRaw: String
+    public var url: String
+    public var priority: Int
+    public var certFingerprint: String?
+    public init(kindRaw: String, url: String, priority: Int, certFingerprint: String? = nil) {
+        self.kindRaw = kindRaw; self.url = url; self.priority = priority; self.certFingerprint = certFingerprint
+    }
+}
+
+public enum LunaSPKIFingerprintVerifier {
+    public static func normalizedValidFingerprint(_ raw: String?) -> String? {
+        let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        return s.count == 64 ? s : nil
+    }
+}
+
 public struct LunaMeshNodeProfile: Equatable, Sendable {
-    public let nodeId: String
-    public let displayName: String
-    public let platform: String
-    public let isPrimary: Bool
-    public let isEnabled: Bool
+    public var nodeId: String
+    public var displayName: String
+    public var platform: String
+    public var isLocalHost: Bool = false
+    public var isPrimary: Bool
+    public var serverEnvironmentId: String = ""
+    public var certFingerprint: String = ""
+    public var endpoints: [LunaMeshNodeEndpoint] = []
+    public var relayNodePath: String? = nil
+    public var lastSeenAt: Date? = nil
+    public var isEnabled: Bool
+    public static func isLoopbackHost(_ host: String) -> Bool { ["127.0.0.1", "localhost", "::1"].contains(host.lowercased()) }
+    public static func isAllowedEndpointURL(_ raw: String, kindRaw: String) -> Bool {
+        guard let u = URL(string: raw), let h = u.host, !isLoopbackHost(h) else { return false }
+        return u.scheme == "https" || u.scheme == "http"
+    }
 }
 
 var failures = 0
@@ -140,6 +170,30 @@ let snapRemoteOffline = LunaMeshBotTeamAggregator.buildSnapshot(
 expect(snapRemoteOffline.allGroups.first { $0.nodeId == "node-test" }?.items.count == 1, "远端节点普通网络离线保留上次已知 bots")
 expect(snapRemoteOffline.filteredGroups.count == 1 && snapRemoteOffline.filteredGroups[0].nodeId == "node-test", "按设备名搜索精准命中目标设备")
 
+// 4. 3 个重复 Mac mini 节点 + 家庭服务器 + 测试服务器 => 严格去重为 3 组，Mac mini 机器人零重复
+let dupMac1 = LunaMeshNodeProfile(nodeId: "legacy-primary", displayName: "我的电脑", platform: "macos", isLocalHost: false, isPrimary: true, serverEnvironmentId: "env-mac-mini", certFingerprint: "", endpoints: [LunaMeshNodeEndpoint(kindRaw: "public", url: "https://relay.llmrelay.ai/n/ln_macmini9", priority: 40)], relayNodePath: "https://relay.llmrelay.ai/n/ln_macmini9", lastSeenAt: Date(timeIntervalSince1970: 100), isEnabled: true)
+let dupMac2 = LunaMeshNodeProfile(nodeId: "env-mac-mini", displayName: "Mac mini", platform: "macos", isLocalHost: false, isPrimary: false, serverEnvironmentId: "env-mac-mini", certFingerprint: "", endpoints: [LunaMeshNodeEndpoint(kindRaw: "public", url: "https://relay.llmrelay.ai/n/ln_macmini9", priority: 40)], relayNodePath: "https://relay.llmrelay.ai/n/ln_macmini9", lastSeenAt: Date(timeIntervalSince1970: 200), isEnabled: true)
+let dupMac3 = LunaMeshNodeProfile(nodeId: "node-deadbeef1234", displayName: "mbp", platform: "server", isLocalHost: false, isPrimary: false, serverEnvironmentId: "", certFingerprint: "", endpoints: [LunaMeshNodeEndpoint(kindRaw: "public", url: "https://relay.llmrelay.ai/n/ln_macmini9", priority: 40)], relayNodePath: nil, lastSeenAt: Date(timeIntervalSince1970: 150), isEnabled: true)
+let realHome = LunaMeshNodeProfile(nodeId: "srv-home-1", displayName: "家庭服务器", platform: "linux", isLocalHost: false, isPrimary: false, serverEnvironmentId: "env-home-1", certFingerprint: "", endpoints: [LunaMeshNodeEndpoint(kindRaw: "public", url: "https://relay.llmrelay.ai/n/ln_homesrv9", priority: 40)], relayNodePath: "https://relay.llmrelay.ai/n/ln_homesrv9", lastSeenAt: Date(timeIntervalSince1970: 300), isEnabled: true)
+let realTest = LunaMeshNodeProfile(nodeId: "srv-test-1", displayName: "测试服务器", platform: "linux", isLocalHost: false, isPrimary: false, serverEnvironmentId: "env-test-1", certFingerprint: "", endpoints: [LunaMeshNodeEndpoint(kindRaw: "public", url: "https://relay.llmrelay.ai/n/ln_testsrv9", priority: 40)], relayNodePath: "https://relay.llmrelay.ai/n/ln_testsrv9", lastSeenAt: Date(timeIntervalSince1970: 300), isEnabled: true)
+let botC = LunaMausBot(id: "b3", name: "星垣", roleSummary: "家庭", modelDisplayText: "m", chiefOfStaff: false, isWorking: false)
+let snapDedup = LunaMeshBotTeamAggregator.buildSnapshot(
+    nodes: [dupMac1, dupMac2, dupMac3, realHome, realTest],
+    nodeStates: [
+        "env-mac-mini": LunaMeshNodeRuntimeState(nodeId: "env-mac-mini", displayName: "Mac mini", platform: "macos", isPrimary: true, isOnline: true, isRefreshing: false, activeEndpointURL: nil, latencyMs: 8, bots: [botA], lastSyncedAt: nil, lastError: nil, isAuthError: false),
+        "srv-home-1": LunaMeshNodeRuntimeState(nodeId: "srv-home-1", displayName: "家庭服务器", platform: "linux", isPrimary: false, isOnline: true, isRefreshing: false, activeEndpointURL: nil, latencyMs: 12, bots: [botC], lastSyncedAt: nil, lastError: nil, isAuthError: false),
+        "srv-test-1": LunaMeshNodeRuntimeState(nodeId: "srv-test-1", displayName: "测试服务器", platform: "linux", isPrimary: false, isOnline: true, isRefreshing: false, activeEndpointURL: nil, latencyMs: 15, bots: [botB], lastSyncedAt: nil, lastError: nil, isAuthError: false)
+    ],
+    activeNodeId: "legacy-primary",
+    liveActiveBots: [botA],
+    liveActiveConnected: true,
+    liveActiveAuthExpired: false
+)
+expect(snapDedup.allGroups.count == 3, "3 个重复 Mac mini 严格折叠为 1 台，总共 3 台真实设备")
+expect(snapDedup.totalBotCount == 3, "总机器人数为 3（绝不因重复节点变成 5 或 7）")
+expect(snapDedup.allGroups.first(where: { $0.displayName == "Mac mini" })?.isCurrentActive == true, "活跃节点从旧 legacy-primary 自动重映射到规范 env-mac-mini")
+expect(snapDedup.allGroups.first(where: { $0.displayName == "家庭服务器" })?.items.first?.bot.name == "星垣", "家庭服务器机器人精准归属到家庭服务器")
+
 print("总计失败：\\(failures)")
 exit(failures == 0 ? 0 : 1)
 """
@@ -150,7 +204,7 @@ try harnessSource.write(to: mainOut, atomically: true, encoding: .utf8)
 
 let compile = Process()
 compile.executableURL = URL(fileURLWithPath: "/usr/bin/swiftc")
-compile.arguments = [aggOut.path, mainOut.path, "-o", binOut.path]
+compile.arguments = [aggOut.path, dedupPath, identityPath, mainOut.path, "-o", binOut.path]
 try compile.run()
 compile.waitUntilExit()
 guard compile.terminationStatus == 0 else {
