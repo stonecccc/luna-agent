@@ -79,7 +79,7 @@ GENERIC_PATTERNS = [
     ),
     (r"DEVELOPMENT_TEAM\s*=\s*[A-Z0-9]{10}\b", "Hardcoded Apple Developer Team ID"),
     (
-        r"(?<![A-Za-z0-9-])(?!example\.|private\.)[A-Za-z0-9-]+\.llmrelay\.ai\b",
+        r"(?<![A-Za-z0-9-])(?!example\.|private\.|relay\.)[A-Za-z0-9-]+\.llmrelay\.ai\b",
         "Private llmrelay.ai subdomain (*.llmrelay.ai)",
     ),
     (r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----", "Private key material"),

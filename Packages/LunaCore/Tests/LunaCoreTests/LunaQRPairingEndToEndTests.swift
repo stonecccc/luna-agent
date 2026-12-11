@@ -4,15 +4,24 @@ import Testing
 
 struct LunaQRPairingEndToEndTests {
 
-    @Test("默认官方中转解析 llmrelay.ai，私有化部署支持自定义覆盖且自动剥离 /v1")
+    @Test("默认官方中转优先 CN2 GIA relay.llmrelay.ai 并保留 llmrelay.ai 兜底与旧码兼容，私有化支持自定义覆盖")
     func relayConfigResolvesOfficialAndPrivateModes() {
         let official = LunaMeshRelayConfig.resolveRelayBaseURL(
             deploymentModeRaw: "official_relay",
             customRelayBaseURL: ""
         )
-        #expect(official == "https://llmrelay.ai")
-        #expect(LunaMeshRelayConfig.tunnelWebSocketURL(from: official!)?.absoluteString == "wss://llmrelay.ai/luna-mesh/tunnel")
-        #expect(LunaMeshRelayConfig.publicNodeBaseURL(relayBaseURL: official!, nodeId: "ln_abc1234567890") == "https://llmrelay.ai/n/ln_abc1234567890")
+        #expect(official == "https://relay.llmrelay.ai")
+        #expect(LunaMeshRelayConfig.tunnelWebSocketURL(from: official!)?.absoluteString == "wss://relay.llmrelay.ai/luna-mesh/tunnel")
+        #expect(LunaMeshRelayConfig.publicNodeBaseURL(relayBaseURL: official!, nodeId: "ln_abc1234567890") == "https://relay.llmrelay.ai/n/ln_abc1234567890")
+
+        // 官方模式下即使配置里存的是模型中转 https://llmrelay.ai，隧道仍优先走 CN2 GIA relay.llmrelay.ai 并保留 llmrelay.ai 兜底
+        let candidates = LunaMeshRelayConfig.resolveRelayBaseURLCandidates(
+            deploymentModeRaw: "official_relay",
+            customRelayBaseURL: "https://llmrelay.ai"
+        )
+        #expect(candidates == ["https://relay.llmrelay.ai", "https://llmrelay.ai"])
+        #expect(LunaMeshRelayConfig.isOfficialMeshRelayURL("https://relay.llmrelay.ai") == true)
+        #expect(LunaMeshRelayConfig.isOfficialMeshRelayURL("https://llmrelay.ai") == true)
 
         let custom = LunaMeshRelayConfig.resolveRelayBaseURL(
             deploymentModeRaw: "private_deployment",
@@ -216,8 +225,9 @@ struct LunaQRPairingEndToEndTests {
         )
         #expect(publicNodeURL == "\(relayBaseURL)/n/\(nodeId)")
 
-        // Step B: Mac 端生成 V3 配对二维码（包含不可达 LAN + 公网中转，验证 buildV3PairURL 与 parse 完整透传）
-        let httpsSimulatedRelay = "https://llmrelay.ai/n/\(nodeId)"
+        // Step B: Mac 端生成 V3 配对二维码（包含不可达 LAN + 官方 CN2 GIA 公网中转 + 旧域名兼容）
+        let httpsSimulatedRelay = "https://relay.llmrelay.ai/n/\(nodeId)"
+        let legacySimulatedRelay = "https://llmrelay.ai/n/\(nodeId)"
         let qrURL = try #require(
             LunaPairPayloadParser.buildV3PairURL(
                 pairCode: "omb_pair_e2eTestCode123456789012345678901234567",
@@ -229,15 +239,17 @@ struct LunaQRPairingEndToEndTests {
                 endpoints: [
                     LunaPairEndpointSpec(kind: .lan, url: "http://198.51.100.250:8799", priority: 10),
                     LunaPairEndpointSpec(kind: .publicEndpoint, url: httpsSimulatedRelay, priority: 40),
+                    LunaPairEndpointSpec(kind: .publicEndpoint, url: legacySimulatedRelay, priority: 45),
                 ]
             )
         )
 
-        // Step C: iOS 端扫码解析 V3 二维码，验证跨网 5G 跳过 LAN 只留公网中转
+        // Step C: iOS 端扫码解析 V3 二维码，验证同时识别新版 relay.llmrelay.ai 与旧版 llmrelay.ai 端点
         let parsed = try #require(LunaPairPayloadParser.parse(raw: qrURL))
         #expect(parsed.requiresOneTimeRedemption == true)
         #expect(parsed.envId == "env-e2e-clean-user-01")
         #expect(parsed.endpoints.contains(where: { $0.kind == .publicEndpoint && $0.url == httpsSimulatedRelay }))
+        #expect(parsed.endpoints.contains(where: { $0.kind == .publicEndpoint && $0.url == legacySimulatedRelay }))
 
         let liveRelaySpec = LunaPairEndpointSpec(kind: .publicEndpoint, url: "\(relayBaseURL)/n/\(nodeId)", priority: 40)
         let unreachableLAN = LunaPairEndpointSpec(kind: .lan, url: "http://198.51.100.250:8799", priority: 10)

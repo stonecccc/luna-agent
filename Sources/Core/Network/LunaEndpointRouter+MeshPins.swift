@@ -28,22 +28,27 @@ extension LunaEndpointRouter {
         guard !cleanLocal.isEmpty, LunaAPIConfig.isLoopbackURL(cleanLocal) else { return nil }
 
         let api = AppConfigStore.shared.config.api
-        guard let relayBase = LunaMeshRelayConfig.resolveRelayBaseURL(
+        let relayCandidates = LunaMeshRelayConfig.resolveRelayBaseURLCandidates(
             deploymentModeRaw: api.deploymentMode.rawValue,
             customRelayBaseURL: api.relayBaseURL
-        ) else {
+        )
+        guard !relayCandidates.isEmpty else {
             return nil
         }
 
         let existingNodeId = LunaKeychain.loadExistingMeshRelayNodeId()
-        let expectedOwnPrefix = existingNodeId.flatMap {
-            LunaMeshRelayConfig.publicNodeBaseURL(relayBaseURL: relayBase, nodeId: $0)?.lowercased()
-        }
+        let expectedOwnURLs: Set<String> = Set(
+            relayCandidates.compactMap { base in
+                existingNodeId.flatMap {
+                    LunaMeshRelayConfig.publicNodeBaseURL(relayBaseURL: base, nodeId: $0)?.lowercased()
+                }
+            }
+        )
         let hasExternalPublicChannel = existingAuthoritative.contains { ep in
             guard !ep.kind.isLocalNetwork, !ep.kind.isDirectChannel else { return false }
             let lower = APIClient.trimBaseURL(ep.url).lowercased()
             guard lower.hasPrefix("https://") else { return false }
-            if let own = expectedOwnPrefix, lower == own { return false }
+            if expectedOwnURLs.contains(lower) { return false }
             return true
         }
         if hasExternalPublicChannel {
@@ -51,13 +56,21 @@ extension LunaEndpointRouter {
         }
 
         let identity = LunaKeychain.loadOrCreateMeshRelayIdentity()
-        guard let publicURL = await Self.sharedRelayTunnelClient.ensureConnected(
-            targetBaseURL: cleanLocal,
-            relayBaseURL: relayBase,
-            nodeId: identity.nodeId,
-            tunnelSecret: identity.tunnelSecret,
-            timeoutSeconds: timeoutSeconds
-        ) else {
+        let perAttemptTimeout = relayCandidates.count > 1 ? min(timeoutSeconds, 3.0) : timeoutSeconds
+        var connectedPublicURL: String? = nil
+        for relayBase in relayCandidates {
+            if let publicURL = await Self.sharedRelayTunnelClient.ensureConnected(
+                targetBaseURL: cleanLocal,
+                relayBaseURL: relayBase,
+                nodeId: identity.nodeId,
+                tunnelSecret: identity.tunnelSecret,
+                timeoutSeconds: perAttemptTimeout
+            ) {
+                connectedPublicURL = publicURL
+                break
+            }
+        }
+        guard let publicURL = connectedPublicURL else {
             return nil
         }
 
