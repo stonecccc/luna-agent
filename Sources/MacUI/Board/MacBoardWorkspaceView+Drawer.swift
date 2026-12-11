@@ -336,5 +336,45 @@
                 onRequestCancel: { pendingCancelQueueTask = task }
             )
         }
+
+        func actionFeedbackBannerView(_ banner: ActionFeedbackBanner) -> some View {
+            let tint = banner.isError ? MacNativeColors.systemOrange : MacNativeColors.systemGreen
+            return HStack(spacing: 8) {
+                Image(systemName: banner.isError ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(tint)
+
+                Text(banner.text)
+                    .font(.system(size: 12))
+                    .foregroundStyle(MacNativeColors.label)
+                    .lineLimit(1)
+
+                Spacer(minLength: 6)
+
+                if banner.isError, let retry = banner.retryAction {
+                    Button("重试") {
+                        feedbackBanner = nil
+                        retry()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+
+                Button {
+                    withAnimation(.easeOut(duration: 0.16)) { feedbackBanner = nil }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(MacNativeColors.secondaryLabel)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭提示")
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(tint.opacity(0.09))
+        }
     }
 #endif

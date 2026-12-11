@@ -5,12 +5,15 @@
 
     struct MacWorkbenchView: View {
         @Environment(LunaStore.self) private var store
+        @Environment(\.openSettings) private var openSettings
         private var maus = LunaMausBotStore.shared
         private var caps = ServerCapabilitiesStore.shared
         private var usageStore = LunaTokenUsageStore.shared
         private var groupBoard = LunaGroupBoardStore.shared
         private var automationStore = LunaAutomationMonitorStore.shared
+        private var router = AppRouter.shared
         @State private var isSyncing = false
+        @State private var showAvatarSkinPicker = false
 
         private var todayTokensText: String {
             guard let u = usageStore.usage else { return "—" }
@@ -231,6 +234,9 @@
                 }
                 .background(MacNativeColors.windowBackground)
                 .toolbar { workbenchToolbar }
+                .sheet(isPresented: $showAvatarSkinPicker) {
+                    LunaAvatarSkinPickerSheet()
+                }
             }
         }
 
@@ -356,6 +362,39 @@
                 }
                 .disabled(isSyncing)
                 .help("立即同步工作台数据 (⌘R)")
+
+                Menu {
+                    Button {
+                        store.selectedTab = .inbox
+                        router.selectedTab = .inbox
+                    } label: {
+                        Label("回到主助手对话", systemImage: "bubble.left.and.bubble.right")
+                    }
+
+                    Button {
+                        router.showMacPairQRSheet = true
+                    } label: {
+                        Label("手机 / iPad 扫码配对…", systemImage: "qrcode")
+                    }
+
+                    Button {
+                        showAvatarSkinPicker = true
+                    } label: {
+                        Label("切换主助手形象", systemImage: "sparkles")
+                    }
+
+                    Divider()
+
+                    Button {
+                        openSettings()
+                    } label: {
+                        Label("打开偏好设置…", systemImage: "gearshape")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .help("更多工作台快捷入口")
+                .accessibilityLabel("更多工作台快捷入口")
 
                 MacNetworkAlertToolbarButton()
                 MacNativeBellToolbarButton()
