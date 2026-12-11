@@ -1,6 +1,8 @@
 # Xcode & Apple build artifacts
 /Build/out/
 build/
+.build/
+Packages/*/.build/
 DerivedData/
 *.xcarchive
 *.ipa
