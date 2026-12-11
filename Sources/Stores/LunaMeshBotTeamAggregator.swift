@@ -124,6 +124,7 @@ public enum LunaMeshBotTeamAggregator {
         activeNodeId: String,
         liveActiveBots: [LunaMausBot],
         liveActiveConnected: Bool,
+        liveActiveAuthExpired: Bool = false,
         fallbackHostName: String = "",
         searchQuery: String = "",
         selectedNodeIdFilter: String? = nil
@@ -135,6 +136,7 @@ public enum LunaMeshBotTeamAggregator {
             rawGroups = buildFallbackLocalGroups(
                 liveActiveBots: liveActiveBots,
                 liveActiveConnected: liveActiveConnected,
+                liveActiveAuthExpired: liveActiveAuthExpired,
                 fallbackHostName: fallbackHostName
             )
         } else {
@@ -151,7 +153,8 @@ public enum LunaMeshBotTeamAggregator {
                     runtime: nodeStates[node.nodeId],
                     isCurrentActive: node.nodeId == resolvedActiveId,
                     liveActiveBots: liveActiveBots,
-                    liveActiveConnected: liveActiveConnected
+                    liveActiveConnected: liveActiveConnected,
+                    liveActiveAuthExpired: liveActiveAuthExpired
                 )
             }
             .sorted(by: compareGroups)
@@ -185,9 +188,10 @@ public enum LunaMeshBotTeamAggregator {
         runtime: LunaMeshNodeRuntimeState?,
         isCurrentActive: Bool,
         liveActiveBots: [LunaMausBot],
-        liveActiveConnected: Bool
+        liveActiveConnected: Bool,
+        liveActiveAuthExpired: Bool
     ) -> LunaMeshNodeBotGroup {
-        let isAuthError = runtime?.isAuthError ?? false
+        let isAuthError = (runtime?.isAuthError ?? false) || (isCurrentActive && liveActiveAuthExpired)
         let isRefreshing = runtime?.isRefreshing ?? false
 
         let isOnline: Bool
@@ -236,18 +240,21 @@ public enum LunaMeshBotTeamAggregator {
     private static func buildFallbackLocalGroups(
         liveActiveBots: [LunaMausBot],
         liveActiveConnected: Bool,
+        liveActiveAuthExpired: Bool,
         fallbackHostName: String
     ) -> [LunaMeshNodeBotGroup] {
-        guard !liveActiveBots.isEmpty || liveActiveConnected else { return [] }
+        guard !liveActiveBots.isEmpty || liveActiveConnected || liveActiveAuthExpired else { return [] }
         let hostName = fallbackHostName.trimmingCharacters(in: .whitespacesAndNewlines)
         let displayName = hostName.isEmpty ? "当前设备" : hostName
-        let routeBadge = liveActiveConnected ? "直连" : "离线"
-        let routeSymbol = liveActiveConnected ? "bolt.fill" : "wifi.slash"
-        let items = sortBots(liveActiveBots).map { bot in
+        let isOnline = liveActiveConnected && !liveActiveAuthExpired
+        let routeBadge = isOnline ? "直连" : "离线"
+        let routeSymbol = isOnline ? "bolt.fill" : "wifi.slash"
+        let resolvedBots = liveActiveAuthExpired ? [] : sortBots(liveActiveBots)
+        let items = resolvedBots.map { bot in
             LunaMeshNodeBotItem(
                 nodeId: "local-active", nodeDisplayName: displayName, nodePlatform: "macos",
                 isPrimaryNode: true, isCurrentActiveNode: true,
-                isNodeOnline: liveActiveConnected, isAuthError: false,
+                isNodeOnline: isOnline, isAuthError: liveActiveAuthExpired,
                 routeBadgeText: routeBadge, routeSymbolName: routeSymbol,
                 latencyMs: nil, bot: bot
             )
@@ -255,10 +262,11 @@ public enum LunaMeshBotTeamAggregator {
         return [
             LunaMeshNodeBotGroup(
                 nodeId: "local-active", displayName: displayName, platform: "macos",
-                isPrimary: true, isCurrentActive: true, isOnline: liveActiveConnected,
-                isRefreshing: false, isAuthError: false, routeBadgeText: routeBadge,
+                isPrimary: true, isCurrentActive: true, isOnline: isOnline,
+                isRefreshing: false, isAuthError: liveActiveAuthExpired, routeBadgeText: routeBadge,
                 routeSymbolName: routeSymbol, latencyMs: nil,
-                lastError: liveActiveConnected ? nil : "设备暂时离线", items: items
+                lastError: liveActiveAuthExpired ? "登录凭证已失效，请重新配对" : (isOnline ? nil : "设备暂时离线"),
+                items: items
             ),
         ]
     }

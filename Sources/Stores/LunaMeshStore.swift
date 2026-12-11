@@ -66,6 +66,7 @@ public final class LunaMeshStore {
     public private(set) var lastRefreshAt: Date?
 
     @ObservationIgnored var clientsByNodeId: [String: LunaGatewayClient] = [:]
+    @ObservationIgnored private var switchEpoch: UInt64 = 0
     @ObservationIgnored private var didStart = false
     @ObservationIgnored private var iCloudObserver: NSObjectProtocol? = nil
 
@@ -237,6 +238,7 @@ public final class LunaMeshStore {
             activeNodeId: resolvedActiveId,
             liveActiveBots: maus.visibleBots,
             liveActiveConnected: maus.isConnected,
+            liveActiveAuthExpired: maus.isAuthExpiredError,
             fallbackHostName: fallbackHost,
             searchQuery: searchQuery,
             selectedNodeIdFilter: selectedNodeIdFilter
@@ -268,31 +270,48 @@ public final class LunaMeshStore {
         guard !token.isEmpty else {
             return (false, "这台设备还没同步到访问凭证，请到「设备与节点」重新配对。", nil)
         }
+        switchEpoch &+= 1
+        let myEpoch = switchEpoch
+
         let preferredURL = await resolveBestURL(for: target)
+        guard switchEpoch == myEpoch else {
+            return (false, "已切换至其他设备", nil)
+        }
         guard !preferredURL.isEmpty else {
             return (false, "这台设备暂时没有可用连接地址，请检查网络后重试。", nil)
         }
 
-        activeNodeId = target.nodeId
-        AppConfigStore.shared.config.mesh.activeNodeId = target.nodeId
-
-        let connected = await maus.applyMeshNodeConnectionAndWait(
-            nodeId: target.nodeId, baseURL: preferredURL, token: token, selectBotId: selectBotId
-        )
-
+        // 先探测校验目标节点可达且未 401/403，再切换活跃连接，避免目标离线时误毁现网会话
         let previous = nodeStates[target.nodeId]
         let previousBots = (previous?.isAuthError == true) ? [] : (previous?.bots ?? [])
         let probeResult = await Self.probeAndFetchNode(
             node: target, token: token, client: gatewayClient(for: target), previousBots: previousBots
         )
+        guard switchEpoch == myEpoch else {
+            return (false, "已切换至其他设备", nil)
+        }
         if applyProbeResult(probeResult) {
             _ = AppConfigStore.shared.save(message: "已更新节点链路")
             pushNodesToICloud()
         }
-
         if probeResult.state.isAuthError {
-            return (false, "这台设备的登录凭证已失效，请重新配对后再切换。", nil)
+            return (false, "这台设备的登录凭证已失效，已保留当前连接，请重新配对后再切换。", nil)
         }
+        guard probeResult.state.isOnline else {
+            return (false, "暂时连不上「\(target.displayName)」，已保留当前连接，请检查设备是否在线后重试。", nil)
+        }
+
+        let targetURL = probeResult.state.activeEndpointURL ?? preferredURL
+        activeNodeId = target.nodeId
+        AppConfigStore.shared.config.mesh.activeNodeId = target.nodeId
+
+        let connected = await maus.applyMeshNodeConnectionAndWait(
+            nodeId: target.nodeId, baseURL: targetURL, token: token, selectBotId: selectBotId
+        )
+        guard switchEpoch == myEpoch else {
+            return (false, "已切换至其他设备", nil)
+        }
+
         let matched = selectBotId.flatMap { bid in
             maus.visibleBots.first(where: { $0.id == bid })
                 ?? probeResult.state.bots.first(where: { $0.id == bid })

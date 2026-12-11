@@ -207,55 +207,6 @@ struct LunaOfflineDeviceBannerRow: View {
     }
 }
 
-/// 工作台「助手团队矩阵」复用的其他设备在线机器人分组（含一键切过去聊与离线重连）。
-struct LunaWBRemoteDeviceBotsSections: View {
-    let groups: [LunaMeshNodeBotGroup]
-    let onSwitchAndChat: (LunaMeshNodeBotItem) -> Void
-    let onReconnect: (String) -> Void
-
-    var body: some View {
-        ForEach(groups) { group in
-            Section {
-                if !group.isOnline {
-                    LunaOfflineDeviceBannerRow(group: group) { onReconnect(group.nodeId) }
-                } else if group.items.isEmpty {
-                    Text("这台设备目前还没有创建助手")
-                        .font(.caption)
-                        .foregroundStyle(LunaColors.secondaryText)
-                } else {
-                    ForEach(group.items) { item in
-                        let bot = item.bot
-                        HStack(spacing: 10) {
-                            LunaMausBotAvatar(bot: bot, size: 34)
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 5) {
-                                    Text(bot.name).font(.subheadline.weight(.semibold))
-                                    if bot.chiefOfStaff == true {
-                                        Text("主控").font(.caption2.weight(.bold)).foregroundStyle(LunaColors.accent)
-                                            .padding(.horizontal, 5).padding(.vertical, 1.5)
-                                            .background(LunaColors.accent.opacity(0.12), in: Capsule())
-                                    }
-                                }
-                                Text("\(bot.modelDisplayText) · \(bot.roleSummary)")
-                                    .font(.caption2)
-                                    .foregroundStyle(LunaColors.secondaryText)
-                                    .lineLimit(1)
-                            }
-                            Spacer(minLength: 4)
-                            Button("切过去聊") { onSwitchAndChat(item) }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.mini)
-                        }
-                        .padding(.vertical, 2)
-                    }
-                }
-            } header: {
-                LunaDeviceGroupHeaderView(group: group) { onReconnect(group.nodeId) }
-            }
-        }
-    }
-}
-
 #if os(macOS)
     /// macOS 侧边栏「其他设备上的助手」分组（点击直接切节点并打开对话，离线设备独立重连不阻塞主列表）。
     struct MacSidebarRemoteDeviceSections: View {

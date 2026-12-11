@@ -377,3 +377,50 @@ public struct LunaMeshConfig: Codable, Hashable, Sendable {
         return LunaMeshConfig(networkId: "", activeNodeId: primary.nodeId, nodes: [primary])
     }
 }
+
+/// 跨节点重载解析器：`reloadConfigFromPersistence()` 必须保留当前活跃 Mesh 节点的地址与节点级 Token，严禁回滚覆写回单机默认配置。
+public enum LunaMeshPersistenceReloadResolver {
+    public struct ResolvedTarget: Equatable, Sendable {
+        public let baseURL: String
+        public let token: String
+        public let isMeshOverride: Bool
+
+        public init(baseURL: String, token: String, isMeshOverride: Bool) {
+            self.baseURL = baseURL
+            self.token = token
+            self.isMeshOverride = isMeshOverride
+        }
+    }
+
+    public static func resolve(
+        activeMeshNodeId: String?,
+        activeMeshBaseURL: String?,
+        enabledNodes: [LunaMeshNodeProfile],
+        loadNodeToken: (_ nodeId: String, _ fallbackToLegacy: Bool) -> String?,
+        legacyBaseURL: String,
+        legacyToken: String
+    ) -> ResolvedTarget {
+        if let activeId = activeMeshNodeId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !activeId.isEmpty,
+           let node = enabledNodes.first(where: { $0.nodeId == activeId })
+        {
+            let overrideURL = activeMeshBaseURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let preferredNodeURL = node.endpoints.sorted { $0.priority < $1.priority }.first?.url
+                ?? node.relayNodePath
+                ?? ""
+            let chosenURL = !overrideURL.isEmpty ? overrideURL : preferredNodeURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            let chosenToken = loadNodeToken(node.nodeId, node.isPrimary)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return ResolvedTarget(
+                baseURL: chosenURL,
+                token: chosenToken,
+                isMeshOverride: true
+            )
+        }
+        return ResolvedTarget(
+            baseURL: legacyBaseURL.trimmingCharacters(in: .whitespacesAndNewlines),
+            token: legacyToken.trimmingCharacters(in: .whitespacesAndNewlines),
+            isMeshOverride: false
+        )
+    }
+}

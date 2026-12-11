@@ -1,130 +1,165 @@
 #!/usr/bin/env swift
 import Foundation
 
-// 验证多设备「我的助理团队 / 智能助理」聚合视图、跨设备一键切换对话、离线与 401/403 降级及双端接入完整性
+// 真实编译并执行 LunaMeshBotTeamAggregator.swift（非字符串 grep），验证：
+// 1. 活跃节点 liveActiveAuthExpired == true 时强制清空 resolvedBots = [] 并标记 isAuthError / 离线
+// 2. 单机回退路径 liveActiveAuthExpired == true 时同样清空 bots
+// 3. 远端节点 runtime.isAuthError == true 时严禁展示旧缓存 bots
+// 4. 远端节点普通离线保留上次已知 bots 并标记离线；搜索与设备筛选行为准确
 
 let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+let aggregatorPath = root.appendingPathComponent("Sources/Stores/LunaMeshBotTeamAggregator.swift").path
+let meshModelsPath = root.appendingPathComponent("Packages/LunaCore/Sources/LunaConnectKit/LunaMeshModels.swift").path
+let secureURLPath = root.appendingPathComponent("Packages/LunaCore/Sources/LunaConnectKit/LunaSecureURLPolicy.swift").path
+let transportPath = root.appendingPathComponent("Packages/LunaCore/Sources/LunaConnectKit/LunaNetworkTransport.swift").path
 
-func readSource(_ relativePath: String) -> String {
-    let url = root.appendingPathComponent(relativePath)
-    guard let content = try? String(contentsOf: url, encoding: .utf8) else {
-        fputs("❌ FAIL: 无法读取 \(relativePath)\n", stderr)
-        exit(1)
-    }
-    return content
+let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("luna-bot-team-test-\(UUID().uuidString)")
+try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+// 去掉 `import LunaConnectKit` 以便与真实源码同模块编译执行
+let rawAgg = try String(contentsOfFile: aggregatorPath, encoding: .utf8)
+let patchedAgg = rawAgg.replacingOccurrences(of: "import LunaConnectKit\n", with: "")
+let aggOut = tmpDir.appendingPathComponent("Aggregator.swift")
+try patchedAgg.write(to: aggOut, atomically: true, encoding: .utf8)
+
+let harnessSource = """
+import Foundation
+
+public struct LunaMausBot: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let name: String
+    public let roleSummary: String
+    public let modelDisplayText: String
+    public let chiefOfStaff: Bool?
+    public let isWorking: Bool
 }
 
-var passed = 0
-var failed = 0
+public enum LunaBotRemovalPolicy {
+    public static func visibleBots(from bots: [LunaMausBot]) -> [LunaMausBot] { bots }
+}
 
-func check(_ name: String, _ condition: Bool) {
-    if condition {
-        print("✅ PASS: \(name)")
-        passed += 1
+public struct LunaMeshNodeRuntimeState: Equatable, Identifiable, Sendable {
+    public var id: String { nodeId }
+    public let nodeId: String
+    public var displayName: String
+    public var platform: String
+    public var isPrimary: Bool
+    public var isOnline: Bool
+    public var isRefreshing: Bool
+    public var activeEndpointURL: String?
+    public var latencyMs: Int?
+    public var bots: [LunaMausBot]
+    public var lastSyncedAt: Date?
+    public var lastError: String?
+    public var isAuthError: Bool
+    public var routeBadgeText: String { isOnline ? "直连" : "离线" }
+    public var routeSymbolName: String { isOnline ? "bolt.fill" : "wifi.slash" }
+}
+
+public struct LunaMeshNodeProfile: Equatable, Sendable {
+    public let nodeId: String
+    public let displayName: String
+    public let platform: String
+    public let isPrimary: Bool
+    public let isEnabled: Bool
+}
+
+var failures = 0
+func expect(_ cond: Bool, _ msg: String) {
+    if cond {
+        print("✅ PASS: \\(msg)")
     } else {
-        fputs("❌ FAIL: \(name)\n", stderr)
-        failed += 1
+        fputs("❌ FAIL: \\(msg)\\n", stderr)
+        failures += 1
     }
 }
 
-let aggregatorSrc = readSource("Sources/Stores/LunaMeshBotTeamAggregator.swift")
-let meshStoreSrc = readSource("Sources/Stores/LunaMeshStore.swift")
-let meshSyncSrc = readSource("Sources/Stores/LunaMeshStore+EndpointsSync.swift")
-let mausMeshSrc = readSource("Sources/Stores/LunaMausBotStore+Mesh.swift")
-let componentsSrc = readSource("Sources/Features/Offices/LunaMultiDeviceBotTeamComponents.swift")
-let teamViewSrc = readSource("Sources/Features/Offices/LunaTeamAssistantsView.swift")
-let macSidebarSrc = readSource("Sources/MacUI/Shell/MacSidebarView.swift")
-let macRootSrc = readSource("Sources/MacUI/Shell/MacRootWindowView.swift")
-let macWorkbenchSrc = readSource("Sources/MacUI/Workbench/MacWorkbenchView.swift")
-let macPaletteSrc = readSource("Sources/MacUI/Command/MacCommandPaletteView.swift")
-let inboxSrc = readSource("Sources/Features/Inbox/LunaInboxView.swift")
-let pbxprojSrc = readSource("PiLink.xcodeproj/project.pbxproj")
+let homeNode = LunaMeshNodeProfile(nodeId: "node-home", displayName: "家庭服务器", platform: "macos", isPrimary: true, isEnabled: true)
+let testNode = LunaMeshNodeProfile(nodeId: "node-test", displayName: "测试服务器", platform: "linux", isPrimary: false, isEnabled: true)
+let botA = LunaMausBot(id: "b1", name: "总管", roleSummary: "统筹", modelDisplayText: "Claude", chiefOfStaff: true, isWorking: true)
+let botB = LunaMausBot(id: "b2", name: "运维", roleSummary: "巡检", modelDisplayText: "GPT", chiefOfStaff: false, isWorking: false)
 
-// 1. 聚合模型与 401/403 鉴权防旧缓存红线
-check(
-    "聚合条目使用 nodeId::botId 全局唯一主键，防跨设备同 ID 冲突",
-    aggregatorSrc.contains(#"public var id: String { "\(nodeId)::\(bot.id)" }"#)
+// 1. 活跃节点 liveActiveAuthExpired == true -> 强制清空 resolvedBots，绝不展示旧缓存
+let snapActive401 = LunaMeshBotTeamAggregator.buildSnapshot(
+    nodes: [homeNode, testNode],
+    nodeStates: [
+        "node-home": LunaMeshNodeRuntimeState(nodeId: "node-home", displayName: "家庭服务器", platform: "macos", isPrimary: true, isOnline: true, isRefreshing: false, activeEndpointURL: nil, latencyMs: 12, bots: [botA], lastSyncedAt: nil, lastError: nil, isAuthError: false),
+        "node-test": LunaMeshNodeRuntimeState(nodeId: "node-test", displayName: "测试服务器", platform: "linux", isPrimary: false, isOnline: true, isRefreshing: false, activeEndpointURL: nil, latencyMs: 30, bots: [botB], lastSyncedAt: nil, lastError: nil, isAuthError: false)
+    ],
+    activeNodeId: "node-home",
+    liveActiveBots: [botA],
+    liveActiveConnected: true,
+    liveActiveAuthExpired: true
 )
-check(
-    "聚合器支持单节点无感降级、多节点设备筛选与按设备名搜索",
-    aggregatorSrc.contains("public static func buildSnapshot(")
-        && aggregatorSrc.contains("selectedNodeIdFilter")
-        && aggregatorSrc.contains("group.displayName.lowercased().contains(query)")
-)
-check(
-    "401/403 鉴权失败严格清空旧缓存机器人，不降级展示陈旧数据",
-    meshSyncSrc.contains("where code == 401 || code == 403")
-        && meshSyncSrc.contains("isAuthError: true")
-        && aggregatorSrc.contains("if isAuthError")
-        && aggregatorSrc.contains("resolvedBots = []")
-)
-check(
-    "网络离线保留上次已同步机器人并标记离线，单节点独立重连不阻塞主列表",
-    meshStoreSrc.contains("public func refreshSingleNode(nodeId: String)")
-        && meshSyncSrc.contains("bots: isAuthError ? [] : preservedBots")
-)
+let homeGroup401 = snapActive401.allGroups.first { $0.nodeId == "node-home" }
+let testGroupOk = snapActive401.allGroups.first { $0.nodeId == "node-test" }
+expect(homeGroup401?.isAuthError == true, "活跃节点 401/403 透传 isAuthError == true")
+expect(homeGroup401?.isOnline == false, "活跃节点 401/403 强制标记离线")
+expect(homeGroup401?.items.isEmpty == true, "活跃节点 401/403 强制清空 resolvedBots = []")
+expect(testGroupOk?.items.count == 1, "活跃节点 401/403 不误伤其他健康远端节点")
 
-// 2. 跨设备切换对话与并发抢跑保护
-check(
-    "LunaMeshStore 提供 switchActiveNodeAndWait 供点击远端机器人直达对话",
-    meshStoreSrc.contains("public func switchActiveNodeAndWait(")
-        && mausMeshSrc.contains("func applyMeshNodeConnectionAndWait(")
-        && mausMeshSrc.contains("guard routeEpoch == switchEpoch")
+// 2. 单机回退路径 liveActiveAuthExpired == true -> 清空 bots
+let snapLocal401 = LunaMeshBotTeamAggregator.buildSnapshot(
+    nodes: [],
+    nodeStates: [:],
+    activeNodeId: "",
+    liveActiveBots: [botA],
+    liveActiveConnected: true,
+    liveActiveAuthExpired: true,
+    fallbackHostName: "本机"
 )
+expect(snapLocal401.allGroups.first?.isAuthError == true, "单机回退 401/403 标记 isAuthError == true")
+expect(snapLocal401.allGroups.first?.items.isEmpty == true, "单机回退 401/403 清空 bots")
 
-// 3. 双端 UI 接入（iOS / iPadOS / macOS）
-check(
-    "我的助手团队页支持多设备胶囊筛选、按设备分组、离线降级与点击切过去聊",
-    teamViewSrc.contains("LunaDeviceFilterStrip")
-        && teamViewSrc.contains("LunaDeviceGroupHeaderView")
-        && teamViewSrc.contains("LunaOfflineDeviceBannerRow")
-        && teamViewSrc.contains("switchActiveNodeAndWait")
+// 3. 远端节点 401/403 清空旧缓存，普通离线保留旧 bots
+let snapRemoteStates = LunaMeshBotTeamAggregator.buildSnapshot(
+    nodes: [homeNode, testNode],
+    nodeStates: [
+        "node-home": LunaMeshNodeRuntimeState(nodeId: "node-home", displayName: "家庭服务器", platform: "macos", isPrimary: true, isOnline: true, isRefreshing: false, activeEndpointURL: nil, latencyMs: 10, bots: [botA], lastSyncedAt: nil, lastError: nil, isAuthError: false),
+        "node-test": LunaMeshNodeRuntimeState(nodeId: "node-test", displayName: "测试服务器", platform: "linux", isPrimary: false, isOnline: false, isRefreshing: false, activeEndpointURL: nil, latencyMs: nil, bots: [botB], lastSyncedAt: nil, lastError: "401", isAuthError: true)
+    ],
+    activeNodeId: "node-home",
+    liveActiveBots: [botA],
+    liveActiveConnected: true,
+    liveActiveAuthExpired: false
 )
-check(
-    "我的助手团队入口卡片聚合展示多设备总数与设备归属徽章",
-    teamViewSrc.contains("LunaTeamAssistantsEntryCard")
-        && teamViewSrc.contains("LunaDeviceTagPill")
-        && teamViewSrc.contains("台设备")
-)
-check(
-    "macOS 侧边栏与根窗口支持展示其他设备机器人并一键切换对话",
-    macSidebarSrc.contains("MacSidebarRemoteDeviceSections")
-        && macRootSrc.contains("onSelectRemoteBot:")
-        && macRootSrc.contains("switchActiveNodeAndWait")
-)
-check(
-    "macOS 工作台助手团队入口直达多设备聚合视图并同步设备计数",
-    macWorkbenchSrc.contains("LunaMeshStore.shared.botTeamSnapshot()")
-        && macWorkbenchSrc.contains("LunaTeamAssistantsView()")
-)
-check(
-    "iPad 智能助理分栏侧边栏清晰标注当前与远端设备并支持点击切换",
-    inboxSrc.contains("mesh.botTeamSnapshot()")
-        && inboxSrc.contains("activeGroup.displayName")
-        && inboxSrc.contains("switchActiveNodeAndWait")
-)
-check(
-    "macOS ⌘K 快捷面板支持跨设备搜索全部机器人并直连切换",
-    macPaletteSrc.contains("mesh.botTeamSnapshot(searchQuery: q)")
-        && macPaletteSrc.contains("onSelectRemoteBot")
-)
+expect(snapRemoteStates.allGroups.first { $0.nodeId == "node-test" }?.items.isEmpty == true, "远端节点 401/403 清空旧缓存 bots")
 
-// 4. Xcode 工程双端挂载（PiLinkPhone + PiLinkMac）
-for file in [
-    "Stores/LunaMeshBotTeamAggregator.swift",
-    "Features/Offices/LunaMultiDeviceBotTeamComponents.swift",
-    "Features/Offices/LunaTeamAssistantsView.swift",
-] {
-    let matches = pbxprojSrc.components(separatedBy: "\(file) in Sources").count - 1
-    check("\(file) 已挂载到 iOS 与 macOS 双端 Sources 构建阶段（\(matches) 处）", matches >= 4)
+let snapRemoteOffline = LunaMeshBotTeamAggregator.buildSnapshot(
+    nodes: [homeNode, testNode],
+    nodeStates: [
+        "node-home": LunaMeshNodeRuntimeState(nodeId: "node-home", displayName: "家庭服务器", platform: "macos", isPrimary: true, isOnline: true, isRefreshing: false, activeEndpointURL: nil, latencyMs: 10, bots: [botA], lastSyncedAt: nil, lastError: nil, isAuthError: false),
+        "node-test": LunaMeshNodeRuntimeState(nodeId: "node-test", displayName: "测试服务器", platform: "linux", isPrimary: false, isOnline: false, isRefreshing: false, activeEndpointURL: nil, latencyMs: nil, bots: [botB], lastSyncedAt: nil, lastError: "timeout", isAuthError: false)
+    ],
+    activeNodeId: "node-home",
+    liveActiveBots: [botA],
+    liveActiveConnected: true,
+    searchQuery: "测试服务器"
+)
+expect(snapRemoteOffline.allGroups.first { $0.nodeId == "node-test" }?.items.count == 1, "远端节点普通网络离线保留上次已知 bots")
+expect(snapRemoteOffline.filteredGroups.count == 1 && snapRemoteOffline.filteredGroups[0].nodeId == "node-test", "按设备名搜索精准命中目标设备")
+
+print("总计失败：\\(failures)")
+exit(failures == 0 ? 0 : 1)
+"""
+
+let mainOut = tmpDir.appendingPathComponent("main.swift")
+let binOut = tmpDir.appendingPathComponent("runner")
+try harnessSource.write(to: mainOut, atomically: true, encoding: .utf8)
+
+let compile = Process()
+compile.executableURL = URL(fileURLWithPath: "/usr/bin/swiftc")
+compile.arguments = [aggOut.path, mainOut.path, "-o", binOut.path]
+try compile.run()
+compile.waitUntilExit()
+guard compile.terminationStatus == 0 else {
+    fputs("❌ FAIL: swiftc 编译 LunaMeshBotTeamAggregator 回归测试失败\n", stderr)
+    exit(1)
 }
 
-/// 5. 零个人数据硬编码检查（通用组件不含具体个人设备名/域名/IP）
-let combinedNew = aggregatorSrc + componentsSrc + teamViewSrc
-check(
-    "新增源码零个人主机名或硬编码内网 IP",
-    !combinedNew.contains("192.168.") && !combinedNew.contains("100.64.") && !combinedNew.contains("llmrelay")
-)
-
-print("\n汇总：\(passed) 通过，\(failed) 失败")
-exit(failed == 0 ? 0 : 1)
+let run = Process()
+run.executableURL = binOut
+try run.run()
+run.waitUntilExit()
+exit(run.terminationStatus)

@@ -86,10 +86,25 @@ struct LunaInboxView: View {
                         }
                     #endif
                 } else {
-                    fallbackTopBar; Divider()
-                    ScrollView { emptyBotsCard.lunaReadableWidth(540).padding(16) }.background(LunaColors.background)
                     #if !os(macOS)
-                        .refreshable { await maus.refreshBots(); await maus.refreshInstances() }
+                        if layoutClass.isRegular, mesh.isMultiNode {
+                            HStack(spacing: 0) {
+                                botDirectorySidebar(selectedId: "").frame(width: 228)
+                                Rectangle().fill(LunaColors.separator.opacity(0.65)).frame(width: 1)
+                                VStack(spacing: 0) {
+                                    fallbackTopBar; Divider()
+                                    ScrollView { emptyBotsCard.lunaReadableWidth(540).padding(16) }.background(LunaColors.background)
+                                        .refreshable { await maus.refreshBots(); await maus.refreshInstances() }
+                                }
+                            }
+                        } else {
+                            fallbackTopBar; Divider()
+                            ScrollView { emptyBotsCard.lunaReadableWidth(540).padding(16) }.background(LunaColors.background)
+                                .refreshable { await maus.refreshBots(); await maus.refreshInstances() }
+                        }
+                    #else
+                        fallbackTopBar; Divider()
+                        ScrollView { emptyBotsCard.lunaReadableWidth(540).padding(16) }.background(LunaColors.background)
                     #endif
                 }
             }
@@ -249,7 +264,11 @@ struct LunaInboxView: View {
                         LunaHaptics.selection()
                         Task {
                             let res = await mesh.switchActiveNodeAndWait(to: group.nodeId, selectBotId: item.bot.id)
-                            if res.ok { selectedBotId = res.selectedBot?.id ?? item.bot.id }
+                            if res.ok {
+                                selectedBotId = res.selectedBot?.id ?? item.bot.id
+                            } else if !res.message.isEmpty {
+                                store.actionNotice = res.message
+                            }
                         }
                     } label: {
                         HStack(spacing: 9) {
