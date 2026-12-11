@@ -1303,9 +1303,9 @@ public final class LunaDirectTLSURLSessionDelegate: NSObject, URLSessionDelegate
             return newRequest
         }
         var sanitized = newRequest
-        sanitized.setValue(nil, forHTTPHeaderField: "Authorization")
-        sanitized.setValue(nil, forHTTPHeaderField: "Cookie")
-        sanitized.setValue(nil, forHTTPHeaderField: "Proxy-Authorization")
+        for h in ["Authorization", "Cookie", "Proxy-Authorization", "x-goog-api-key", "x-api-key"] {
+            sanitized.setValue(nil, forHTTPHeaderField: h)
+        }
         return sanitized
     }
 

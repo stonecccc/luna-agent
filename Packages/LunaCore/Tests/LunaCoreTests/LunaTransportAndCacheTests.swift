@@ -134,4 +134,32 @@ struct LunaTransportAndCacheTests {
         #expect(transport.probeSession.configuration.waitsForConnectivity == false)
         #expect(transport.ephemeralSession.configuration.waitsForConnectivity == false)
     }
+
+    @Test("跨源重定向强制剥离 x-goog-api-key 与 x-api-key，同源重定向保留")
+    func crossOriginRedirectStripsAPIKeyHeaders() {
+        let pinStore = LunaDirectTLSPinningStore(userDefaults: nil)
+        var crossReq = URLRequest(url: URL(string: "https://other.example.test/v1beta/models")!)
+        crossReq.setValue("Bearer secret-tok", forHTTPHeaderField: "Authorization")
+        crossReq.setValue("goog-secret-key", forHTTPHeaderField: "x-goog-api-key")
+        crossReq.setValue("x-api-secret-key", forHTTPHeaderField: "x-api-key")
+
+        let crossDecision = LunaDirectTLSURLSessionDelegate.resolveRedirectDecision(
+            originalURL: URL(string: "https://generativelanguage.googleapis.com/v1beta/models"),
+            newRequest: crossReq,
+            pinStore: pinStore
+        )
+        #expect(crossDecision != nil)
+        #expect(crossDecision?.value(forHTTPHeaderField: "Authorization") == nil)
+        #expect(crossDecision?.value(forHTTPHeaderField: "x-goog-api-key") == nil)
+        #expect(crossDecision?.value(forHTTPHeaderField: "x-api-key") == nil)
+
+        var sameReq = URLRequest(url: URL(string: "https://generativelanguage.googleapis.com/v1beta/models/gemini-transcribe-1")!)
+        sameReq.setValue("goog-secret-key", forHTTPHeaderField: "x-goog-api-key")
+        let sameDecision = LunaDirectTLSURLSessionDelegate.resolveRedirectDecision(
+            originalURL: URL(string: "https://generativelanguage.googleapis.com/v1beta/models"),
+            newRequest: sameReq,
+            pinStore: pinStore
+        )
+        #expect(sameDecision?.value(forHTTPHeaderField: "x-goog-api-key") == "goog-secret-key")
+    }
 }

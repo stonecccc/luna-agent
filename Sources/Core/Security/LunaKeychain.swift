@@ -217,6 +217,7 @@ enum LunaKeychain {
 
     static let watchDiaryService = "ai.luna.agent.watchdiary"
     static let watchDiarySTTAccount = "stt-api-key"
+    static let watchDiaryGeminiSTTAccount = "gemini-stt-api-key"
     static let watchDiarySummaryAccount = "summary-api-key"
 
     static func loadWatchDiarySTTAPIKey() -> String {
@@ -225,6 +226,14 @@ enum LunaKeychain {
 
     static func saveWatchDiarySTTAPIKey(_ value: String) {
         saveScopedSecret(value, service: watchDiaryService, account: watchDiarySTTAccount)
+    }
+
+    static func loadWatchDiaryGeminiSTTAPIKey() -> String {
+        loadScopedSecret(service: watchDiaryService, account: watchDiaryGeminiSTTAccount) ?? ""
+    }
+
+    static func saveWatchDiaryGeminiSTTAPIKey(_ value: String) {
+        saveScopedSecret(value, service: watchDiaryService, account: watchDiaryGeminiSTTAccount)
     }
 
     static func loadWatchDiarySummaryAPIKey() -> String {

@@ -59,7 +59,7 @@ struct LunaWatchDiarySTTSettingsSection: View {
                     if hasSavedKey {
                         Button {
                             apiKeyDraft = ""
-                            WatchDiaryKeychain.saveSTTAPIKey("")
+                            WatchDiaryKeychain.saveSTTAPIKey("", for: provider)
                             testResult = nil
                         } label: {
                             Image(systemName: "xmark.circle.fill")
@@ -126,10 +126,10 @@ struct LunaWatchDiarySTTSettingsSection: View {
             Text(footerSummaryText)
         }
         .onAppear {
-            apiKeyDraft = WatchDiaryKeychain.loadSTTAPIKey()
+            apiKeyDraft = WatchDiaryKeychain.loadSTTAPIKey(for: provider)
         }
         .onChange(of: apiKeyDraft) { _, newValue in
-            WatchDiaryKeychain.saveSTTAPIKey(newValue.trimmingCharacters(in: .whitespacesAndNewlines))
+            WatchDiaryKeychain.saveSTTAPIKey(newValue.trimmingCharacters(in: .whitespacesAndNewlines), for: provider)
             testResult = nil
         }
         .onChange(of: manager.settings.apiProvider) { _, newProvider in
@@ -142,6 +142,7 @@ struct LunaWatchDiarySTTSettingsSection: View {
             } else if newProvider == .openAICompatible && currentBase.lowercased().contains("googleapis.com") {
                 manager.settings.apiBaseURL = ""
             }
+            apiKeyDraft = WatchDiaryKeychain.loadSTTAPIKey(for: newProvider)
             testResult = nil
             manager.saveSettings()
         }
@@ -194,7 +195,7 @@ struct LunaWatchDiarySTTSettingsSection: View {
 
     private func runConnectionTest() async {
         let trimmedKey = apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        WatchDiaryKeychain.saveSTTAPIKey(trimmedKey)
+        WatchDiaryKeychain.saveSTTAPIKey(trimmedKey, for: provider)
         manager.saveSettings()
         isTesting = true
         defer { isTesting = false }

@@ -338,6 +338,20 @@ struct WatchDiaryPersistedState: Codable {
 enum WatchDiaryKeychain {
     static func loadSTTAPIKey() -> String { LunaKeychain.loadWatchDiarySTTAPIKey() }
     static func saveSTTAPIKey(_ value: String) { LunaKeychain.saveWatchDiarySTTAPIKey(value) }
+    static func loadGeminiSTTAPIKey() -> String { LunaKeychain.loadWatchDiaryGeminiSTTAPIKey() }
+    static func saveGeminiSTTAPIKey(_ value: String) { LunaKeychain.saveWatchDiaryGeminiSTTAPIKey(value) }
+    static func loadSTTAPIKey(for provider: WatchDiarySTTProvider) -> String {
+        switch provider {
+        case .googleAIStudio: return loadGeminiSTTAPIKey()
+        case .openAICompatible: return loadSTTAPIKey()
+        }
+    }
+    static func saveSTTAPIKey(_ value: String, for provider: WatchDiarySTTProvider) {
+        switch provider {
+        case .googleAIStudio: saveGeminiSTTAPIKey(value)
+        case .openAICompatible: saveSTTAPIKey(value)
+        }
+    }
     static func loadSummaryAPIKey() -> String { LunaKeychain.loadWatchDiarySummaryAPIKey() }
     static func saveSummaryAPIKey(_ value: String) { LunaKeychain.saveWatchDiarySummaryAPIKey(value) }
 }

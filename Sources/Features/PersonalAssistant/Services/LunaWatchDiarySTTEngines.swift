@@ -238,7 +238,7 @@ extension LunaWatchDiaryManager {
 
     func resolvedSTTChannel() -> ResolvedSTTChannel {
         let customBase = settings.apiBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let customKey = WatchDiaryKeychain.loadSTTAPIKey().trimmingCharacters(in: .whitespacesAndNewlines)
+        let customKey = WatchDiaryKeychain.loadSTTAPIKey(for: settings.apiProvider).trimmingCharacters(in: .whitespacesAndNewlines)
 
         switch settings.apiProvider {
         case .googleAIStudio:
