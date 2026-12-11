@@ -14,27 +14,71 @@ extension LunaMeshStore {
         let cleanURL = APIClient.trimBaseURL(rawURL)
         let cleanToken = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanURL.isEmpty, let parsedURL = URL(string: cleanURL),
-              let scheme = parsedURL.scheme?.lowercased(), (scheme == "https" || scheme == "http") else {
+              let scheme = parsedURL.scheme?.lowercased(), scheme == "https" || scheme == "http"
+        else {
             return (false, "请输入有效的节点地址（如 https://relay.example/n/节点ID）", nil)
         }
         guard !cleanToken.isEmpty else {
             return (false, "请输入该节点的连接口令", nil)
         }
 
-        var serverId = ""
-        var nodeName = rawDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        var certFingerprint = ""
-        var relayNodePath: String? = nil
-        var discoveredEndpoints: [LunaMeshNodeEndpoint] = []
+        let discovery = await discoverRemoteNodeMetadata(
+            cleanURL: cleanURL,
+            cleanToken: cleanToken,
+            fallbackName: rawDisplayName
+        )
+        guard discovery.ok else {
+            return (false, discovery.errorMessage ?? "暂时连不上该节点，请检查地址与网络后重试。", nil)
+        }
 
+        guard let botCount = await verifyRemoteNodeBotsCount(cleanURL: cleanURL, cleanToken: cleanToken) else {
+            return (false, "连接鉴权失败，请确认口令是否正确。", nil)
+        }
+
+        var discoveredEndpoints = discovery.endpoints
+        if !discoveredEndpoints.contains(where: { $0.url.caseInsensitiveCompare(cleanURL) == .orderedSame }) {
+            let inferredKind = LunaPairPayloadParser.inferEndpointKind(from: cleanURL)
+            discoveredEndpoints.append(
+                LunaMeshNodeEndpoint(
+                    kindRaw: inferredKind.rawValue, url: cleanURL, priority: inferredKind.defaultPriority,
+                    certFingerprint: inferredKind.isDirectChannel
+                        ? (discovery.certFingerprint.isEmpty ? nil : discovery.certFingerprint) : nil
+                )
+            )
+        }
+
+        let finalNodeId = !discovery.serverId.isEmpty
+            ? discovery.serverId
+            : "luna-node-\(abs(cleanURL.lowercased().hashValue))"
+        let finalName = discovery.nodeName.isEmpty ? (parsedURL.host ?? "远程服务器") : discovery.nodeName
+        let profile = LunaMeshNodeProfile(
+            nodeId: finalNodeId, displayName: finalName, platform: "linux", isLocalHost: false,
+            isPrimary: AppConfigStore.shared.config.mesh.nodes.isEmpty, serverEnvironmentId: finalNodeId,
+            certFingerprint: discovery.certFingerprint, endpoints: discoveredEndpoints,
+            relayNodePath: discovery.relayNodePath ?? (cleanURL.contains("/n/") ? cleanURL : nil),
+            lastSeenAt: Date(), isEnabled: true
+        )
+        await persistAndSyncAddedNode(profile: profile, token: cleanToken, certFingerprint: discovery.certFingerprint)
+        return (true, "已接入「\(finalName)」（发现 \(discoveredEndpoints.count) 条线路、\(botCount) 位机器人）", profile)
+    }
+
+    private func discoverRemoteNodeMetadata(
+        cleanURL: String,
+        cleanToken: String,
+        fallbackName: String
+    ) async -> (
+        ok: Bool, serverId: String, nodeName: String, certFingerprint: String,
+        relayNodePath: String?, endpoints: [LunaMeshNodeEndpoint], errorMessage: String?
+    ) {
+        var serverId = ""
+        var nodeName = fallbackName.trimmingCharacters(in: .whitespacesAndNewlines)
+        var certFingerprint = ""
+        var relayNodePath: String?
+        var endpoints: [LunaMeshNodeEndpoint] = []
         do {
             let capRes = try await APIClient.shared.getDataWithCache(
-                baseURL: cleanURL,
-                token: cleanToken,
-                path: "/api/capabilities",
-                timeout: 12,
-                coalesce: false,
-                useETagCache: false
+                baseURL: cleanURL, token: cleanToken, path: "/api/capabilities",
+                timeout: 12, coalesce: false, useETagCache: false
             )
             if let obj = try? JSONSerialization.jsonObject(with: capRes.data) as? [String: Any] {
                 serverId = (obj["serverId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -44,79 +88,41 @@ extension LunaMeshStore {
                 certFingerprint = (obj["certFingerprint"] as? String)?
                     .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
                 relayNodePath = (obj["relayNodePath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                discoveredEndpoints = Self.parseEndpoints(from: obj, fallbackFingerprint: certFingerprint)
+                endpoints = Self.parseEndpoints(from: obj, fallbackFingerprint: certFingerprint)
             }
-        } catch APIClient.ClientError.httpStatus(let code, _) {
+            return (true, serverId, nodeName, certFingerprint, relayNodePath, endpoints, nil)
+        } catch let APIClient.ClientError.httpStatus(code, _) {
             let mapped = LunaErrorCatalog.map(statusCode: code)
-            return (false, "\(mapped.title)：\(mapped.detail)", nil)
+            return (false, "", "", "", nil, [], "\(mapped.title)：\(mapped.detail)")
         } catch {
-            return (false, "暂时连不上该节点，请检查地址与网络后重试。", nil)
+            return (false, "", "", "", nil, [], "暂时连不上该节点，请检查地址与网络后重试。")
         }
+    }
 
-        var botCount = 0
+    private func verifyRemoteNodeBotsCount(cleanURL: String, cleanToken: String) async -> Int? {
         do {
             let botsRes = try await APIClient.shared.getDataWithCache(
-                baseURL: cleanURL,
-                token: cleanToken,
-                path: "/api/bots?messages=0&compact=1",
-                timeout: 12,
-                coalesce: false,
-                useETagCache: false
+                baseURL: cleanURL, token: cleanToken, path: "/api/bots?messages=0&compact=1",
+                timeout: 12, coalesce: false, useETagCache: false
             )
-            if let env = try? APIClient.decoder.decode(MausBotsEnvelope.self, from: botsRes.data) {
-                botCount = env.bots?.count ?? 0
-            }
+            let env = try? APIClient.decoder.decode(MausBotsEnvelope.self, from: botsRes.data)
+            return env?.bots?.count ?? 0
         } catch {
-            return (false, "连接鉴权失败，请确认口令是否正确。", nil)
+            return nil
         }
+    }
 
-        if !discoveredEndpoints.contains(where: { $0.url.caseInsensitiveCompare(cleanURL) == .orderedSame }) {
-            let inferredKind = LunaPairPayloadParser.inferEndpointKind(from: cleanURL)
-            discoveredEndpoints.append(
-                LunaMeshNodeEndpoint(
-                    kindRaw: inferredKind.rawValue,
-                    url: cleanURL,
-                    priority: inferredKind.defaultPriority,
-                    certFingerprint: inferredKind.isDirectChannel
-                        ? (certFingerprint.isEmpty ? nil : certFingerprint)
-                        : nil
-                )
-            )
-        }
-
-        let finalNodeId = !serverId.isEmpty
-            ? serverId
-            : "luna-node-\(abs(cleanURL.lowercased().hashValue))"
-        let finalName = nodeName.isEmpty ? (parsedURL.host ?? "远程服务器") : nodeName
-
-        let profile = LunaMeshNodeProfile(
-            nodeId: finalNodeId,
-            displayName: finalName,
-            platform: "linux",
-            isLocalHost: false,
-            isPrimary: AppConfigStore.shared.config.mesh.nodes.isEmpty,
-            serverEnvironmentId: finalNodeId,
-            certFingerprint: certFingerprint,
-            endpoints: discoveredEndpoints,
-            relayNodePath: relayNodePath ?? (cleanURL.contains("/n/") ? cleanURL : nil),
-            lastSeenAt: Date(),
-            isEnabled: true
-        )
-
-        LunaKeychain.saveNodeToken(cleanToken, nodeId: profile.nodeId)
+    private func persistAndSyncAddedNode(profile: LunaMeshNodeProfile, token: String, certFingerprint: String) async {
+        LunaKeychain.saveNodeToken(token, nodeId: profile.nodeId)
         if !certFingerprint.isEmpty {
             LunaKeychain.saveNodeCertFingerprint(certFingerprint, nodeId: profile.nodeId)
         }
         AppConfigStore.shared.config.mesh.upsertNode(profile)
-        _ = AppConfigStore.shared.save(message: "已添加远程节点：\(finalName)")
+        _ = AppConfigStore.shared.save(message: "已添加远程节点：\(profile.displayName)")
         LunaEndpointRouter.shared.syncTLSPinsFromConfig()
         pushNodesToICloud()
-
-        let client = gatewayClient(for: profile)
-        await client.updateEndpoints(profile.toDirectEndpointDefaults())
+        await gatewayClient(for: profile).updateEndpoints(profile.toDirectEndpointDefaults())
         await refreshAllNodes()
-
-        return (true, "已接入「\(finalName)」（发现 \(discoveredEndpoints.count) 条线路、\(botCount) 位机器人）", profile)
     }
 
     func resolveToken(for node: LunaMeshNodeProfile) -> String {
@@ -155,7 +161,9 @@ extension LunaMeshStore {
         node: LunaMeshNodeProfile,
         bestURL: String?,
         routeKind: LunaEndpointKind,
-        error: String
+        error: String,
+        preservedBots: [LunaMausBot] = [],
+        isAuthError: Bool = false
     ) -> LunaMeshProbeResult {
         LunaMeshProbeResult(
             nodeId: node.nodeId,
@@ -169,9 +177,10 @@ extension LunaMeshStore {
                 activeEndpointURL: bestURL,
                 activeRouteKind: routeKind,
                 latencyMs: nil,
-                bots: [],
+                bots: isAuthError ? [] : preservedBots,
                 lastSyncedAt: Date(),
-                lastError: error
+                lastError: error,
+                isAuthError: isAuthError
             ),
             discoveredEndpoints: nil,
             discoveredFingerprint: nil
@@ -181,7 +190,8 @@ extension LunaMeshStore {
     static func probeAndFetchNode(
         node: LunaMeshNodeProfile,
         token: String,
-        client: LunaGatewayClient
+        client: LunaGatewayClient,
+        previousBots: [LunaMausBot] = []
     ) async -> LunaMeshProbeResult {
         await client.updateEndpoints(node.toDirectEndpointDefaults())
         let start = Date()
@@ -189,21 +199,16 @@ extension LunaMeshStore {
         let bestURL = selected.map { APIClient.trimBaseURL($0.baseURL.absoluteString) }
             ?? APIClient.trimBaseURL(node.relayNodePath ?? node.endpoints.first?.url ?? "")
         guard !bestURL.isEmpty else {
-            return makeOfflineProbeResult(node: node, bestURL: nil, routeKind: .publicEndpoint, error: "未配置可用地址")
+            return makeOfflineProbeResult(
+                node: node,
+                bestURL: nil,
+                routeKind: .publicEndpoint,
+                error: "未配置可用地址",
+                preservedBots: previousBots
+            )
         }
 
-        let routeKind: LunaEndpointKind = {
-            guard let tier = selected?.tier else {
-                let inferred = LunaPairPayloadParser.inferEndpointKind(from: bestURL)
-                return LunaEndpointKind.parseRawKind(inferred.rawValue) ?? .publicEndpoint
-            }
-            switch tier {
-            case .lan: return .lan
-            case .ipv6Literal, .ipv6Domain: return .ipv6Direct
-            case .relay: return .publicEndpoint
-            }
-        }()
-
+        let routeKind = resolveEndpointKind(selected: selected, bestURL: bestURL)
         do {
             let res = try await APIClient.shared.getDataWithCache(
                 baseURL: bestURL, token: token, path: "/api/bots?messages=0&compact=1",
@@ -211,31 +216,61 @@ extension LunaMeshStore {
             )
             let latencyMs = max(1, Int(Date().timeIntervalSince(start) * 1000))
             let bots = (try? APIClient.decoder.decode(MausBotsEnvelope.self, from: res.data))?.bots ?? []
-            var latestEndpoints: [LunaMeshNodeEndpoint]? = nil
-            var latestFP: String? = nil
-            if let capRes = try? await APIClient.shared.getDataWithCache(
-                baseURL: bestURL, token: token, path: "/api/capabilities",
-                timeout: 6, coalesce: false, useETagCache: false
-            ), let obj = try? JSONSerialization.jsonObject(with: capRes.data) as? [String: Any] {
-                let fp = (obj["certFingerprint"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                latestFP = (fp?.isEmpty == false) ? fp : nil
-                let parsed = parseEndpoints(from: obj, fallbackFingerprint: latestFP ?? node.certFingerprint)
-                if !parsed.isEmpty { latestEndpoints = parsed }
-            }
+            let caps = await fetchCapabilitiesDelta(baseURL: bestURL, token: token, fallbackFP: node.certFingerprint)
             return LunaMeshProbeResult(
                 nodeId: node.nodeId,
                 state: LunaMeshNodeRuntimeState(
                     nodeId: node.nodeId, displayName: node.displayName, platform: node.platform,
                     isPrimary: node.isPrimary, isOnline: true, isRefreshing: false,
                     activeEndpointURL: bestURL, activeRouteKind: routeKind, latencyMs: latencyMs,
-                    bots: bots, lastSyncedAt: Date(), lastError: nil
+                    bots: bots, lastSyncedAt: Date(), lastError: nil, isAuthError: false
                 ),
-                discoveredEndpoints: latestEndpoints,
-                discoveredFingerprint: latestFP
+                discoveredEndpoints: caps.endpoints,
+                discoveredFingerprint: caps.fingerprint
+            )
+        } catch let APIClient.ClientError.httpStatus(code, _) where code == 401 || code == 403 {
+            return makeOfflineProbeResult(
+                node: node, bestURL: bestURL, routeKind: routeKind,
+                error: "登录凭证已失效，请重新配对这台设备", preservedBots: [], isAuthError: true
             )
         } catch {
-            return makeOfflineProbeResult(node: node, bestURL: bestURL, routeKind: routeKind, error: "节点暂时离线")
+            return makeOfflineProbeResult(
+                node: node, bestURL: bestURL, routeKind: routeKind,
+                error: "节点暂时离线", preservedBots: previousBots
+            )
         }
+    }
+
+    private static func resolveEndpointKind(
+        selected: LunaDirectRouteEndpoint?,
+        bestURL: String
+    ) -> LunaEndpointKind {
+        guard let tier = selected?.tier else {
+            let inferred = LunaPairPayloadParser.inferEndpointKind(from: bestURL)
+            return LunaEndpointKind.parseRawKind(inferred.rawValue) ?? .publicEndpoint
+        }
+        switch tier {
+        case .lan: return .lan
+        case .ipv6Literal, .ipv6Domain: return .ipv6Direct
+        case .relay: return .publicEndpoint
+        }
+    }
+
+    private static func fetchCapabilitiesDelta(
+        baseURL: String,
+        token: String,
+        fallbackFP: String
+    ) async -> (endpoints: [LunaMeshNodeEndpoint]?, fingerprint: String?) {
+        guard let capRes = try? await APIClient.shared.getDataWithCache(
+            baseURL: baseURL, token: token, path: "/api/capabilities",
+            timeout: 6, coalesce: false, useETagCache: false
+        ), let obj = try? JSONSerialization.jsonObject(with: capRes.data) as? [String: Any] else {
+            return (nil, nil)
+        }
+        let fp = (obj["certFingerprint"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let latestFP = (fp?.isEmpty == false) ? fp : nil
+        let parsed = parseEndpoints(from: obj, fallbackFingerprint: latestFP ?? fallbackFP)
+        return (parsed.isEmpty ? nil : parsed, latestFP)
     }
 
     static func parseEndpoints(from obj: [String: Any], fallbackFingerprint: String) -> [LunaMeshNodeEndpoint] {
@@ -247,10 +282,11 @@ extension LunaMeshStore {
         for item in rawList {
             guard let rawKind = (item["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
                   let rawURL = (item["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !rawURL.isEmpty else { continue }
-            guard seen.insert(rawURL.lowercased()).inserted else { continue }
+                  !rawURL.isEmpty,
+                  seen.insert(rawURL.lowercased()).inserted else { continue }
             let priority = (item["priority"] as? Int) ?? (LunaEndpointKind.parseRawKind(rawKind)?.defaultPriority ?? 50)
-            let fp = ((item["certFingerprint"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+            let fp = ((item["certFingerprint"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased())
                 ?? (fallbackFingerprint.isEmpty ? nil : fallbackFingerprint)
             let isDirect = (
                 rawKind == "lan" || rawKind == "bonjour" || rawKind == "lan_direct"
@@ -310,8 +346,8 @@ extension LunaMeshStore {
     }
 
     public func pullNodesFromICloud() {
-        guard FileManager.default.ubiquityIdentityToken != nil else { return }
-        guard let data = NSUbiquitousKeyValueStore.default.data(forKey: Self.iCloudMeshDirectoryKey),
+        guard FileManager.default.ubiquityIdentityToken != nil,
+              let data = NSUbiquitousKeyValueStore.default.data(forKey: Self.iCloudMeshDirectoryKey),
               let remote = try? JSONDecoder().decode(LunaMeshICloudDirectoryPayload.self, from: data),
               !remote.nodes.isEmpty else { return }
 
@@ -322,7 +358,9 @@ extension LunaMeshStore {
                 let local = AppConfigStore.shared.config.mesh.nodes[idx]
                 let remoteSeen = remoteNode.lastSeenAt ?? .distantPast
                 let localSeen = local.lastSeenAt ?? .distantPast
-                if remoteSeen > localSeen && (local.endpoints != remoteNode.endpoints || local.displayName != remoteNode.displayName) {
+                if remoteSeen > localSeen,
+                   local.endpoints != remoteNode.endpoints || local.displayName != remoteNode.displayName
+                {
                     var merged = remoteNode
                     merged.isPrimary = local.isPrimary
                     merged.isLocalHost = local.isLocalHost

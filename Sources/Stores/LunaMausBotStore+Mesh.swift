@@ -1,8 +1,8 @@
 import Foundation
 
-extension LunaMausBotStore {
+public extension LunaMausBotStore {
     /// 多节点对等切换：将当前活跃会话直连到指定节点的优选三套端点与该节点专属 Token（绝不覆写单机默认 Keychain，也不经由主控机转发）。
-    public func applyMeshNodeConnection(
+    func applyMeshNodeConnection(
         nodeId: String,
         baseURL rawURL: String,
         token rawToken: String,
@@ -40,19 +40,79 @@ extension LunaMausBotStore {
 
         let switchEpoch = routeEpoch
         Task { @MainActor [weak self] in
-            if baseURLChanged {
-                await APIClient.shared.resetConnectionsForRouteSwitch()
-            }
-            guard let self, self.routeEpoch == switchEpoch, self.isConfigured else { return }
-            self.startEventStreamIfNeeded(forceRestartIfStale: true)
-            await self.refreshBots()
-            #if os(macOS)
+            _ = await self?.finishMeshNodeSwitch(
+                baseURLChanged: baseURLChanged,
+                switchEpoch: switchEpoch,
+                selectBotId: selectBotId
+            )
+        }
+    }
+
+    /// 同步等待多节点切换与机器人列表刷新完成（防并发抢跑，供跨设备点击机器人直达对话使用）。
+    @discardableResult
+    func applyMeshNodeConnectionAndWait(
+        nodeId: String,
+        baseURL rawURL: String,
+        token rawToken: String,
+        selectBotId: String? = nil
+    ) async -> Bool {
+        let cleanURL = APIClient.trimBaseURL(rawURL)
+        guard !cleanURL.isEmpty else { return false }
+        let oldBaseURL = APIClient.trimBaseURL(baseURL)
+        let baseURLChanged = oldBaseURL.caseInsensitiveCompare(cleanURL) != .orderedSame
+
+        baseURL = cleanURL
+        let trimmedTok = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedTok.isEmpty {
+            cachedMausBotToken = trimmedTok
+            isAuthExpiredError = false
+        }
+        lastError = nil
+
+        if baseURLChanged {
+            routeEpoch &+= 1
+            consecutiveFailures = 0
+            lastFailureBucketAt = .distantPast
+            lastLatencyMs = nil
+            isAuthExpiredError = false
+            clearServerBusyState()
+            cancelAllCoalescedMessageRefreshes()
+            stopEventStream()
+            bots = []
+            resetAllThreadStates()
+            queuedTasks = []
+            taskQueueSummary = nil
+            taskQueueLocks = .empty
+            taskQueueUnsupportedBaseURL = nil
+        }
+
+        let switchEpoch = routeEpoch
+        return await finishMeshNodeSwitch(
+            baseURLChanged: baseURLChanged,
+            switchEpoch: switchEpoch,
+            selectBotId: selectBotId
+        )
+    }
+
+    private func finishMeshNodeSwitch(
+        baseURLChanged: Bool,
+        switchEpoch: UInt64,
+        selectBotId: String?
+    ) async -> Bool {
+        if baseURLChanged {
+            await APIClient.shared.resetConnectionsForRouteSwitch()
+        }
+        guard routeEpoch == switchEpoch, isConfigured else { return false }
+        startEventStreamIfNeeded(forceRestartIfStale: true)
+        await refreshBots()
+        guard routeEpoch == switchEpoch else { return false }
+        #if os(macOS)
             if let bid = selectBotId, !bid.isEmpty {
                 AppRouter.shared.selectedMacBotId = bid
-            } else if let firstId = self.primaryBot?.id ?? self.bots.first?.id {
+            } else if let firstId = primaryBot?.id ?? bots.first?.id {
                 AppRouter.shared.selectedMacBotId = firstId
             }
-            #endif
-        }
+        #endif
+        return isConnected && !isAuthExpiredError
     }
 }

@@ -18,6 +18,7 @@ public struct LunaMeshNodeRuntimeState: Equatable, Identifiable, Sendable {
     public var bots: [LunaMausBot]
     public var lastSyncedAt: Date?
     public var lastError: String?
+    public var isAuthError: Bool = false
 
     public var workingBotCount: Int {
         bots.filter(\.isWorking).count
@@ -62,7 +63,7 @@ public final class LunaMeshStore {
     public internal(set) var nodeStates: [String: LunaMeshNodeRuntimeState] = [:]
     public private(set) var activeNodeId: String = ""
     public private(set) var isRefreshingAll: Bool = false
-    public private(set) var lastRefreshAt: Date? = nil
+    public private(set) var lastRefreshAt: Date?
 
     @ObservationIgnored var clientsByNodeId: [String: LunaGatewayClient] = [:]
     @ObservationIgnored private var didStart = false
@@ -139,11 +140,11 @@ public final class LunaMeshStore {
     public func ensurePrimaryNodeSeeded() {
         let cfgStore = AppConfigStore.shared
         cfgStore.config.normalize()
-        if let primary = cfgStore.config.mesh.primaryNode {
-            if LunaKeychain.loadNodeToken(nodeId: primary.nodeId, fallbackToLegacy: false) == nil,
-               let legacyToken = LunaKeychain.loadMausBotToken(), !legacyToken.isEmpty {
-                LunaKeychain.saveNodeToken(legacyToken, nodeId: primary.nodeId)
-            }
+        if let primary = cfgStore.config.mesh.primaryNode,
+           LunaKeychain.loadNodeToken(nodeId: primary.nodeId, fallbackToLegacy: false) == nil,
+           let legacyToken = LunaKeychain.loadMausBotToken(), !legacyToken.isEmpty
+        {
+            LunaKeychain.saveNodeToken(legacyToken, nodeId: primary.nodeId)
         }
     }
 
@@ -159,34 +160,22 @@ public final class LunaMeshStore {
         }
 
         for node in currentNodes {
-            var st = state(for: node.nodeId)
-            st.displayName = node.displayName
-            st.platform = node.platform
-            st.isPrimary = node.isPrimary
-            st.isRefreshing = true
-            nodeStates[node.nodeId] = st
+            markNodeRefreshing(node)
         }
 
         await withTaskGroup(of: LunaMeshProbeResult.self) { group in
             for node in currentNodes {
                 let token = resolveToken(for: node)
                 let client = gatewayClient(for: node)
+                let previous = nodeStates[node.nodeId]
+                let previousBots = (previous?.isAuthError == true) ? [] : (previous?.bots ?? [])
                 group.addTask {
-                    await Self.probeAndFetchNode(node: node, token: token, client: client)
+                    await Self.probeAndFetchNode(node: node, token: token, client: client, previousBots: previousBots)
                 }
             }
             var meshConfigChanged = false
             for await result in group {
-                nodeStates[result.nodeId] = result.state
-                if let endpoints = result.discoveredEndpoints, !endpoints.isEmpty {
-                    if updateNodeEndpointsInConfig(
-                        nodeId: result.nodeId,
-                        endpoints: endpoints,
-                        certFingerprint: result.discoveredFingerprint
-                    ) {
-                        meshConfigChanged = true
-                    }
-                }
+                if applyProbeResult(result) { meshConfigChanged = true }
             }
             if meshConfigChanged {
                 _ = AppConfigStore.shared.save(message: "已自动刷新节点三套链路")
@@ -195,40 +184,143 @@ public final class LunaMeshStore {
         }
 
         if activeNodeId.isEmpty,
-           let firstOnline = currentNodes.first(where: { nodeStates[$0.nodeId]?.isOnline == true }) {
+           let firstOnline = currentNodes.first(where: { nodeStates[$0.nodeId]?.isOnline == true })
+        {
             activeNodeId = firstOnline.nodeId
         }
     }
 
-    /// 切换当前活跃对话节点（完全直连目标节点的优选三套链路 + 该节点专属 Token，不经由主控主机）。
-    public func switchActiveNode(to nodeId: String, selectBotId: String? = nil) async {
-        guard let target = nodes.first(where: { $0.nodeId == nodeId }) else { return }
-        activeNodeId = target.nodeId
-        AppConfigStore.shared.config.mesh.activeNodeId = target.nodeId
+    /// 单节点轻量重连探测（离线节点一键重连时只探测该节点，不阻塞其他在线节点）。
+    public func refreshSingleNode(nodeId: String) async {
+        ensurePrimaryNodeSeeded()
+        guard let node = nodes.first(where: { $0.nodeId == nodeId }) else { return }
+        var st = state(for: node.nodeId)
+        st.displayName = node.displayName
+        st.platform = node.platform
+        st.isPrimary = node.isPrimary
+        st.isRefreshing = true
+        nodeStates[node.nodeId] = st
 
-        let token = resolveToken(for: target)
-        let preferredURL = await resolveBestURL(for: target)
-        guard !preferredURL.isEmpty else { return }
-
-        LunaMausBotStore.shared.applyMeshNodeConnection(
-            nodeId: target.nodeId,
-            baseURL: preferredURL,
+        let token = resolveToken(for: node)
+        let client = gatewayClient(for: node)
+        let previousBots = st.isAuthError ? [] : st.bots
+        let result = await Self.probeAndFetchNode(
+            node: node,
             token: token,
-            selectBotId: selectBotId
+            client: client,
+            previousBots: previousBots
         )
-
-        let client = gatewayClient(for: target)
-        let probeResult = await Self.probeAndFetchNode(node: target, token: token, client: client)
-        nodeStates[target.nodeId] = probeResult.state
-        if let endpoints = probeResult.discoveredEndpoints, !endpoints.isEmpty,
+        nodeStates[result.nodeId] = result.state
+        if let endpoints = result.discoveredEndpoints, !endpoints.isEmpty,
            updateNodeEndpointsInConfig(
-               nodeId: target.nodeId,
+               nodeId: result.nodeId,
                endpoints: endpoints,
-               certFingerprint: probeResult.discoveredFingerprint
-           ) {
+               certFingerprint: result.discoveredFingerprint
+           )
+        {
             _ = AppConfigStore.shared.save(message: "已更新节点链路")
             pushNodesToICloud()
         }
+    }
+
+    /// 聚合全部已接入节点与当前活跃会话的可控机器人团队快照。
+    public func botTeamSnapshot(
+        searchQuery: String = "",
+        selectedNodeIdFilter: String? = nil
+    ) -> LunaMeshBotTeamSnapshot {
+        let maus = LunaMausBotStore.shared
+        let resolvedActiveId = activeNode?.nodeId ?? activeNodeId
+        let fallbackHost = AppConfigStore.shared.config.profileName
+        return LunaMeshBotTeamAggregator.buildSnapshot(
+            nodes: nodes,
+            nodeStates: nodeStates,
+            activeNodeId: resolvedActiveId,
+            liveActiveBots: maus.visibleBots,
+            liveActiveConnected: maus.isConnected,
+            fallbackHostName: fallbackHost,
+            searchQuery: searchQuery,
+            selectedNodeIdFilter: selectedNodeIdFilter
+        )
+    }
+
+    /// 切换当前活跃对话节点（完全直连目标节点的优选三套链路 + 该节点专属 Token，不经由主控主机）。
+    public func switchActiveNode(to nodeId: String, selectBotId: String? = nil) async {
+        _ = await switchActiveNodeAndWait(to: nodeId, selectBotId: selectBotId)
+    }
+
+    /// 切换当前活跃节点并等待机器人列表就绪，返回目标机器人供点击即对话直接进入。
+    @discardableResult
+    public func switchActiveNodeAndWait(
+        to nodeId: String,
+        selectBotId: String? = nil
+    ) async -> (ok: Bool, message: String, selectedBot: LunaMausBot?) {
+        let maus = LunaMausBotStore.shared
+        if nodeId == "local-active" {
+            let hit = selectBotId.flatMap { bid in maus.visibleBots.first(where: { $0.id == bid }) }
+                ?? maus.primaryBot
+            return (hit != nil, hit == nil ? "当前设备暂无可用助手" : "", hit)
+        }
+        guard let target = nodes.first(where: { $0.nodeId == nodeId }) else {
+            return (false, "未找到这台设备的配置，请刷新后重试。", nil)
+        }
+
+        let token = resolveToken(for: target)
+        guard !token.isEmpty else {
+            return (false, "这台设备还没同步到访问凭证，请到「设备与节点」重新配对。", nil)
+        }
+        let preferredURL = await resolveBestURL(for: target)
+        guard !preferredURL.isEmpty else {
+            return (false, "这台设备暂时没有可用连接地址，请检查网络后重试。", nil)
+        }
+
+        activeNodeId = target.nodeId
+        AppConfigStore.shared.config.mesh.activeNodeId = target.nodeId
+
+        let connected = await maus.applyMeshNodeConnectionAndWait(
+            nodeId: target.nodeId, baseURL: preferredURL, token: token, selectBotId: selectBotId
+        )
+
+        let previous = nodeStates[target.nodeId]
+        let previousBots = (previous?.isAuthError == true) ? [] : (previous?.bots ?? [])
+        let probeResult = await Self.probeAndFetchNode(
+            node: target, token: token, client: gatewayClient(for: target), previousBots: previousBots
+        )
+        if applyProbeResult(probeResult) {
+            _ = AppConfigStore.shared.save(message: "已更新节点链路")
+            pushNodesToICloud()
+        }
+
+        if probeResult.state.isAuthError {
+            return (false, "这台设备的登录凭证已失效，请重新配对后再切换。", nil)
+        }
+        let matched = selectBotId.flatMap { bid in
+            maus.visibleBots.first(where: { $0.id == bid })
+                ?? probeResult.state.bots.first(where: { $0.id == bid })
+        } ?? maus.primaryBot ?? probeResult.state.bots.first
+
+        if connected || probeResult.state.isOnline {
+            return (true, "已切换到「\(target.displayName)」", matched)
+        }
+        return (false, "暂时连不上「\(target.displayName)」，请检查这台设备是否在线后重试。", nil)
+    }
+
+    private func markNodeRefreshing(_ node: LunaMeshNodeProfile) {
+        var st = state(for: node.nodeId)
+        st.displayName = node.displayName
+        st.platform = node.platform
+        st.isPrimary = node.isPrimary
+        st.isRefreshing = true
+        nodeStates[node.nodeId] = st
+    }
+
+    private func applyProbeResult(_ result: LunaMeshProbeResult) -> Bool {
+        nodeStates[result.nodeId] = result.state
+        guard let endpoints = result.discoveredEndpoints, !endpoints.isEmpty else { return false }
+        return updateNodeEndpointsInConfig(
+            nodeId: result.nodeId,
+            endpoints: endpoints,
+            certFingerprint: result.discoveredFingerprint
+        )
     }
 
     /// 解析通用跨平台配对链接（`luna://pair?v=2&payload=...`，Linux / Windows / Mac 节点通用）并一键接入四路链路与 iCloud 同步。
@@ -236,7 +328,8 @@ public final class LunaMeshStore {
         let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let comps = URLComponents(string: trimmed),
               let b64url = comps.queryItems?.first(where: { $0.name == "payload" })?.value,
-              !b64url.isEmpty else {
+              !b64url.isEmpty
+        else {
             return (false, "未识别到有效的 luna://pair 配对链接，请确认完整复制。", nil)
         }
         var b64 = b64url.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
@@ -245,13 +338,15 @@ public final class LunaMeshStore {
         guard let jsonData = Data(base64Encoded: b64),
               let obj = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
               let token = (obj["token"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !token.isEmpty else {
+              !token.isEmpty
+        else {
             return (false, "配对链接解析失败或缺少口令，请重新生成配对链接。", nil)
         }
 
         let serverId = (obj["serverId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let nodeName = (obj["nodeName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let certFP = (obj["certFingerprint"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let certFP = (obj["certFingerprint"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() ?? ""
         let relayNodePath = (obj["relayNodePath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let endpoints = Self.parseEndpoints(from: obj, fallbackFingerprint: certFP)
         guard !endpoints.isEmpty || (relayNodePath?.isEmpty == false) else {
@@ -261,19 +356,11 @@ public final class LunaMeshStore {
         let finalNodeId = !serverId.isEmpty ? serverId : "luna-node-\(abs(trimmed.hashValue))"
         let finalName = nodeName.isEmpty ? "远程服务器" : nodeName
         let profile = LunaMeshNodeProfile(
-            nodeId: finalNodeId,
-            displayName: finalName,
-            platform: "linux",
-            isLocalHost: false,
-            isPrimary: AppConfigStore.shared.config.mesh.nodes.isEmpty,
-            serverEnvironmentId: finalNodeId,
-            certFingerprint: certFP,
-            endpoints: endpoints,
-            relayNodePath: relayNodePath,
-            lastSeenAt: Date(),
-            isEnabled: true
+            nodeId: finalNodeId, displayName: finalName, platform: "linux", isLocalHost: false,
+            isPrimary: AppConfigStore.shared.config.mesh.nodes.isEmpty, serverEnvironmentId: finalNodeId,
+            certFingerprint: certFP, endpoints: endpoints, relayNodePath: relayNodePath,
+            lastSeenAt: Date(), isEnabled: true
         )
-
         LunaKeychain.saveNodeToken(token, nodeId: profile.nodeId)
         if !certFP.isEmpty { LunaKeychain.saveNodeCertFingerprint(certFP, nodeId: profile.nodeId) }
         AppConfigStore.shared.config.mesh.upsertNode(profile)
@@ -281,12 +368,10 @@ public final class LunaMeshStore {
         LunaEndpointRouter.shared.syncTLSPinsFromConfig()
         pushNodesToICloud()
 
-        let client = gatewayClient(for: profile)
-        await client.updateEndpoints(profile.toDirectEndpointDefaults())
+        await gatewayClient(for: profile).updateEndpoints(profile.toDirectEndpointDefaults())
         await refreshAllNodes()
 
-        let online = nodeStates[profile.nodeId]?.isOnline == true
-        let statusHint = online ? "直连验证通过" : "已保存档案，等待网络可达"
+        let statusHint = (nodeStates[profile.nodeId]?.isOnline == true) ? "直连验证通过" : "已保存档案，等待网络可达"
         return (true, "已接入「\(finalName)」（\(endpoints.count) 条链路，\(statusHint)）", profile)
     }
 
