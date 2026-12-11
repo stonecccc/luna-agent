@@ -95,6 +95,21 @@
                         onSelectDestination: { dest in
                             applyDestination(dest)
                         },
+                        onSelectRemoteBot: { nodeId, bot in
+                            Task {
+                                let res = await LunaMeshStore.shared.switchActiveNodeAndWait(
+                                    to: nodeId,
+                                    selectBotId: bot.id
+                                )
+                                if res.ok {
+                                    let targetId = res.selectedBot?.id ?? bot.id
+                                    router.openMacBotSession(botId: targetId, threadId: nil, store: store)
+                                    sidebarSelection = .bot(targetId)
+                                } else if !res.message.isEmpty {
+                                    store.actionNotice = res.message
+                                }
+                            }
+                        },
                         onOpenSettings: {
                             openSettings()
                         },

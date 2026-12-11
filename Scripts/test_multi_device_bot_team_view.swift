@@ -36,6 +36,7 @@ let teamViewSrc = readSource("Sources/Features/Offices/LunaTeamAssistantsView.sw
 let macSidebarSrc = readSource("Sources/MacUI/Shell/MacSidebarView.swift")
 let macRootSrc = readSource("Sources/MacUI/Shell/MacRootWindowView.swift")
 let macWorkbenchSrc = readSource("Sources/MacUI/Workbench/MacWorkbenchView.swift")
+let macPaletteSrc = readSource("Sources/MacUI/Command/MacCommandPaletteView.swift")
 let inboxSrc = readSource("Sources/Features/Inbox/LunaInboxView.swift")
 let pbxprojSrc = readSource("PiLink.xcodeproj/project.pbxproj")
 
@@ -97,9 +98,15 @@ check(
         && macWorkbenchSrc.contains("LunaTeamAssistantsView()")
 )
 check(
-    "iPad 智能助理侧边栏支持展示其他设备机器人并点击切换",
+    "iPad 智能助理分栏侧边栏清晰标注当前与远端设备并支持点击切换",
     inboxSrc.contains("mesh.botTeamSnapshot()")
+        && inboxSrc.contains("activeGroup.displayName")
         && inboxSrc.contains("switchActiveNodeAndWait")
+)
+check(
+    "macOS ⌘K 快捷面板支持跨设备搜索全部机器人并直连切换",
+    macPaletteSrc.contains("mesh.botTeamSnapshot(searchQuery: q)")
+        && macPaletteSrc.contains("onSelectRemoteBot")
 )
 
 // 4. Xcode 工程双端挂载（PiLinkPhone + PiLinkMac）

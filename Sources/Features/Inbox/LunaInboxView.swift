@@ -151,6 +151,20 @@ struct LunaInboxView: View {
             Divider().overlay(LunaColors.separator)
             ScrollView(.vertical, showsIndicators: false) {
                 LazyVStack(spacing: 4) {
+                    let teamSnap = mesh.botTeamSnapshot()
+                    if teamSnap.isMultiNode, let activeGroup = teamSnap.allGroups.first(where: \.isCurrentActive) {
+                        HStack(spacing: 5) {
+                            Image(systemName: activeGroup.deviceSymbolName).font(.caption2.weight(.semibold))
+                            Text(activeGroup.displayName).font(.caption.weight(.semibold)).lineLimit(1)
+                            Circle()
+                                .fill(activeGroup.isOnline ? LunaColors.success : LunaColors.secondaryText.opacity(0.5))
+                                .frame(width: 6, height: 6)
+                            Spacer()
+                            Text("当前").font(.caption2.weight(.medium)).foregroundStyle(LunaColors.accent)
+                        }
+                        .foregroundStyle(LunaColors.secondaryText)
+                        .padding(.horizontal, 10).padding(.vertical, 2)
+                    }
                     ForEach(maus.visibleBots) { bot in
                         localSidebarBotRow(bot: bot, isSelected: bot.id == selectedId)
                     }
