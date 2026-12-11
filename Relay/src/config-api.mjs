@@ -62,6 +62,15 @@ function createSnapshot(state) {
   };
 }
 
+function mergeUiConfigSection(baseUi, patchUi) {
+  if (patchUi === null) return undefined;
+  const merged = isPlainObject(baseUi) ? structuredClone(baseUi) : {};
+  for (const [sec, val] of Object.entries(patchUi)) {
+    merged[sec] = isPlainObject(merged[sec]) ? { ...merged[sec], ...val } : structuredClone(val);
+  }
+  return merged;
+}
+
 function mergeNextConfig(state, patchValue, profileId, isFull) {
   const base = isFull ? defaultConfig(profileId) : structuredClone(state.config);
   const next = {
@@ -74,6 +83,11 @@ function mergeNextConfig(state, patchValue, profileId, isFull) {
   };
   if (patchValue.offices !== undefined) next.offices = patchValue.offices;
   if (patchValue.employees !== undefined) next.employees = patchValue.employees;
+  if (patchValue.uiConfig !== undefined) {
+    const mergedUi = mergeUiConfigSection(base.uiConfig, patchValue.uiConfig);
+    if (mergedUi === undefined) delete next.uiConfig;
+    else next.uiConfig = mergedUi;
+  }
   return next;
 }
 

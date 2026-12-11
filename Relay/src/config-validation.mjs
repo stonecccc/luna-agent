@@ -264,6 +264,36 @@ function validateAgentCatalog(v) {
   return { value: { customAgents, customModelsByInstance, updatedAt } };
 }
 
+const UI_CONFIG_SECTIONS = new Set([
+  'board',
+  'assistant',
+  'prompts',
+  'quickPresets',
+  'models',
+  'chat',
+  'titleSanitizer',
+  'textRules',
+  'workbench',
+  'branding',
+]);
+
+function validateUiConfig(v) {
+  if (v === null) return { value: null };
+  if (!isPlainObject(v)) return { error: 'uiConfig must be an object or null' };
+  if (JSON.stringify(v).length > 128 * 1024) return { error: 'uiConfig payload too large' };
+  const out = {};
+  for (const [rawKey, secVal] of Object.entries(v)) {
+    const key = rawKey === 'whiteboard' ? 'board' : rawKey;
+    if (!UI_CONFIG_SECTIONS.has(key)) return { error: `unknown uiConfig section: ${rawKey}` };
+    if (!isPlainObject(secVal)) return { error: `uiConfig.${key} must be an object` };
+    out[key] =
+      key === 'board' && isPlainObject(out.board)
+        ? { ...secVal, ...out.board }
+        : structuredClone(secVal);
+  }
+  return { value: out };
+}
+
 const ROOT_VALIDATORS = {
   schemaVersion: (v) => validateSchemaVersion(v),
   profileId: (v) => validateRootString('profileId', v),
@@ -276,6 +306,7 @@ const ROOT_VALIDATORS = {
   offices: (v) => validateEntityList(v, OFFICE_SPEC),
   employees: (v) => validateEntityList(v, EMPLOYEE_SPEC),
   agentCatalog: validateAgentCatalog,
+  uiConfig: validateUiConfig,
 };
 
 export function validateConfigPatch(input, { full = false } = {}) {

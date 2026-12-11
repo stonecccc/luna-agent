@@ -256,3 +256,80 @@ test('P1-3 regression: concurrent PATCH updates to different fields lose zero up
     await srv.close();
   }
 });
+
+test('P0/P1 regression: uiConfig whitelist, section deep merge, legacy alias, and null reset', async () => {
+  const srv = await startTestServer();
+  const authHeaders = {
+    Authorization: 'Bearer test-secret-token-01',
+    'Content-Type': 'application/json',
+  };
+  try {
+    // 1. Write board + workbench sections
+    const r1 = await fetch(`${srv.base}/api/luna-config`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({
+        updatedBy: 'benben',
+        summary: '下发 uiConfig 远程参数',
+        config: {
+          uiConfig: {
+            board: { leavesLimit: 6, silentTimeoutMinutes: 45 },
+            workbench: {
+              sectionOrder: ['bots', 'groupBoard', 'whiteboards'],
+              labelOverrides: { groupBoard: '任务总览' },
+            },
+          },
+        },
+      }),
+    });
+    assert.equal(r1.status, 200);
+    const j1 = await r1.json();
+    assert.equal(j1.config.uiConfig.board.leavesLimit, 6);
+    assert.equal(j1.config.uiConfig.board.silentTimeoutMinutes, 45);
+    assert.equal(j1.config.uiConfig.workbench.labelOverrides.groupBoard, '任务总览');
+
+    // 2. Partial merge preserves existing fields & normalizes legacy whiteboard alias
+    const r2 = await fetch(`${srv.base}/api/luna-config`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({
+        config: {
+          uiConfig: {
+            whiteboard: { branchesLimit: 12 },
+            prompts: { healthTemperature: 0.2 },
+          },
+        },
+      }),
+    });
+    assert.equal(r2.status, 200);
+    const j2 = await r2.json();
+    assert.equal(j2.config.uiConfig.board.leavesLimit, 6);
+    assert.equal(j2.config.uiConfig.board.branchesLimit, 12);
+    assert.equal(j2.config.uiConfig.prompts.healthTemperature, 0.2);
+    assert.equal(j2.config.uiConfig.workbench.labelOverrides.groupBoard, '任务总览');
+
+    // 3. Reject unknown uiConfig section with 400
+    const bad = await fetch(`${srv.base}/api/luna-config`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({
+        config: { uiConfig: { unknownSection: { foo: 1 } } },
+      }),
+    });
+    assert.equal(bad.status, 400);
+
+    // 4. Null clears uiConfig cleanly
+    const clear = await fetch(`${srv.base}/api/luna-config`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({
+        config: { uiConfig: null },
+      }),
+    });
+    assert.equal(clear.status, 200);
+    const jc = await clear.json();
+    assert.equal(jc.config.uiConfig, undefined);
+  } finally {
+    await srv.close();
+  }
+});
