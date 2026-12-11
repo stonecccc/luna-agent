@@ -49,6 +49,8 @@ struct LunaMeshProbeResult: Sendable {
     let discoveredFingerprint: String?
     let discoveredNodeName: String?
     let discoveredPlatform: String?
+    let discoveredServerId: String?
+    let discoveredPeerNodes: [LunaMeshNodeProfile]
 }
 
 /// 多节点对等互联总管家（对齐 OpenMausBot `allPlaces` 多地共管 + Apple 原生 iCloud KVS/Keychain 同步 + 三套独立链路）。
@@ -63,7 +65,7 @@ public final class LunaMeshStore {
     static let iCloudMeshDirectoryKey = "luna.icloud.meshNodes.v1"
 
     public internal(set) var nodeStates: [String: LunaMeshNodeRuntimeState] = [:]
-    public private(set) var activeNodeId: String = ""
+    public internal(set) var activeNodeId: String = ""
     public private(set) var isRefreshingAll: Bool = false
     public private(set) var lastRefreshAt: Date?
 
@@ -139,9 +141,17 @@ public final class LunaMeshStore {
         }
     }
 
-    /// 确保既有单机配置在 Mesh 中有主节点档案，且其 Token 已同步写入节点级 Keychain（兼容老用户）。
+    /// 确保既有单机配置在 Mesh 中有主节点档案，自动清理历史重复/脏节点并迁移节点级 Keychain 凭证。
     public func ensurePrimaryNodeSeeded() {
         let cfgStore = AppConfigStore.shared
+        let beforeCount = cfgStore.config.mesh.nodes.count
+        let dedup = LunaMeshNodeDeduplicator.deduplicateAndMerge(
+            cfgStore.config.mesh.nodes,
+            activeNodeId: cfgStore.config.mesh.activeNodeId
+        )
+        if !dedup.mergedNodeIdMap.isEmpty || dedup.nodes.count != beforeCount {
+            applyDeduplicationCleanup(dedup)
+        }
         cfgStore.config.normalize()
         if let primary = cfgStore.config.mesh.primaryNode,
            LunaKeychain.loadNodeToken(nodeId: primary.nodeId, fallbackToLegacy: false) == nil,
@@ -334,7 +344,9 @@ public final class LunaMeshStore {
             endpoints: result.discoveredEndpoints ?? [],
             certFingerprint: result.discoveredFingerprint,
             discoveredNodeName: result.discoveredNodeName,
-            discoveredPlatform: result.discoveredPlatform
+            discoveredPlatform: result.discoveredPlatform,
+            discoveredServerId: result.discoveredServerId,
+            discoveredPeerNodes: result.discoveredPeerNodes
         )
     }
 

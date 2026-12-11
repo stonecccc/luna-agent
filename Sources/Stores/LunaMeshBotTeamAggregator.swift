@@ -129,7 +129,9 @@ public enum LunaMeshBotTeamAggregator {
         searchQuery: String = "",
         selectedNodeIdFilter: String? = nil
     ) -> LunaMeshBotTeamSnapshot {
-        let enabledNodes = nodes.filter(\.isEnabled)
+        let rawEnabledNodes = nodes.filter(\.isEnabled)
+        let dedupResult = LunaMeshNodeDeduplicator.deduplicateAndMerge(rawEnabledNodes, activeNodeId: activeNodeId)
+        let enabledNodes = dedupResult.nodes
         let rawGroups: [LunaMeshNodeBotGroup]
 
         if enabledNodes.isEmpty {
@@ -140,17 +142,34 @@ public enum LunaMeshBotTeamAggregator {
                 fallbackHostName: fallbackHostName
             )
         } else {
+            let effectiveActiveId = dedupResult.remappedActiveNodeId ?? activeNodeId
             let resolvedActiveId: String = {
-                if !activeNodeId.isEmpty, enabledNodes.contains(where: { $0.nodeId == activeNodeId }) {
-                    return activeNodeId
+                if !effectiveActiveId.isEmpty, enabledNodes.contains(where: { $0.nodeId == effectiveActiveId }) {
+                    return effectiveActiveId
                 }
                 return enabledNodes.first(where: \.isPrimary)?.nodeId ?? enabledNodes[0].nodeId
             }()
 
+            // 若有旧重复 nodeId 已被折叠到规范 nodeId，合并查找可用运行态（优先规范 nodeId，其次在线态）
+            var aliasIdsByCanonical: [String: [String]] = [:]
+            for (droppedId, canonicalId) in dedupResult.mergedNodeIdMap {
+                aliasIdsByCanonical[canonicalId, default: []].append(droppedId)
+            }
+
             rawGroups = enabledNodes.map { node in
-                buildGroup(
+                let runtime: LunaMeshNodeRuntimeState? = {
+                    if let direct = nodeStates[node.nodeId], direct.isOnline || !direct.bots.isEmpty || direct.isAuthError {
+                        return direct
+                    }
+                    let aliases = aliasIdsByCanonical[node.nodeId] ?? []
+                    if let onlineAlias = aliases.compactMap({ nodeStates[$0] }).first(where: { $0.isOnline || !$0.bots.isEmpty }) {
+                        return onlineAlias
+                    }
+                    return nodeStates[node.nodeId]
+                }()
+                return buildGroup(
                     node: node,
-                    runtime: nodeStates[node.nodeId],
+                    runtime: runtime,
                     isCurrentActive: node.nodeId == resolvedActiveId,
                     liveActiveBots: liveActiveBots,
                     liveActiveConnected: liveActiveConnected,
