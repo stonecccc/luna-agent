@@ -100,7 +100,18 @@ struct LunaWatchDiaryHomeView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 LunaStatusBadge(text: manager.watchConnectionBadgeText, tone: manager.isWatchReachable ? .success : .neutral)
-                LunaStatusBadge(text: manager.settings.transcriptionMode.title, tone: .accent)
+                Button { showSettings = true } label: {
+                    HStack(spacing: 4) {
+                        Text(manager.sttModeBadgeText)
+                        Image(systemName: "gearshape.fill").font(.caption2)
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(LunaColors.accent)
+                    .padding(.horizontal, 9).padding(.vertical, 4)
+                    .background(LunaColors.accent.opacity(0.12), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("语音转文字设置")
                 Spacer()
                 if daySegments.contains(where: { $0.status == .pending || $0.status == .failed }) {
                     Button("全部转写") { Task { await manager.transcribeAllPending(for: activeDayKey) } }.font(.caption.weight(.semibold)).foregroundStyle(LunaColors.accent)
@@ -391,6 +402,8 @@ struct LunaWatchDiarySettingsView: View {
 
     var body: some View {
         Form {
+            LunaWatchDiarySTTSettingsSection()
+
             Section {
                 Toggle("收到录音后自动转文字", isOn: $manager.settings.autoTranscribeOnReceive)
                 Picker("录音原文件保留时长", selection: $manager.settings.audioRetentionPolicy) {
@@ -411,8 +424,8 @@ struct LunaWatchDiarySettingsView: View {
                         Text(notice).font(.caption).foregroundStyle(LunaColors.secondaryText)
                     }
                 }
-            } header: { Text("录音与转写") } footer: {
-                Text("默认使用苹果手机本地离线转写（免配置、零流量）；\(manager.settings.audioRetentionPolicy.detail)，未转写或失败的录音绝不会删除。")
+            } header: { Text("录音与本地清理") } footer: {
+                Text("\(manager.settings.audioRetentionPolicy.detail)，未转写或失败的录音绝不会删除。")
             }
 
             Section {

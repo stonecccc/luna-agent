@@ -103,6 +103,28 @@ struct LunaTransportAndCacheTests {
             == "https://example.com/v1/audio/transcriptions"
         )
         #expect(LunaWatchDiarySTTSessionPolicy.resolveTranscriptionURL(from: "   ") == nil)
+        #expect(
+            LunaWatchDiarySTTSessionPolicy.resolveOpenAIModelsURL(from: "https://example.com/v1/audio/transcriptions")?.absoluteString
+            == "https://example.com/v1/models"
+        )
+        #expect(
+            LunaWatchDiarySTTSessionPolicy.resolveGeminiGenerateContentURL(from: "", model: "gemini-transcribe-1")?.absoluteString
+            == "https://generativelanguage.googleapis.com/v1beta/models/gemini-transcribe-1:generateContent"
+        )
+        #expect(
+            LunaWatchDiarySTTSessionPolicy.resolveGeminiGenerateContentURL(
+                from: "https://proxy.example.com/v1beta/models/old:generateContent",
+                model: "models/gemini-2.5-flash"
+            )?.absoluteString
+            == "https://proxy.example.com/v1beta/models/gemini-2.5-flash:generateContent"
+        )
+        #expect(
+            LunaWatchDiarySTTSessionPolicy.resolveGeminiModelCheckURL(from: "https://generativelanguage.googleapis.com/v1beta/", model: "gemini-transcribe-1")?.absoluteString
+            == "https://generativelanguage.googleapis.com/v1beta/models/gemini-transcribe-1"
+        )
+        #expect(LunaWatchDiarySTTSessionPolicy.audioMIMEType(forFileExtension: "m4a") == "audio/mp4")
+        #expect(LunaWatchDiarySTTSessionPolicy.audioMIMEType(forFileExtension: "WAV") == "audio/wav")
+        #expect(LunaWatchDiarySTTSessionPolicy.audioMIMEType(forFileExtension: "mp3") == "audio/mpeg")
     }
 
     @Test("业务 API 会话开启 waitsForConnectivity=true，探活与临时测速保持快失败")

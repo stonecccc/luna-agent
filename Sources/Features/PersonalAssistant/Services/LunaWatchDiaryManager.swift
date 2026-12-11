@@ -609,45 +609,6 @@ final class LunaWatchDiaryManager: NSObject {
         ]
     }
 
-    /// 语音转文字通道真值快照（UI 展示与实际请求共用唯一解析逻辑，避免界面与调用错位）
-    struct ResolvedSTTChannel: Equatable {
-        let baseURL: String
-        let apiKey: String
-        let endpointPreview: String
-        let usesLegacyOverride: Bool
-        let isReady: Bool
-    }
-
-    func resolvedSTTChannel() -> ResolvedSTTChannel {
-        let api = AppConfigStore.shared.config.api
-        let globalBase = api.effectiveRelayBaseURL
-        let globalKey = (LunaKeychain.loadRelayAPIKey() ?? api.relayAPIKey).trimmingCharacters(in: .whitespacesAndNewlines)
-        let legacyBase = settings.apiBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let legacyKey = WatchDiaryKeychain.loadSTTAPIKey().trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasLegacyOverride = !legacyBase.isEmpty || !legacyKey.isEmpty
-
-        let chosenBase = legacyBase.isEmpty ? globalBase : legacyBase
-        let chosenKey = legacyKey.isEmpty ? globalKey : legacyKey
-        let resolvedURL = LunaWatchDiarySTTSessionPolicy.resolveTranscriptionURL(from: chosenBase)
-        let isSecure = resolvedURL.map { APIClient.isSecureBearerDestination($0) } ?? false
-        let preview = resolvedURL?.absoluteString ?? chosenBase
-        return ResolvedSTTChannel(
-            baseURL: chosenBase,
-            apiKey: chosenKey,
-            endpointPreview: preview,
-            usesLegacyOverride: hasLegacyOverride,
-            isReady: !chosenBase.isEmpty && !chosenKey.isEmpty && isSecure
-        )
-    }
-
-    /// 清除早期版本遗留的独立语音接口覆盖，统一归口复用全局中转站
-    func resetSTTToUnifiedRelay() {
-        settings.apiBaseURL = ""
-        WatchDiaryKeychain.saveSTTAPIKey("")
-        savePersistedState()
-        LunaHaptics.success()
-    }
-
     func transcribeSegment(id: String) async {
         guard !activeTranscriptionIds.contains(id), let idx = segments.firstIndex(where: { $0.id == id }) else { return }
         let fileURL = existingAudioURL(for: segments[idx])
@@ -664,11 +625,14 @@ final class LunaWatchDiaryManager: NSObject {
         if settings.transcriptionMode == .api {
             let channel = resolvedSTTChannel()
             if channel.isReady {
-                primaryEngine = OpenAICompatibleSTTEngine(baseURL: channel.baseURL, model: settings.apiModel, apiKey: channel.apiKey)
+                primaryEngine = settings.apiProvider == .googleAIStudio
+                    ? GeminiNativeSTTEngine(baseURL: channel.baseURL, model: settings.apiModel, apiKey: channel.apiKey)
+                    : OpenAICompatibleSTTEngine(baseURL: channel.baseURL, model: settings.apiModel, apiKey: channel.apiKey)
                 shouldFallbackToLocal = true
             } else {
                 primaryEngine = localEngine
                 shouldFallbackToLocal = false
+                statusBanner = "API 语音转文字尚未配置完整，已自动改用手机本地识别"
             }
         } else {
             primaryEngine = localEngine
@@ -685,7 +649,7 @@ final class LunaWatchDiaryManager: NSObject {
                     LunaLog.audio.notice("cloud STT unavailable, falling back to Apple local speech: \(error.localizedDescription, privacy: .public)")
                     text = try await localEngine.transcribe(audioURL: fileURL)
                     usedEngineName = localEngine.engineName
-                    statusBanner = "电脑端语音接口暂未就绪，已自动改用苹果本机离线识别完成转写"
+                    statusBanner = "云端转写暂不可用（\(APIClient.friendlyErrorMessage(error, fallback: "请检查配置"))），已自动改用手机本地识别完成转写"
                 } else {
                     throw error
                 }

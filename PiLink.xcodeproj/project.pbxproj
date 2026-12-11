@@ -332,6 +332,8 @@
 		99252BDB55124CDB037AF87D /* Features/PersonalAssistant/Services/LunaNotificationManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E88A8EB355A6BF0E900176C /* Features/PersonalAssistant/Services/LunaNotificationManager.swift */; };
 		2DCDB8ADAA77076F60CD2126 /* Features/PersonalAssistant/Services/LunaWatchDiaryManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1F89114FE872DA52499AB98 /* Features/PersonalAssistant/Services/LunaWatchDiaryManager.swift */; };
 		7BD2DA1C3BA509F6AFADD6B1 /* Features/PersonalAssistant/Services/LunaWatchDiaryManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1F89114FE872DA52499AB98 /* Features/PersonalAssistant/Services/LunaWatchDiaryManager.swift */; };
+		C2CBEFDE75BDE7A3A9656E67 /* Features/PersonalAssistant/Services/LunaWatchDiarySTTEngines.swift in Sources */ = {isa = PBXBuildFile; fileRef = 758150D5BD79E4E90A6BDCD3 /* Features/PersonalAssistant/Services/LunaWatchDiarySTTEngines.swift */; };
+		D66DFA80C0C10956AB1E79D9 /* Features/PersonalAssistant/Services/LunaWatchDiarySTTEngines.swift in Sources */ = {isa = PBXBuildFile; fileRef = 758150D5BD79E4E90A6BDCD3 /* Features/PersonalAssistant/Services/LunaWatchDiarySTTEngines.swift */; };
 		074A26C69410076262845653 /* Features/PersonalAssistant/Store/PersonalAssistantStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 760A754EB06ED2AF6001D31A /* Features/PersonalAssistant/Store/PersonalAssistantStore.swift */; };
 		F0E7772AF3622A5C528835E6 /* Features/PersonalAssistant/Store/PersonalAssistantStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 760A754EB06ED2AF6001D31A /* Features/PersonalAssistant/Store/PersonalAssistantStore.swift */; };
 		2881B6E13B0E72A1845D757D /* Features/PersonalAssistant/Views/LunaHealthMetricDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22D3A787A3B917AFE5FF61D9 /* Features/PersonalAssistant/Views/LunaHealthMetricDetailView.swift */; };
@@ -346,6 +348,8 @@
 		51E4D187E22CB23D60A48BB9 /* Features/PersonalAssistant/Views/LunaPersonalAssistantEntryCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0301701C892CE5D9B619918C /* Features/PersonalAssistant/Views/LunaPersonalAssistantEntryCard.swift */; };
 		3B1F8BF954C3D5B5636780DE /* Features/PersonalAssistant/Views/LunaPersonalAssistantView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F71FE5CF801FA4E25EC45104 /* Features/PersonalAssistant/Views/LunaPersonalAssistantView.swift */; };
 		58D9B114727209ABE09083D9 /* Features/PersonalAssistant/Views/LunaPersonalAssistantView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F71FE5CF801FA4E25EC45104 /* Features/PersonalAssistant/Views/LunaPersonalAssistantView.swift */; };
+		CCA75BD6D3CA3AE8D13F2DC3 /* Features/PersonalAssistant/Views/LunaWatchDiarySTTSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6903763ED7EC2EAF5817CF45 /* Features/PersonalAssistant/Views/LunaWatchDiarySTTSettingsView.swift */; };
+		26E6A6C6E9D9FA57AE4A2499 /* Features/PersonalAssistant/Views/LunaWatchDiarySTTSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6903763ED7EC2EAF5817CF45 /* Features/PersonalAssistant/Views/LunaWatchDiarySTTSettingsView.swift */; };
 		F8EB00F04E493F6B2C8D90B6 /* Features/PersonalAssistant/Views/LunaWatchDiaryViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF12905000C2A5FBA8395C63 /* Features/PersonalAssistant/Views/LunaWatchDiaryViews.swift */; };
 		2EE078EDC02B3DECE256B9B9 /* Features/PersonalAssistant/Views/LunaWatchDiaryViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF12905000C2A5FBA8395C63 /* Features/PersonalAssistant/Views/LunaWatchDiaryViews.swift */; };
 		ADC91B0FF6F9B1421382374C /* Features/Settings/LunaAPISettingsPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B7C92922F5FCB0EB49D5899 /* Features/Settings/LunaAPISettingsPage.swift */; };
@@ -745,6 +749,7 @@
 		9A824F414551DA762D4901D9 /* Features/PersonalAssistant/Services/LunaLocationTrackStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/PersonalAssistant/Services/LunaLocationTrackStore.swift"; sourceTree = "<group>"; };
 		9E88A8EB355A6BF0E900176C /* Features/PersonalAssistant/Services/LunaNotificationManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/PersonalAssistant/Services/LunaNotificationManager.swift"; sourceTree = "<group>"; };
 		C1F89114FE872DA52499AB98 /* Features/PersonalAssistant/Services/LunaWatchDiaryManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/PersonalAssistant/Services/LunaWatchDiaryManager.swift"; sourceTree = "<group>"; };
+		758150D5BD79E4E90A6BDCD3 /* Features/PersonalAssistant/Services/LunaWatchDiarySTTEngines.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/PersonalAssistant/Services/LunaWatchDiarySTTEngines.swift"; sourceTree = "<group>"; };
 		760A754EB06ED2AF6001D31A /* Features/PersonalAssistant/Store/PersonalAssistantStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/PersonalAssistant/Store/PersonalAssistantStore.swift"; sourceTree = "<group>"; };
 		22D3A787A3B917AFE5FF61D9 /* Features/PersonalAssistant/Views/LunaHealthMetricDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/PersonalAssistant/Views/LunaHealthMetricDetailView.swift"; sourceTree = "<group>"; };
 		0AF455DF23BC6F5E34487B12 /* Features/PersonalAssistant/Views/LunaHealthViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/PersonalAssistant/Views/LunaHealthViews.swift"; sourceTree = "<group>"; };
@@ -752,6 +757,7 @@
 		EEDF98C0A0863FC6EFF770DD /* Features/PersonalAssistant/Views/LunaMedicalUploadView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/PersonalAssistant/Views/LunaMedicalUploadView.swift"; sourceTree = "<group>"; };
 		0301701C892CE5D9B619918C /* Features/PersonalAssistant/Views/LunaPersonalAssistantEntryCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/PersonalAssistant/Views/LunaPersonalAssistantEntryCard.swift"; sourceTree = "<group>"; };
 		F71FE5CF801FA4E25EC45104 /* Features/PersonalAssistant/Views/LunaPersonalAssistantView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/PersonalAssistant/Views/LunaPersonalAssistantView.swift"; sourceTree = "<group>"; };
+		6903763ED7EC2EAF5817CF45 /* Features/PersonalAssistant/Views/LunaWatchDiarySTTSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/PersonalAssistant/Views/LunaWatchDiarySTTSettingsView.swift"; sourceTree = "<group>"; };
 		AF12905000C2A5FBA8395C63 /* Features/PersonalAssistant/Views/LunaWatchDiaryViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/PersonalAssistant/Views/LunaWatchDiaryViews.swift"; sourceTree = "<group>"; };
 		7B7C92922F5FCB0EB49D5899 /* Features/Settings/LunaAPISettingsPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Settings/LunaAPISettingsPage.swift"; sourceTree = "<group>"; };
 		D2BF9B5C68F89A7167BAC766 /* Features/Settings/LunaMacSettingsWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Settings/LunaMacSettingsWindow.swift"; sourceTree = "<group>"; };
@@ -1136,6 +1142,7 @@
 				9A824F414551DA762D4901D9 /* Features/PersonalAssistant/Services/LunaLocationTrackStore.swift */,
 				9E88A8EB355A6BF0E900176C /* Features/PersonalAssistant/Services/LunaNotificationManager.swift */,
 				C1F89114FE872DA52499AB98 /* Features/PersonalAssistant/Services/LunaWatchDiaryManager.swift */,
+				758150D5BD79E4E90A6BDCD3 /* Features/PersonalAssistant/Services/LunaWatchDiarySTTEngines.swift */,
 				760A754EB06ED2AF6001D31A /* Features/PersonalAssistant/Store/PersonalAssistantStore.swift */,
 				22D3A787A3B917AFE5FF61D9 /* Features/PersonalAssistant/Views/LunaHealthMetricDetailView.swift */,
 				0AF455DF23BC6F5E34487B12 /* Features/PersonalAssistant/Views/LunaHealthViews.swift */,
@@ -1143,6 +1150,7 @@
 				EEDF98C0A0863FC6EFF770DD /* Features/PersonalAssistant/Views/LunaMedicalUploadView.swift */,
 				0301701C892CE5D9B619918C /* Features/PersonalAssistant/Views/LunaPersonalAssistantEntryCard.swift */,
 				F71FE5CF801FA4E25EC45104 /* Features/PersonalAssistant/Views/LunaPersonalAssistantView.swift */,
+				6903763ED7EC2EAF5817CF45 /* Features/PersonalAssistant/Views/LunaWatchDiarySTTSettingsView.swift */,
 				AF12905000C2A5FBA8395C63 /* Features/PersonalAssistant/Views/LunaWatchDiaryViews.swift */,
 				7B7C92922F5FCB0EB49D5899 /* Features/Settings/LunaAPISettingsPage.swift */,
 				D2BF9B5C68F89A7167BAC766 /* Features/Settings/LunaMacSettingsWindow.swift */,
@@ -1649,6 +1657,7 @@
 				0571E1955EEC9971806A5947 /* Features/PersonalAssistant/Services/LunaLocationTrackStore.swift in Sources */,
 				52EADA99375BC26F91534E33 /* Features/PersonalAssistant/Services/LunaNotificationManager.swift in Sources */,
 				2DCDB8ADAA77076F60CD2126 /* Features/PersonalAssistant/Services/LunaWatchDiaryManager.swift in Sources */,
+				C2CBEFDE75BDE7A3A9656E67 /* Features/PersonalAssistant/Services/LunaWatchDiarySTTEngines.swift in Sources */,
 				074A26C69410076262845653 /* Features/PersonalAssistant/Store/PersonalAssistantStore.swift in Sources */,
 				2881B6E13B0E72A1845D757D /* Features/PersonalAssistant/Views/LunaHealthMetricDetailView.swift in Sources */,
 				BC3BC19E419DDCF238D2AD6F /* Features/PersonalAssistant/Views/LunaHealthViews.swift in Sources */,
@@ -1656,6 +1665,7 @@
 				92D56D449E6E604438C113F1 /* Features/PersonalAssistant/Views/LunaMedicalUploadView.swift in Sources */,
 				970A43301EE0FFA4A55A37F6 /* Features/PersonalAssistant/Views/LunaPersonalAssistantEntryCard.swift in Sources */,
 				3B1F8BF954C3D5B5636780DE /* Features/PersonalAssistant/Views/LunaPersonalAssistantView.swift in Sources */,
+				CCA75BD6D3CA3AE8D13F2DC3 /* Features/PersonalAssistant/Views/LunaWatchDiarySTTSettingsView.swift in Sources */,
 				F8EB00F04E493F6B2C8D90B6 /* Features/PersonalAssistant/Views/LunaWatchDiaryViews.swift in Sources */,
 				ADC91B0FF6F9B1421382374C /* Features/Settings/LunaAPISettingsPage.swift in Sources */,
 				ECF1B33EE4DE8C6900ADC86D /* Features/Settings/LunaMacSettingsWindow.swift in Sources */,
@@ -1904,6 +1914,7 @@
 				E1F1F9C7781EF3FF46DA5C42 /* Features/PersonalAssistant/Services/LunaLocationTrackStore.swift in Sources */,
 				99252BDB55124CDB037AF87D /* Features/PersonalAssistant/Services/LunaNotificationManager.swift in Sources */,
 				7BD2DA1C3BA509F6AFADD6B1 /* Features/PersonalAssistant/Services/LunaWatchDiaryManager.swift in Sources */,
+				D66DFA80C0C10956AB1E79D9 /* Features/PersonalAssistant/Services/LunaWatchDiarySTTEngines.swift in Sources */,
 				F0E7772AF3622A5C528835E6 /* Features/PersonalAssistant/Store/PersonalAssistantStore.swift in Sources */,
 				3F74EF6C1433B67E3E452311 /* Features/PersonalAssistant/Views/LunaHealthMetricDetailView.swift in Sources */,
 				BC7998190615C493AC220918 /* Features/PersonalAssistant/Views/LunaHealthViews.swift in Sources */,
@@ -1911,6 +1922,7 @@
 				E1B14B67FFEF5C3B65A67C58 /* Features/PersonalAssistant/Views/LunaMedicalUploadView.swift in Sources */,
 				51E4D187E22CB23D60A48BB9 /* Features/PersonalAssistant/Views/LunaPersonalAssistantEntryCard.swift in Sources */,
 				58D9B114727209ABE09083D9 /* Features/PersonalAssistant/Views/LunaPersonalAssistantView.swift in Sources */,
+				26E6A6C6E9D9FA57AE4A2499 /* Features/PersonalAssistant/Views/LunaWatchDiarySTTSettingsView.swift in Sources */,
 				2EE078EDC02B3DECE256B9B9 /* Features/PersonalAssistant/Views/LunaWatchDiaryViews.swift in Sources */,
 				B3123C022E6BF243E4A0676F /* Features/Settings/LunaAPISettingsPage.swift in Sources */,
 				00ED5CE32F5E4348CD5CC022 /* Features/Settings/LunaMacSettingsWindow.swift in Sources */,
