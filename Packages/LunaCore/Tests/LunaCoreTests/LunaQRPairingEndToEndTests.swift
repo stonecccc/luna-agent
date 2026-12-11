@@ -49,18 +49,75 @@ struct LunaQRPairingEndToEndTests {
         let forwarded = LunaMeshRelayWireCodec.buildUpstreamHeaders(
             incoming: [
                 "authorization": "Bearer tok_123",
+                "accept-encoding": "gzip, deflate, br",
                 "connection": "keep-alive",
+                "forwarded": "for=1.2.3.4;proto=https",
                 "host": "llmrelay.ai",
                 "x-forwarded-for": "1.2.3.4",
             ],
             targetHost: "127.0.0.1:8799"
         )
         #expect(forwarded["authorization"] == "Bearer tok_123")
+        #expect(forwarded["accept-encoding"] == "identity")
         #expect(forwarded["connection"] == nil)
+        #expect(forwarded["forwarded"] == nil)
         #expect(forwarded["host"] == "127.0.0.1:8799")
         #expect(forwarded["x-forwarded-for"] == "203.0.113.10")
         #expect(forwarded["x-forwarded-proto"] == "https")
         #expect(forwarded["x-luna-relay-forwarded"] == "1")
+    }
+
+    @Test("P0 #1 回归：响应头编码必须剥离 content-encoding 与 content-length 防手机端 -1016 解码失败")
+    func responseHeadStripsContentEncodingAndContentLength() throws {
+        let frame = try #require(
+            LunaMeshRelayWireCodec.encodeResponseHead(
+                rid: "rid-gzip-1",
+                status: 200,
+                headers: [
+                    "Content-Type": "application/json; charset=utf-8",
+                    "Content-Encoding": "gzip",
+                    "Content-Length": "42",
+                    "Forwarded": "for=10.0.0.1",
+                    "Cache-Control": "no-store",
+                ]
+            )
+        )
+        let data = try #require(frame.data(using: .utf8))
+        let obj = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let headers = try #require(obj["headers"] as? [String: String])
+        #expect(headers["content-type"] == "application/json; charset=utf-8")
+        #expect(headers["cache-control"] == "no-store")
+        #expect(headers["content-encoding"] == nil)
+        #expect(headers["content-length"] == nil)
+        #expect(headers["forwarded"] == nil)
+    }
+
+    @Test("P0 #2 回归：严格校验上游同源（scheme/host/port），拦截 // 与 @ 路径注入 SSRF")
+    func validatedUpstreamURLRejectsCrossOriginInjection() {
+        let valid = LunaMeshRelayWireCodec.validatedUpstreamURL(
+            targetBaseURL: "http://127.0.0.1:8799",
+            path: "/api/bots?messages=0&compact=1"
+        )
+        #expect(valid?.absoluteString == "http://127.0.0.1:8799/api/bots?messages=0&compact=1")
+
+        #expect(
+            LunaMeshRelayWireCodec.validatedUpstreamURL(
+                targetBaseURL: "http://127.0.0.1:8799",
+                path: "//evil.example/steal"
+            ) == nil
+        )
+        #expect(
+            LunaMeshRelayWireCodec.validatedUpstreamURL(
+                targetBaseURL: "http://127.0.0.1:8799",
+                path: "@evil.example/steal"
+            )?.host == "127.0.0.1"
+        )
+        #expect(
+            LunaMeshRelayWireCodec.validatedUpstreamURL(
+                targetBaseURL: "http://127.0.0.1:8799",
+                path: ":9999/other-port"
+            )?.port == 8799
+        )
     }
 
     @Test("探测 /api/luna/ping 遇到原版 OpenMausBot 代理 403/401/404 时必须允许回退 .well-known")
@@ -108,6 +165,7 @@ struct LunaQRPairingEndToEndTests {
 
         let harnessScript = """
         import http from 'node:http';
+        import zlib from 'node:zlib';
         import { createMeshRelay } from \(String(reflecting: meshRelayPath));
 
         const EXPECTED_ENV_ID = 'env-e2e-clean-user-01';
@@ -154,6 +212,21 @@ struct LunaQRPairingEndToEndTests {
             if (req.method === 'GET' && url === '/api/bots') {
               res.writeHead(200, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({ bots: [{ id: 'bot-1', name: 'NewUserAssistant' }] }));
+              return;
+            }
+            if (req.method === 'GET' && url === '/api/gzip-test') {
+              const gz = zlib.gzipSync(Buffer.from(JSON.stringify({ ok: true, mode: 'gzip' })));
+              res.writeHead(200, {
+                'Content-Type': 'application/json',
+                'Content-Encoding': 'gzip',
+                'Content-Length': String(gz.length),
+              });
+              res.end(gz);
+              return;
+            }
+            if (req.method === 'GET' && url === '/api/redirect-test') {
+              res.writeHead(302, { Location: 'http://127.0.0.1:1/internal-secret' });
+              res.end();
               return;
             }
             res.writeHead(404, { 'Content-Type': 'application/json' });
@@ -309,5 +382,35 @@ struct LunaQRPairingEndToEndTests {
         let bots = try #require(botsObj["bots"] as? [[String: Any]])
         #expect(bots.count == 1)
         #expect((bots.first?["name"] as? String) == "NewUserAssistant")
+
+        // Step G: P0 #1 实测 — 上游即使强制返回 gzip，经隧道转发到手机端 URLSession 也能无 -1016 正常解码 JSON！
+        var gzReq = URLRequest(url: URL(string: resolvedWinner.endpoint.url + "/api/gzip-test")!)
+        gzReq.setValue("Bearer \(issuedToken)", forHTTPHeaderField: "Authorization")
+        let (gzData, gzResp) = try await URLSession.shared.data(for: gzReq)
+        let gzHttp = try #require(gzResp as? HTTPURLResponse)
+        #expect(gzHttp.statusCode == 200)
+        #expect(gzHttp.value(forHTTPHeaderField: "Content-Encoding") == nil)
+        let gzObj = try #require(JSONSerialization.jsonObject(with: gzData) as? [String: Any])
+        #expect((gzObj["ok"] as? Bool) == true)
+
+        // Step H: P0 #2 实测 — 上游返回 302 重定向时，隧道绝不自动跟随跳转，原样透传 302 + Location 给客户端！
+        final class TestNoRedirect: NSObject, URLSessionTaskDelegate, Sendable {
+            func urlSession(
+                _ session: URLSession,
+                task: URLSessionTask,
+                willPerformHTTPRedirection response: HTTPURLResponse,
+                newRequest request: URLRequest,
+                completionHandler: @escaping (URLRequest?) -> Void
+            ) {
+                completionHandler(nil)
+            }
+        }
+        let noRedirectSession = URLSession(configuration: .ephemeral, delegate: TestNoRedirect(), delegateQueue: nil)
+        var redirReq = URLRequest(url: URL(string: resolvedWinner.endpoint.url + "/api/redirect-test")!)
+        redirReq.setValue("Bearer \(issuedToken)", forHTTPHeaderField: "Authorization")
+        let (_, redirResp) = try await noRedirectSession.data(for: redirReq)
+        let redirHttp = try #require(redirResp as? HTTPURLResponse)
+        #expect(redirHttp.statusCode == 302)
+        #expect(redirHttp.value(forHTTPHeaderField: "Location") == "http://127.0.0.1:1/internal-secret")
     }
 }

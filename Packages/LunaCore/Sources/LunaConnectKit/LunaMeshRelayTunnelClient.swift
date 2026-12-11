@@ -1,7 +1,23 @@
 import Foundation
 
+/// 禁止 `upstreamSession` 自动跟随 3xx 重定向，防止本机 SSRF 跳转并原样透传 3xx 响应给客户端。
+private final class LunaRelayNoRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}
+
 /// 宿主侧原生公网中转出站隧道客户端（将公网 `https://<relay>/n/<nodeId>/*` 透明流式转发至本机 `127.0.0.1:8799`）
 public actor LunaMeshRelayTunnelClient {
+    private static let maxPendingRequests = 64
+    private static let maxRequestBodyBytes = 16 * 1024 * 1024
+
     private struct PendingRequest {
         let method: String
         let path: String
@@ -11,6 +27,7 @@ public actor LunaMeshRelayTunnelClient {
 
     private let wsSession: URLSession
     private let upstreamSession: URLSession
+    private let noRedirectDelegate: LunaRelayNoRedirectDelegate
     private var desiredTargetBaseURL: String = ""
     private var desiredRelayBaseURL: String = ""
     private var desiredNodeId: String = ""
@@ -40,7 +57,9 @@ public actor LunaMeshRelayTunnelClient {
         upCfg.urlCache = nil
         upCfg.timeoutIntervalForRequest = 300
         upCfg.timeoutIntervalForResource = 3600
-        self.upstreamSession = URLSession(configuration: upCfg)
+        let delegate = LunaRelayNoRedirectDelegate()
+        self.noRedirectDelegate = delegate
+        self.upstreamSession = URLSession(configuration: upCfg, delegate: delegate, delegateQueue: nil)
     }
 
     public func currentPublicNodeURL() -> String? {
@@ -119,6 +138,7 @@ public actor LunaMeshRelayTunnelClient {
     ) {
         generation &+= 1
         let myGen = generation
+        resumeAllWaiters(result: nil)
         runnerTask?.cancel()
         activeWS?.cancel(with: .goingAway, reason: nil)
         activeWS = nil
@@ -217,13 +237,24 @@ public actor LunaMeshRelayTunnelClient {
         case .pong:
             break
         case .reqStart(let rid, let method, let path, let headers):
+            if pendingRequests.count + inFlightTasks.count >= Self.maxPendingRequests {
+                if let errFrame = LunaMeshRelayWireCodec.encodeResponseError(rid: rid, error: "node_busy") {
+                    _ = try? await socket.send(.string(errFrame))
+                }
+                return
+            }
             pendingRequests[rid] = PendingRequest(method: method, path: path, headers: headers, body: Data())
         case .reqBody(let rid, let data):
             guard var pending = pendingRequests[rid] else { return }
-            if pending.body.count + data.count <= 16 * 1024 * 1024 {
-                pending.body.append(data)
-                pendingRequests[rid] = pending
+            if pending.body.count + data.count > Self.maxRequestBodyBytes {
+                pendingRequests.removeValue(forKey: rid)
+                if let errFrame = LunaMeshRelayWireCodec.encodeResponseError(rid: rid, error: "payload_too_large") {
+                    _ = try? await socket.send(.string(errFrame))
+                }
+                return
             }
+            pending.body.append(data)
+            pendingRequests[rid] = pending
         case .reqEnd(let rid):
             guard let pending = pendingRequests.removeValue(forKey: rid) else { return }
             let targetBase = desiredTargetBaseURL
@@ -277,7 +308,7 @@ public actor LunaMeshRelayTunnelClient {
         upstreamSession: URLSession,
         socket: URLSessionWebSocketTask
     ) async {
-        guard let fullURL = URL(string: targetBaseURL + pending.path) else {
+        guard let fullURL = LunaMeshRelayWireCodec.validatedUpstreamURL(targetBaseURL: targetBaseURL, path: pending.path) else {
             if let errFrame = LunaMeshRelayWireCodec.encodeResponseError(rid: rid, error: "invalid_upstream_url") {
                 _ = try? await socket.send(.string(errFrame))
             }
@@ -340,7 +371,7 @@ public actor LunaMeshRelayTunnelClient {
                 try await socket.send(.string(endFrame))
             }
         } catch {
-            if !Task.isCancelled, let errFrame = LunaMeshRelayWireCodec.encodeResponseError(rid: rid, error: error.localizedDescription) {
+            if !Task.isCancelled, let errFrame = LunaMeshRelayWireCodec.encodeResponseError(rid: rid, error: "upstream_request_failed") {
                 _ = try? await socket.send(.string(errFrame))
             }
         }

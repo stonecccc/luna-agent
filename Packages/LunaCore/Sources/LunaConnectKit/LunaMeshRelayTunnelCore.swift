@@ -154,9 +154,15 @@ public enum LunaMeshRelayWireCodec: Sendable {
 
     private static let hopByHopHeaders: Set<String> = [
         "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
-        "te", "trailer", "transfer-encoding", "upgrade", "host",
+        "te", "trailer", "transfer-encoding", "upgrade", "host", "forwarded",
         "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip",
         "cf-connecting-ip", "cf-ipcountry", "cf-ray", "cf-visitor",
+    ]
+
+    /// 响应头额外剥离字段：`URLSession.bytes(for:)` 会透明解压响应体，必须剥离 `content-encoding` 与 `content-length`
+    /// 防止手机端收到明文 JSON 却带 `content-encoding: gzip` 触发 `-1016` 解码失败。
+    private static let responseStripHeaders: Set<String> = [
+        "content-encoding", "content-length",
     ]
 
     public static func sanitizeHeaders(_ raw: [String: String]) -> [String: String] {
@@ -169,16 +175,55 @@ public enum LunaMeshRelayWireCodec: Sendable {
         return out
     }
 
-    /// 构造转发给本机 OpenMausBot 的请求头：剥离逐跳头并强制写入代理头，杜绝绕过回环鉴权。
+    public static func sanitizeResponseHeaders(_ raw: [String: String]) -> [String: String] {
+        var out = sanitizeHeaders(raw)
+        for key in responseStripHeaders {
+            out.removeValue(forKey: key)
+        }
+        return out
+    }
+
+    /// 构造转发给本机 OpenMausBot 的请求头：剥离逐跳/代理头、强制 `accept-encoding: identity` 并注入代理来源头，杜绝绕过回环鉴权。
     public static func buildUpstreamHeaders(incoming: [String: String], targetHost: String) -> [String: String] {
         var headers = sanitizeHeaders(incoming)
         if !targetHost.isEmpty {
             headers["host"] = targetHost
         }
+        headers["accept-encoding"] = "identity"
         headers["x-forwarded-for"] = LunaMeshRelayConfig.forwardedClientIP
         headers["x-forwarded-proto"] = "https"
         headers["x-luna-relay-forwarded"] = "1"
         return headers
+    }
+
+    /// 严格校验拼接后的上游 URL 与 `targetBaseURL` 的 `scheme` / `host` / 有效端口完全一致，彻底阻断路径注入（如 `//evil.com`、`@evil.com`）引发的本机 SSRF。
+    public static func validatedUpstreamURL(targetBaseURL: String, path: String) -> URL? {
+        guard let base = URL(string: targetBaseURL),
+              let baseScheme = base.scheme?.lowercased(),
+              let baseHost = base.host?.lowercased(),
+              !baseHost.isEmpty else {
+            return nil
+        }
+        let cleanPath = path.hasPrefix("/") ? path : "/\(path)"
+        guard !cleanPath.hasPrefix("//"),
+              let full = URL(string: targetBaseURL + cleanPath),
+              let fullScheme = full.scheme?.lowercased(),
+              let fullHost = full.host?.lowercased(),
+              fullScheme == baseScheme,
+              fullHost == baseHost,
+              effectivePort(for: full) == effectivePort(for: base) else {
+            return nil
+        }
+        return full
+    }
+
+    private static func effectivePort(for url: URL) -> Int? {
+        if let port = url.port { return port }
+        switch url.scheme?.lowercased() {
+        case "https": return 443
+        case "http": return 80
+        default: return nil
+        }
     }
 
     public static func encodeRegisterFrame(nodeId: String, tunnelSecret: String) -> String? {
@@ -192,7 +237,7 @@ public enum LunaMeshRelayWireCodec: Sendable {
     }
 
     public static func encodeResponseHead(rid: String, status: Int, headers: [String: String]) -> String? {
-        encodeJSON(["type": "res_head", "rid": rid, "status": status, "headers": sanitizeHeaders(headers)])
+        encodeJSON(["type": "res_head", "rid": rid, "status": status, "headers": sanitizeResponseHeaders(headers)])
     }
 
     public static func encodeResponseChunks(rid: String, data: Data) -> [String] {
