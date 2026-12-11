@@ -187,10 +187,10 @@ public final class LunaEndpointRouter {
         syncTLSPinsFromConfig()
     }
 
-    /// 同步本地已持久化的直连自签证书指纹到 TLS 强校验绑定表（relay 域名绝不入表）
+    /// 同步本地已持久化的直连自签证书指纹到 TLS 强校验绑定表（含单机主节点与全部 Mesh 多节点，relay 域名绝不入表）
     public func syncTLSPinsFromConfig() {
-        let api = AppConfigStore.shared.config.api
-        let specs = seededBaselineSpecs(api: api)
+        let cfg = AppConfigStore.shared.config
+        let specs = seededBaselineSpecs(api: cfg.api) + Self.meshDirectPinSpecs(from: cfg)
         LunaDirectTLSPinningStore.shared.replacePins(from: specs)
     }
 

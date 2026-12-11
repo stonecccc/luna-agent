@@ -25,6 +25,19 @@ public enum LunaSecureURLPolicy {
         return false
     }
 
+    /// 判断主机名是否为 Tailscale 加密专网地址（CGNAT 专网段或 `.ts.net`）。
+    public static func isTailscaleHost(_ host: String) -> Bool {
+        let low = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if low.hasSuffix(".ts.net") { return true }
+        let parts = low.split(separator: ".")
+        guard parts.count == 4,
+              let a = Int(parts[0]), let b = Int(parts[1]), let c = Int(parts[2]), let d = Int(parts[3]),
+              (0...255).contains(a), (0...255).contains(b), (0...255).contains(c), (0...255).contains(d) else {
+            return false
+        }
+        return a == 100 && (64...127).contains(b)
+    }
+
     /// 校验候选端点 URL 是否满足对应层级的传输安全边界：
     /// - 拒绝本机回环地址与空主机；
     /// - `.relay` / `.ipv6Domain` / `.ipv6Literal` 强制 `https://`，严禁公网明文 `http://`；
@@ -44,7 +57,7 @@ public enum LunaSecureURLPolicy {
                 return true
             }
             if scheme == "http" {
-                return isPrivateLANHost(host)
+                return isPrivateLANHost(host) || isTailscaleHost(host)
             }
             return false
         case .ipv6Domain, .ipv6Literal, .relay:
@@ -67,7 +80,7 @@ public enum LunaSecureURLPolicy {
             return true
         }
         if scheme == "http" {
-            return isPrivateLANHost(host)
+            return isPrivateLANHost(host) || isTailscaleHost(host)
         }
         return false
     }

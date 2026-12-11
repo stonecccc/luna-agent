@@ -299,15 +299,7 @@ struct QRScanView: View {
             access = allowed ? (DataScannerViewController.isAvailable ? .ready : .unavailable) : .denied
         }
         #else
-        VStack(spacing: 18) {
-            Spacer()
-            Image(systemName: "qrcode").font(.largeTitle).foregroundStyle(.secondary)
-            Text("电脑端可直接粘贴配对码或手动填写").font(.headline)
-            Text("点击下方「高级连接」输入地址与口令即可完成连接。").foregroundStyle(.secondary)
-            Spacer()
-            Button("高级连接", action: manual).buttonStyle(.borderedProminent).accessibilityIdentifier("pair.camera.manual")
-        }
-        .padding(24)
+        MacQRScanContentView(found: found, manual: manual)
         #endif
     }
 }

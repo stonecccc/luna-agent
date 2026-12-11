@@ -130,6 +130,9 @@ final class LunaHealthManager {
         }
         let authErr = await requestAuthorizationResilient()
         await refreshAll()
+        if !snapshot.hasAnyHealthData {
+            await syncRemoteHealthForCompanionDevice(force: false)
+        }
         if let authErr, !snapshot.hasAnyHealthData, (lastError ?? "").isEmpty {
             lastError = "暂时读不到苹果健康数据，请到系统「设置 → 健康 → Luna Agent」确认已开启读取权限。"
             _ = authErr
@@ -275,13 +278,24 @@ final class LunaHealthManager {
         }
 
         let firstErr = [hrRes.error, rhrRes.error, hrvRes.error, stepsRes.error, spo2Res.error, sleep.error].compactMap { $0 }.first { !Self.isBenignNoDataError($0) }
-        // 同日若本次查询因锁屏/瞬态不可读返回空数据，但本机已有今日有效缓存，严禁用空快照覆盖已有数据
+        // 同日或跨午夜时，若本次查询因锁屏/瞬态不可读返回空数据，但本机已有有效健康缓存，严禁用空快照洗白已有数据
         if !snap.hasAnyHealthData && snapshot.hasAnyHealthData && snap.dayKey == snapshot.dayKey {
             if let qErr = firstErr {
                 lastError = "暂时无法刷新苹果健康（已保留今日缓存），请确认手机已解锁并开启健康读取权限。"
                 _ = qErr
             }
             return
+        }
+        if !snap.hasAnyHealthData && snapshot.hasAnyHealthData {
+            // 跨日暂未采集到今日样本时，保留昨日有效快照并尝试拉取云端最新快照，避免页面空白
+            await syncRemoteHealthForCompanionDevice(force: false)
+            return
+        }
+        if !snap.hasAnyHealthData {
+            await syncRemoteHealthForCompanionDevice(force: false)
+            if snapshot.hasAnyHealthData {
+                return
+            }
         }
         if snap.hasAnyHealthData || (hasRequestedAuthorization && firstErr == nil) { snap.healthRefreshedAt = now }
         recomputeScoresAndBaselineDeltas(for: &snap); snapshot = snap; saveCachedSnapshot(); upsertDailyHistory(from: snap)
@@ -448,9 +462,13 @@ final class LunaHealthManager {
 
     func syncRemoteHealthForCompanionDevice(force: Bool) async {
         guard !isCrossDeviceSyncing else { return }
+        let wasRefreshing = isRefreshing
         isCrossDeviceSyncing = true
         isRefreshing = true
-        defer { isCrossDeviceSyncing = false; isRefreshing = false }
+        defer {
+            isCrossDeviceSyncing = false
+            if !wasRefreshing { isRefreshing = false }
+        }
 
         // 1. 优先读取 iCloud KVStore 同步快照（三端已签通，秒级到达）
         pullFromICloudKVStoreIfNewer()

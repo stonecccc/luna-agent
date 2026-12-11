@@ -310,6 +310,10 @@ struct LunaAgentApp: App {
         LunaEndpointRouter.shared.startMonitoringIfNeeded()
         LunaClientDiagnosticsBridge.shared.startIfEnabled()
         LunaICloudSyncService.shared.startIfNeeded(store: store)
+        LunaMeshStore.shared.startIfNeeded()
+        Task(priority: .utility) { @MainActor in
+            await LunaMeshStore.shared.refreshAllNodes()
+        }
         #if os(macOS)
             await bootMacStandaloneEngineIfNeeded()
         #endif

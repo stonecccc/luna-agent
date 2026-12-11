@@ -38,6 +38,7 @@ struct LunaInboxView: View {
     var body: some View {
         NavigationStack(path: $navPath) {
             VStack(spacing: 0) {
+                LunaMeshNodeSwitcherBar()
                 if !maus.isConfigured {
                     fallbackTopBar; Divider()
                     ScrollView { unconfiguredCard.lunaReadableWidth(540).padding(16) }.background(LunaColors.background)

@@ -4,6 +4,7 @@ import WebSocket, { WebSocketServer } from 'ws';
 import pkg from '../package.json' with { type: 'json' };
 import { Budget, canonicalIp } from './budget.mjs';
 import { createConfigApi } from './config-api.mjs';
+import { createMeshRelay } from './mesh-relay.mjs';
 import { parseJoin, receivePong, sendBounded } from './protocol.mjs';
 
 const defaults = Object.freeze({
@@ -60,8 +61,9 @@ async function tryHandleConfig(handleConfig, req, res) {
   }
 }
 
-function createHttpRequestHandler(handleConfig) {
+function createHttpRequestHandler(handleConfig, meshRelay) {
   return async (req, res) => {
+    if (meshRelay.handleHttp(req, res)) return;
     if (await tryHandleConfig(handleConfig, req, res)) return;
     const ok = req.method === 'GET' && req.url === '/pi-link/health';
     res.writeHead(ok ? 200 : 404, JSON_CLOSE_HEADERS);
@@ -183,16 +185,17 @@ export function createRelay({
   const sockets = new Set();
   const budget = new Budget(budgets);
   const handleConfig = configApi ? createConfigApi(configApi) : null;
+  const meshRelay = createMeshRelay();
 
   const server = http.createServer(
     {
       maxHeaderSize: 8192,
       headersTimeout: 5000,
-      requestTimeout: 10000,
+      requestTimeout: 0,
       connectionsCheckingInterval: 1000,
-      keepAliveTimeout: 2000,
+      keepAliveTimeout: 5000,
     },
-    createHttpRequestHandler(handleConfig),
+    createHttpRequestHandler(handleConfig, meshRelay),
   );
   server.maxConnections = cfg.maxConnections + 64; // also bound partial HTTP requests
   server.on('clientError', (_err, socket) => socket.destroy());
@@ -225,6 +228,7 @@ export function createRelay({
   };
 
   server.on('upgrade', (req, socket, head) => {
+    if (meshRelay.handleUpgrade(req, socket, head)) return;
     if (req.method !== 'GET' || req.url !== '/pi-link/v1') return rejectUpgrade(socket, 404);
     const ip = resolveUpgradeIp(req, socket, proxyMode);
     if (proxyMode && !ip) return rejectUpgrade(socket, 400);
@@ -249,6 +253,7 @@ export function createRelay({
     async close() {
       clearInterval(pulse);
       clearInterval(reap);
+      meshRelay.close();
       const stopped = new Promise((resolve, reject) =>
         server.close((err) => (err ? reject(err) : resolve())),
       );

@@ -18,6 +18,15 @@ IPA_PATH="$IPA_DIR/Luna Agent.ipa"
 EXPORT_PLIST="$OUT_DIR/ExportOptions-export.plist"
 APP_ID="${LUNA_ASC_APP_ID:?Missing required env var LUNA_ASC_APP_ID (App Store Connect App ID)}"
 
+AUTH_KEY_ARGS=()
+if [ -n "${ASC_PRIVATE_KEY_PATH:-}" ] && [ -n "${ASC_KEY_ID:-}" ] && [ -n "${ASC_ISSUER_ID:-}" ]; then
+  AUTH_KEY_ARGS=(
+    -authenticationKeyPath "$ASC_PRIVATE_KEY_PATH"
+    -authenticationKeyID "$ASC_KEY_ID"
+    -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+  )
+fi
+
 echo "[0/6] Pre-build public-beta zero-privacy scan (source & resources)..."
 python3 Scripts/check_privacy_guard.py --repo
 
@@ -44,7 +53,8 @@ PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH" xcodebuild -exportArchive \
   -archivePath "$ARCHIVE_PATH" \
   -exportPath "$IPA_DIR" \
   -exportOptionsPlist "$EXPORT_PLIST" \
-  -allowProvisioningUpdates > "$OUT_DIR/export-${BUILD_NUM}.log" 2>&1
+  -allowProvisioningUpdates \
+  "${AUTH_KEY_ARGS[@]}" > "$OUT_DIR/export-${BUILD_NUM}.log" 2>&1
 
 echo "[4/6] Verify exported IPA codesign entitlements (com.apple.developer.healthkit), Info.plist & zero-privacy..."
 TMP_VERIFY="$(mktemp -d)"

@@ -130,6 +130,8 @@ public struct LunaMeshNodeProfile: Codable, Hashable, Identifiable, Sendable {
             switch cand.kindRaw {
             case "lan", "bonjour", "lan_direct":
                 tier = .lan
+            case "tailnet", "tailscale":
+                tier = .lan
             case "ipv6_direct", "ipv6_literal", "ipv6":
                 tier = (url.host?.contains(":") == true) ? .ipv6Literal : .ipv6Domain
             default:
@@ -158,6 +160,18 @@ public struct LunaMeshNodeProfile: Codable, Hashable, Identifiable, Sendable {
         LunaSecureURLPolicy.isLoopbackHost(host)
     }
 
+    public static func isTailscaleHost(_ host: String) -> Bool {
+        let low = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if low.hasSuffix(".ts.net") { return true }
+        let parts = low.split(separator: ".")
+        guard parts.count == 4,
+              let oct1 = Int(parts[0]), let oct2 = Int(parts[1]), let oct3 = Int(parts[2]), let oct4 = Int(parts[3]),
+              (0...255).contains(oct1), (0...255).contains(oct2), (0...255).contains(oct3), (0...255).contains(oct4) else {
+            return false
+        }
+        return oct1 == 100 && (64...127).contains(oct2)
+    }
+
     public static func isLocalNetworkHost(_ host: String) -> Bool {
         let low = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if low.hasSuffix(".local") { return true }
@@ -183,6 +197,9 @@ public struct LunaMeshNodeProfile: Codable, Hashable, Identifiable, Sendable {
         let normalizedKind = kindRaw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if normalizedKind == "lan" || normalizedKind == "bonjour" || normalizedKind == "lan_direct" {
             return (scheme == "http" || scheme == "https") && isLocalNetworkHost(host)
+        }
+        if normalizedKind == "tailnet" || normalizedKind == "tailscale" {
+            return (scheme == "http" || scheme == "https") && isTailscaleHost(host)
         }
         return scheme == "https"
     }

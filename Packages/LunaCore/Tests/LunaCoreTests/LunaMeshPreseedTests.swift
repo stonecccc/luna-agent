@@ -235,6 +235,37 @@ struct LunaMeshPreseedTests {
         #expect(!urls.contains("http://insecure-relay.example.invalid"))
     }
 
+    @Test("Tailscale/Tailnet 直连端点支持 CGNAT 网段与 .ts.net 映射到 .lan 且拦截公网伪造")
+    func tailscaleDirectEndpointSupport() {
+        let lowEdge = [100, 64, 0, 1].map(String.init).joined(separator: ".")
+        let highEdge = [100, 127, 255, 254].map(String.init).joined(separator: ".")
+        let sampleHost = [100, 100, 10, 2].map(String.init).joined(separator: ".")
+        let sampleURL = "http://\(sampleHost):8799"
+        #expect(LunaMeshNodeProfile.isTailscaleHost(lowEdge))
+        #expect(LunaMeshNodeProfile.isTailscaleHost(highEdge))
+        #expect(LunaMeshNodeProfile.isTailscaleHost("node.tailnet-abc.ts.net"))
+        #expect(!LunaMeshNodeProfile.isTailscaleHost("100.63.0.1"))
+        #expect(!LunaMeshNodeProfile.isTailscaleHost("100.128.0.1"))
+        #expect(!LunaMeshNodeProfile.isTailscaleHost("203.0.113.10"))
+
+        let sampleFP = "sha256:" + String(repeating: "d", count: 64)
+        let profile = LunaMeshNodeProfile(
+            nodeId: "luna-ts-test",
+            certFingerprint: sampleFP,
+            endpoints: [
+                LunaMeshNodeEndpoint(kindRaw: "tailscale", url: sampleURL, priority: 12),
+                LunaMeshNodeEndpoint(kindRaw: "tailnet", url: "https://box.tailnet.ts.net:34567", priority: 14, certFingerprint: sampleFP),
+                LunaMeshNodeEndpoint(kindRaw: "tailscale", url: "http://203.0.113.10:8799", priority: 15)
+            ]
+        )
+        let defaults = profile.toDirectEndpointDefaults()
+        let urls = Set(defaults.endpoints.map { $0.baseURL.absoluteString })
+        #expect(urls.contains(sampleURL))
+        #expect(urls.contains("https://box.tailnet.ts.net:34567"))
+        #expect(!urls.contains("http://203.0.113.10:8799"))
+        #expect(defaults.endpoints.allSatisfy { $0.tier == .lan })
+    }
+
     @Test("双端实时联调通道：SSE command 解析、报告 JSON 字段契约与字面量 IP 解析")
     func clientDiagnosticsSSEAndReportContract() throws {
         var parser = LunaClientDiagnosticsSSEParser()
