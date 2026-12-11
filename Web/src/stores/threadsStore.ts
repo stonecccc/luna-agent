@@ -316,8 +316,8 @@ export const useThreadsStore = create<ThreadsState>((set, get) => {
     async interrupt(botId, threadId) {
       try {
         await lunaApi.interruptBot(botId, threadId);
-      } catch {
-        // ignore
+      } catch (err) {
+        console.warn("[luna-web] interruptBot failed, resetting local stream state", err);
       }
       if (threadId) {
         set((state) => {

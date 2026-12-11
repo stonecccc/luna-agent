@@ -17,8 +17,8 @@ function CodeBlock({ children, className }: { children?: React.ReactNode; classN
       await navigator.clipboard.writeText(text);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1600);
-    } catch {
-      // ignore clipboard errors
+    } catch (err) {
+      console.warn("[luna-web] clipboard write failed", err);
     }
   };
 

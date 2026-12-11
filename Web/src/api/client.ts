@@ -70,8 +70,8 @@ async function requestJson<T>(
       if (typeof errBody?.error === "string" && !/[A-Za-z0-9_]{3,}\s*[:=]|\b(401|403|token|api)\b/i.test(errBody.error)) {
         serverMsg = errBody.error;
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      console.debug("[luna-web] non-JSON auth error response", err);
     }
     throw new LunaApiError(serverMsg || mapFriendlyError(resp.status), resp.status, {
       isAuthError: true,
@@ -87,8 +87,8 @@ async function requestJson<T>(
       if (raw && !/\b(error|exception|stack|json|http|50[0-9]|40[0-9]|api|token)\b/i.test(raw)) {
         serverMsg = raw;
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      console.debug("[luna-web] non-JSON error response", err);
     }
     throw new LunaApiError(serverMsg || mapFriendlyError(resp.status), resp.status);
   }

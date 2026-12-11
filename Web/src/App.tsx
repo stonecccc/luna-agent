@@ -18,6 +18,7 @@ export function App() {
   const checked = useAuthStore((s) => s.checked);
   const authenticated = useAuthStore((s) => s.authenticated);
   const checkStatus = useAuthStore((s) => s.checkStatus);
+  const clearSessionLocally = useAuthStore((s) => s.clearSessionLocally);
 
   const loadBots = useBotsStore((s) => s.loadBots);
   const resetBots = useBotsStore((s) => s.reset);
@@ -53,6 +54,7 @@ export function App() {
 
     const sse = createLunaSseClient({
       onStateChange: (st) => setConnectionState(st),
+      onAuthExpired: () => clearSessionLocally(),
       onReconnectSync: () => {
         void loadBots({ silent: true });
       },
@@ -71,7 +73,7 @@ export function App() {
     return () => {
       sse.close();
     };
-  }, [authenticated, loadBots, resetBots, resetThreads, applySseEvent, setConnectionState, setBotBusy]);
+  }, [authenticated, loadBots, resetBots, resetThreads, applySseEvent, setConnectionState, setBotBusy, clearSessionLocally]);
 
   // 3. Desktop & external keyboard shortcuts (⌘K, ⌘\, ⌘,, ⌘1/2/3, ⌘+/⌘-/⌘0)
   useEffect(() => {

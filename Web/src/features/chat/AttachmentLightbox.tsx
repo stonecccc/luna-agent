@@ -1,26 +1,14 @@
 import { Download, FileText, X } from "lucide-react";
 import type { AttachmentItem } from "../../api/types";
+import { resolveAttachmentUrl, sanitizeAttachmentUrl } from "./attachmentUrl";
+
+export { resolveAttachmentUrl, sanitizeAttachmentUrl };
 
 export function isImageAttachment(item: AttachmentItem): boolean {
   const mime = (item.mimeType || item.contentType || "").toLowerCase();
   if (mime.startsWith("image/")) return true;
   const name = (item.name || item.filename || item.url || "").toLowerCase();
   return /\.(png|jpe?g|gif|webp|avif|svg)(\?|$)/.test(name);
-}
-
-export function resolveAttachmentUrl(item: AttachmentItem, thumb = false): string {
-  if (thumb && item.thumbUrl) return item.thumbUrl;
-  if (item.url) {
-    if (thumb && item.url.startsWith("/api/attachments/") && !item.url.includes("thumb=")) {
-      return `${item.url}${item.url.includes("?") ? "&" : "?"}thumb=1`;
-    }
-    return item.url;
-  }
-  const key = item.key || item.id || "";
-  if (key) {
-    return `/api/attachments/${encodeURIComponent(key)}${thumb ? "?thumb=1" : ""}`;
-  }
-  return "";
 }
 
 export function AttachmentLightbox({

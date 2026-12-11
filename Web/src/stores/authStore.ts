@@ -91,8 +91,8 @@ export const useAuthStore = create<AuthState>((set) => {
       set({ loading: true });
       try {
         await lunaApi.logout();
-      } catch {
-        // ignore network errors on logout and clear local state anyway
+      } catch (err) {
+        console.warn("[luna-web] logout request failed, clearing local session", err);
       }
       set({ authenticated: false, loading: false, error: null });
     },
