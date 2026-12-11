@@ -1,4 +1,5 @@
 import Foundation
+import LunaConnectKit
 import Security
 
 /// Unified Keychain token storage (never writes secrets to UserDefaults or plaintext files).
@@ -95,6 +96,32 @@ enum LunaKeychain {
         deleteSecret(account: e2eePeerPublicKeyAccount)
         deleteSecret(account: e2eeRelayRoomIDAccount)
         deleteSecret(account: e2eeRelayWSURLAccount)
+    }
+
+    // MARK: - Local Host Public Relay Tunnel Identity (This-device only, never synced across different Macs)
+
+    private static let meshRelayTunnelService = "com.lunaagent.mesh-relay-tunnel.v1"
+    private static let meshRelayNodeIdAccount = "mesh-relay-node-id"
+    private static let meshRelayTunnelSecretAccount = "mesh-relay-tunnel-secret"
+
+    static func loadExistingMeshRelayNodeId() -> String? {
+        guard let raw = loadScopedSecret(service: meshRelayTunnelService, account: meshRelayNodeIdAccount),
+              LunaMeshRelayIdentity.isValidNodeId(raw) else { return nil }
+        return raw
+    }
+
+    static func loadOrCreateMeshRelayIdentity() -> (nodeId: String, tunnelSecret: String) {
+        if let existingId = loadScopedSecret(service: meshRelayTunnelService, account: meshRelayNodeIdAccount),
+           let existingSecret = loadScopedSecret(service: meshRelayTunnelService, account: meshRelayTunnelSecretAccount),
+           LunaMeshRelayIdentity.isValidNodeId(existingId),
+           LunaMeshRelayIdentity.isValidTunnelSecret(existingSecret) {
+            return (existingId, existingSecret)
+        }
+        let nodeId = LunaMeshRelayIdentity.generateNodeId()
+        let secret = LunaMeshRelayIdentity.generateTunnelSecret()
+        saveScopedSecret(nodeId, service: meshRelayTunnelService, account: meshRelayNodeIdAccount)
+        saveScopedSecret(secret, service: meshRelayTunnelService, account: meshRelayTunnelSecretAccount)
+        return (nodeId, secret)
     }
 
     // MARK: - Multi-Node Mesh Isolated Credentials (Keyed by nodeId, backwards-compatible with legacy single-node keys)

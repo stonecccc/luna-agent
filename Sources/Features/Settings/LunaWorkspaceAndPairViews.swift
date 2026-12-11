@@ -106,7 +106,7 @@ enum LunaPairQRCodeGenerator {
         if !pDirs.isEmpty { dict["projectDirs"] = pDirs }
 
         #if os(macOS)
-        if let host = Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines), !host.isEmpty { dict["host"] = host }
+        if LunaAPIConfig.isLoopbackURL(gatewayURL), let host = Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines), !host.isEmpty { dict["host"] = host }
         #endif
 
         guard let data = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]),

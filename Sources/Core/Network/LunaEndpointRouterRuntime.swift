@@ -197,7 +197,7 @@ public final class LunaEndpointRouter {
     public func startMonitoringIfNeeded() {
         guard !monitorStarted else { return }
         monitorStarted = true
-        syncTLSPinsFromConfig()
+        syncTLSPinsFromConfig(); restoreMacRelayTunnelOnLaunchIfNeeded()
         monitor.pathUpdateHandler = { [weak self] path in
             let classified = LunaNetworkPathClassifier.classifyPath(from: path)
             Task { @MainActor [weak self] in
@@ -790,12 +790,8 @@ public final class LunaEndpointRouter {
                         }
                         return pingOutcome
                     }
-                    // 403 / 429 等明确拦截状态直接判定不可达，绝不回退
-                    if http.statusCode == 403 || http.statusCode == 429 {
-                        return LunaEndpointProbeOutcome(endpoint: endpoint, reachable: false, latencyMs: ms, errorCode: "HTTP_\(http.statusCode)", errorDetail: "HTTP status \(http.statusCode)")
-                    }
-                    // 仅当旧服务端返回 404 未实现 /api/luna/ping 时回退 .well-known
-                    if http.statusCode != 404 {
+                    // 原版 OpenMausBot 经代理/中转访问 /api/luna/ping 会返回 403/401/404，统一按策略回退 .well-known
+                    if !LunaMeshRelayConfig.shouldFallbackToEnvironmentAfterPingStatus(http.statusCode) {
                         return LunaEndpointProbeOutcome(endpoint: endpoint, reachable: false, latencyMs: ms, errorCode: "HTTP_\(http.statusCode)", errorDetail: "HTTP status \(http.statusCode)")
                     }
                 }
@@ -952,7 +948,7 @@ public final class LunaEndpointRouter {
             }
 
             let envDict = obj["environment"] as? [String: Any]
-            let redeemedEnvId = (envDict?["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let redeemedEnvId = ((envDict?["id"] as? String) ?? (envDict?["environmentId"] as? String) ?? (envDict?["envId"] as? String))?.trimmingCharacters(in: .whitespacesAndNewlines)
             if !expectedEnv.isEmpty, let redeemedEnvId, !redeemedEnvId.isEmpty, redeemedEnvId != expectedEnv {
                 return .failure(LunaErrorCatalog.error(for: .expiredQR))
             }
@@ -1570,12 +1566,15 @@ public final class LunaEndpointRouter {
         let apiCfg = AppConfigStore.shared.config.api
         let directCertFP = LunaSPKIFingerprintVerifier.normalizedValidFingerprint(apiCfg.directConnectCertFingerprint)
 
-        let authSpecs: [LunaPairEndpointSpec] = split.authoritative.compactMap { ep in
+        var authSpecs: [LunaPairEndpointSpec] = split.authoritative.compactMap { ep in
             guard let k = LunaPairEndpointKind(rawValue: ep.kind.rawValue) else { return nil }
             let fp = LunaPairPayloadParser.requiresDirectTLSPinning(urlString: ep.url, kind: k)
                 ? (ep.certFingerprint ?? directCertFP)
                 : nil
             return LunaPairEndpointSpec(kind: k, url: ep.url, priority: ep.priority, certFingerprint: fp)
+        }
+        if let relaySpec = await ensurePublicRelayTunnelEndpointIfNeeded(localBaseURL: base, existingAuthoritative: split.authoritative) {
+            authSpecs.append(relaySpec)
         }
         let guessedSpecs: [LunaPairEndpointSpec] = split.guessedLocalHTTP.compactMap { ep in
             guard let k = LunaPairEndpointKind(rawValue: ep.kind.rawValue) else { return nil }
