@@ -430,6 +430,10 @@
 		A6E3043E939409DC63E3ED34 /* MacUI/Chat/MacComposerTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 013E2EC7138D68C317325CAA /* MacUI/Chat/MacComposerTextView.swift */; };
 		7A7B5A306495099D25FC41DD /* MacUI/Chat/MacFloatingComposerDock.swift in Sources */ = {isa = PBXBuildFile; fileRef = 447812979DBAA6902A9FE19C /* MacUI/Chat/MacFloatingComposerDock.swift */; };
 		3E56A92085C6B07098E79975 /* MacUI/Chat/MacFloatingComposerDock.swift in Sources */ = {isa = PBXBuildFile; fileRef = 447812979DBAA6902A9FE19C /* MacUI/Chat/MacFloatingComposerDock.swift */; };
+		A11F751196D8A2C697977722 /* MacUI/Chat/MacComposerAttachmentLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4152AAAB27C9DB56F767291D /* MacUI/Chat/MacComposerAttachmentLoader.swift */; };
+		432AB8061BFD71C91945748E /* MacUI/Chat/MacComposerAttachmentLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4152AAAB27C9DB56F767291D /* MacUI/Chat/MacComposerAttachmentLoader.swift */; };
+		CABC56FB23BCDF3822365A8F /* MacUI/Chat/MacChatActionControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 516C05146154BDC1ADEA8A2B /* MacUI/Chat/MacChatActionControls.swift */; };
+		59E0C83C1A7FC628F5657AC9 /* MacUI/Chat/MacChatActionControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 516C05146154BDC1ADEA8A2B /* MacUI/Chat/MacChatActionControls.swift */; };
 		8B29D8938260AD0F0350514E /* MacUI/Chat/MacInspectorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 25647B65DFDFC50D22BDF7F7 /* MacUI/Chat/MacInspectorView.swift */; };
 		C42CFE558B1E20AB2FF97BB3 /* MacUI/Chat/MacInspectorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 25647B65DFDFC50D22BDF7F7 /* MacUI/Chat/MacInspectorView.swift */; };
 		9863217360AA2295C8F9B1C2 /* MacUI/Chat/MacMarkdownView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B592FF77E4109C9CFDD70A9 /* MacUI/Chat/MacMarkdownView.swift */; };
@@ -804,6 +808,8 @@
 		BC66A0CC9CE9E40634C98ED4 /* MacUI/Chat/MacChatScrollObserver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Chat/MacChatScrollObserver.swift"; sourceTree = "<group>"; };
 		013E2EC7138D68C317325CAA /* MacUI/Chat/MacComposerTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Chat/MacComposerTextView.swift"; sourceTree = "<group>"; };
 		447812979DBAA6902A9FE19C /* MacUI/Chat/MacFloatingComposerDock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Chat/MacFloatingComposerDock.swift"; sourceTree = "<group>"; };
+		4152AAAB27C9DB56F767291D /* MacUI/Chat/MacComposerAttachmentLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Chat/MacComposerAttachmentLoader.swift"; sourceTree = "<group>"; };
+		516C05146154BDC1ADEA8A2B /* MacUI/Chat/MacChatActionControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Chat/MacChatActionControls.swift"; sourceTree = "<group>"; };
 		25647B65DFDFC50D22BDF7F7 /* MacUI/Chat/MacInspectorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Chat/MacInspectorView.swift"; sourceTree = "<group>"; };
 		2B592FF77E4109C9CFDD70A9 /* MacUI/Chat/MacMarkdownView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Chat/MacMarkdownView.swift"; sourceTree = "<group>"; };
 		15966B294D388FEB57D8FE48 /* MacUI/Chat/MacMessageRowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacUI/Chat/MacMessageRowView.swift"; sourceTree = "<group>"; };
@@ -1200,6 +1206,8 @@
 				BC66A0CC9CE9E40634C98ED4 /* MacUI/Chat/MacChatScrollObserver.swift */,
 				013E2EC7138D68C317325CAA /* MacUI/Chat/MacComposerTextView.swift */,
 				447812979DBAA6902A9FE19C /* MacUI/Chat/MacFloatingComposerDock.swift */,
+				4152AAAB27C9DB56F767291D /* MacUI/Chat/MacComposerAttachmentLoader.swift */,
+				516C05146154BDC1ADEA8A2B /* MacUI/Chat/MacChatActionControls.swift */,
 				25647B65DFDFC50D22BDF7F7 /* MacUI/Chat/MacInspectorView.swift */,
 				2B592FF77E4109C9CFDD70A9 /* MacUI/Chat/MacMarkdownView.swift */,
 				15966B294D388FEB57D8FE48 /* MacUI/Chat/MacMessageRowView.swift */,
@@ -1718,6 +1726,8 @@
 				42608BDF4A59607522EE420D /* MacUI/Chat/MacChatScrollObserver.swift in Sources */,
 				9261DED46085365F85F2E954 /* MacUI/Chat/MacComposerTextView.swift in Sources */,
 				7A7B5A306495099D25FC41DD /* MacUI/Chat/MacFloatingComposerDock.swift in Sources */,
+				A11F751196D8A2C697977722 /* MacUI/Chat/MacComposerAttachmentLoader.swift in Sources */,
+				CABC56FB23BCDF3822365A8F /* MacUI/Chat/MacChatActionControls.swift in Sources */,
 				8B29D8938260AD0F0350514E /* MacUI/Chat/MacInspectorView.swift in Sources */,
 				9863217360AA2295C8F9B1C2 /* MacUI/Chat/MacMarkdownView.swift in Sources */,
 				6705F09F6D2CE95882F7EA90 /* MacUI/Chat/MacMessageRowView.swift in Sources */,
@@ -1978,6 +1988,8 @@
 				391BA4E8121737F28DB1A49F /* MacUI/Chat/MacChatScrollObserver.swift in Sources */,
 				A6E3043E939409DC63E3ED34 /* MacUI/Chat/MacComposerTextView.swift in Sources */,
 				3E56A92085C6B07098E79975 /* MacUI/Chat/MacFloatingComposerDock.swift in Sources */,
+				432AB8061BFD71C91945748E /* MacUI/Chat/MacComposerAttachmentLoader.swift in Sources */,
+				59E0C83C1A7FC628F5657AC9 /* MacUI/Chat/MacChatActionControls.swift in Sources */,
 				C42CFE558B1E20AB2FF97BB3 /* MacUI/Chat/MacInspectorView.swift in Sources */,
 				53AFDA30A15973078015EDC6 /* MacUI/Chat/MacMarkdownView.swift in Sources */,
 				9910E9433D0818E95513A39F /* MacUI/Chat/MacMessageRowView.swift in Sources */,

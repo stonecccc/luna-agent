@@ -30,7 +30,7 @@
             }
         }
 
-        private struct ActionFeedbackBanner {
+        struct ActionFeedbackBanner {
             let text: String
             let isError: Bool
             let retryAction: (() -> Void)?
@@ -61,7 +61,7 @@
         @State private var createDefaultColumn: LunaMausBoardColumn = .todo
         @State private var createDefaultDispatchNow = true
         @State var pendingCancelQueueTask: LunaTaskQueueItem? = nil
-        @State private var feedbackBanner: ActionFeedbackBanner? = nil
+        @State var feedbackBanner: ActionFeedbackBanner? = nil
         @State private var feedbackBannerTask: Task<Void, Never>? = nil
         @State private var lastAutoRefreshAt: Date = .distantPast
 
@@ -339,6 +339,14 @@
                     .accessibilityLabel("新建任务")
                 }
 
+                Button {
+                    Task { await refreshAll(includeWhiteboard: displayMode == .whiteboard, force: true) }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .help("刷新看板与任务状态 (⌘R)")
+                .accessibilityLabel("刷新看板")
+
                 MacNetworkAlertToolbarButton()
                 MacNativeBellToolbarButton()
             }
@@ -400,6 +408,25 @@
                         ForEach(LunaMausBoardColumn.allCases) { col in
                             columnStatFilterButton(col, count: entriesByColumn[col]?.count ?? 0)
                                 .fixedSize(horizontal: true, vertical: false)
+                        }
+
+                        if hasActiveFilters {
+                            Button {
+                                selectedBotId = ""
+                                selectedColumnFilter = nil
+                                searchText = ""
+                            } label: {
+                                Label("重置", systemImage: "xmark.circle")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(MacNativeColors.secondaryLabel)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 4)
+                                    .macNativeHover(cornerRadius: 6)
+                            }
+                            .buttonStyle(.plain)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .help("清空全部筛选条件")
+                            .accessibilityLabel("清空筛选条件")
                         }
                     }
                 }
@@ -567,47 +594,7 @@
             .accessibilityLabel(label)
         }
 
-        // MARK: - 4. 操作反馈横幅（中断恢复横幅与排队条见 MacBoardWorkspaceView+Drawer.swift）
-
-        private func actionFeedbackBannerView(_ banner: ActionFeedbackBanner) -> some View {
-            let tint = banner.isError ? MacNativeColors.systemOrange : MacNativeColors.systemGreen
-            return HStack(spacing: 8) {
-                Image(systemName: banner.isError ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(tint)
-
-                Text(banner.text)
-                    .font(.system(size: 12))
-                    .foregroundStyle(MacNativeColors.label)
-                    .lineLimit(1)
-
-                Spacer(minLength: 6)
-
-                if banner.isError, let retry = banner.retryAction {
-                    Button("重试") {
-                        feedbackBanner = nil
-                        retry()
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                }
-
-                Button {
-                    withAnimation(.easeOut(duration: 0.16)) { feedbackBanner = nil }
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(MacNativeColors.secondaryLabel)
-                        .frame(width: 22, height: 22)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("关闭提示")
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 7)
-            .background(tint.opacity(0.09))
-        }
+        // MARK: - 4. 横幅与排队条见 MacBoardWorkspaceView+Drawer.swift
 
         // MARK: - 6. 四列原生泳道画布（响应式等宽 / 横向滚动）
 

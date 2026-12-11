@@ -31,6 +31,9 @@
         @State private var showHiddenProcessSheet = false
         @State private var showMentionPicker = false
         @State private var showGeminiLiveCall = false
+        @State private var showSessionGitSheet = false
+        @State private var showAvatarSkinPicker = false
+        @State private var showFreshContextConfirm = false
         @State private var sendErrorNotice: String? = nil
         @State private var toastNotice: LunaToastItem? = nil
         @State private var focusState: LunaChatScrollFocusState = .followingBottom
@@ -319,6 +322,12 @@
                         onMentionTriggerTap: maus.bots.count > 1 ? { showMentionPicker = true } : nil,
                         onStartVoiceCall: LunaGeminiLiveSession
                             .isVoiceCallAvailable ? { showGeminiLiveCall = true } : nil,
+                        botId: bot.id,
+                        threadId: currentThreadId,
+                        contextState: contextDisplayState,
+                        isCompactingContext: threadState.isCompactingContext,
+                        onOpenGitSheet: { showSessionGitSheet = true },
+                        onContextFeedback: { fb in showToast(fb.message, isError: fb.isError) },
                         onInterrupt: {
                             Task { await maus.interrupt(bot: bot, threadId: currentThreadId) }
                         },
@@ -444,6 +453,14 @@
                     onDismiss: { showGeminiLiveCall = false }
                 )
             }
+            .modifier(MacChatSecondarySheetsModifier(
+                botId: bot.id,
+                threadId: currentThreadId,
+                showSessionGitSheet: $showSessionGitSheet,
+                showAvatarSkinPicker: $showAvatarSkinPicker,
+                showFreshContextConfirm: $showFreshContextConfirm,
+                onFeedback: { fb in showToast(fb.message, isError: fb.isError) }
+            ))
             .popover(isPresented: $showMentionPicker, arrowEdge: .bottom) {
                 mentionPickerPopover
             }
@@ -463,6 +480,9 @@
                                     showToast(res.message, isError: !res.ok)
                                 }
                             },
+                            onStartFreshContext: { showFreshContextConfirm = true },
+                            onOpenGitSheet: { showSessionGitSheet = true },
+                            onContextFeedback: { fb in showToast(fb.message, isError: fb.isError) },
                             onOpenBoardTask: onOpenBoardTask
                         )
                         .inspectorColumnWidth(min: 280, ideal: 320, max: 400)
@@ -475,58 +495,16 @@
         // MARK: - 纯净零外框欢迎舞台（彻底消灭卡套卡）
 
         private var emptyWelcomeStage: some View {
-            VStack(spacing: 20) {
-                VStack(spacing: 12) {
-                    MacCleanBotAvatar(bot: bot, fallbackName: botDisplayName, size: 44)
-                    Text(isPrimaryBot ? "有什么可以帮您？" : "直接和 \(botDisplayName) 开始")
-                        .font(MacTypography.welcomeTitle)
-                        .tracking(-0.3)
-                        .foregroundStyle(MacNativeColors.label)
-                    if !bot.roleSummary.isEmpty {
-                        Text(bot.roleSummary)
-                            .font(.system(size: 13))
-                            .foregroundStyle(MacNativeColors.secondaryLabel)
-                            .multilineTextAlignment(.center)
-                            .frame(maxWidth: 460)
-                    }
+            MacChatEmptyWelcomeStage(
+                bot: bot,
+                botDisplayName: botDisplayName,
+                isPrimaryBot: isPrimaryBot,
+                quickSuggestions: quickSuggestions,
+                onTapPrimaryAvatar: { showAvatarSkinPicker = true },
+                onSelectSuggestion: { prompt in
+                    Task { _ = await performSend(text: prompt, images: [], files: []) }
                 }
-
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 220, maximum: 320), spacing: 10)], spacing: 10) {
-                    ForEach(quickSuggestions, id: \.self) { prompt in
-                        Button {
-                            Task { _ = await performSend(text: prompt, images: [], files: []) }
-                        } label: {
-                            HStack(spacing: 8) {
-                                Text(prompt)
-                                    .font(MacTypography.controlLabel)
-                                    .foregroundStyle(MacNativeColors.label)
-                                    .lineLimit(2)
-                                    .multilineTextAlignment(.leading)
-                                Spacer(minLength: 4)
-                                Image(systemName: "arrow.up.right")
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(MacNativeColors.tertiaryLabel)
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
-                            .background(
-                                Color.primary.opacity(scheme == .dark ? 0.045 : 0.03),
-                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .strokeBorder(MacNativeColors.separator.opacity(0.45), lineWidth: 0.5)
-                            )
-                            .macNativeHover(cornerRadius: 10)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .frame(maxWidth: 660)
-            }
-            .padding(.horizontal, MacTypography.readingHorizontalPadding)
-            .padding(.vertical, 32)
-            .frame(maxWidth: .infinity)
+            )
         }
 
         // MARK: - 720pt 黄金列宽对话流
@@ -982,7 +960,7 @@
 
         @ToolbarContentBuilder
         private var macChatToolbar: some ToolbarContent {
-            ToolbarItem(placement: .navigation) {
+            ToolbarItemGroup(placement: .navigation) {
                 Button {
                     showThreadSwitcher.toggle()
                 } label: {
@@ -1040,6 +1018,30 @@
                     )
                     .frame(width: 380, height: 500)
                 }
+
+                Button { showNewTaskSheet = true } label: { Image(systemName: "square.and.pencil") }
+                    .help("新建独立话题")
+                    .accessibilityLabel("新建独立话题")
+
+                MacChatSessionOverflowMenu(
+                    isPrimaryBot: isPrimaryBot,
+                    threadId: currentThreadId,
+                    hiddenProcessCount: threadState.hiddenProcessMessages.count,
+                    onNewTopic: { showNewTaskSheet = true },
+                    onCompactContext: {
+                        Task { let res = await maus.compactContext(botId: bot.id, threadId: currentThreadId); showToast(
+                            res.message,
+                            isError: !res.ok
+                        ) }
+                    },
+                    onRequestFreshContext: { showFreshContextConfirm = true },
+                    onOpenGitSheet: { showSessionGitSheet = true },
+                    onInspectHiddenProcess: threadState.hiddenProcessMessages
+                        .isEmpty ? nil : { showHiddenProcessSheet = true },
+                    onCopyThreadId: { LunaClipboard.copy(currentThreadId); showToast("已复制会话编号", isError: false) },
+                    onOpenAvatarSkinPicker: isPrimaryBot ? { showAvatarSkinPicker = true } : nil,
+                    onOpenBotEditor: { showModelEditor = true }
+                )
             }
 
             ToolbarItemGroup(placement: .primaryAction) {
@@ -1095,41 +1097,10 @@
         }
 
         private var mentionPickerPopover: some View {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("点名同事")
-                    .font(MacTypography.sidebarSection)
-                    .foregroundStyle(MacNativeColors.secondaryLabel)
-                    .padding(.horizontal, 10)
-                    .padding(.top, 8)
-                ScrollView {
-                    VStack(spacing: 2) {
-                        ForEach(maus.bots) { candidate in
-                            Button {
-                                composerTextInjection = LunaComposerTextInjection(
-                                    text: "@\(candidate.name) ",
-                                    replaceTrailingAt: true
-                                )
-                                showMentionPicker = false
-                            } label: {
-                                HStack(spacing: 8) {
-                                    MacCleanBotAvatar(bot: candidate, size: 18)
-                                    Text(candidate.name)
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(MacNativeColors.label)
-                                    Spacer()
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .contentShape(Rectangle())
-                                .macNativeHover(cornerRadius: 6)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(6)
-                }
+            MacChatMentionPickerPopover(bots: maus.bots) { candidate in
+                composerTextInjection = LunaComposerTextInjection(text: "@\(candidate.name) ", replaceTrailingAt: true)
+                showMentionPicker = false
             }
-            .frame(width: 220, height: 260)
         }
 
         // MARK: - Actions
