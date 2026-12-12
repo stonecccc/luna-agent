@@ -277,7 +277,7 @@
                     }
                 } else {
                     Section("助手") {
-                        Label("智能助理", systemImage: "bubble.left.and.bubble.right")
+                        Label("Luna 助理", systemImage: "bubble.left.and.bubble.right")
                             .font(MacTypography.sidebarRow)
                             .padding(.vertical, 2)
                             .tag(MacSidebarDestination.bot(""))

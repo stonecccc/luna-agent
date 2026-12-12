@@ -14,6 +14,7 @@ struct MacSettingsWindowView: View {
         case general = "通用与连接"
         case mesh = "我的主机节点"
         case models = "AI 模型与账号"
+        case liveVoice = "实时语音对话"
         case notifications = "通知与提醒"
         case about = "关于"
 
@@ -24,6 +25,7 @@ struct MacSettingsWindowView: View {
             case .general: return "link.circle"
             case .mesh: return "desktopcomputer.and.macbook"
             case .models: return "cpu"
+            case .liveVoice: return "waveform.circle"
             case .notifications: return "bell.badge"
             case .about: return "info.circle"
             }
@@ -55,6 +57,9 @@ struct MacSettingsWindowView: View {
                 case .models:
                     MacSettingsModelsPane()
                         .padding(.top, 4)
+                case .liveVoice:
+                    LunaLiveVoiceSettingsView()
+                        .padding(.top, 4)
                 case .notifications:
                     LunaNotificationPreferencesView()
                         .padding(.top, 4)
@@ -79,6 +84,7 @@ struct MacSettingsWindowView: View {
         switch target {
         case "models": selectedCategory = .models
         case "mesh": selectedCategory = .mesh
+        case "liveVoice": selectedCategory = .liveVoice
         case "notifications": selectedCategory = .notifications
         case "about": selectedCategory = .about
         default: selectedCategory = .general

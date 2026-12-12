@@ -753,7 +753,7 @@ final class LunaWatchDiaryManager: NSObject {
             let message = "【语音日记 · \(prompt.name)】\(dayKey)\n请按以下提示词要求帮我整理\(scopeLabel)的录音文字，并给出清晰结论和待办：\n提示词要求（\(prompt.name)）：\n\(prompt.instruction)\n录音文字：\n\(combined)"
             let sent = await maus.sendMessage(to: bot, threadId: nil, text: message)
             if sent {
-                statusBanner = "已按「\(prompt.name)」交给「\(bot.name)」整理，可在「智能助理」查看结果。"
+                statusBanner = "已按「\(prompt.name)」交给「\(bot.name)」整理，可在「Luna 助理」查看结果。"
                 lastError = nil
             } else {
                 lastError = maus.lastError ?? "暂时没发给「\(bot.name)」，请检查网络后再试一次。"

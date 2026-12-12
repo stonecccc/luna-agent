@@ -965,7 +965,7 @@
                     showThreadSwitcher.toggle()
                 } label: {
                     HStack(spacing: 5) {
-                        Text(currentThreadTitle)
+                        Text(botDisplayName)
                             .font(MacTypography.toolbarTitle)
                             .foregroundStyle(MacNativeColors.label)
                             .lineLimit(1)

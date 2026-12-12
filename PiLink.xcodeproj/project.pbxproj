@@ -232,6 +232,8 @@
 		4E301FFC004BE86C0ECA2E6F /* Features/Chat/GeminiLive/LunaGeminiLiveModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = F49C189C887C940768C0D08D /* Features/Chat/GeminiLive/LunaGeminiLiveModels.swift */; };
 		4BEC599E5DB16DD6A67F5F9D /* Features/Chat/GeminiLive/LunaGeminiLiveSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51EF8486A8644E1416AC3BD6 /* Features/Chat/GeminiLive/LunaGeminiLiveSession.swift */; };
 		3BBE0821B9094A5AE8C09834 /* Features/Chat/GeminiLive/LunaGeminiLiveSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51EF8486A8644E1416AC3BD6 /* Features/Chat/GeminiLive/LunaGeminiLiveSession.swift */; };
+		5D0226865CD03B77D053F4DA /* Features/Chat/GeminiLive/LunaGeminiLiveSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1FE456F6D567EC2B52DD4D0F /* Features/Chat/GeminiLive/LunaGeminiLiveSettings.swift */; };
+		D7DA801E0218A50ED22BBE9E /* Features/Chat/GeminiLive/LunaGeminiLiveSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1FE456F6D567EC2B52DD4D0F /* Features/Chat/GeminiLive/LunaGeminiLiveSettings.swift */; };
 		C7313E363E6268EA770F3739 /* Features/Chat/LunaChatCollectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 79F19B5A9B21B84AE617214E /* Features/Chat/LunaChatCollectionView.swift */; };
 		1C63FDD3DF39A5FAEDBF33C1 /* Features/Chat/LunaChatCollectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 79F19B5A9B21B84AE617214E /* Features/Chat/LunaChatCollectionView.swift */; };
 		A01701918C6F35AAB15FED14 /* Features/Chat/LunaMarkdownView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B459F6485CA6686F43E436CD /* Features/Chat/LunaMarkdownView.swift */; };
@@ -364,6 +366,8 @@
 		2EE078EDC02B3DECE256B9B9 /* Features/PersonalAssistant/Views/LunaWatchDiaryViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF12905000C2A5FBA8395C63 /* Features/PersonalAssistant/Views/LunaWatchDiaryViews.swift */; };
 		ADC91B0FF6F9B1421382374C /* Features/Settings/LunaAPISettingsPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B7C92922F5FCB0EB49D5899 /* Features/Settings/LunaAPISettingsPage.swift */; };
 		B3123C022E6BF243E4A0676F /* Features/Settings/LunaAPISettingsPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B7C92922F5FCB0EB49D5899 /* Features/Settings/LunaAPISettingsPage.swift */; };
+		D933DE0A16D90320715E429F /* Features/Settings/LunaLiveVoiceSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4A0ECC1FCA137734419B6F7 /* Features/Settings/LunaLiveVoiceSettingsView.swift */; };
+		A7A11129E5FFA29BB3C4D771 /* Features/Settings/LunaLiveVoiceSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4A0ECC1FCA137734419B6F7 /* Features/Settings/LunaLiveVoiceSettingsView.swift */; };
 		ECF1B33EE4DE8C6900ADC86D /* Features/Settings/LunaMacSettingsWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2BF9B5C68F89A7167BAC766 /* Features/Settings/LunaMacSettingsWindow.swift */; };
 		00ED5CE32F5E4348CD5CC022 /* Features/Settings/LunaMacSettingsWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2BF9B5C68F89A7167BAC766 /* Features/Settings/LunaMacSettingsWindow.swift */; };
 		4F81814D28B6338974BF0F0A /* Features/Settings/LunaMausBotModelEditorSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 626D9F298D2277F804212A7F /* Features/Settings/LunaMausBotModelEditorSheet.swift */; };
@@ -719,6 +723,7 @@
 		1AF8BE0224BA51B0B5C8A1A9 /* Features/Chat/GeminiLive/LunaGeminiLiveCallView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Chat/GeminiLive/LunaGeminiLiveCallView.swift"; sourceTree = "<group>"; };
 		F49C189C887C940768C0D08D /* Features/Chat/GeminiLive/LunaGeminiLiveModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Chat/GeminiLive/LunaGeminiLiveModels.swift"; sourceTree = "<group>"; };
 		51EF8486A8644E1416AC3BD6 /* Features/Chat/GeminiLive/LunaGeminiLiveSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Chat/GeminiLive/LunaGeminiLiveSession.swift"; sourceTree = "<group>"; };
+		1FE456F6D567EC2B52DD4D0F /* Features/Chat/GeminiLive/LunaGeminiLiveSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Chat/GeminiLive/LunaGeminiLiveSettings.swift"; sourceTree = "<group>"; };
 		79F19B5A9B21B84AE617214E /* Features/Chat/LunaChatCollectionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Chat/LunaChatCollectionView.swift"; sourceTree = "<group>"; };
 		B459F6485CA6686F43E436CD /* Features/Chat/LunaMarkdownView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Chat/LunaMarkdownView.swift"; sourceTree = "<group>"; };
 		F444BCEA5F45A6D39009F304 /* Features/Chat/LunaWidgetCardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Chat/LunaWidgetCardView.swift"; sourceTree = "<group>"; };
@@ -785,6 +790,7 @@
 		6903763ED7EC2EAF5817CF45 /* Features/PersonalAssistant/Views/LunaWatchDiarySTTSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/PersonalAssistant/Views/LunaWatchDiarySTTSettingsView.swift"; sourceTree = "<group>"; };
 		AF12905000C2A5FBA8395C63 /* Features/PersonalAssistant/Views/LunaWatchDiaryViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/PersonalAssistant/Views/LunaWatchDiaryViews.swift"; sourceTree = "<group>"; };
 		7B7C92922F5FCB0EB49D5899 /* Features/Settings/LunaAPISettingsPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Settings/LunaAPISettingsPage.swift"; sourceTree = "<group>"; };
+		A4A0ECC1FCA137734419B6F7 /* Features/Settings/LunaLiveVoiceSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Settings/LunaLiveVoiceSettingsView.swift"; sourceTree = "<group>"; };
 		D2BF9B5C68F89A7167BAC766 /* Features/Settings/LunaMacSettingsWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Settings/LunaMacSettingsWindow.swift"; sourceTree = "<group>"; };
 		626D9F298D2277F804212A7F /* Features/Settings/LunaMausBotModelEditorSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Settings/LunaMausBotModelEditorSheet.swift"; sourceTree = "<group>"; };
 		E2C49E6FC76BB5089DFDF9B0 /* Features/Settings/LunaMeshNodesManagementView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Features/Settings/LunaMeshNodesManagementView.swift"; sourceTree = "<group>"; };
@@ -1122,6 +1128,7 @@
 				1AF8BE0224BA51B0B5C8A1A9 /* Features/Chat/GeminiLive/LunaGeminiLiveCallView.swift */,
 				F49C189C887C940768C0D08D /* Features/Chat/GeminiLive/LunaGeminiLiveModels.swift */,
 				51EF8486A8644E1416AC3BD6 /* Features/Chat/GeminiLive/LunaGeminiLiveSession.swift */,
+				1FE456F6D567EC2B52DD4D0F /* Features/Chat/GeminiLive/LunaGeminiLiveSettings.swift */,
 				79F19B5A9B21B84AE617214E /* Features/Chat/LunaChatCollectionView.swift */,
 				B459F6485CA6686F43E436CD /* Features/Chat/LunaMarkdownView.swift */,
 				F444BCEA5F45A6D39009F304 /* Features/Chat/LunaWidgetCardView.swift */,
@@ -1188,6 +1195,7 @@
 				6903763ED7EC2EAF5817CF45 /* Features/PersonalAssistant/Views/LunaWatchDiarySTTSettingsView.swift */,
 				AF12905000C2A5FBA8395C63 /* Features/PersonalAssistant/Views/LunaWatchDiaryViews.swift */,
 				7B7C92922F5FCB0EB49D5899 /* Features/Settings/LunaAPISettingsPage.swift */,
+				A4A0ECC1FCA137734419B6F7 /* Features/Settings/LunaLiveVoiceSettingsView.swift */,
 				D2BF9B5C68F89A7167BAC766 /* Features/Settings/LunaMacSettingsWindow.swift */,
 				626D9F298D2277F804212A7F /* Features/Settings/LunaMausBotModelEditorSheet.swift */,
 				E2C49E6FC76BB5089DFDF9B0 /* Features/Settings/LunaMeshNodesManagementView.swift */,
@@ -1647,6 +1655,7 @@
 				1AD6A50BC1401D0E3E3347BE /* Features/Chat/GeminiLive/LunaGeminiLiveCallView.swift in Sources */,
 				130A236167CE53CE67509A40 /* Features/Chat/GeminiLive/LunaGeminiLiveModels.swift in Sources */,
 				4BEC599E5DB16DD6A67F5F9D /* Features/Chat/GeminiLive/LunaGeminiLiveSession.swift in Sources */,
+				5D0226865CD03B77D053F4DA /* Features/Chat/GeminiLive/LunaGeminiLiveSettings.swift in Sources */,
 				C7313E363E6268EA770F3739 /* Features/Chat/LunaChatCollectionView.swift in Sources */,
 				A01701918C6F35AAB15FED14 /* Features/Chat/LunaMarkdownView.swift in Sources */,
 				3078F69E50349C8DC6BFABD5 /* Features/Chat/LunaWidgetCardView.swift in Sources */,
@@ -1713,6 +1722,7 @@
 				CCA75BD6D3CA3AE8D13F2DC3 /* Features/PersonalAssistant/Views/LunaWatchDiarySTTSettingsView.swift in Sources */,
 				F8EB00F04E493F6B2C8D90B6 /* Features/PersonalAssistant/Views/LunaWatchDiaryViews.swift in Sources */,
 				ADC91B0FF6F9B1421382374C /* Features/Settings/LunaAPISettingsPage.swift in Sources */,
+				D933DE0A16D90320715E429F /* Features/Settings/LunaLiveVoiceSettingsView.swift in Sources */,
 				ECF1B33EE4DE8C6900ADC86D /* Features/Settings/LunaMacSettingsWindow.swift in Sources */,
 				4F81814D28B6338974BF0F0A /* Features/Settings/LunaMausBotModelEditorSheet.swift in Sources */,
 				0D6048484A5F5D57DA055A6E /* Features/Settings/LunaMeshNodesManagementView.swift in Sources */,
@@ -1914,6 +1924,7 @@
 				B6112193AC127F45731E8050 /* Features/Chat/GeminiLive/LunaGeminiLiveCallView.swift in Sources */,
 				4E301FFC004BE86C0ECA2E6F /* Features/Chat/GeminiLive/LunaGeminiLiveModels.swift in Sources */,
 				3BBE0821B9094A5AE8C09834 /* Features/Chat/GeminiLive/LunaGeminiLiveSession.swift in Sources */,
+				D7DA801E0218A50ED22BBE9E /* Features/Chat/GeminiLive/LunaGeminiLiveSettings.swift in Sources */,
 				1C63FDD3DF39A5FAEDBF33C1 /* Features/Chat/LunaChatCollectionView.swift in Sources */,
 				186A16BF4966A77850C788D6 /* Features/Chat/LunaMarkdownView.swift in Sources */,
 				CC77026E5D27226CD725D686 /* Features/Chat/LunaWidgetCardView.swift in Sources */,
@@ -1980,6 +1991,7 @@
 				26E6A6C6E9D9FA57AE4A2499 /* Features/PersonalAssistant/Views/LunaWatchDiarySTTSettingsView.swift in Sources */,
 				2EE078EDC02B3DECE256B9B9 /* Features/PersonalAssistant/Views/LunaWatchDiaryViews.swift in Sources */,
 				B3123C022E6BF243E4A0676F /* Features/Settings/LunaAPISettingsPage.swift in Sources */,
+				A7A11129E5FFA29BB3C4D771 /* Features/Settings/LunaLiveVoiceSettingsView.swift in Sources */,
 				00ED5CE32F5E4348CD5CC022 /* Features/Settings/LunaMacSettingsWindow.swift in Sources */,
 				FA685A241EE5DB53F27E65F3 /* Features/Settings/LunaMausBotModelEditorSheet.swift in Sources */,
 				E92B0ECB63BF37D0B37E55E9 /* Features/Settings/LunaMeshNodesManagementView.swift in Sources */,

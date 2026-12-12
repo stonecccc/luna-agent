@@ -106,7 +106,7 @@ struct LunaAgentApp: App {
 
             CommandMenu("导航") {
                 #if os(macOS)
-                    Button("智能助理") { store.selectedTab = .inbox }.keyboardShortcut("1", modifiers: .command)
+                    Button("Luna 助理") { store.selectedTab = .inbox }.keyboardShortcut("1", modifiers: .command)
                     Button("任务看板") { store.selectedTab = .board }.keyboardShortcut("2", modifiers: .command)
                     Button("工作台") { store.selectedTab = .results }.keyboardShortcut("3", modifiers: .command)
                     Button("通知中心") { AppRouter.shared.toggleNotificationCenter() }.keyboardShortcut(
@@ -139,7 +139,7 @@ struct LunaAgentApp: App {
                     }.keyboardShortcut("\\", modifiers: .command)
                 #else
                     Button("工作台") { store.selectedTab = .results }.keyboardShortcut("1", modifiers: .command)
-                    Button("智能助理") { store.selectedTab = .inbox }.keyboardShortcut("2", modifiers: .command)
+                    Button("Luna 助理") { store.selectedTab = .inbox }.keyboardShortcut("2", modifiers: .command)
                     Button("看板") { store.selectedTab = .board }.keyboardShortcut("3", modifiers: .command)
                     Button("通知中心") { AppRouter.shared.toggleNotificationCenter() }.keyboardShortcut(
                         "4",

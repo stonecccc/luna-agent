@@ -161,8 +161,8 @@ final class PersonalAssistantStore {
         let ok = await maus.sendMessage(to: targetBot, threadId: nil, text: sections.joined(separator: "\n\n"))
         unifiedBriefNotice = ok
             ? (cleanQ.isEmpty
-                ? "已把今日健康数据与情境发给「\(targetBot.name)」深度重评，可在「智能助理」查看回复。"
-                : "已把「\(cleanQ)」连同今日完整数据发给「\(targetBot.name)」，可在「智能助理」查看回复。")
+                ? "已把今日健康数据与情境发给「\(targetBot.name)」深度重评，可在「Luna 助理」查看回复。"
+                : "已把「\(cleanQ)」连同今日完整数据发给「\(targetBot.name)」，可在「Luna 助理」查看回复。")
             : (maus.lastError ?? "发送失败，请检查网络连接。")
     }
 

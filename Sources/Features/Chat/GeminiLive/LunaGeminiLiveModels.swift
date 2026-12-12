@@ -860,15 +860,14 @@ public enum LunaGoogleLiveDirectProtocol {
 
     /// 构造官方 BidiGenerateContent 首帧 setup JSON
     public static func setupJSON(
-        model: String = defaultDirectModel,
-        voice: String = "Aoede",
-        botDisplayName: String = ""
+        model: String = defaultDirectModel, voice: String = "Aoede",
+        botDisplayName: String = "", customInstruction: String = ""
     ) -> String? {
         let cleanVoice = voice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Aoede" : voice
         let personaName = botDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
         let roleHint = personaName.isEmpty ? "你是用户的贴心实时语音助手。" : "你是「\(personaName)」，用户的贴心实时语音助手。"
-        let systemText = "\(roleHint) 请用自然、简短、口语化的中文回复，像真人面对面聊天一样直接给结论；用户随时可以打断插话，被打断时顺着新问题继续聊。"
-
+        let extra = customInstruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        let systemText = "\(roleHint) 请用自然、简短、口语化的中文回复，像真人面对面聊天一样直接给结论；用户随时可以打断插话，被打断时顺着新问题继续聊。\(extra.isEmpty ? "" : " 额外风格要求：\(extra)")"
         let payload: [String: Any] = [
             "setup": [
                 "model": normalizedModelPath(model),

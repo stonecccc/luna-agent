@@ -843,7 +843,7 @@ struct LunaMacQuickSwitcherSheet: View {
                             .foregroundStyle(LunaColors.tertiaryText)
                             .padding(.horizontal, 6)
 
-                        quickActionRow(title: "智能助理", subtitle: "回到主会话", icon: "bubble.left.and.bubble.right.fill", shortcut: "⌘1") {
+                        quickActionRow(title: "Luna 助理", subtitle: "回到主会话", icon: "bubble.left.and.bubble.right.fill", shortcut: "⌘1") {
                             store.selectedTab = .inbox
                             dismiss()
                         }
