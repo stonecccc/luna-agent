@@ -40,9 +40,13 @@ xcodebuild -project PiLink.xcodeproj \
   CODE_SIGNING_ALLOWED=NO \
   archive > "$OUT_DIR/archive-${BUILD_NUM}.log" 2>&1
 
-echo "[2/6] Embed Phone.entitlements & Watch.entitlements into xcarchive before exportArchive..."
+echo "[2/6] Embed Phone.entitlements, Watch.entitlements & WatchWidget.entitlements into xcarchive before exportArchive..."
 WATCH_APP="$ARCHIVE_PATH/Products/Applications/Luna Agent.app/Watch/LunaWatch.app"
+WATCH_WIDGET="$WATCH_APP/PlugIns/LunaWatchWidget.appex"
 PHONE_APP="$ARCHIVE_PATH/Products/Applications/Luna Agent.app"
+if [ -d "$WATCH_WIDGET" ]; then
+  codesign --force --sign - --entitlements Info/WatchWidget.entitlements "$WATCH_WIDGET"
+fi
 if [ -d "$WATCH_APP" ]; then
   codesign --force --sign - --entitlements Info/Watch.entitlements "$WATCH_APP"
 fi
@@ -80,6 +84,15 @@ if ! plutil -p "$TMP_VERIFY/Payload/Luna Agent.app/Info.plist" | grep -Eq '"NSSu
 fi
 if [ ! -d "$TMP_VERIFY/Payload/Luna Agent.app/PlugIns/LunaLiveActivity.appex" ]; then
   echo "ERROR: Exported IPA is missing PlugIns/LunaLiveActivity.appex! Aborting upload." >&2
+  exit 1
+fi
+if [ ! -d "$TMP_VERIFY/Payload/Luna Agent.app/Watch/LunaWatch.app/PlugIns/LunaWatchWidget.appex" ]; then
+  echo "ERROR: Exported IPA is missing Watch/LunaWatch.app/PlugIns/LunaWatchWidget.appex! Aborting upload." >&2
+  exit 1
+fi
+WATCH_ENTITLEMENTS_OUT="$(codesign -d --entitlements - --xml "$TMP_VERIFY/Payload/Luna Agent.app/Watch/LunaWatch.app" 2>&1)"
+if ! echo "$WATCH_ENTITLEMENTS_OUT" | grep -q "com.apple.developer.healthkit"; then
+  echo "ERROR: Exported Watch app is missing com.apple.developer.healthkit entitlement! Aborting upload." >&2
   exit 1
 fi
 if unzip -l "$IPA_PATH" | grep -q "lifeos-workbench.json"; then

@@ -1,363 +1,365 @@
+import LunaWatchCore
 import SwiftUI
 
-/// Apple Watch 端 Apple Pro Titanium 纯黑 OLED 色板（与 iPhone 端 LunaTheme 100% 对齐）
-private enum WatchLunaPalette {
-    static let background = Color.black
-    static let cardSurface = Color(red: 22 / 255, green: 22 / 255, blue: 23 / 255)
-    static let elevatedCapsule = Color(red: 29 / 255, green: 29 / 255, blue: 31 / 255)
-    static let rimStroke = Color.white.opacity(0.10)
-    static let accentCyan = Color(red: 41 / 255, green: 151 / 255, blue: 255 / 255) // Apple Blue #2997FF
-    static let accentIndigo = Color(red: 41 / 255, green: 151 / 255, blue: 255 / 255)
-    static let recordingCoral = Color(red: 255 / 255, green: 69 / 255, blue: 58 / 255) // Apple System Red #FF453A
-    static let warningAmber = Color(red: 255 / 255, green: 159 / 255, blue: 10 / 255) // #FF9F0A
-    static let successEmerald = Color(red: 48 / 255, green: 209 / 255, blue: 88 / 255) // #30D158
-    static let textPrimary = Color(red: 245 / 255, green: 245 / 255, blue: 247 / 255) // #F5F5F7
-    static let textSecondary = Color(red: 134 / 255, green: 134 / 255, blue: 139 / 255) // #86868B
-
-    static var accentGradient: LinearGradient {
-        LinearGradient(
-            colors: [accentCyan, accentCyan],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
-    }
+enum WatchRootTab: Int, Hashable {
+    case record = 0
+    case mood = 1
+    case settings = 2
 }
 
-/// Apple Watch 双页主界面（1:1 对照 05-apple-watch-companion.png）：
-/// 第 1 页：无界纯黑 OLED + 双层精密同心环 + 7 段声波脉冲核心 + 底部同步胶囊
-/// 第 2 页：同步自手机的通知中心（报错支持「一键修复」「探明原因」快捷回复）
+// MARK: - 手表端三屏竖滑主容器 + 第 1 屏「一键录音」
+
 struct WatchRecorderHomeView: View {
-    var recorder: WatchDiaryRecorder
+    @Bindable var recorder: WatchDiaryRecorder
+    @Bindable var mood: WatchMoodManager
     var notifications: WatchNotificationStore
-    @State private var selectedPage: Int = 0
-    @State private var pulseRing: Bool = false
+    @Binding var selectedTab: WatchRootTab
+
+    @Environment(\.isLuminanceReduced) private var isLuminanceReduced
+    @State private var showCancelConfirm = false
 
     var body: some View {
-        TabView(selection: $selectedPage) {
-            recorderPage.tag(0)
-            WatchNotificationsPageView(notifications: notifications).tag(1)
+        TabView(selection: $selectedTab) {
+            recordPrimaryPage
+                .tag(WatchRootTab.record)
+
+            WatchMoodPageView(mood: mood)
+                .tag(WatchRootTab.mood)
+
+            WatchQuickSettingsView(
+                recorder: recorder,
+                mood: mood,
+                notifications: notifications
+            )
+            .tag(WatchRootTab.settings)
         }
-        .tabViewStyle(.page)
-        .background(WatchLunaPalette.background.ignoresSafeArea())
-        .onChange(of: selectedPage) { _, newValue in
-            if newValue == 1 {
-                notifications.markAllRead()
+        .tabViewStyle(.verticalPage)
+        .background(Color.black.ignoresSafeArea())
+        .confirmationDialog(
+            "放弃这段 \(formatClock(recorder.currentSegmentElapsed)) 录音？",
+            isPresented: $showCancelConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("放弃录音", role: .destructive) {
+                recorder.cancelCurrentRecording()
             }
+            Button("继续录音", role: .cancel) {}
         }
     }
 
-    private var recorderPage: some View {
-        VStack(spacing: 6) {
-            header
-            Spacer(minLength: 2)
-            primaryRecordButton
-            Spacer(minLength: 2)
-            footer
-        }
-        .padding(.horizontal, 6)
-        .padding(.bottom, 2)
-        .background(WatchLunaPalette.background.ignoresSafeArea())
-        .onAppear {
-            updatePulseAnimation(active: recorder.isAllDayActive)
-        }
-        .onChange(of: recorder.isAllDayActive) { _, active in
-            updatePulseAnimation(active: active)
-        }
-    }
+    // MARK: - 第 1 屏：一键录音（纯黑 OLED + 1 个主操作）
 
-    private func updatePulseAnimation(active: Bool) {
-        if active {
-            pulseRing = false
-            withAnimation(.easeOut(duration: 1.4).repeatForever(autoreverses: false)) {
-                pulseRing = true
-            }
-        } else {
-            withAnimation(.easeOut(duration: 0.25)) {
-                pulseRing = false
-            }
-        }
-    }
+    private var recordPrimaryPage: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
 
-    // MARK: - 顶部：状态点 + 阶段文案 + 等宽计时 + 未读计数小圆标
-    private var header: some View {
-        HStack(spacing: 5) {
-            Circle()
-                .fill(statusColor)
-                .frame(width: 6.5, height: 6.5)
-            Text(recorder.phase.label)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(WatchLunaPalette.textPrimary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-            Spacer(minLength: 4)
-            Text(formattedDuration(recorder.currentSegmentElapsed))
-                .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                .foregroundStyle(WatchLunaPalette.textPrimary)
-            if notifications.unreadCount > 0 {
-                Button {
-                    selectedPage = 1
-                } label: {
-                    Text("\(notifications.unreadCount)")
-                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundStyle(WatchLunaPalette.textSecondary)
-                        .frame(width: 18, height: 18)
-                        .background(WatchLunaPalette.elevatedCapsule, in: Circle())
-                        .overlay(Circle().strokeBorder(WatchLunaPalette.rimStroke, lineWidth: 0.5))
+            if isLuminanceReduced, recorder.isAllDayActive {
+                aodRecordingView
+            } else {
+                switch recorder.phase {
+                case .savedOffline:
+                    offlineSavedCard
+                case let .interrupted(saved):
+                    interruptedRecoveryCard(savedDuration: saved)
+                case .storageNearLimit:
+                    storageLimitCard
+                case .permissionDenied:
+                    permissionDeniedCard
+                case .idle, .recording, .savedOnline:
+                    mainRecordCanvas
                 }
-                .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 4)
     }
 
-    // MARK: - 居中双层精密同心环 + 7 段声波脉冲录音核心（88pt）
-    private var primaryRecordButton: some View {
+    private var mainRecordCanvas: some View {
+        VStack(spacing: 0) {
+            topStatusBar
+                .padding(.top, 2)
+
+            Spacer(minLength: 4)
+
+            centerRecordButton
+
+            Spacer(minLength: 6)
+
+            bottomSafetyStrip
+                .padding(.bottom, 2)
+        }
+        .padding(.horizontal, 10)
+    }
+
+    private var topStatusBar: some View {
+        HStack(spacing: 6) {
+            if recorder.isAllDayActive {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(WatchMoodPalette.recordRed)
+                        .frame(width: 7, height: 7)
+                    Text("录音中")
+                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                        .foregroundStyle(WatchMoodPalette.titaniumPrimary)
+                }
+                Spacer(minLength: 4)
+                Text(formatClock(recorder.currentSegmentElapsed))
+                    .font(.system(size: 15, weight: .semibold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(WatchMoodPalette.titaniumPrimary)
+            } else {
+                Text(idleStatusLabel)
+                    .font(.system(size: 12, weight: .medium, design: .rounded))
+                    .foregroundStyle(WatchMoodPalette.titaniumSecondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                moodJumpCapsule
+            }
+        }
+        .frame(height: 24)
+    }
+
+    private var idleStatusLabel: String {
+        if case .savedOnline = recorder.phase {
+            return "已发手机整理"
+        }
+        if !recorder.pendingQueue.isEmpty {
+            return "\(recorder.pendingQueue.count) 条待传手机"
+        }
+        return "准备就绪"
+    }
+
+    private var moodJumpCapsule: some View {
+        let tier = mood.snapshot.tier
+        let label = mood.displayAsMood ? tier
+            .shortLabel : (mood.snapshot.latestHRVMs.map { "\(Int($0.rounded()))" } ?? tier.shortLabel)
+        return Button {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                selectedTab = .mood
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(WatchMoodPalette.primaryColor(for: tier))
+                    .frame(width: 6, height: 6)
+                Text(label)
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundStyle(WatchMoodPalette.titaniumPrimary)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(WatchMoodPalette.titaniumSurface, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("查看此刻心情")
+    }
+
+    private var centerRecordButton: some View {
         let isRecording = recorder.isAllDayActive
-        let coreFill = isRecording ? WatchLunaPalette.recordingCoral : WatchLunaPalette.elevatedCapsule
-        let outerRingColor = isRecording ? WatchLunaPalette.recordingCoral : WatchLunaPalette.accentCyan
+        let outerRingScale = isRecording ? CGFloat(1.06 + recorder.meterLevel * 0.20) : 1.0
 
         return Button {
             recorder.toggleAllDayRecording()
         } label: {
             ZStack {
-                // 最外层精密静态细环
-                Circle()
-                    .stroke(Color.white.opacity(0.09), lineWidth: 0.75)
-                    .frame(width: 118, height: 118)
-
-                // 中层同心细环（录音中呈红环呼吸扩展）
-                Circle()
-                    .stroke(outerRingColor.opacity(isRecording ? 0.42 : 0.22), lineWidth: 1.0)
-                    .frame(width: 102, height: 102)
-
                 if isRecording {
                     Circle()
-                        .stroke(WatchLunaPalette.recordingCoral.opacity(pulseRing ? 0.0 : 0.45), lineWidth: 1.5)
+                        .stroke(WatchMoodPalette.recordRed.opacity(0.28), lineWidth: 2)
                         .frame(width: 96, height: 96)
-                        .scaleEffect(pulseRing ? 1.32 : 1.0)
-                }
+                        .scaleEffect(outerRingScale)
+                        .animation(.easeOut(duration: 0.16), value: recorder.meterLevel)
 
-                // 88pt 实心圆核 + 7 段声波脉冲
-                ZStack {
                     Circle()
-                        .fill(coreFill)
-                        .frame(width: 84, height: 84)
-                        .overlay(
-                            Circle().strokeBorder(
-                                isRecording ? Color.white.opacity(0.14) : WatchLunaPalette.rimStroke,
-                                lineWidth: 0.75
-                            )
-                        )
+                        .fill(WatchMoodPalette.recordRed.opacity(0.16))
+                        .frame(width: 88, height: 88)
 
-                    if isRecording {
-                        WatchRecordingWaveBars(barColor: .white)
-                    } else {
-                        // 待机态 7 段静态对称声波图标
-                        HStack(alignment: .center, spacing: 3) {
-                            let heights: [CGFloat] = [8, 15, 22, 28, 22, 15, 8]
-                            ForEach(0..<heights.count, id: \.self) { idx in
-                                Capsule()
-                                    .fill(idx == 3 ? WatchLunaPalette.accentCyan : WatchLunaPalette.textPrimary)
-                                    .frame(width: 3, height: heights[idx])
-                            }
-                        }
-                    }
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(WatchMoodPalette.recordRed)
+                        .frame(width: 34, height: 34)
+                } else {
+                    Circle()
+                        .fill(WatchMoodPalette.appleBlue)
+                        .frame(width: 88, height: 88)
+
+                    Image(systemName: "mic.fill")
+                        .font(.system(size: 32, weight: .semibold))
+                        .foregroundStyle(.white)
                 }
             }
-            .frame(maxWidth: .infinity)
-            .contentShape(Circle())
+            .frame(width: 106, height: 106)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(isRecording ? "停止录音" : "开始录音")
+        .accessibilityLabel(isRecording ? "停止录音并保存" : "开始录音")
     }
 
-    // MARK: - 底部同步状态胶囊（#1D1D1F）
-    private var footer: some View {
-        Button {
+    private var bottomSafetyStrip: some View {
+        HStack(spacing: 8) {
             if recorder.isAllDayActive {
-                recorder.splitAndTransferNow()
+                Button {
+                    if recorder.currentSegmentElapsed > 10 {
+                        showCancelConfirm = true
+                    } else {
+                        recorder.cancelCurrentRecording()
+                    }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(WatchMoodPalette.titaniumSecondary)
+                        .frame(width: 26, height: 26)
+                        .background(WatchMoodPalette.titaniumSurface, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("取消录音")
+
+                Spacer(minLength: 2)
+
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(
+                            recorder.isSegmentProtected ? WatchMoodPalette.safeGreen : WatchMoodPalette
+                                .titaniumSecondary
+                        )
+                        .frame(width: 6, height: 6)
+                    Text(recorder.isSegmentProtected ? "已分段自动保护" : (recorder.isSilenceSkipping ? "静默省电中" : "正在录音"))
+                        .font(.system(size: 11, weight: .medium, design: .rounded))
+                        .foregroundStyle(
+                            recorder.isSegmentProtected ? WatchMoodPalette.safeGreen : WatchMoodPalette
+                                .titaniumSecondary
+                        )
+                        .lineLimit(1)
+                }
+            } else if case .savedOnline = recorder.phase {
+                Label("已保存 · 正在发给手机整理", systemImage: "checkmark.circle.fill")
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundStyle(WatchMoodPalette.safeGreen)
+                    .lineLimit(1)
+            } else if !recorder.pendingQueue.isEmpty {
+                Text("已存在手表里 · 连上手机自动传")
+                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                    .foregroundStyle(WatchMoodPalette.titaniumSecondary)
+                    .lineLimit(1)
             } else {
-                recorder.retryPendingTransfers()
+                Text("点击开始 · 抬腕即录")
+                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                    .foregroundStyle(WatchMoodPalette.titaniumSecondary)
             }
-        } label: {
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(recorder.pendingTransferCount > 0 ? WatchLunaPalette.warningAmber : WatchLunaPalette.successEmerald)
-                    .frame(width: 5.5, height: 5.5)
-                Text(
-                    recorder.pendingTransferCount > 0
-                        ? "待传 \(recorder.pendingTransferCount) · 今日 \(recorder.todaySegmentCount) 段"
-                        : "已同步 · 今日 \(recorder.todaySegmentCount) 段"
-                )
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                .foregroundStyle(WatchLunaPalette.textSecondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-            }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 5)
-            .background(WatchLunaPalette.elevatedCapsule, in: Capsule())
-            .overlay(Capsule().strokeBorder(WatchLunaPalette.rimStroke, lineWidth: 0.5))
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(recorder.isAllDayActive ? "立刻传回当前这段" : "补传待回传内容")
+        .frame(height: 26)
     }
 
-    private var statusColor: Color {
-        switch recorder.phase {
-        case .recording: return WatchLunaPalette.recordingCoral
-        case .waitingTransfer: return WatchLunaPalette.warningAmber
-        case .permissionDenied, .error: return WatchLunaPalette.warningAmber
-        case .idle: return WatchLunaPalette.successEmerald
+    // MARK: - 息屏常亮低功耗录音态
+
+    private var aodRecordingView: some View {
+        VStack(spacing: 10) {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(WatchMoodPalette.recordRed.opacity(0.65), lineWidth: 1.2)
+                .frame(width: 112, height: 52)
+                .overlay {
+                    Text(formatClock(recorder.currentSegmentElapsed))
+                        .font(.system(size: 24, weight: .semibold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(WatchMoodPalette.titaniumPrimary.opacity(0.85))
+                }
+            Text("持续录音中")
+                .font(.system(size: 12, weight: .medium, design: .rounded))
+                .foregroundStyle(WatchMoodPalette.titaniumSecondary)
         }
     }
 
-    private func formattedDuration(_ seconds: TimeInterval) -> String {
+    // MARK: - 断连安全保存与异常大白话退路卡片（零红框报错）
+
+    private var offlineSavedCard: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 32))
+                .foregroundStyle(WatchMoodPalette.safeGreen)
+            Text("已安全存在手表里")
+                .font(.system(size: 15, weight: .semibold, design: .rounded))
+                .foregroundStyle(WatchMoodPalette.titaniumPrimary)
+            Text("靠近手机后会自动传过去整理")
+                .font(.system(size: 12, design: .rounded))
+                .foregroundStyle(WatchMoodPalette.titaniumSecondary)
+                .multilineTextAlignment(.center)
+            Button("好的") {
+                recorder.dismissTransientBanner()
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(WatchMoodPalette.appleBlue)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 12)
+    }
+
+    private func interruptedRecoveryCard(savedDuration: TimeInterval) -> some View {
+        VStack(spacing: 8) {
+            Image(systemName: "waveform.badge.exclamationmark")
+                .font(.system(size: 26))
+                .foregroundStyle(WatchMoodPalette.primaryColor(for: .tired))
+            Text("录音刚刚被打断")
+                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                .foregroundStyle(WatchMoodPalette.titaniumPrimary)
+            Text(savedDuration >= 1 ? "前面 \(formatClock(savedDuration)) 已自动保住。" : "前面内容已自动保住。")
+                .font(.system(size: 12, design: .rounded))
+                .foregroundStyle(WatchMoodPalette.titaniumSecondary)
+                .multilineTextAlignment(.center)
+            Button("继续接着录") {
+                recorder.resumeAfterInterruption()
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(WatchMoodPalette.appleBlue)
+            .controlSize(.small)
+            Button("保存已有内容") {
+                recorder.keepInterruptedRecordingAndReturnIdle()
+            }
+            .buttonStyle(.plain)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(WatchMoodPalette.titaniumSecondary)
+        }
+        .padding(.horizontal, 10)
+    }
+
+    private var storageLimitCard: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "externaldrive.badge.exclamationmark")
+                .font(.system(size: 26))
+                .foregroundStyle(WatchMoodPalette.primaryColor(for: .tired))
+            Text("手表空间快满了")
+                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                .foregroundStyle(WatchMoodPalette.titaniumPrimary)
+            Text("已把旧录音传给手机，清理后可继续录。")
+                .font(.system(size: 12, design: .rounded))
+                .foregroundStyle(WatchMoodPalette.titaniumSecondary)
+                .multilineTextAlignment(.center)
+            Button("一键清理已传录音") {
+                recorder.cleanDeliveredAudioFiles()
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(WatchMoodPalette.appleBlue)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 10)
+    }
+
+    private var permissionDeniedCard: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "mic.slash.fill")
+                .font(.system(size: 26))
+                .foregroundStyle(WatchMoodPalette.primaryColor(for: .tired))
+            Text("需要打开麦克风")
+                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                .foregroundStyle(WatchMoodPalette.titaniumPrimary)
+            Text("请在手表「设置 → 隐私 → 麦克风」允许后继续。")
+                .font(.system(size: 12, design: .rounded))
+                .foregroundStyle(WatchMoodPalette.titaniumSecondary)
+                .multilineTextAlignment(.center)
+            Button("重新检查权限") {
+                Task { await recorder.startAllDayRecording() }
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(WatchMoodPalette.appleBlue)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 10)
+    }
+
+    private func formatClock(_ seconds: TimeInterval) -> String {
         let total = max(0, Int(seconds))
         return String(format: "%02d:%02d", total / 60, total % 60)
-    }
-}
-
-// MARK: - 手表录音中 7 段声波脉冲条（12fps 低功耗纯白声波）
-private struct WatchRecordingWaveBars: View {
-    let barColor: Color
-
-    private let baseProfile: [Double] = [0.35, 0.65, 0.88, 1.0, 0.88, 0.65, 0.35]
-
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 12.0, paused: false)) { context in
-            let t = context.date.timeIntervalSinceReferenceDate
-            HStack(alignment: .center, spacing: 3) {
-                ForEach(0..<7, id: \.self) { idx in
-                    let phase = t * 6.0 + Double(idx) * 0.85
-                    let wave = 0.45 + 0.55 * ((sin(phase) + 1.0) / 2.0)
-                    let h = max(6.0, CGFloat(baseProfile[idx] * wave) * 28.0)
-                    Capsule()
-                        .fill(barColor)
-                        .frame(width: 3, height: h)
-                }
-            }
-            .frame(height: 30)
-        }
-        .drawingGroup()
-        .accessibilityHidden(true)
-    }
-}
-
-// MARK: - 手表端同步通知页（深空舱面时间轴 + 报错一键修复 / 探明原因）
-private struct WatchNotificationsPageView: View {
-    var notifications: WatchNotificationStore
-
-    var body: some View {
-        NavigationStack {
-            Group {
-                if notifications.items.isEmpty {
-                    VStack(spacing: 8) {
-                        Image(systemName: "moon.stars.fill")
-                            .font(.title3)
-                            .foregroundStyle(WatchLunaPalette.accentGradient)
-                        Text("暂无手机同步通知")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(WatchLunaPalette.textPrimary)
-                        Text("手机端收到红灯、任务报错或离线提醒时会同步到这里")
-                            .font(.caption2)
-                            .foregroundStyle(WatchLunaPalette.textSecondary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .padding(.horizontal, 10)
-                } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 8) {
-                            if let banner = notifications.statusBanner, !banner.isEmpty {
-                                Text(banner)
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(WatchLunaPalette.successEmerald)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 5)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(
-                                        WatchLunaPalette.successEmerald.opacity(0.14),
-                                        in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    )
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                            .strokeBorder(WatchLunaPalette.successEmerald.opacity(0.35), lineWidth: 0.6)
-                                    )
-                            }
-                            ForEach(notifications.items) { item in
-                                alertCard(item)
-                            }
-                        }
-                        .padding(.horizontal, 4)
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(WatchLunaPalette.background.ignoresSafeArea())
-            .navigationTitle("通知")
-        }
-    }
-
-    private func alertCard(_ item: WatchAlertItem) -> some View {
-        let dotColor = item.isError ? WatchLunaPalette.recordingCoral : WatchLunaPalette.accentCyan
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(dotColor)
-                    .frame(width: 6, height: 6)
-                    .shadow(color: dotColor.opacity(0.75), radius: 2.5)
-                Text(item.title)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(WatchLunaPalette.textPrimary)
-                    .lineLimit(2)
-            }
-            if !item.body.isEmpty {
-                Text(item.body)
-                    .font(.caption2)
-                    .foregroundStyle(WatchLunaPalette.textSecondary)
-                    .lineLimit(3)
-            }
-            if let status = item.actionStatus, !status.isEmpty {
-                Text(status)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(WatchLunaPalette.successEmerald)
-            }
-            if item.isError {
-                HStack(spacing: 6) {
-                    Button {
-                        notifications.sendQuickAction(for: item, action: "fix")
-                    } label: {
-                        Text("一键修复")
-                            .font(.caption2.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 5)
-                            .background(WatchLunaPalette.recordingCoral.opacity(0.88), in: Capsule())
-                            .foregroundStyle(.white)
-                    }
-                    .buttonStyle(.plain)
-                    Button {
-                        notifications.sendQuickAction(for: item, action: "investigate")
-                    } label: {
-                        Text("探明原因")
-                            .font(.caption2.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 5)
-                            .background(WatchLunaPalette.accentGradient, in: Capsule())
-                            .foregroundStyle(.white)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        }
-        .padding(9)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(WatchLunaPalette.cardSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(
-                    item.isError ? WatchLunaPalette.recordingCoral.opacity(0.40) : WatchLunaPalette.rimStroke,
-                    lineWidth: 0.6
-                )
-        )
     }
 }

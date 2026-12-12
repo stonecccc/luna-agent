@@ -1,16 +1,36 @@
 import Foundation
+import LunaCore
 
 // MARK: - 手表日记数据模型与安全钥匙串存储
 
 enum WatchDiaryTranscriptionMode: String, Codable, CaseIterable, Identifiable {
-    case local, api
+    case hybrid, local, api
     var id: String { rawValue }
-    var title: String { self == .local ? "手机本地转文字" : "API 语音转文字" }
-    var shortLabel: String { self == .local ? "手机本地" : "API 转写" }
+    var title: String {
+        switch self {
+        case .hybrid: "智能整理（推荐）"
+        case .local: "仅快速草稿"
+        case .api: "全部精细整理"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .hybrid: "智能整理"
+        case .local: "快速草稿"
+        case .api: "精细整理"
+        }
+    }
+
     var description: String {
-        self == .local
-            ? "直接使用苹果手机自带的中文语音识别，无需额外配置，优先离线完成。"
-            : "调用云端语音转文字模型（支持 Google AI Studio 与 OpenAI Whisper 兼容接口），长音频、口音与中英混说识别更稳。"
+        switch self {
+        case .hybrid:
+            "先在手机本地秒出草稿；遇到开会、长聊等重要内容，自动精细整理并分清是谁说的。"
+        case .local:
+            "只在手机本地快速出字，无需联网，不上传云端。"
+        case .api:
+            "每条录音都按最高精度整理，并自动分清不同说话人。"
+        }
     }
 }
 
@@ -22,46 +42,46 @@ enum WatchDiarySTTProvider: String, Codable, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .googleAIStudio: return "Google AI Studio（推荐）"
-        case .openAICompatible: return "OpenAI Whisper 兼容"
+        case .googleAIStudio: "Google AI Studio（推荐）"
+        case .openAICompatible: "OpenAI Whisper 兼容"
         }
     }
 
     var shortLabel: String {
         switch self {
-        case .googleAIStudio: return "Google AI Studio"
-        case .openAICompatible: return "Whisper 兼容"
+        case .googleAIStudio: "Google AI Studio"
+        case .openAICompatible: "Whisper 兼容"
         }
     }
 
     var defaultBaseURL: String {
         switch self {
-        case .googleAIStudio: return LunaWatchDiarySTTSessionPolicy.defaultGeminiBaseURL
-        case .openAICompatible: return ""
+        case .googleAIStudio: LunaWatchDiarySTTSessionPolicy.defaultGeminiBaseURL
+        case .openAICompatible: ""
         }
     }
 
     var defaultModel: String {
         switch self {
-        case .googleAIStudio: return "gemini-transcribe-1"
-        case .openAICompatible: return "whisper-1"
+        case .googleAIStudio: "gemini-transcribe-1"
+        case .openAICompatible: "whisper-1"
         }
     }
 
     var presetModels: [String] {
         switch self {
-        case .googleAIStudio: return ["gemini-transcribe-1", "gemini-2.5-flash"]
-        case .openAICompatible: return ["whisper-1", "gpt-4o-mini-transcribe"]
+        case .googleAIStudio: ["gemini-transcribe-1", "gemini-2.5-flash"]
+        case .openAICompatible: ["whisper-1", "gpt-4o-mini-transcribe"]
         }
     }
 
     func modelDisplayLabel(_ model: String) -> String {
         switch model {
-        case "gemini-transcribe-1": return "gemini-transcribe-1（专用转写 · 推荐）"
-        case "gemini-2.5-flash": return "gemini-2.5-flash（通用多模态）"
-        case "whisper-1": return "whisper-1（经典标准 · 推荐）"
-        case "gpt-4o-mini-transcribe": return "gpt-4o-mini-transcribe（轻量高准）"
-        default: return model
+        case "gemini-transcribe-1": "gemini-transcribe-1（专用转写 · 推荐）"
+        case "gemini-2.5-flash": "gemini-2.5-flash（通用多模态）"
+        case "whisper-1": "whisper-1（经典标准 · 推荐）"
+        case "gpt-4o-mini-transcribe": "gpt-4o-mini-transcribe（轻量高准）"
+        default: model
         }
     }
 }
@@ -77,31 +97,31 @@ enum WatchDiaryAudioRetentionPolicy: String, Codable, CaseIterable, Identifiable
 
     var title: String {
         switch self {
-        case .deleteAfterTranscription: return "转文字后不保留"
-        case .days7: return "保留 7 天"
-        case .days30: return "保留 30 天"
-        case .days90: return "保留 90 天"
-        case .forever: return "永久保留"
+        case .deleteAfterTranscription: "转文字后不保留"
+        case .days7: "保留 7 天"
+        case .days30: "保留 30 天"
+        case .days90: "保留 90 天"
+        case .forever: "永久保留"
         }
     }
 
     var detail: String {
         switch self {
-        case .deleteAfterTranscription: return "转写保存成功后自动删除原音频，只保留文字"
-        case .days7: return "已转文字的录音原文件保留 7 天，过期自动清理"
-        case .days30: return "已转文字的录音原文件保留 30 天，过期自动清理"
-        case .days90: return "已转文字的录音原文件保留 90 天，过期自动清理"
-        case .forever: return "一直保留本机录音原文件，不自动清理"
+        case .deleteAfterTranscription: "转写保存成功后自动删除原音频，只保留文字"
+        case .days7: "已转文字的录音原文件保留 7 天，过期自动清理"
+        case .days30: "已转文字的录音原文件保留 30 天，过期自动清理"
+        case .days90: "已转文字的录音原文件保留 90 天，过期自动清理"
+        case .forever: "一直保留本机录音原文件，不自动清理"
         }
     }
 
     var retentionDays: Int? {
         switch self {
-        case .deleteAfterTranscription: return 0
-        case .days7: return 7
-        case .days30: return 30
-        case .days90: return 90
-        case .forever: return nil
+        case .deleteAfterTranscription: 0
+        case .days7: 7
+        case .days30: 30
+        case .days90: 90
+        case .forever: nil
         }
     }
 }
@@ -110,10 +130,10 @@ enum WatchDiarySegmentStatus: String, Codable, Equatable {
     case pending, transcribing, completed, failed
     var label: String {
         switch self {
-        case .pending: return "待转写"
-        case .transcribing: return "转写中"
-        case .completed: return "已完成"
-        case .failed: return "失败可重试"
+        case .pending: "待转写"
+        case .transcribing: "转写中"
+        case .completed: "已完成"
+        case .failed: "失败可重试"
         }
     }
 }
@@ -122,9 +142,9 @@ enum WatchDiarySegmentSource: String, Codable, Equatable {
     case watch, phoneTest, imported
     var label: String {
         switch self {
-        case .watch: return "手表回传"
-        case .phoneTest: return "手机录音"
-        case .imported: return "导入音频"
+        case .watch: "手表回传"
+        case .phoneTest: "手机录音"
+        case .imported: "导入音频"
         }
     }
 }
@@ -144,6 +164,12 @@ struct WatchDiarySegment: Identifiable, Codable, Equatable {
     var engineUsed: String?
     var contextTag: String? = nil
     var audioCleanedAt: Date? = nil
+    var transcriptTier: WatchDiaryTranscriptTier? = nil
+    var speakerTurns: [WatchDiarySpeakerTurn]? = nil
+    var speakerAliases: [String: String]? = nil
+    var triageScore: Int? = nil
+    var triageReasons: [String]? = nil
+    var needsAPIRefinement: Bool? = nil
     var createdAt: Date
     var updatedAt: Date
 
@@ -151,12 +177,22 @@ struct WatchDiarySegment: Identifiable, Codable, Equatable {
         id: String, dayKey: String, fileName: String, startedAt: Date, endedAt: Date, duration: TimeInterval,
         source: WatchDiarySegmentSource, status: WatchDiarySegmentStatus, transcript: String,
         editedTranscript: String? = nil, errorMessage: String? = nil, engineUsed: String? = nil,
-        contextTag: String? = nil, audioCleanedAt: Date? = nil, createdAt: Date, updatedAt: Date
+        contextTag: String? = nil, audioCleanedAt: Date? = nil,
+        transcriptTier: WatchDiaryTranscriptTier? = nil,
+        speakerTurns: [WatchDiarySpeakerTurn]? = nil,
+        speakerAliases: [String: String]? = nil,
+        triageScore: Int? = nil,
+        triageReasons: [String]? = nil,
+        needsAPIRefinement: Bool? = nil,
+        createdAt: Date, updatedAt: Date
     ) {
         self.id = id; self.dayKey = dayKey; self.fileName = fileName; self.startedAt = startedAt
         self.endedAt = endedAt; self.duration = duration; self.source = source; self.status = status
         self.transcript = transcript; self.editedTranscript = editedTranscript; self.errorMessage = errorMessage
-        self.engineUsed = engineUsed; self.contextTag = contextTag; self.audioCleanedAt = audioCleanedAt; self.createdAt = createdAt; self.updatedAt = updatedAt
+        self.engineUsed = engineUsed; self.contextTag = contextTag; self.audioCleanedAt = audioCleanedAt
+        self.transcriptTier = transcriptTier; self.speakerTurns = speakerTurns; self.speakerAliases = speakerAliases
+        self.triageScore = triageScore; self.triageReasons = triageReasons; self.needsAPIRefinement = needsAPIRefinement
+        self.createdAt = createdAt; self.updatedAt = updatedAt
     }
 
     init(from decoder: Decoder) throws {
@@ -176,12 +212,29 @@ struct WatchDiarySegment: Identifiable, Codable, Equatable {
         engineUsed = try c.decodeIfPresent(String.self, forKey: .engineUsed)
         contextTag = try c.decodeIfPresent(String.self, forKey: .contextTag)
         audioCleanedAt = try c.decodeIfPresent(Date.self, forKey: .audioCleanedAt)
+        transcriptTier = try c.decodeIfPresent(WatchDiaryTranscriptTier.self, forKey: .transcriptTier)
+        speakerTurns = try c.decodeIfPresent([WatchDiarySpeakerTurn].self, forKey: .speakerTurns)
+        speakerAliases = try c.decodeIfPresent([String: String].self, forKey: .speakerAliases)
+        triageScore = try c.decodeIfPresent(Int.self, forKey: .triageScore)
+        triageReasons = try c.decodeIfPresent([String].self, forKey: .triageReasons)
+        needsAPIRefinement = try c.decodeIfPresent(Bool.self, forKey: .needsAPIRefinement)
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? startedAt
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? createdAt
     }
 
+    var distinctSpeakerCount: Int {
+        guard let turns = speakerTurns, !turns.isEmpty else { return 0 }
+        let aliases = speakerAliases ?? [:]
+        return Set(turns.map { WatchDiaryDiarizationParser.resolvedName($0.speaker, aliases: aliases) }).count
+    }
+
     var effectiveTranscript: String {
-        if let edited = editedTranscript, !edited.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return edited }
+        if let edited = editedTranscript,
+           !edited.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return edited }
+        if let turns = speakerTurns, !turns.isEmpty {
+            let formatted = WatchDiaryDiarizationParser.formatTranscript(turns: turns, aliases: speakerAliases ?? [:])
+            if !formatted.isEmpty { return formatted }
+        }
         return transcript
     }
 }
@@ -216,7 +269,7 @@ struct WatchDiaryPromptTemplate: Identifiable, Codable, Equatable {
                 id: "prompt-polish-diary", name: "口语顺滑整理",
                 instruction: "请帮我把下面零碎的口语录音整理成一篇干净通顺的个人日记正文。\n要求：\n1. 彻底去除「嗯、啊、那个、就是说、然后」等口头禅、自我改口和重复停顿；\n2. 补全自然标点与中英混说间距，按时间或话题清晰分段；\n3. 严格保留我原本的意思、事实、数字、专有名词和情绪温度，不添油加醋、不编造没说过的话，读起来像我亲笔写的日记。",
                 isDefault: false, isBuiltIn: true, updatedAt: now
-            )
+            ),
         ]
     }
 }
@@ -234,12 +287,16 @@ struct WatchDiaryGeneratedNote: Identifiable, Codable, Equatable {
 }
 
 struct WatchDiarySettings: Codable, Equatable {
-    var transcriptionMode: WatchDiaryTranscriptionMode = .local
+    var transcriptionMode: WatchDiaryTranscriptionMode = .hybrid
     var apiProvider: WatchDiarySTTProvider = .googleAIStudio
     var autoTranscribeOnReceive: Bool = true
     var preferOnDeviceSpeech: Bool = true
+    var hybridSensitivity: WatchDiaryHybridSensitivity = .balanced
+    var enableSpeakerDiarization: Bool = true
+    var watchMoodDisplayEnabled: Bool = true
+    var watchMoodCheckIntervalMinutes: Int = WatchMoodCheckInterval.minutes30.rawValue
     var apiBaseURL: String = ""
-    var apiModel: String = "gemini-transcribe-1"
+    var apiModel: String = "gemini-2.5-flash"
     var selectedSTTChannelId: String = ""
     var summaryBaseURL: String = ""
     var summaryModel: String = ""
@@ -251,9 +308,17 @@ struct WatchDiarySettings: Codable, Equatable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        transcriptionMode = try c.decodeIfPresent(WatchDiaryTranscriptionMode.self, forKey: .transcriptionMode) ?? .local
+        transcriptionMode = try c
+            .decodeIfPresent(WatchDiaryTranscriptionMode.self, forKey: .transcriptionMode) ?? .hybrid
         autoTranscribeOnReceive = try c.decodeIfPresent(Bool.self, forKey: .autoTranscribeOnReceive) ?? true
         preferOnDeviceSpeech = try c.decodeIfPresent(Bool.self, forKey: .preferOnDeviceSpeech) ?? true
+        hybridSensitivity = try c
+            .decodeIfPresent(WatchDiaryHybridSensitivity.self, forKey: .hybridSensitivity) ?? .balanced
+        enableSpeakerDiarization = try c.decodeIfPresent(Bool.self, forKey: .enableSpeakerDiarization) ?? true
+        watchMoodDisplayEnabled = try c.decodeIfPresent(Bool.self, forKey: .watchMoodDisplayEnabled) ?? true
+        watchMoodCheckIntervalMinutes = try c
+            .decodeIfPresent(Int.self, forKey: .watchMoodCheckIntervalMinutes) ?? WatchMoodCheckInterval.minutes30
+            .rawValue
         let decodedBase = try c.decodeIfPresent(String.self, forKey: .apiBaseURL) ?? ""
         let decodedModel = try c.decodeIfPresent(String.self, forKey: .apiModel) ?? ""
         if let decodedProvider = try c.decodeIfPresent(WatchDiarySTTProvider.self, forKey: .apiProvider) {
@@ -276,7 +341,10 @@ struct WatchDiarySettings: Codable, Equatable {
         summaryModel = try c.decodeIfPresent(String.self, forKey: .summaryModel) ?? ""
         selectedSummaryChannelId = try c.decodeIfPresent(String.self, forKey: .selectedSummaryChannelId) ?? ""
         defaultPromptId = try c.decodeIfPresent(String.self, forKey: .defaultPromptId) ?? "prompt-extract-todos"
-        audioRetentionPolicy = try c.decodeIfPresent(WatchDiaryAudioRetentionPolicy.self, forKey: .audioRetentionPolicy) ?? .forever
+        audioRetentionPolicy = try c.decodeIfPresent(
+            WatchDiaryAudioRetentionPolicy.self,
+            forKey: .audioRetentionPolicy
+        ) ?? .forever
     }
 }
 
@@ -291,7 +359,8 @@ enum LunaPersonalAssistantModelResolver {
     }
 
     static func resolveModelId(localFallback: String) -> String {
-        let unified = LunaSystemModelTiersStore.shared.resolvedAssistantModelId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let unified = LunaSystemModelTiersStore.shared.resolvedAssistantModelId
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         if !unified.isEmpty { return unified }
         let local = localFallback.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !local.isEmpty else { return "" }
@@ -325,7 +394,8 @@ struct WatchDiaryPersistedState: Codable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         segments = try c.decodeIfPresent([WatchDiarySegment].self, forKey: .segments) ?? []
-        prompts = try c.decodeIfPresent([WatchDiaryPromptTemplate].self, forKey: .prompts) ?? WatchDiaryPromptTemplate.builtInDefaults()
+        prompts = try c.decodeIfPresent([WatchDiaryPromptTemplate].self, forKey: .prompts) ?? WatchDiaryPromptTemplate
+            .builtInDefaults()
         notes = try c.decodeIfPresent([WatchDiaryGeneratedNote].self, forKey: .notes) ?? []
         settings = try c.decodeIfPresent(WatchDiarySettings.self, forKey: .settings) ?? WatchDiarySettings()
         lastSyncedAt = try c.decodeIfPresent(Date.self, forKey: .lastSyncedAt)
@@ -342,16 +412,18 @@ enum WatchDiaryKeychain {
     static func saveGeminiSTTAPIKey(_ value: String) { LunaKeychain.saveWatchDiaryGeminiSTTAPIKey(value) }
     static func loadSTTAPIKey(for provider: WatchDiarySTTProvider) -> String {
         switch provider {
-        case .googleAIStudio: return loadGeminiSTTAPIKey()
-        case .openAICompatible: return loadSTTAPIKey()
+        case .googleAIStudio: loadGeminiSTTAPIKey()
+        case .openAICompatible: loadSTTAPIKey()
         }
     }
+
     static func saveSTTAPIKey(_ value: String, for provider: WatchDiarySTTProvider) {
         switch provider {
         case .googleAIStudio: saveGeminiSTTAPIKey(value)
         case .openAICompatible: saveSTTAPIKey(value)
         }
     }
+
     static func loadSummaryAPIKey() -> String { LunaKeychain.loadWatchDiarySummaryAPIKey() }
     static func saveSummaryAPIKey(_ value: String) { LunaKeychain.saveWatchDiarySummaryAPIKey(value) }
 }
