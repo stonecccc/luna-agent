@@ -1,8 +1,12 @@
-import AVFoundation
+@preconcurrency import AVFoundation
 import Foundation
+import LunaWatchCore
 import Observation
 import WatchConnectivity
-/// 手表端待回传分段元数据（持久化在本地，断连或重启后自动补传）
+import WatchKit
+
+// MARK: - 手表待传录音段模型与状态
+
 struct WatchPendingSegment: Codable, Identifiable, Equatable {
     let segmentId: String
     let fileName: String
@@ -10,83 +14,97 @@ struct WatchPendingSegment: Codable, Identifiable, Equatable {
     let endedAt: Date
     let duration: TimeInterval
     let dayKey: String
-    /// "sleep" = 睡眠模式分段；旧队列无此字段按日常处理
-    var mode: String? = nil
+    let mode: String
     var id: String { segmentId }
 }
-enum WatchRecordingPhase: Equatable {
+
+enum WatchRecorderPhase: Equatable {
     case idle
     case recording
-    case waitingTransfer
+    case savedOnline
+    case savedOffline
+    case interrupted(savedDuration: TimeInterval)
+    case storageNearLimit
     case permissionDenied
-    case error(String)
-    var label: String {
-        switch self {
-        case .idle: return "已停止"
-        case .recording: return "录音中"
-        case .waitingTransfer: return "等待回传"
-        case .permissionDenied: return "需要麦克风权限"
-        case .error(let msg): return msg
-        }
-    }
 }
-/// Apple Watch 单一核心职责：全天候分段循环录音 + 自动后台回传 iPhone + 中断恢复 + 传完清理
+
+// MARK: - 手表稳录总管（AVAudioEngine 单流无缝切盘 + WKExtendedRuntimeSession 保活）
+
 @MainActor
 @Observable
 final class WatchDiaryRecorder: NSObject {
     static let shared = WatchDiaryRecorder()
-    /// 单段自动切分时长（默认 5 分钟 = 300 秒，避免巨型单文件导致传输失败或全量丢失）
-    let segmentDurationSeconds: TimeInterval = 300
-    private(set) var isAllDayActive: Bool = false
-    private(set) var phase: WatchRecordingPhase = .idle
-    private(set) var currentSegmentElapsed: TimeInterval = 0
-    private(set) var todaySegmentCount: Int = 0
-    private(set) var pendingTransferCount: Int = 0
-    private(set) var isPhoneReachable: Bool = false
-    private(set) var lastNotice: String = ""
-    private var currentSegmentMode: String = "daily"
-    private var recorder: AVAudioRecorder?
-    private var currentSegmentId: String?
-    private var currentFileURL: URL?
-    private var currentStartedAt: Date?
-    private var tickTimer: Timer?
-    private var pendingQueue: [WatchPendingSegment] = []
-    private var inFlightSegmentIds: Set<String> = []
-    private var isRotatingSegment: Bool = false
-    private let defaults = UserDefaults.standard
-    private let todayDayKeyDefaultsKey = "luna.watch.diary.todayDayKey"
-    private let todayCountDefaultsKey = "luna.watch.diary.todayCount"
-    private let dayFormatter: DateFormatter = {
+
+    var phase: WatchRecorderPhase = .idle
+    var isAllDayActive = false
+    var currentSegmentElapsed: TimeInterval = 0
+    var meterLevel: Double = 0.08
+    var isSilenceSkipping = false
+    var isPhoneReachable = false
+    var todayRecordedCount = 0
+    var pendingQueue: [WatchPendingSegment] = []
+    var lastSavedBanner: String?
+    var autoRefineImportantEnabled: Bool = true {
+        didSet {
+            UserDefaults.standard.set(autoRefineImportantEnabled, forKey: Self.autoRefineKey)
+            pushPreferencesToPhoneIfPossible()
+        }
+    }
+
+    @ObservationIgnored var inFlightTransfers: [String: WCSessionFileTransfer] = [:]
+    @ObservationIgnored private var streamEngine: WatchAudioStreamEngine?
+    @ObservationIgnored private var extendedSession: WKExtendedRuntimeSession?
+    @ObservationIgnored private var waitingForegroundResume = false
+    @ObservationIgnored private var lastInterruptedElapsed: TimeInterval = 0
+    @ObservationIgnored private var bannerResetTask: Task<Void, Never>?
+
+    let queueFileName = "pending_segments.json"
+    private static let todayCountKey = "luna.watch.todayRecordedCount"
+    private static let todayDayKeyKey = "luna.watch.todayDayKey"
+    private static let autoRefineKey = "luna.watch.autoRefineImportant.v1"
+
+    let isoFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    let dayFormatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd"
         return f
     }()
-    private let isoFormatter: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f
-    }()
-    private var queueDirectoryURL: URL {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        let dir = docs.appendingPathComponent("WatchPendingQueue", isDirectory: true)
+
+    var queueDirectoryURL: URL {
+        let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let dir = base.appendingPathComponent("WatchPendingQueue", isDirectory: true)
         if !FileManager.default.fileExists(atPath: dir.path) {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         }
         return dir
     }
-    private var queueManifestURL: URL {
-        queueDirectoryURL.appendingPathComponent("queue.json")
+
+    var isSegmentProtected: Bool {
+        currentSegmentElapsed >= 60
     }
-    override init() {
+
+    override private init() {
         super.init()
-        loadTodayCount()
+        if UserDefaults.standard.object(forKey: Self.autoRefineKey) != nil {
+            autoRefineImportantEnabled = UserDefaults.standard.bool(forKey: Self.autoRefineKey)
+        }
+        loadTodayCounter()
         loadPendingQueue()
-        registerAudioSessionNotifications()
+        setupStreamEngine()
         activateWatchConnectivity()
-        refreshPhase()
+        registerAudioSessionNotifications()
+        evaluateStorageHealth()
+        syncWidgetState()
     }
-    // MARK: - Public Controls
+
+    // MARK: - 录音控制
+
     func toggleAllDayRecording() {
         if isAllDayActive {
             stopAllDayRecording()
@@ -94,54 +112,141 @@ final class WatchDiaryRecorder: NSObject {
             Task { await startAllDayRecording() }
         }
     }
+
     func startAllDayRecording() async {
+        guard !isAllDayActive else { return }
+        if checkStorageBlockedBeforeStart() {
+            phase = .storageNearLimit
+            WKInterfaceDevice.current().play(.failure)
+            return
+        }
         let granted = await requestMicrophonePermission()
         guard granted else {
-            isAllDayActive = false
             phase = .permissionDenied
-            lastNotice = "请在手表设置里允许麦克风权限"
+            WKInterfaceDevice.current().play(.failure)
             return
         }
         do {
             try configureAudioSession()
+            startExtendedSessionIfNeeded()
+            try streamEngine?.startStreaming(resetSessionClock: true)
             isAllDayActive = true
-            lastNotice = "已开启全天候分段录音"
-            try beginNewSegment()
-            startTickTimer()
-            refreshPhase()
+            waitingForegroundResume = false
+            currentSegmentElapsed = 0
+            isSilenceSkipping = false
+            lastSavedBanner = nil
+            phase = .recording
+            WKInterfaceDevice.current().play(.start)
+            syncWidgetState()
         } catch {
-            isAllDayActive = false
-            phase = .error("启动录音失败")
-            lastNotice = "麦克风启动失败，请重试"
+            stopExtendedSession()
+            deactivateAudioSessionIfIdle()
+            phase = .interrupted(savedDuration: lastInterruptedElapsed)
+            WKInterfaceDevice.current().play(.failure)
         }
     }
+
     func stopAllDayRecording() {
+        guard isAllDayActive else { return }
         isAllDayActive = false
-        stopTickTimer()
-        finalizeCurrentSegment(enqueueTransfer: true)
+        waitingForegroundResume = false
+        let sealed = streamEngine?.stopStreaming(sealCurrentChunk: true)
+        stopExtendedSession()
         deactivateAudioSessionIfIdle()
-        lastNotice = pendingQueue.isEmpty ? "已停止录音" : "已停止，正在回传手机"
-        refreshPhase()
-    }
-    /// 手动立刻封存当前段并继续录下一段，方便随时把刚说完的话传回手机
-    func splitAndTransferNow() {
-        guard isAllDayActive else {
-            retryPendingTransfers()
-            return
+        currentSegmentElapsed = 0
+        meterLevel = 0.08
+        isSilenceSkipping = false
+
+        if let sealed {
+            enqueueSealedChunk(sealed)
         }
-        rotateToNextSegment()
+        WKInterfaceDevice.current().play(.success)
+        presentSavedConfirmation()
+        syncWidgetState()
     }
-    func retryPendingTransfers() {
-        activateWatchConnectivity()
+
+    func cancelCurrentRecording() {
+        guard isAllDayActive else { return }
+        isAllDayActive = false
+        waitingForegroundResume = false
+        _ = streamEngine?.stopStreaming(sealCurrentChunk: false)
+        stopExtendedSession()
+        deactivateAudioSessionIfIdle()
+        currentSegmentElapsed = 0
+        meterLevel = 0.08
+        isSilenceSkipping = false
+        phase = .idle
+        WKInterfaceDevice.current().play(.click)
+        syncWidgetState()
+    }
+
+    func resumeAfterInterruption() {
+        Task { await startAllDayRecording() }
+    }
+
+    func keepInterruptedRecordingAndReturnIdle() {
+        waitingForegroundResume = false
+        lastInterruptedElapsed = 0
+        phase = .idle
         flushPendingQueue()
-        if pendingQueue.isEmpty {
-            lastNotice = "已全部回传手机"
-        } else {
-            lastNotice = "已重新排队回传 \(pendingQueue.count) 段"
-        }
-        refreshPhase()
     }
-    // MARK: - Audio Session & Recording
+
+    func dismissTransientBanner() {
+        bannerResetTask?.cancel()
+        if !isAllDayActive {
+            phase = .idle
+        }
+    }
+
+    func handleSceneBecameActive() {
+        flushPendingQueue()
+        evaluateStorageHealth()
+        if waitingForegroundResume, !isAllDayActive {
+            waitingForegroundResume = false
+            Task { await startAllDayRecording() }
+        }
+    }
+
+    func cleanDeliveredAudioFiles() {
+        let fm = FileManager.default
+        let pendingNames = Set(pendingQueue.map(\.fileName))
+        let files = (try? fm.contentsOfDirectory(at: queueDirectoryURL, includingPropertiesForKeys: nil)) ?? []
+        for file in files
+            where file.pathExtension.lowercased() == "m4a" && !pendingNames.contains(file.lastPathComponent)
+        {
+            try? fm.removeItem(at: file)
+        }
+        if !isAllDayActive {
+            phase = .idle
+        }
+        WKInterfaceDevice.current().play(.success)
+    }
+
+    // MARK: - 音频引擎与后台会话保活
+
+    private func setupStreamEngine() {
+        let engine = WatchAudioStreamEngine(storageDirectory: queueDirectoryURL)
+        engine.onSegmentSealed = { [weak self] chunk in
+            Task { @MainActor [weak self] in
+                self?.enqueueSealedChunk(chunk)
+            }
+        }
+        engine.onProgressUpdated = { [weak self] level, elapsed, silenceSkip in
+            Task { @MainActor [weak self] in
+                guard let self, isAllDayActive else { return }
+                meterLevel = level
+                currentSegmentElapsed = elapsed
+                isSilenceSkipping = silenceSkip
+            }
+        }
+        engine.onUnexpectedStop = { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleUnexpectedEngineStop()
+            }
+        }
+        streamEngine = engine
+    }
+
     private func requestMicrophonePermission() async -> Bool {
         await withCheckedContinuation { continuation in
             AVAudioApplication.requestRecordPermission { allowed in
@@ -149,118 +254,93 @@ final class WatchDiaryRecorder: NSObject {
             }
         }
     }
+
     private func configureAudioSession() throws {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playAndRecord, mode: .spokenAudio)
+        try session.setCategory(.playAndRecord, mode: .spokenAudio, options: [.mixWithOthers])
         try session.setActive(true)
     }
+
     private func deactivateAudioSessionIfIdle() {
         guard !isAllDayActive else { return }
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
-    private func beginNewSegment() throws {
-        let now = Date()
-        let dayKey = dayFormatter.string(from: now)
-        let segmentId = "wd-\(Int(now.timeIntervalSince1970))-\(UUID().uuidString.prefix(6).lowercased())"
-        let fileName = "\(segmentId).m4a"
-        let fileURL = queueDirectoryURL.appendingPathComponent(fileName)
-        let settings: [String: Any] = [
-            AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
-            AVSampleRateKey: 16_000,
-            AVNumberOfChannelsKey: 1,
-            AVEncoderBitRateKey: 24_000,
-            AVEncoderAudioQualityKey: AVAudioQuality.medium.rawValue
-        ]
-        let audioRecorder = try AVAudioRecorder(url: fileURL, settings: settings)
-        audioRecorder.delegate = self
-        audioRecorder.isMeteringEnabled = false
-        guard audioRecorder.prepareToRecord(), audioRecorder.record() else {
-            throw NSError(domain: "WatchDiaryRecorder", code: -1, userInfo: [NSLocalizedDescriptionKey: "无法开始录音"])
-        }
-        recorder = audioRecorder
-        currentSegmentId = segmentId
-        currentFileURL = fileURL
-        currentStartedAt = now
-        currentSegmentMode = "daily"
-        currentSegmentElapsed = 0
-        syncTodayRollover(for: dayKey)
-    }
-    private func finalizeCurrentSegment(enqueueTransfer: Bool) {
-        guard let activeRecorder = recorder else { return }
-        let segmentId = currentSegmentId
-        let fileURL = currentFileURL
-        let startedAt = currentStartedAt ?? Date()
-        let endedAt = Date()
-        activeRecorder.stop()
-        recorder = nil
-        currentSegmentId = nil
-        currentFileURL = nil
-        currentStartedAt = nil
-        currentSegmentElapsed = 0
-        guard enqueueTransfer, let segmentId, let fileURL else { return }
-        let duration = max(1, endedAt.timeIntervalSince(startedAt))
-        let fileSize = (try? FileManager.default.attributesOfItem(atPath: fileURL.path)[.size] as? NSNumber)?.intValue ?? 0
-        guard fileSize > 1024 else {
-            try? FileManager.default.removeItem(at: fileURL)
+
+    private func startExtendedSessionIfNeeded() {
+        if let existing = extendedSession, existing.state == .running || existing.state == .scheduled {
             return
         }
-        let dayKey = dayFormatter.string(from: startedAt)
-        let pending = WatchPendingSegment(segmentId: segmentId, fileName: fileURL.lastPathComponent, startedAt: startedAt, endedAt: endedAt, duration: duration, dayKey: dayKey, mode: currentSegmentMode)
+        let session = WKExtendedRuntimeSession()
+        session.delegate = self
+        session.start()
+        extendedSession = session
+    }
+
+    private func stopExtendedSession() {
+        if let session = extendedSession, session.state == .running || session.state == .scheduled {
+            session.invalidate()
+        }
+        extendedSession = nil
+    }
+
+    private func enqueueSealedChunk(_ chunk: SealedWatchAudioChunk) {
+        guard chunk.hasVoiceContent else {
+            try? FileManager.default.removeItem(at: chunk.fileURL)
+            return
+        }
+        let dayKey = dayFormatter.string(from: chunk.startedAt)
+        let pending = WatchPendingSegment(
+            segmentId: chunk.segmentId,
+            fileName: chunk.fileURL.lastPathComponent,
+            startedAt: chunk.startedAt,
+            endedAt: chunk.endedAt,
+            duration: chunk.duration,
+            dayKey: dayKey,
+            mode: "daily"
+        )
         incrementTodayCount(for: dayKey)
         pendingQueue.append(pending)
         savePendingQueue()
         flushPendingQueue()
+        evaluateStorageHealth()
+        syncWidgetState()
     }
-    private func rotateToNextSegment() {
-        guard isAllDayActive, !isRotatingSegment else { return }
-        isRotatingSegment = true
-        defer { isRotatingSegment = false }
-        finalizeCurrentSegment(enqueueTransfer: true)
-        do {
-            try configureAudioSession()
-            try beginNewSegment()
-            lastNotice = "已切段并自动回传手机"
-            refreshPhase()
-        } catch {
-            isAllDayActive = false
-            stopTickTimer()
-            phase = .error("续录失败")
-            lastNotice = "切段续录失败，请点按钮重试"
-        }
-    }
-    // MARK: - Timer
-    private func startTickTimer() {
-        stopTickTimer()
-        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.handleTick()
+
+    private func presentSavedConfirmation() {
+        bannerResetTask?.cancel()
+        if isPhoneReachable {
+            phase = .savedOnline
+            bannerResetTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(1400))
+                guard let self, !Task.isCancelled, case .savedOnline = self.phase else { return }
+                phase = .idle
             }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        tickTimer = timer
-    }
-    private func stopTickTimer() {
-        tickTimer?.invalidate()
-        tickTimer = nil
-    }
-    private func handleTick() {
-        guard isAllDayActive, let startedAt = currentStartedAt else { return }
-        let elapsed = Date().timeIntervalSince(startedAt)
-        currentSegmentElapsed = elapsed
-        if elapsed >= segmentDurationSeconds {
-            rotateToNextSegment()
+        } else {
+            phase = .savedOffline
         }
     }
-    // MARK: - Interruption & Reset Recovery
+
+    private func handleUnexpectedEngineStop() {
+        guard isAllDayActive else { return }
+        lastInterruptedElapsed = max(lastInterruptedElapsed, currentSegmentElapsed)
+        isAllDayActive = false
+        waitingForegroundResume = true
+        stopExtendedSession()
+        deactivateAudioSessionIfIdle()
+        phase = .interrupted(savedDuration: lastInterruptedElapsed)
+        syncWidgetState()
+    }
+
+    // MARK: - 音频中断平滑兜底
+
     private func registerAudioSessionNotifications() {
         NotificationCenter.default.addObserver(
             forName: AVAudioSession.interruptionNotification,
             object: AVAudioSession.sharedInstance(),
             queue: .main
         ) { [weak self] notification in
-            let userInfo = notification.userInfo
-            let rawType = userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
-            let rawOptions = userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            let rawType = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            let rawOptions = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
             Task { @MainActor [weak self] in
                 self?.handleAudioInterruption(rawType: rawType, rawOptions: rawOptions)
             }
@@ -271,250 +351,134 @@ final class WatchDiaryRecorder: NSObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.handleMediaServicesReset()
+                self?.handleUnexpectedEngineStop()
             }
         }
     }
+
     private func handleAudioInterruption(rawType: UInt?, rawOptions: UInt) {
         guard let rawType, let type = AVAudioSession.InterruptionType(rawValue: rawType) else { return }
         switch type {
         case .began:
-            if isAllDayActive {
-                finalizeCurrentSegment(enqueueTransfer: true)
-                lastNotice = "录音被打断，结束后自动恢复"
-                refreshPhase()
-            }
-        case .ended:
             guard isAllDayActive else { return }
+            lastInterruptedElapsed = currentSegmentElapsed
+            isAllDayActive = false
+            waitingForegroundResume = true
+            if let sealed = streamEngine?.stopStreaming(sealCurrentChunk: true) {
+                enqueueSealedChunk(sealed)
+            }
+            phase = .interrupted(savedDuration: lastInterruptedElapsed)
+            syncWidgetState()
+        case .ended:
+            guard waitingForegroundResume else { return }
             let options = AVAudioSession.InterruptionOptions(rawValue: rawOptions)
-            if options.contains(.shouldResume) || recorder == nil {
-                do {
-                    try configureAudioSession()
-                    try beginNewSegment()
-                    startTickTimer()
-                    lastNotice = "已自动恢复录音"
-                    refreshPhase()
-                } catch {
-                    lastNotice = "中断恢复失败，请点按钮继续"
-                    phase = .error("恢复失败")
-                }
+            if options.contains(.shouldResume) {
+                Task { await attemptSilentResume() }
             }
         @unknown default:
             break
         }
     }
-    private func handleMediaServicesReset() {
-        guard isAllDayActive else { return }
-        finalizeCurrentSegment(enqueueTransfer: true)
+
+    private func attemptSilentResume() async {
         do {
             try configureAudioSession()
-            try beginNewSegment()
-            startTickTimer()
-            lastNotice = "音频服务重置后已自动续录"
-            refreshPhase()
-        } catch {
-            isAllDayActive = false
-            stopTickTimer()
-            phase = .error("音频重置失败")
-        }
-    }
-    // MARK: - WatchConnectivity Transfer & Cleanup
-    private func activateWatchConnectivity() {
-        guard WCSession.isSupported() else { return }
-        let session = WCSession.default
-        session.delegate = self
-        if session.activationState != .activated {
-            session.activate()
-        } else {
-            isPhoneReachable = session.isReachable
-            flushPendingQueue()
-        }
-    }
-    private func flushPendingQueue() {
-        guard WCSession.isSupported() else { return }
-        let session = WCSession.default
-        guard session.activationState == .activated else { return }
-        // 与系统仍在排队的传输任务对齐，避免重复提交同一段
-        let activeIds: Set<String> = Set(
-            session.outstandingFileTransfers.compactMap { $0.file.metadata?["segmentId"] as? String }
-        )
-        inFlightSegmentIds = activeIds
-        var cleanedQueue: [WatchPendingSegment] = []
-        for item in pendingQueue {
-            let fileURL = queueDirectoryURL.appendingPathComponent(item.fileName)
-            guard FileManager.default.fileExists(atPath: fileURL.path) else { continue }
-            cleanedQueue.append(item)
-            if !inFlightSegmentIds.contains(item.segmentId) {
-                let metadata: [String: Any] = [
-                    "segmentId": item.segmentId,
-                    "fileName": item.fileName,
-                    "startedAt": isoFormatter.string(from: item.startedAt),
-                    "endedAt": isoFormatter.string(from: item.endedAt),
-                    "duration": item.duration,
-                    "dayKey": item.dayKey,
-                    "source": "watch",
-                    "mode": item.mode ?? "daily"
-                ]
-                session.transferFile(fileURL, metadata: metadata)
-                inFlightSegmentIds.insert(item.segmentId)
-            }
-        }
-        if cleanedQueue != pendingQueue {
-            pendingQueue = cleanedQueue
-            savePendingQueue()
-        } else {
-            pendingTransferCount = pendingQueue.count
-        }
-        refreshPhase()
-    }
-    private func markSegmentTransferred(segmentId: String) {
-        inFlightSegmentIds.remove(segmentId)
-        if let idx = pendingQueue.firstIndex(where: { $0.segmentId == segmentId }) {
-            let item = pendingQueue.remove(at: idx)
-            let fileURL = queueDirectoryURL.appendingPathComponent(item.fileName)
-            try? FileManager.default.removeItem(at: fileURL)
-            savePendingQueue()
-            if pendingQueue.isEmpty {
-                lastNotice = "录音已传回手机并清理手表缓存"
-            }
-        }
-        refreshPhase()
-    }
-    // MARK: - Persistence & Counters
-    private func loadPendingQueue() {
-        guard let data = try? Data(contentsOf: queueManifestURL),
-              let decoded = try? JSONDecoder().decode([WatchPendingSegment].self, from: data) else {
-            pendingQueue = []
-            pendingTransferCount = 0
-            return
-        }
-        pendingQueue = decoded.filter {
-            FileManager.default.fileExists(atPath: queueDirectoryURL.appendingPathComponent($0.fileName).path)
-        }
-        pendingTransferCount = pendingQueue.count
-    }
-    private func savePendingQueue() {
-        pendingTransferCount = pendingQueue.count
-        if let data = try? JSONEncoder().encode(pendingQueue) {
-            try? data.write(to: queueManifestURL, options: .atomic)
-        }
-    }
-    private func loadTodayCount() {
-        let today = dayFormatter.string(from: Date())
-        let savedDay = defaults.string(forKey: todayDayKeyDefaultsKey)
-        if savedDay == today {
-            todaySegmentCount = defaults.integer(forKey: todayCountDefaultsKey)
-        } else {
-            defaults.set(today, forKey: todayDayKeyDefaultsKey)
-            defaults.set(0, forKey: todayCountDefaultsKey)
-            todaySegmentCount = 0
-        }
-    }
-    private func syncTodayRollover(for dayKey: String) {
-        if defaults.string(forKey: todayDayKeyDefaultsKey) != dayKey {
-            defaults.set(dayKey, forKey: todayDayKeyDefaultsKey)
-            defaults.set(0, forKey: todayCountDefaultsKey)
-            todaySegmentCount = 0
-        }
-    }
-    private func incrementTodayCount(for dayKey: String) {
-        syncTodayRollover(for: dayKey)
-        todaySegmentCount += 1
-        defaults.set(todaySegmentCount, forKey: todayCountDefaultsKey)
-    }
-    private func refreshPhase() {
-        if isAllDayActive {
+            startExtendedSessionIfNeeded()
+            try streamEngine?.startStreaming(resetSessionClock: false)
+            isAllDayActive = true
+            waitingForegroundResume = false
             phase = .recording
-        } else if !pendingQueue.isEmpty {
-            phase = .waitingTransfer
-        } else if case .permissionDenied = phase {
-            // 保持权限提示
+            syncWidgetState()
+        } catch {
+            // 仍在后台无法拉起麦克风时保持柔和待续状态，抬腕回前台自动恢复
+            phase = .interrupted(savedDuration: lastInterruptedElapsed)
+        }
+    }
+
+    // MARK: - 存储守护与计数
+
+    private func evaluateStorageHealth() {
+        let infos = collectStorageFileInfos()
+        let result = WatchRecordingStorageGuard.evaluate(files: infos)
+        for segId in result.evictableDeliveredIds {
+            try? FileManager.default.removeItem(at: queueDirectoryURL.appendingPathComponent("\(segId).m4a"))
+        }
+    }
+
+    private func checkStorageBlockedBeforeStart() -> Bool {
+        evaluateStorageHealth()
+        return WatchRecordingStorageGuard.evaluate(files: collectStorageFileInfos()).isNearLimit
+    }
+
+    private func collectStorageFileInfos() -> [WatchQueuedFileInfo] {
+        let fm = FileManager.default
+        let pendingIds = Set(pendingQueue.map(\.segmentId))
+        let urls = (try? fm.contentsOfDirectory(
+            at: queueDirectoryURL,
+            includingPropertiesForKeys: [.fileSizeKey, .creationDateKey]
+        )) ?? []
+        return urls.compactMap { url in
+            guard url.pathExtension.lowercased() == "m4a" else { return nil }
+            let vals = try? url.resourceValues(forKeys: [.fileSizeKey, .creationDateKey])
+            let segId = url.deletingPathExtension().lastPathComponent
+            return WatchQueuedFileInfo(
+                segmentId: segId,
+                byteSize: Int64(max(0, vals?.fileSize ?? 0)),
+                createdAt: vals?.creationDate ?? Date(),
+                isDelivered: !pendingIds.contains(segId)
+            )
+        }
+    }
+
+    func syncWidgetState() {
+        WatchMoodSharedStore.updateRecordingState(isRecording: isAllDayActive, pendingCount: pendingQueue.count)
+    }
+
+    private func loadTodayCounter() {
+        let today = dayFormatter.string(from: Date())
+        if UserDefaults.standard.string(forKey: Self.todayDayKeyKey) == today {
+            todayRecordedCount = UserDefaults.standard.integer(forKey: Self.todayCountKey)
         } else {
-            phase = .idle
+            todayRecordedCount = 0
+            UserDefaults.standard.set(today, forKey: Self.todayDayKeyKey)
+            UserDefaults.standard.set(0, forKey: Self.todayCountKey)
         }
     }
+
+    private func incrementTodayCount(for dayKey: String) {
+        if UserDefaults.standard.string(forKey: Self.todayDayKeyKey) != dayKey {
+            todayRecordedCount = 0
+            UserDefaults.standard.set(dayKey, forKey: Self.todayDayKeyKey)
+        }
+        todayRecordedCount += 1
+        UserDefaults.standard.set(todayRecordedCount, forKey: Self.todayCountKey)
+    }
 }
-// MARK: - AVAudioRecorderDelegate
-extension WatchDiaryRecorder: AVAudioRecorderDelegate {
-    nonisolated func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: Error?) {
+
+// MARK: - WKExtendedRuntimeSessionDelegate
+
+extension WatchDiaryRecorder: WKExtendedRuntimeSessionDelegate {
+    nonisolated func extendedRuntimeSessionDidStart(_ extendedRuntimeSession: WKExtendedRuntimeSession) {}
+
+    nonisolated func extendedRuntimeSessionWillExpire(_ extendedRuntimeSession: WKExtendedRuntimeSession) {
         Task { @MainActor [weak self] in
-            guard let self, self.isAllDayActive else { return }
-            self.rotateToNextSegment()
+            guard let self, isAllDayActive else { return }
+            streamEngine?.forceRotateNow()
+            WKInterfaceDevice.current().play(.notification)
         }
     }
-}
-// MARK: - WCSessionDelegate
-extension WatchDiaryRecorder: WCSessionDelegate {
-    nonisolated func session(
-        _ session: WCSession,
-        activationDidCompleteWith activationState: WCSessionActivationState,
+
+    nonisolated func extendedRuntimeSession(
+        _ extendedRuntimeSession: WKExtendedRuntimeSession,
+        didInvalidateWith reason: WKExtendedRuntimeSessionInvalidationReason,
         error: Error?
     ) {
-        let context = session.receivedApplicationContext
         Task { @MainActor [weak self] in
             guard let self else { return }
-            self.isPhoneReachable = session.isReachable
-            if activationState == .activated {
-                self.flushPendingQueue()
-                if let listJSON = context["recentWatchNotifications"] as? String {
-                    WatchNotificationStore.shared.handleSyncedNotificationList(jsonString: listJSON)
-                }
+            extendedSession = nil
+            if isAllDayActive, reason == .expired {
+                streamEngine?.forceRotateNow()
             }
-        }
-    }
-    nonisolated func sessionReachabilityDidChange(_ session: WCSession) {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            self.isPhoneReachable = session.isReachable
-            if session.isReachable {
-                self.flushPendingQueue()
-            }
-        }
-    }
-    nonisolated func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: Error?) {
-        let segmentId = fileTransfer.file.metadata?["segmentId"] as? String
-        Task { @MainActor [weak self] in
-            guard let self, let segmentId else { return }
-            if error == nil {
-                self.markSegmentTransferred(segmentId: segmentId)
-            } else {
-                self.inFlightSegmentIds.remove(segmentId)
-                self.lastNotice = "等待手机靠近后自动续传"
-                self.refreshPhase()
-            }
-        }
-    }
-    nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
-        Task { @MainActor [weak self] in
-            self?.dispatchIncomingPhonePayload(message)
-        }
-    }
-    nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
-        Task { @MainActor [weak self] in
-            self?.dispatchIncomingPhonePayload(userInfo)
-        }
-    }
-    nonisolated func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
-        Task { @MainActor [weak self] in
-            self?.dispatchIncomingPhonePayload(applicationContext)
-        }
-    }
-    @MainActor
-    private func dispatchIncomingPhonePayload(_ payload: [String: Any]) {
-        if let ackId = payload["ackSegmentId"] as? String {
-            markSegmentTransferred(segmentId: ackId)
-        }
-        if let singleJSON = payload["watchNotification"] as? String {
-            WatchNotificationStore.shared.handleIncomingSingleNotification(jsonString: singleJSON)
-        }
-        if let listJSON = payload["recentWatchNotifications"] as? String {
-            WatchNotificationStore.shared.handleSyncedNotificationList(jsonString: listJSON)
-        }
-        if let ack = payload["watchActionAck"] as? [String: Any] {
-            WatchNotificationStore.shared.handleActionAck(ack)
-        }
-        if let readIds = payload["watchReadAck"] as? [String] {
-            WatchNotificationStore.shared.handleReadAck(readIds)
         }
     }
 }

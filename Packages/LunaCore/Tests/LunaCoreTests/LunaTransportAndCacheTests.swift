@@ -103,6 +103,28 @@ struct LunaTransportAndCacheTests {
             == "https://example.com/v1/audio/transcriptions"
         )
         #expect(LunaWatchDiarySTTSessionPolicy.resolveTranscriptionURL(from: "   ") == nil)
+        #expect(
+            LunaWatchDiarySTTSessionPolicy.resolveOpenAIModelsURL(from: "https://example.com/v1/audio/transcriptions")?.absoluteString
+            == "https://example.com/v1/models"
+        )
+        #expect(
+            LunaWatchDiarySTTSessionPolicy.resolveGeminiGenerateContentURL(from: "", model: "gemini-transcribe-1")?.absoluteString
+            == "https://generativelanguage.googleapis.com/v1beta/models/gemini-transcribe-1:generateContent"
+        )
+        #expect(
+            LunaWatchDiarySTTSessionPolicy.resolveGeminiGenerateContentURL(
+                from: "https://proxy.example.com/v1beta/models/old:generateContent",
+                model: "models/gemini-2.5-flash"
+            )?.absoluteString
+            == "https://proxy.example.com/v1beta/models/gemini-2.5-flash:generateContent"
+        )
+        #expect(
+            LunaWatchDiarySTTSessionPolicy.resolveGeminiModelCheckURL(from: "https://generativelanguage.googleapis.com/v1beta/", model: "gemini-transcribe-1")?.absoluteString
+            == "https://generativelanguage.googleapis.com/v1beta/models/gemini-transcribe-1"
+        )
+        #expect(LunaWatchDiarySTTSessionPolicy.audioMIMEType(forFileExtension: "m4a") == "audio/mp4")
+        #expect(LunaWatchDiarySTTSessionPolicy.audioMIMEType(forFileExtension: "WAV") == "audio/wav")
+        #expect(LunaWatchDiarySTTSessionPolicy.audioMIMEType(forFileExtension: "mp3") == "audio/mpeg")
     }
 
     @Test("业务 API 会话开启 waitsForConnectivity=true，探活与临时测速保持快失败")
@@ -111,5 +133,33 @@ struct LunaTransportAndCacheTests {
         #expect(transport.apiSession.configuration.waitsForConnectivity == true)
         #expect(transport.probeSession.configuration.waitsForConnectivity == false)
         #expect(transport.ephemeralSession.configuration.waitsForConnectivity == false)
+    }
+
+    @Test("跨源重定向强制剥离 x-goog-api-key 与 x-api-key，同源重定向保留")
+    func crossOriginRedirectStripsAPIKeyHeaders() {
+        let pinStore = LunaDirectTLSPinningStore(userDefaults: nil)
+        var crossReq = URLRequest(url: URL(string: "https://other.example.test/v1beta/models")!)
+        crossReq.setValue("Bearer secret-tok", forHTTPHeaderField: "Authorization")
+        crossReq.setValue("goog-secret-key", forHTTPHeaderField: "x-goog-api-key")
+        crossReq.setValue("x-api-secret-key", forHTTPHeaderField: "x-api-key")
+
+        let crossDecision = LunaDirectTLSURLSessionDelegate.resolveRedirectDecision(
+            originalURL: URL(string: "https://generativelanguage.googleapis.com/v1beta/models"),
+            newRequest: crossReq,
+            pinStore: pinStore
+        )
+        #expect(crossDecision != nil)
+        #expect(crossDecision?.value(forHTTPHeaderField: "Authorization") == nil)
+        #expect(crossDecision?.value(forHTTPHeaderField: "x-goog-api-key") == nil)
+        #expect(crossDecision?.value(forHTTPHeaderField: "x-api-key") == nil)
+
+        var sameReq = URLRequest(url: URL(string: "https://generativelanguage.googleapis.com/v1beta/models/gemini-transcribe-1")!)
+        sameReq.setValue("goog-secret-key", forHTTPHeaderField: "x-goog-api-key")
+        let sameDecision = LunaDirectTLSURLSessionDelegate.resolveRedirectDecision(
+            originalURL: URL(string: "https://generativelanguage.googleapis.com/v1beta/models"),
+            newRequest: sameReq,
+            pinStore: pinStore
+        )
+        #expect(sameDecision?.value(forHTTPHeaderField: "x-goog-api-key") == "goog-secret-key")
     }
 }

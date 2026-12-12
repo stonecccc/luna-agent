@@ -426,8 +426,7 @@ public struct LunaParsedPairPayload: Equatable, Sendable {
 
 public enum LunaPairPayloadParser {
     public static func isLoopbackHost(_ host: String) -> Bool {
-        let low = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return low == "127.0.0.1" || low == "localhost" || low == "::1" || low == "[::1]"
+        LunaSecureURLPolicy.isLoopbackHost(host)
     }
 
     public static func isLocalNetworkHost(_ host: String) -> Bool {
@@ -1304,9 +1303,9 @@ public final class LunaDirectTLSURLSessionDelegate: NSObject, URLSessionDelegate
             return newRequest
         }
         var sanitized = newRequest
-        sanitized.setValue(nil, forHTTPHeaderField: "Authorization")
-        sanitized.setValue(nil, forHTTPHeaderField: "Cookie")
-        sanitized.setValue(nil, forHTTPHeaderField: "Proxy-Authorization")
+        for h in ["Authorization", "Cookie", "Proxy-Authorization", "x-goog-api-key", "x-api-key"] {
+            sanitized.setValue(nil, forHTTPHeaderField: h)
+        }
         return sanitized
     }
 

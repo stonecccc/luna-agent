@@ -60,6 +60,7 @@ public struct LunaTaskNetworkCollabContext: Sendable {
     public var handoffs: [LunaCollabHandoffDTO]
     public var artifacts: [LunaCollabArtifactItem]
     public var collabDir: String?
+    public var projectName: String?
     public var summaryText: String?
     public var blockerReason: String?
     public var members: [LunaCollabMemberDTO]
@@ -82,6 +83,7 @@ public struct LunaTaskNetworkCollabContext: Sendable {
         handoffs: [LunaCollabHandoffDTO] = [],
         artifacts: [LunaCollabArtifactItem] = [],
         collabDir: String? = nil,
+        projectName: String? = nil,
         summaryText: String? = nil,
         blockerReason: String? = nil,
         members: [LunaCollabMemberDTO] = []
@@ -90,6 +92,7 @@ public struct LunaTaskNetworkCollabContext: Sendable {
         self.handoffs = handoffs
         self.artifacts = artifacts
         self.collabDir = collabDir
+        self.projectName = projectName
         self.summaryText = summaryText
         self.blockerReason = blockerReason
         self.members = members

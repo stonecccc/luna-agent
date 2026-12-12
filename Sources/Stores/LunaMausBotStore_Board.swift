@@ -219,7 +219,16 @@ public struct LunaBoardCollabGroup: Identifiable, Hashable {
 }
 
 public extension LunaMausBotStore {
-    var primaryBot: LunaMausBot? { bots.first(where: { $0.chiefOfStaff == true }) ?? bots.first }
+    var visibleBots: [LunaMausBot] {
+        LunaBotRemovalPolicy.visibleBots(from: bots)
+    }
+
+    var primaryBot: LunaMausBot? {
+        visibleBots.first(where: { $0.chiefOfStaff == true })
+            ?? visibleBots.first
+            ?? bots.first(where: { $0.chiefOfStaff == true })
+            ?? bots.first
+    }
 
     var primaryBotName: String {
         let name = primaryBot?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -232,8 +241,9 @@ public extension LunaMausBotStore {
     }
 
     var subBots: [LunaMausBot] {
-        guard let primaryId = primaryBot?.id else { return bots }
-        return bots.filter { $0.id != primaryId }
+        let visible = visibleBots
+        guard let primaryId = primaryBot?.id else { return visible }
+        return visible.filter { $0.id != primaryId }
     }
 
     func hasExplicitActiveTask(for bot: LunaMausBot) -> Bool {
@@ -603,7 +613,7 @@ public extension LunaMausBotStore {
                 if threadColumns != nextCols { threadColumns = nextCols }
             }
             LunaNotificationCenterStore.shared.scheduleRebuildFromLiveStores()
-        } catch {}
+        } catch { LunaLog.network.debug("refreshBoard ignored error: \(error.localizedDescription, privacy: .public)") }
     }
 
     @discardableResult
@@ -1489,7 +1499,7 @@ public extension LunaMausBotStore {
             taskQueueSummary = nil
             taskQueueLocks = .empty
         } catch {
-            // 网络短暂抖动时保留上次缓存，不打断用户看看板
+            LunaLog.network.debug("refreshTaskQueue ignored error: \(error.localizedDescription, privacy: .public)")
         }
     }
 

@@ -79,32 +79,6 @@ struct LunaVideoCreativeParams: Equatable {
     }
 }
 
-struct LunaVideoExecutionModeToggle: View {
-    @Binding var mode: LunaVideoExecutionMode
-    var compact = true
-    var body: some View {
-        HStack(spacing: 2) {
-            ForEach(LunaVideoExecutionMode.allCases) { item in
-                let active = mode == item
-                Button {
-                    guard mode != item else { return }
-                    LunaHaptics.selection()
-                    withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) { mode = item }
-                } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: item.symbolName).font(compact ? .caption2.weight(.semibold) : .caption.weight(.semibold))
-                        Text(item.shortTitle).font((compact ? Font.caption2 : Font.caption).weight(active ? .semibold : .medium))
-                    }
-                    .foregroundStyle(active ? .white : LunaColors.secondaryText)
-                    .padding(.horizontal, compact ? 8 : 11).padding(.vertical, compact ? 4.5 : 6)
-                    .background(active ? (item == .semiAuto ? LunaColors.accent : LunaColors.success) : .clear, in: Capsule())
-                }.buttonStyle(.plain).accessibilityLabel("切换为\(item.shortTitle)模式")
-            }
-        }
-        .padding(2).background(LunaColors.surfaceElevated, in: Capsule()).overlay(Capsule().strokeBorder(LunaColors.separator, lineWidth: 0.6))
-    }
-}
-
 // MARK: - 3. 会话内嵌视频播放器卡片（含内存封面缓存，滚动零重复解码）
 
 private final class LunaVideoThumbMetaCache {

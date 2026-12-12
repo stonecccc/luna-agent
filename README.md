@@ -156,12 +156,18 @@ flowchart LR
   GW -. Optional .-> DB
 ```
 
-### 2. 公网服务器自托管（Docker Compose）
+### 2. Linux / 家庭服务器 / 公网服务器一体化自托管（Docker Compose）
 
-适合需要独立公网域名、团队看板或自托管中继的进阶用户（部署完成后，在 App 首次引导或「设置 → 服务与接口」切换为**私有化部署**，填入自有网关与私有中转地址即可）：
+适合希望在 Linux / Ubuntu 家庭服务器、局域网或公网 VPS 上**一条命令拉起全套服务（内置 OpenMausBot 引擎 + Luna Relay + 看板前后端 + PostgreSQL，宿主机无需装 Node.js）**的用户：
 
 ```bash
-cd deploy/selfhost
+git clone https://github.com/stonecccc/luna-agent.git
+cd luna-agent/deploy/selfhost
+
+# 家庭服务器 / 局域网 / Tailscale 直连（无需域名，自动绑定 0.0.0.0）
+./quickstart.sh --lan
+
+# 公网域名 + Caddy 自动 HTTPS
 ./quickstart.sh --domain la.example.com --email you@example.com --with-caddy
 ```
 
@@ -169,9 +175,11 @@ cd deploy/selfhost
 
 ```bash
 cd deploy/selfhost
-cp .env.example .env   # 按说明填写域名与密钥
-docker compose up -d
+cp .env.example .env   # 按说明填写地址（直连可设 BIND_HOST=0.0.0.0）与密钥
+docker compose up -d --build
 ```
+
+部署完成后，在 Luna Agent App 首次引导或「设置 → 服务与接口」切换为**私有化部署**，导入自动生成的 `deploy/selfhost/luna.env.generated.json`（含永久主 Key）或手动填入地址即可。
 
 ### 3. Xcode 16+ 源码编译（iOS / macOS / watchOS）
 

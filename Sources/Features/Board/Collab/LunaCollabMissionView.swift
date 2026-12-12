@@ -30,8 +30,7 @@ struct LunaCollabMissionView: View {
     @State private var pendingQuote: LunaChatQuoteDraft? = nil
 
     // 顶部轻吐司
-    @State private var toastBanner: (text: String, isError: Bool)? = nil
-    @State private var toastTask: Task<Void, Never>? = nil
+    @State private var toastBanner: LunaToastItem? = nil
 
     init(
         group: LunaBoardCollabGroup,
@@ -124,6 +123,7 @@ struct LunaCollabMissionView: View {
         .onChange(of: liveGroup) { _, updated in
             store.syncGroupSnapshot(updated)
         }
+        .lunaToastAutoDismiss(item: $toastBanner, dismissAnimation: LunaMotion.snappy)
         .task {
             await store.loadInitial()
             while !Task.isCancelled {
@@ -500,7 +500,7 @@ struct LunaCollabMissionView: View {
         if let toast = toastBanner {
             LunaStatusBanner(
                 icon: toast.isError ? "exclamationmark.circle.fill" : "checkmark.circle.fill",
-                text: toast.text,
+                text: toast.message,
                 tint: toast.isError ? LunaColors.warning : LunaColors.success,
                 onDismiss: {
                     withAnimation(LunaMotion.snappy) { toastBanner = nil }
@@ -572,16 +572,8 @@ struct LunaCollabMissionView: View {
     }
 
     private func showToast(_ text: String, isError: Bool) {
-        toastTask?.cancel()
         withAnimation(LunaMotion.snappy) {
-            toastBanner = (text, isError)
-        }
-        toastTask = Task {
-            try? await Task.sleep(for: .seconds(isError ? 3.5 : 2.2))
-            guard !Task.isCancelled else { return }
-            withAnimation(LunaMotion.snappy) {
-                toastBanner = nil
-            }
+            toastBanner = LunaToastItem(message: text, isError: isError, duration: .seconds(isError ? 3.5 : 2.2))
         }
     }
 }

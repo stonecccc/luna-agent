@@ -1,4 +1,4 @@
-import SwiftUI
+import LunaConnectKit; import SwiftUI
 
 // MARK: - OpenMausBot 深度原生对话视图（极简主会话，聚焦主 Bot 对话）
 
@@ -90,7 +90,7 @@ public struct LunaMausBotChatView: View {
     var earlierHiddenCount: Int { max(0, messages.count - displayedMessages.count) }
     var hiddenProcessMessages: [LunaMausMessage] { threadState.hiddenProcessMessages }
     var currentJob: LunaMausJobSnapshot? { threadState.job }
-    var isThreadBusy: Bool { currentJob?.isActive == true || (currentThreadId == bot.activeThreadId && bot.isBusy) }
+    var isThreadBusy: Bool { LunaThreadBusyPolicy.resolveIsThreadBusy(hasJobSnapshot: currentJob != nil, jobIsActive: currentJob?.isActive == true, isMainThread: currentThreadId == bot.activeThreadId, botMainThreadBusy: bot.isMainThreadBusy) }
     var scrollBottomWatchKey: String {
         "\(messages.count)|\(messages.last?.id ?? "")|\(threadState.activeStreamBubble.isActive ? 1 : 0)|\(threadState.pendingUploadBatch?.id ?? "")"
     }

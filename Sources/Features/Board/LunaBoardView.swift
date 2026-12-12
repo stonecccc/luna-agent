@@ -297,7 +297,11 @@ struct LunaBoardView: View {
         }) {
             LunaMausCreateBoardCardSheet(
                 defaultColumn: createDefaultColumn,
-                defaultBotId: selectedBotId.isEmpty ? (maus.subBots.first?.id ?? "") : selectedBotId,
+                defaultBotId: LunaStudioBotMatcher.defaultBoardTaskBotId(
+                    selectedBotId: selectedBotId,
+                    primaryBot: maus.primaryBot,
+                    bots: maus.bots
+                ),
                 initialTitle: createInitialTitle,
                 initialDescription: createInitialDescription,
                 defaultDispatchNow: createDefaultDispatchNow
@@ -469,7 +473,7 @@ struct LunaBoardView: View {
         LunaHaptics.selection()
         revealedSwipeQueueId = nil
         Task {
-            let res = await maus.updateQueueTaskPriority(id: task.id, to: priority)
+            let res = await maus.performUpdateQueuePriorityAction(task, to: priority)
             showQueueFeedback(
                 text: res.message,
                 isError: !res.ok,
@@ -482,7 +486,7 @@ struct LunaBoardView: View {
         LunaHaptics.selection()
         revealedSwipeQueueId = nil
         Task {
-            let res = await maus.cancelQueueTask(id: task.id)
+            let res = await maus.performCancelQueueTaskAction(task)
             showQueueFeedback(
                 text: res.message,
                 isError: !res.ok,
@@ -585,10 +589,10 @@ struct LunaBoardView: View {
     private func triggerResume(items: [LunaMausUnifiedBoardItem], groupId: String? = nil, groupTitle: String? = nil) {
         LunaHaptics.selection()
         Task {
-            let res = await maus.resumeInterruptedItems(items, groupId: groupId, groupTitle: groupTitle)
+            let res = await maus.performResumeInterruptedAction(items: items, groupId: groupId, groupTitle: groupTitle)
             resumeFeedbackTask?.cancel()
             withAnimation(LunaMotion.snappy) {
-                resumeFeedbackBanner = (text: res.message, isError: res.succeeded == 0)
+                resumeFeedbackBanner = (text: res.message, isError: !res.ok)
             }
             resumeFeedbackTask = Task {
                 try? await Task.sleep(for: .seconds(4.5))

@@ -18,6 +18,15 @@ IPA_PATH="$IPA_DIR/Luna Agent.ipa"
 EXPORT_PLIST="$OUT_DIR/ExportOptions-export.plist"
 APP_ID="${LUNA_ASC_APP_ID:?Missing required env var LUNA_ASC_APP_ID (App Store Connect App ID)}"
 
+AUTH_KEY_ARGS=()
+if [ -n "${ASC_PRIVATE_KEY_PATH:-}" ] && [ -n "${ASC_KEY_ID:-}" ] && [ -n "${ASC_ISSUER_ID:-}" ]; then
+  AUTH_KEY_ARGS=(
+    -authenticationKeyPath "$ASC_PRIVATE_KEY_PATH"
+    -authenticationKeyID "$ASC_KEY_ID"
+    -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+  )
+fi
+
 echo "[0/6] Pre-build public-beta zero-privacy scan (source & resources)..."
 python3 Scripts/check_privacy_guard.py --repo
 
@@ -31,9 +40,13 @@ xcodebuild -project PiLink.xcodeproj \
   CODE_SIGNING_ALLOWED=NO \
   archive > "$OUT_DIR/archive-${BUILD_NUM}.log" 2>&1
 
-echo "[2/6] Embed Phone.entitlements & Watch.entitlements into xcarchive before exportArchive..."
+echo "[2/6] Embed Phone.entitlements, Watch.entitlements & WatchWidget.entitlements into xcarchive before exportArchive..."
 WATCH_APP="$ARCHIVE_PATH/Products/Applications/Luna Agent.app/Watch/LunaWatch.app"
+WATCH_WIDGET="$WATCH_APP/PlugIns/LunaWatchWidget.appex"
 PHONE_APP="$ARCHIVE_PATH/Products/Applications/Luna Agent.app"
+if [ -d "$WATCH_WIDGET" ]; then
+  codesign --force --sign - --entitlements Info/WatchWidget.entitlements "$WATCH_WIDGET"
+fi
 if [ -d "$WATCH_APP" ]; then
   codesign --force --sign - --entitlements Info/Watch.entitlements "$WATCH_APP"
 fi
@@ -44,7 +57,8 @@ PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH" xcodebuild -exportArchive \
   -archivePath "$ARCHIVE_PATH" \
   -exportPath "$IPA_DIR" \
   -exportOptionsPlist "$EXPORT_PLIST" \
-  -allowProvisioningUpdates > "$OUT_DIR/export-${BUILD_NUM}.log" 2>&1
+  -allowProvisioningUpdates \
+  "${AUTH_KEY_ARGS[@]}" > "$OUT_DIR/export-${BUILD_NUM}.log" 2>&1
 
 echo "[4/6] Verify exported IPA codesign entitlements (com.apple.developer.healthkit), Info.plist & zero-privacy..."
 TMP_VERIFY="$(mktemp -d)"
@@ -71,6 +85,30 @@ fi
 if [ ! -d "$TMP_VERIFY/Payload/Luna Agent.app/PlugIns/LunaLiveActivity.appex" ]; then
   echo "ERROR: Exported IPA is missing PlugIns/LunaLiveActivity.appex! Aborting upload." >&2
   exit 1
+fi
+WATCH_ENTITLEMENTS_OUT="$(codesign -d --entitlements - --xml "$TMP_VERIFY/Payload/Luna Agent.app/Watch/LunaWatch.app" 2>&1)"
+if ! echo "$WATCH_ENTITLEMENTS_OUT" | grep -q "com.apple.developer.healthkit"; then
+  echo "ERROR: Exported Watch app is missing com.apple.developer.healthkit entitlement! Aborting upload." >&2
+  exit 1
+fi
+if ! plutil -p "$TMP_VERIFY/Payload/Luna Agent.app/Watch/LunaWatch.app/Info.plist" | grep -q "NSHealthShareUsageDescription"; then
+  echo "ERROR: Exported Watch app Info.plist is missing NSHealthShareUsageDescription! Aborting upload." >&2
+  exit 1
+fi
+if ! plutil -p "$TMP_VERIFY/Payload/Luna Agent.app/Watch/LunaWatch.app/Info.plist" | grep -q "NSHealthUpdateUsageDescription"; then
+  echo "ERROR: Exported Watch app Info.plist is missing NSHealthUpdateUsageDescription! Aborting upload." >&2
+  exit 1
+fi
+if [ -d "$TMP_VERIFY/Payload/Luna Agent.app/Watch/LunaWatch.app/PlugIns/LunaWatchWidget.appex" ]; then
+  if ! echo "$WATCH_ENTITLEMENTS_OUT" | grep -q "group.ai.llmrelay.pilink.watch"; then
+    echo "ERROR: Exported Watch app is missing group.ai.llmrelay.pilink.watch App Group entitlement! Aborting upload." >&2
+    exit 1
+  fi
+  WATCH_WIDGET_ENTITLEMENTS_OUT="$(codesign -d --entitlements - --xml "$TMP_VERIFY/Payload/Luna Agent.app/Watch/LunaWatch.app/PlugIns/LunaWatchWidget.appex" 2>&1)"
+  if ! echo "$WATCH_WIDGET_ENTITLEMENTS_OUT" | grep -q "group.ai.llmrelay.pilink.watch"; then
+    echo "ERROR: Exported Watch Widget is missing group.ai.llmrelay.pilink.watch App Group entitlement! Aborting upload." >&2
+    exit 1
+  fi
 fi
 if unzip -l "$IPA_PATH" | grep -q "lifeos-workbench.json"; then
   echo "ERROR: Exported IPA contains private lifeos-workbench.json! Aborting upload." >&2

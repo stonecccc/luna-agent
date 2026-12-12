@@ -291,7 +291,7 @@ struct LunaWhiteboardEdgeEditorSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var labelText: String
-    private let quickPresets = ["先做这个", "等它结果", "依赖关系", "一起推进"]
+    private var quickPresets: [String] { LunaUIConfigStore.shared.current.quickPresets.whiteboardEdgeLabels }
 
     init(edge: JSONCanvasEdge, onSaveLabel: @escaping (String) -> Void, onDelete: @escaping () -> Void) {
         self.edge = edge

@@ -71,18 +71,16 @@ struct LunaWebStudioView: View {
     @State private var loadErrorText: String? = nil
     @State private var showURLPopover: Bool = false
 
+    @State private var selectedWebBotId: String? = nil
     @State private var instructionText: String = ""
     @State private var isSendingInstruction: Bool = false
     @State private var sendFeedback: (text: String, isError: Bool)? = nil
 
     private var targetDevBot: LunaMausBot? {
-        for bot in maus.bots {
-            let meta = "\(bot.name) \(bot.title ?? "") \(bot.description ?? "")".lowercased()
-            if meta.contains("系统与程序") || meta.contains("网页") || meta.contains("前端") || meta.contains("全栈") || meta.contains("开发") {
-                return bot
-            }
+        if let selectedWebBotId, let manual = maus.bots.first(where: { $0.id == selectedWebBotId }) {
+            return manual
         }
-        return maus.primaryBot ?? maus.bots.first
+        return LunaStudioBotMatcher.bestBot(for: .web, from: maus.bots, primaryBot: maus.primaryBot)
     }
 
     var body: some View {
@@ -133,7 +131,46 @@ struct LunaWebStudioView: View {
 
             Spacer(minLength: 6)
 
-            // 语境按钮 1：手机 / 电脑双端视口一键切换
+            // 语境按钮 1：一键切换网页修改执行助手
+            if !maus.bots.isEmpty {
+                Menu {
+                    ForEach(maus.bots) { bot in
+                        Button {
+                            LunaHaptics.selection()
+                            selectedWebBotId = bot.id
+                        } label: {
+                            HStack {
+                                Text(bot.name)
+                                if bot.id == targetDevBot?.id {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "person.crop.circle")
+                            .font(.system(size: 12.5, weight: .semibold))
+                        Text(targetDevBot?.name ?? "选择助手")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .lineLimit(1)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                    .foregroundStyle(LunaColors.accent)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(LunaColors.accentSoft, in: Capsule())
+                }
+                #if os(macOS)
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                #endif
+                .help("切换负责修改网页的执行助手")
+            }
+
+            // 语境按钮 2：手机 / 电脑双端视口一键切换
             Button {
                 LunaHaptics.selection()
                 withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
@@ -661,34 +698,109 @@ private struct LunaStudioWebViewRepresentable: UIViewRepresentable {
 }
 #endif
 
-// MARK: - 苹果 App 工坊精准执行助手匹配器（排除「苹果健康」等非开发干扰词，零个人硬编码）
+// MARK: - 四合一工坊统一精准路由匹配器（强匹配 + 反向排除 + 否定分句剥离 + 兜底主总管，零个人硬编码）
 
-public enum LunaAppleAppStudioBotMatcher {
-    public static func score(name: String, title: String?, description: String?) -> Int {
+public enum LunaStudioKind: String, CaseIterable, Sendable {
+    case appleApp
+    case web
+    case video
+    case whiteboard
+}
+
+public enum LunaStudioBotMatcher {
+    private static let negationMarkers = [
+        "不负责", "不做", "不碰", "不含", "严禁", "禁派", "绝不承接", "不承接", "不处理", "不替代", "一切视频分镜与出片归"
+    ]
+
+    /// 剥离简介中说明「禁派边界」的否定子句，避免正向词或反向排除词互相误伤
+    private static func positiveClauseText(from raw: String) -> String {
+        let separators = CharacterSet(charactersIn: "；;。，,\n")
+        let clauses = raw.lowercased().components(separatedBy: separators)
+        let kept = clauses.filter { clause in
+            let trimmed = clause.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return false }
+            for marker in negationMarkers where trimmed.contains(marker) {
+                return false
+            }
+            return true
+        }
+        return kept.joined(separator: " ")
+    }
+
+    public static func score(for kind: LunaStudioKind, name: String, title: String?, description: String?) -> Int {
+        guard kind != .whiteboard else { return 0 }
+
         let lowerName = name.lowercased()
-        let meta = "\(lowerName) \((title ?? "").lowercased()) \((description ?? "").lowercased())"
+        let lowerTitle = (title ?? "").lowercased()
+        let cleanDesc = positiveClauseText(from: description ?? "")
+        let meta = "\(lowerName) \(lowerTitle) \(cleanDesc)"
 
-        // 先排除明显的非开发专员（如「健康管理助手 · 苹果健康」含「苹果」字样但绝不是苹果开发）
-        let exclusionKeywords = ["苹果健康", "healthkit", "健康管理", "健康打分", "作息建议", "财务", "认款", "对账", "视频制作", "小红书"]
+        let exclusionKeywords: [String]
+        let nameBoostKeywords: [String]
+        let strongKeywords: [String]
+
+        switch kind {
+        case .appleApp:
+            exclusionKeywords = [
+                "苹果健康", "healthkit", "健康管理", "健康打分", "作息建议",
+                "财务", "认款", "对账", "视频制作", "小红书", "代码审查", "安全审查", "只读审查"
+            ]
+            nameBoostKeywords = ["苹果开发", "苹果应用", "ios", "macos", "swift"]
+            strongKeywords = [
+                "苹果开发", "苹果应用", "ios", "macos", "ipados", "watchos",
+                "swiftui", "swift", "xcode", "testflight", "app 开发", "app开发", "app store"
+            ]
+        case .web:
+            exclusionKeywords = [
+                "苹果开发", "苹果应用", "ios", "macos", "ipados", "watchos",
+                "swiftui", "swift", "xcode", "testflight",
+                "苹果健康", "healthkit", "健康管理", "健康打分",
+                "视频制作", "剪辑", "财务", "认款", "对账",
+                "代码审查", "安全审查", "只读审查", "小红书"
+            ]
+            nameBoostKeywords = ["系统与程序", "网页", "前端", "全栈", "web"]
+            strongKeywords = [
+                "系统与程序开发", "系统与程序", "网页", "网站", "前端", "全栈",
+                "web", "react", "vue", "next.js", "html", "css", "个人小工具", "后端接口", "后端"
+            ]
+        case .video:
+            exclusionKeywords = [
+                "调研", "小红书", "图文", "知识整理",
+                "苹果开发", "苹果应用", "ios", "macos",
+                "健康管理", "苹果健康", "财务", "认款", "对账",
+                "代码审查", "安全审查", "只读审查"
+            ]
+            nameBoostKeywords = ["视频制作", "视频", "video", "大片", "剪辑"]
+            strongKeywords = [
+                "视频制作", "ai大片", "ai电影", "微电影", "剪辑", "配音",
+                "remotion", "发货视频", "锁脸", "分镜", "成片", "video"
+            ]
+        case .whiteboard:
+            return 0
+        }
+
         for kw in exclusionKeywords where meta.contains(kw) {
             return -50
         }
 
         var points = 0
-        if lowerName.contains("苹果开发") || lowerName.contains("ios") || lowerName.contains("macos") || lowerName.contains("swift") {
+        for kw in nameBoostKeywords where lowerName.contains(kw) {
             points += 30
+            break
         }
-        let strongKeywords = ["苹果开发", "ios", "macos", "ipados", "watchos", "swiftui", "swift", "xcode", "testflight", "app 开发", "app开发", "app store"]
         for kw in strongKeywords where meta.contains(kw) {
             points += 15
         }
         return points
     }
 
-    public static func bestBot(from bots: [LunaMausBot], primaryBot: LunaMausBot?) -> LunaMausBot? {
+    public static func bestBot(for kind: LunaStudioKind, from bots: [LunaMausBot], primaryBot: LunaMausBot?) -> LunaMausBot? {
+        if kind == .whiteboard {
+            return primaryBot ?? bots.first(where: { $0.chiefOfStaff == true }) ?? bots.first
+        }
         var best: (bot: LunaMausBot, score: Int)?
         for bot in bots {
-            let s = score(name: bot.name, title: bot.title, description: bot.description)
+            let s = score(for: kind, name: bot.name, title: bot.title, description: bot.description)
             guard s > 0 else { continue }
             if let current = best {
                 if s > current.score { best = (bot, s) }
@@ -696,7 +808,35 @@ public enum LunaAppleAppStudioBotMatcher {
                 best = (bot, s)
             }
         }
-        return best?.bot ?? primaryBot ?? bots.first
+        return best?.bot ?? primaryBot ?? bots.first(where: { $0.chiefOfStaff == true }) ?? bots.first
+    }
+
+    /// 看板新建任务默认执行人：已手动筛选则尊重筛选，否则一律优先主助手（总管），绝不误取 subBots.first
+    public static func defaultBoardTaskBotId(
+        selectedBotId: String,
+        primaryBot: LunaMausBot?,
+        bots: [LunaMausBot]
+    ) -> String {
+        let trimmed = selectedBotId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            return trimmed
+        }
+        return primaryBot?.id
+            ?? bots.first(where: { $0.chiefOfStaff == true })?.id
+            ?? bots.first?.id
+            ?? ""
+    }
+}
+
+// MARK: - 苹果 App 工坊匹配器兼容薄代理（保留旧符号确保既有引用与测试零破坏）
+
+public enum LunaAppleAppStudioBotMatcher {
+    public static func score(name: String, title: String?, description: String?) -> Int {
+        LunaStudioBotMatcher.score(for: .appleApp, name: name, title: title, description: description)
+    }
+
+    public static func bestBot(from bots: [LunaMausBot], primaryBot: LunaMausBot?) -> LunaMausBot? {
+        LunaStudioBotMatcher.bestBot(for: .appleApp, from: bots, primaryBot: primaryBot)
     }
 }
 
@@ -716,7 +856,7 @@ struct LunaAppleAppStudioView: View {
         if let selectedBotId, let manual = maus.bots.first(where: { $0.id == selectedBotId }) {
             return manual
         }
-        return LunaAppleAppStudioBotMatcher.bestBot(from: maus.bots, primaryBot: maus.primaryBot)
+        return LunaStudioBotMatcher.bestBot(for: .appleApp, from: maus.bots, primaryBot: maus.primaryBot)
     }
 
     var body: some View {

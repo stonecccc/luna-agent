@@ -130,6 +130,8 @@ public struct LunaMeshNodeProfile: Codable, Hashable, Identifiable, Sendable {
             switch cand.kindRaw {
             case "lan", "bonjour", "lan_direct":
                 tier = .lan
+            case "tailnet", "tailscale":
+                tier = .lan
             case "ipv6_direct", "ipv6_literal", "ipv6":
                 tier = (url.host?.contains(":") == true) ? .ipv6Literal : .ipv6Domain
             default:
@@ -155,8 +157,19 @@ public struct LunaMeshNodeProfile: Codable, Hashable, Identifiable, Sendable {
     }
 
     public static func isLoopbackHost(_ host: String) -> Bool {
+        LunaSecureURLPolicy.isLoopbackHost(host)
+    }
+
+    public static func isTailscaleHost(_ host: String) -> Bool {
         let low = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return low == "127.0.0.1" || low == "localhost" || low == "::1" || low == "[::1]"
+        if low.hasSuffix(".ts.net") { return true }
+        let parts = low.split(separator: ".")
+        guard parts.count == 4,
+              let oct1 = Int(parts[0]), let oct2 = Int(parts[1]), let oct3 = Int(parts[2]), let oct4 = Int(parts[3]),
+              (0...255).contains(oct1), (0...255).contains(oct2), (0...255).contains(oct3), (0...255).contains(oct4) else {
+            return false
+        }
+        return oct1 == 100 && (64...127).contains(oct2)
     }
 
     public static func isLocalNetworkHost(_ host: String) -> Bool {
@@ -184,6 +197,9 @@ public struct LunaMeshNodeProfile: Codable, Hashable, Identifiable, Sendable {
         let normalizedKind = kindRaw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if normalizedKind == "lan" || normalizedKind == "bonjour" || normalizedKind == "lan_direct" {
             return (scheme == "http" || scheme == "https") && isLocalNetworkHost(host)
+        }
+        if normalizedKind == "tailnet" || normalizedKind == "tailscale" {
+            return (scheme == "http" || scheme == "https") && isTailscaleHost(host)
         }
         return scheme == "https"
     }
@@ -287,9 +303,7 @@ public struct LunaMeshConfig: Codable, Hashable, Sendable {
         } else {
             nodes.append(node)
         }
-        if activeNodeId == nil {
-            activeNodeId = primaryNode?.nodeId ?? node.nodeId
-        }
+        normalize()
     }
 
     public mutating func removeNode(nodeId: String) {
@@ -301,8 +315,11 @@ public struct LunaMeshConfig: Codable, Hashable, Sendable {
 
     public mutating func normalize() {
         networkId = networkId.trimmingCharacters(in: .whitespacesAndNewlines)
-        var seen: Set<String> = []
-        nodes = nodes.filter { !$0.nodeId.isEmpty && seen.insert($0.nodeId).inserted }
+        let dedup = LunaMeshNodeDeduplicator.deduplicateAndMerge(nodes, activeNodeId: activeNodeId)
+        nodes = dedup.nodes
+        if let remapped = dedup.remappedActiveNodeId {
+            activeNodeId = remapped
+        }
         if !nodes.isEmpty && !nodes.contains(where: \.isPrimary) {
             nodes[0].isPrimary = true
         }
@@ -359,5 +376,52 @@ public struct LunaMeshConfig: Codable, Hashable, Sendable {
             isEnabled: true
         )
         return LunaMeshConfig(networkId: "", activeNodeId: primary.nodeId, nodes: [primary])
+    }
+}
+
+/// 跨节点重载解析器：`reloadConfigFromPersistence()` 必须保留当前活跃 Mesh 节点的地址与节点级 Token，严禁回滚覆写回单机默认配置。
+public enum LunaMeshPersistenceReloadResolver {
+    public struct ResolvedTarget: Equatable, Sendable {
+        public let baseURL: String
+        public let token: String
+        public let isMeshOverride: Bool
+
+        public init(baseURL: String, token: String, isMeshOverride: Bool) {
+            self.baseURL = baseURL
+            self.token = token
+            self.isMeshOverride = isMeshOverride
+        }
+    }
+
+    public static func resolve(
+        activeMeshNodeId: String?,
+        activeMeshBaseURL: String?,
+        enabledNodes: [LunaMeshNodeProfile],
+        loadNodeToken: (_ nodeId: String, _ fallbackToLegacy: Bool) -> String?,
+        legacyBaseURL: String,
+        legacyToken: String
+    ) -> ResolvedTarget {
+        if let activeId = activeMeshNodeId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !activeId.isEmpty,
+           let node = enabledNodes.first(where: { $0.nodeId == activeId })
+        {
+            let overrideURL = activeMeshBaseURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let preferredNodeURL = node.endpoints.sorted { $0.priority < $1.priority }.first?.url
+                ?? node.relayNodePath
+                ?? ""
+            let chosenURL = !overrideURL.isEmpty ? overrideURL : preferredNodeURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            let chosenToken = loadNodeToken(node.nodeId, node.isPrimary)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return ResolvedTarget(
+                baseURL: chosenURL,
+                token: chosenToken,
+                isMeshOverride: true
+            )
+        }
+        return ResolvedTarget(
+            baseURL: legacyBaseURL.trimmingCharacters(in: .whitespacesAndNewlines),
+            token: legacyToken.trimmingCharacters(in: .whitespacesAndNewlines),
+            isMeshOverride: false
+        )
     }
 }

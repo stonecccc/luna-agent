@@ -255,7 +255,13 @@ extension LunaHealthManager {
             behaviorTags: key == todayKey ? (snap.behaviorTags ?? []) : mergedTags,
             city: ctx.currentLocation?.city, isAwayFromHome: ctx.isAwayFromHome
         )
-        if let idx = dailyHistory.firstIndex(where: { $0.dayKey == key }) { dailyHistory[idx] = entry } else { dailyHistory.append(entry) }
+        if let idx = dailyHistory.firstIndex(where: { $0.dayKey == key }) {
+            var updated = dailyHistory[idx].merged(with: entry)
+            if key == todayKey { updated.behaviorTags = snap.behaviorTags ?? [] }
+            dailyHistory[idx] = updated
+        } else {
+            dailyHistory.append(entry)
+        }
         trimAndSaveDailyHistory()
     }
 

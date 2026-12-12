@@ -150,19 +150,46 @@ extension LunaHealthManager {
         await LunaSystemModelTiersStore.shared.refreshIfNeeded()
         let diarySettings = LunaWatchDiaryManager.shared.settings, api = AppConfigStore.shared.config.api
         let rawBase = diarySettings.summaryBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let baseURL = rawBase.isEmpty ? api.effectiveRelayBaseURL : rawBase
-        let apiKey = [WatchDiaryKeychain.loadSummaryAPIKey(), WatchDiaryKeychain.loadSTTAPIKey(), LunaKeychain.loadRelayAPIKey() ?? api.relayAPIKey].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""
-        guard !baseURL.isEmpty, !apiKey.isEmpty else { aiAnalysisNotice = force ? "尚未连接助理服务，请先「重新扫码」，连接后即可直接分析今日状态。" : nil; return }
+        let rawEffectiveBase = rawBase.isEmpty ? api.effectiveRelayBaseURL : rawBase
+        let rawEffectiveKey = [WatchDiaryKeychain.loadSummaryAPIKey(), WatchDiaryKeychain.loadSTTAPIKey(), LunaKeychain.loadRelayAPIKey() ?? api.relayAPIKey].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""
+        let maus = LunaMausBotStore.shared
+        let channel = PersonalAssistantConnectionPolicy.resolveChannel(
+            directBaseURL: rawEffectiveBase,
+            directAPIKey: rawEffectiveKey,
+            isMainConfigured: maus.isConfigured || AppConfigStore.shared.isMausBotConfigured,
+            isMainConnected: maus.isConnected,
+            isSSEConnected: maus.isSSEConnected,
+            hasLoadedBots: !maus.bots.isEmpty,
+            hasActiveEndpoint: LunaEndpointRouter.shared.activeEndpointKind != nil,
+            isAuthExpired: maus.isAuthExpiredError
+        )
+        let baseURL: String
+        let apiKey: String
+        switch channel {
+        case .directRelay(let b, let k):
+            baseURL = b
+            apiKey = k
+        case .assistantServiceConnected:
+            aiAnalysisNotice = force ? "已连接「\(PersonalAssistantStore.shared.resolvedHealthBotName)」，点上方按钮即可由助手深度评估今日状态。" : nil
+            return
+        case .authExpired:
+            aiAnalysisNotice = force ? "连接口令已失效，请先在设置中重新扫码连接。" : nil
+            return
+        case .disconnected:
+            aiAnalysisNotice = force ? "尚未连接助理服务，请先在设置中扫码连接。" : nil
+            return
+        }
         let chosenModel = LunaPersonalAssistantModelResolver.resolveModelId(localFallback: diarySettings.summaryModel)
         guard !chosenModel.isEmpty else { aiAnalysisNotice = force ? "尚未选定助理模型，请先在「设置 → 系统模型设置」中选定主力模型。" : nil; return }
         isAnalyzingWithAI = true; aiAnalysisNotice = nil; defer { isAnalyzingWithAI = false }
 
         do {
-            let sys = "你是用户的私人健康与行程节奏助理（融合个人 14–30 天基线、运动负荷、地理位置/今日足迹、日程航班、早中晚时段与持久健康要点记忆）。\n严格规则：\n1. 只分析用户实际提供的数据；未出现的指标一律忽略，绝不提“缺少 XX”，不因缺失拉低分数，不做医疗诊断。\n2. 重点融合「运动负荷（步数/活动能量/锻炼时长/步行心率/VO2Max/运动状态）」与「地理位置/今日足迹（常驻 vs 出差、移动跨度、晚间是否已安定）+ 日程航班」，结合当前时段（早间/午间/晚间）给当下最实用的判断。\n3. 贯彻 Gentler Streak 反内疚原则：如果恢复偏低、双指标离群或今日运动/奔波消耗已超平时，明确鼓励“今天该歇就歇，休息也是完成任务”，绝不制造运动焦虑。\n4. 简体中文大白话，短句直接。仅返回合法 JSON，不要 markdown 代码块，不要多余解释。JSON 格式：\n{\"score\": 0到100整数, \"grade\": \"极佳|良好|一般|需休息\", \"recoveryLevel\": \"green|yellow|red\", \"periodLabel\": \"早间|午间|晚间\", \"headline\": \"1句26字以内大白话总判断\", \"actions\": [\"当下最该做的具体动作1（含运动或位置行程结合）\", \"具体动作2\", \"具体动作3\"], \"signals\": [\"关键发现1（带个人基线对比）\", \"关键发现2\"], \"advice\": \"一句温和收尾建议\", \"alerts\": [\"仅当存在明确双指标偏离或高负荷叠加出差风险时填写，正常则为空数组[]\"]}"
+            let promptCfg = LunaUIConfigStore.shared.current.prompts
+            let sys = promptCfg.healthSystemPrompt
             var parts = ["日期：\(snapshot.dayKey.isEmpty ? dayFormatter.string(from: now) : snapshot.dayKey) · 当前时段：\(periodLabel)", "一、个人健康与运动负荷（含 21 天个人基线对比，共 \(payload.names.count) 项）：\n\(payload.lines.joined(separator: "\n"))"]
             if !ctxLines.isEmpty { parts.append("二、地理位置、今日足迹、日程与出行（重点融合）：\n\(ctxLines.joined(separator: "\n"))") }
             if !memText.isEmpty { parts.append("三、长期健康要点记忆（仅供日常参考）：\n\(memText)") }
-            let raw = try await LunaDirectLLMClient.complete(baseURL: baseURL, apiKey: apiKey, format: api.relayAPIFormat, model: chosenModel, systemPrompt: sys, userPrompt: parts.joined(separator: "\n\n"), temperature: 0.25, maxTokens: 1200, timeout: 35)
+            let raw = try await LunaDirectLLMClient.complete(baseURL: baseURL, apiKey: apiKey, format: api.relayAPIFormat, model: chosenModel, systemPrompt: sys, userPrompt: parts.joined(separator: "\n\n"), temperature: promptCfg.healthTemperature, maxTokens: promptCfg.healthMaxTokens, timeout: TimeInterval(promptCfg.healthTimeoutSeconds))
             let parsed = parseFastModelAnalysis(rawContent: raw, analyzedMetrics: payload.names, modelUsed: chosenModel, fingerprint: fullFP, fallbackPeriod: periodLabel)
             var u = snapshot; u.aiAnalysis = parsed
             if let s = parsed.score { u.overallScore = s }; if !parsed.headline.isEmpty { u.overallSummary = parsed.headline }

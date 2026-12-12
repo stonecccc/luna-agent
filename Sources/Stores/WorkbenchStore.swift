@@ -512,7 +512,7 @@ final class LunaStore {
     func requestServerRealModelTest(targetKey: String, targetLabel: String, channelName: String, endpoint: String, authRef: String = "", modelName: String? = nil) async {
         workbenchTestingKeys.insert(targetKey); defer { workbenchTestingKeys.remove(targetKey) }
         let ok = await sendWorkbenchPromptToPrimaryBot(title: "【模型通道实测】\(targetLabel)", body: "请在服务端主机上对以下模型通道做一次只读最小出字测试，汇报连通性、首字耗时与报错（不修改配置）：\n- 通道：\(channelName)\n- 入口：\(endpoint)\n- 凭据引用：\(authRef.isEmpty ? "无" : authRef)\n- 模型：\(modelName ?? "默认")", switchToInbox: false)
-        recordEndpointTest(key: targetKey, label: targetLabel, endpoint: endpoint, outcome: ok ? .remoteDispatched : .failed, summary: ok ? "已派发给主助手在服务端实测，请到「智能助理」页查看结果。" : "派发失败，请先连接 AI 服务。")
+        recordEndpointTest(key: targetKey, label: targetLabel, endpoint: endpoint, outcome: ok ? .remoteDispatched : .failed, summary: ok ? "已派发给主助手在服务端实测，请到「Luna 助理」页查看结果。" : "派发失败，请先连接 AI 服务。")
     }
 
     func advices(forModule moduleKey: String, itemKey: String? = nil) -> [LunaWBAdviceRecord] { workbenchAdvices.filter { $0.moduleKey == moduleKey && (itemKey?.isEmpty != false || $0.itemKey == itemKey) } }
@@ -524,7 +524,7 @@ final class LunaStore {
         let focus = focusNote.trimmingCharacters(in: .whitespacesAndNewlines)
         let ok = await sendWorkbenchPromptToPrimaryBot(title: generateNewVaultTemplate ? "【新库配置生成】\(itemTitle)" : "【AI 只读优化建议】\(moduleTitle) · \(itemTitle)", body: "重要红线：本次仅做只读分析并给出具体方案，在用户明确回复确认前严禁修改任何文件！\n所属模块：\(moduleTitle)\n检查对象：\(itemTitle)\n路径：\(sourcePath)\n补充关注点：\(focus.isEmpty ? "全面检查并给出可落地建议" : focus)\n当前内容：\n\(String(currentContent.prefix(2000)))", switchToInbox: false)
         let now = wbNowString()
-        let record = LunaWBAdviceRecord(id: "adv-\(UUID().uuidString.prefix(8))", moduleKey: moduleKey, moduleTitle: moduleTitle, itemKey: itemKey, itemTitle: itemTitle, sourcePath: sourcePath, focusNote: focus, issueId: LunaMausBotStore.shared.primaryBot?.activeThreadId ?? "", issueIdentifier: LunaMausBotStore.shared.primaryBot?.name, status: ok ? .pendingConfirm : .dismissed, latestAdviceText: ok ? "已发给主助手进行只读分析，可前往「智能助理」页查看完整回复并确认执行。" : "发送失败，请先连接 Luna Agent 电脑端。", createdAt: now, updatedAt: now, userDecisionNote: nil)
+        let record = LunaWBAdviceRecord(id: "adv-\(UUID().uuidString.prefix(8))", moduleKey: moduleKey, moduleTitle: moduleTitle, itemKey: itemKey, itemTitle: itemTitle, sourcePath: sourcePath, focusNote: focus, issueId: LunaMausBotStore.shared.primaryBot?.activeThreadId ?? "", issueIdentifier: LunaMausBotStore.shared.primaryBot?.name, status: ok ? .pendingConfirm : .dismissed, latestAdviceText: ok ? "已发给主助手进行只读分析，可前往「Luna 助理」页查看完整回复并确认执行。" : "发送失败，请先连接 Luna Agent 电脑端。", createdAt: now, updatedAt: now, userDecisionNote: nil)
         if ok { workbenchAdvices.insert(record, at: 0); saveWorkbenchAdvices() }
         return ok ? record : nil
     }

@@ -846,16 +846,16 @@ struct LunaVideoShotScriptEditSheet: View {
                             .foregroundStyle(LunaColors.primaryText)
 
                         LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-                            ForEach(LunaVideoShotQuickPreset.allCases) { preset in
+                            ForEach(LunaUIConfigStore.shared.current.quickPresets.videoShotEdits) { preset in
                                 Button {
                                     LunaHaptics.light()
-                                    onSendAIShotEdit(preset.instructionText, preset.rawValue)
+                                    onSendAIShotEdit(preset.instruction, preset.title)
                                     dismiss()
                                 } label: {
                                     HStack(spacing: 6) {
                                         Image(systemName: preset.symbolName)
                                             .font(.caption.weight(.semibold))
-                                        Text(preset.rawValue)
+                                        Text(preset.title)
                                             .font(.caption.weight(.semibold))
                                     }
                                     .foregroundStyle(LunaColors.accent)

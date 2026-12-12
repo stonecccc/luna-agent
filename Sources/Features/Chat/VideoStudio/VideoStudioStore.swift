@@ -113,7 +113,7 @@ public final class LunaVideoProjectStore {
                 detailsById[projectId] = detail
             }
         } catch {
-            // 详情拉取失败保留列表摘要不崩溃
+            LunaLog.network.debug("videoStudio detail fetch ignored error: \(error.localizedDescription, privacy: .public)")
         }
     }
 

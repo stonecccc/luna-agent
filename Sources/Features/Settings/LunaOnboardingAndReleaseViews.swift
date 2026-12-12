@@ -780,37 +780,34 @@ struct LunaOnboardingView: View {
     }
 
     private func runMacAutoDiscoveryLifecycle() async {
-        await probeAndMintMacTicket()
-        while !Task.isCancelled && !macPairedSuccess {
-            try? await Task.sleep(for: .seconds(1))
-            guard !Task.isCancelled, !macPairedSuccess else { break }
-            if let ticket = macTicket {
-                let left = Int(ticket.expiresAt.timeIntervalSinceNow)
-                macRemainingSeconds = max(0, left)
-                let base = LunaMausBotStore.shared.baseURL.isEmpty ? "http://127.0.0.1:8799" : LunaMausBotStore.shared.baseURL
-                if await LunaEndpointRouter.shared.checkLocalPairingRedeemed(localBaseURL: base, pairingId: ticket.pairingId) {
-                    LunaHaptics.success()
-                    macPairedViaRemoteKey = false
-                    withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) { macPairedSuccess = true }
-                    Task { await AppSyncCoordinator.shared.syncAll(trigger: .manualReconnect, store: store) }
-                    try? await Task.sleep(for: .milliseconds(800))
-                    store.selectedTab = .inbox
-                    onFinish()
-                    return
-                }
-                if left <= 5 {
-                    await probeAndMintMacTicket()
-                }
-            } else if LunaMacConnectionModeResolver.shouldPollLocalHost(
-                mode: macDiscoveryState,
-                isConnectingRemoteKey: macIsConnectingRemoteKey || !macTrimmedRemoteKey.isEmpty,
-                isPairedSuccess: macPairedSuccess
-            ) {
+        await LunaPairingPollingHelper.runLoop(
+            isPairedSuccess: { macPairedSuccess },
+            currentTicket: { macTicket },
+            localBaseURL: {
+                LunaMausBotStore.shared.baseURL.isEmpty ? "http://127.0.0.1:8799" : LunaMausBotStore.shared.baseURL
+            },
+            refreshTicket: { await probeAndMintMacTicket() },
+            onRemainingSeconds: { macRemainingSeconds = $0 },
+            onRedeemed: {
+                LunaHaptics.success()
+                macPairedViaRemoteKey = false
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) { macPairedSuccess = true }
+                Task { await AppSyncCoordinator.shared.syncAll(trigger: .manualReconnect, store: store) }
+                try? await Task.sleep(for: .milliseconds(800))
+                store.selectedTab = .inbox
+                onFinish()
+            },
+            onIdleWithoutTicket: {
+                guard LunaMacConnectionModeResolver.shouldPollLocalHost(
+                    mode: macDiscoveryState,
+                    isConnectingRemoteKey: macIsConnectingRemoteKey || !macTrimmedRemoteKey.isEmpty,
+                    isPairedSuccess: macPairedSuccess
+                ) else { return }
                 // 静默探测本机助手，用户若未输入远端密钥且在本机装好服务，则自动切回亮码
                 try? await Task.sleep(for: .seconds(1))
                 await probeAndMintMacTicket()
             }
-        }
+        )
     }
 
     private func probeAndMintMacTicket() async {

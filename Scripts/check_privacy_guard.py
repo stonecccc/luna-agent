@@ -43,21 +43,45 @@ SKIP_DIRS = {
     "node_modules",
     "DerivedData",
     "__pycache__",
+    ".ruff_cache",
     ".stitch",
 }
 
 BINARY_EXTS = {
-    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".car", ".icns",
-    ".ttf", ".otf", ".mp3", ".m4a", ".wav", ".zip", ".gz", ".tar",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".webp",
+    ".pdf",
+    ".car",
+    ".icns",
+    ".ttf",
+    ".otf",
+    ".mp3",
+    ".m4a",
+    ".wav",
+    ".zip",
+    ".gz",
+    ".tar",
 }
 
 # Generic patterns that should never appear in a public repository
 GENERIC_PATTERNS = [
     (r"\b192\.168\.\d{1,3}\.\d{1,3}\b", "Private LAN IPv4 (192.168.x.x)"),
-    (r"\b100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b", "CGNAT / Tailscale IP (100.64-127.x.x)"),
-    (r"/Users/(?!you\b|runner\b|example\b)[A-Za-z0-9._-]+(?:/|[\"'\s]|$)", "Hardcoded macOS local user path (/Users/<name>)"),
+    (
+        r"\b100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b",
+        "CGNAT / Tailscale IP (100.64-127.x.x)",
+    ),
+    (
+        r"/Users/(?!you\b|runner\b|example\b)[A-Za-z0-9._-]+(?:/|[\"'\s]|$)",
+        "Hardcoded macOS local user path (/Users/<name>)",
+    ),
     (r"DEVELOPMENT_TEAM\s*=\s*[A-Z0-9]{10}\b", "Hardcoded Apple Developer Team ID"),
-    (r"(?<![A-Za-z0-9-])(?!example\.|private\.)[A-Za-z0-9-]+\.llmrelay\.ai\b", "Private llmrelay.ai subdomain (*.llmrelay.ai)"),
+    (
+        r"(?<![A-Za-z0-9-])(?!example\.|private\.|relay\.)[A-Za-z0-9-]+\.llmrelay\.ai\b",
+        "Private llmrelay.ai subdomain (*.llmrelay.ai)",
+    ),
     (r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----", "Private key material"),
 ]
 
@@ -81,6 +105,25 @@ def load_patterns() -> list[tuple[re.Pattern[str], str]]:
     return compiled
 
 
+def scan_file(
+    full_path: str,
+    rel_path: str,
+    patterns: list[tuple[re.Pattern[str], str]],
+) -> list[str]:
+    hits: list[str] = []
+    try:
+        with open(full_path, encoding="utf-8", errors="ignore") as fh:
+            for line_no, line in enumerate(fh, 1):
+                for rx, desc in patterns:
+                    if rx.search(line):
+                        snippet = line.strip()[:120]
+                        hits.append(f"[HIT] {rel_path}:{line_no} ({desc}): {snippet}")
+                        break
+    except OSError as exc:
+        hits.append(f"[READ_ERROR] {rel_path}: {exc}")
+    return hits
+
+
 def scan_repo(root: str) -> list[str]:
     patterns = load_patterns()
     findings: list[str] = []
@@ -88,8 +131,7 @@ def scan_repo(root: str) -> list[str]:
     for cur_root, dirs, files in os.walk(root):
         rel_dir = os.path.relpath(cur_root, root).replace(os.sep, "/")
         dirs[:] = [
-            d for d in dirs
-            if d not in SKIP_DIRS and not (rel_dir == "Build" and d == "out")
+            d for d in dirs if d not in SKIP_DIRS and not (rel_dir == "Build" and d == "out")
         ]
         for name in sorted(files):
             if name == ".git":
@@ -101,23 +143,10 @@ def scan_repo(root: str) -> list[str]:
 
             if low_name in FORBIDDEN_FILENAMES:
                 findings.append(f"[FORBIDDEN_FILE] {rel_path}")
-                continue
-            if ext in FORBIDDEN_EXTENSIONS:
+            elif ext in FORBIDDEN_EXTENSIONS:
                 findings.append(f"[FORBIDDEN_EXT] {rel_path}")
-                continue
-            if ext in BINARY_EXTS or rel_path in SELF_ALLOWLIST_PATHS:
-                continue
-
-            try:
-                with open(full_path, "r", encoding="utf-8", errors="ignore") as fh:
-                    for line_no, line in enumerate(fh, 1):
-                        for rx, desc in patterns:
-                            if rx.search(line):
-                                snippet = line.strip()[:120]
-                                findings.append(f"[HIT] {rel_path}:{line_no} ({desc}): {snippet}")
-                                break
-            except OSError as exc:
-                findings.append(f"[READ_ERROR] {rel_path}: {exc}")
+            elif ext not in BINARY_EXTS and rel_path not in SELF_ALLOWLIST_PATHS:
+                findings.extend(scan_file(full_path, rel_path, patterns))
 
     return findings
 

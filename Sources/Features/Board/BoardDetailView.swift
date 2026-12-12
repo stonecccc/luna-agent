@@ -16,9 +16,9 @@ struct LunaMausBoardTaskDetailView: View {
     @State private var hasUserToggledThinking = false
     @State private var isShowingAllThinkingHistory = false
     @State private var isShowingAllPlanSteps = false
-    @State private var isPlanRevisionsExpanded = false
+    @State private var isPlanRevisionsExpanded = true
     @State private var isDeliverableDetailExpanded = false
-    @State private var isDeliverableRevisionsExpanded = false
+    @State private var isDeliverableRevisionsExpanded = true
     @State private var expandedThinkingIds: Set<String> = []
     @State private var expandedHistoricalRoundIds: Set<String> = []
     @State private var copiedDeliverable = false
@@ -45,7 +45,7 @@ struct LunaMausBoardTaskDetailView: View {
     init(item: LunaMausUnifiedBoardItem) {
         self.item = item
         self._currentColumn = State(initialValue: item.column)
-        self._isThinkingSectionExpanded = State(initialValue: item.isWorking)
+        self._isThinkingSectionExpanded = State(initialValue: true)
         self._derivedSnapshot = State(initialValue: .placeholder(isWorking: item.isWorking, column: item.column, title: item.title))
     }
 
@@ -176,17 +176,12 @@ struct LunaMausBoardTaskDetailView: View {
     }
 
     private func sendQuickConfirmReply(_ text: String, dismissing messageId: String) {
-        threadState?.dismissFallbackConfirm(messageId: messageId)
-        guard let targetBot = bot else { return }
         sendErrorNotice = nil
         scrollRequestToken += 1
-        let tid = threadId
+        let (tid, targetBot, state) = (threadId, bot, threadState)
         Task {
-            let ok = await maus.sendMessage(to: targetBot, threadId: tid, text: text)
-            if !ok {
-                let err = maus.lastError ?? "发送失败，请检查网络连接"
-                sendErrorNotice = err
-            }
+            let res = await maus.performQuickConfirmReply(text, dismissing: messageId, threadState: state, to: targetBot, threadId: tid)
+            if !res.ok { sendErrorNotice = res.message }
         }
     }
 
@@ -246,7 +241,7 @@ struct LunaMausBoardTaskDetailView: View {
                 }
                 .onChange(of: isWorking) { _, busy in
                     workingStartedAt = busy ? (workingStartedAt ?? Date()) : nil
-                    if !hasUserToggledThinking { withAnimation(LunaMotion.snappy) { isThinkingSectionExpanded = busy; isShowingAllThinkingHistory = false } }
+                    if busy && !hasUserToggledThinking { withAnimation(LunaMotion.snappy) { isThinkingSectionExpanded = true } }
                     if busy {
                         if LunaChatCollectionAnchorPolicy.shouldAutoFollowOnTailEvent(
                             focusState: focusState,
@@ -668,7 +663,7 @@ struct LunaMausBoardTaskDetailView: View {
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Image(systemName: "quote.opening").font(.caption.weight(.bold)).foregroundStyle(LunaColors.accent)
-                Text("任务指令").font(.caption.weight(.bold)).foregroundStyle(LunaColors.primaryText); Spacer()
+                Text("任务原文").font(.caption.weight(.bold)).foregroundStyle(LunaColors.primaryText); Spacer()
                 if (userText?.count ?? 0) > 90 || (delegatedText?.count ?? 0) > 90 {
                     Button(isInstructionsExpanded ? "收起" : "展开全文") { withAnimation(.easeInOut(duration: 0.18)) { isInstructionsExpanded.toggle() } }
                         .font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.accent).buttonStyle(.plain)
@@ -804,7 +799,7 @@ struct LunaMausBoardTaskDetailView: View {
                                             planChangeBadge(kind)
                                         }
                                     }
-                                    if let prev = step.previousTitle, !prev.isEmpty, prev != step.title {
+                                    ForEach(Array(step.fullPreviousTitles.enumerated()), id: \.offset) { _, prev in
                                         Text("原：\(LunaBoardInlineTextRenderer.plainText(for: prev))")
                                             .font(.caption)
                                             .foregroundStyle(LunaColors.tertiaryText)
@@ -840,7 +835,7 @@ struct LunaMausBoardTaskDetailView: View {
                         } label: {
                             HStack(spacing: 5) {
                                 Image(systemName: "clock.arrow.circlepath").font(.caption2.weight(.semibold))
-                                Text(isPlanRevisionsExpanded ? "收起改动记录" : "改动记录（\(planRevisions.count) 处）")
+                                Text(isPlanRevisionsExpanded ? "计划变更过程（\(planRevisions.count) 处）" : "展开计划变更过程（\(planRevisions.count) 处）")
                                     .font(.caption.weight(.semibold))
                                 Image(systemName: isPlanRevisionsExpanded ? "chevron.up" : "chevron.down")
                                     .font(.caption2.weight(.semibold))
@@ -851,7 +846,7 @@ struct LunaMausBoardTaskDetailView: View {
 
                         if isPlanRevisionsExpanded {
                             VStack(alignment: .leading, spacing: 6) {
-                                ForEach(planRevisions.reversed()) { rev in
+                                ForEach(planRevisions) { rev in
                                     HStack(alignment: .top, spacing: 6) {
                                         planChangeBadge(rev.kind)
                                         Text(rev.summary)
@@ -1046,6 +1041,15 @@ struct LunaMausBoardTaskDetailView: View {
 
                         if isExpanded {
                             VStack(alignment: .leading, spacing: 10) {
+                                if let instr = round.userInstruction, !instr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text("原文").font(.caption.weight(.semibold)).foregroundStyle(LunaColors.secondaryText)
+                                        Text(LunaBoardInlineTextRenderer.plainText(for: instr))
+                                            .font(.caption)
+                                            .foregroundStyle(LunaColors.primaryText)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
                                 if !round.planSteps.isEmpty {
                                     VStack(alignment: .leading, spacing: 5) {
                                         Text("计划").font(.caption.weight(.semibold)).foregroundStyle(LunaColors.secondaryText)
@@ -1066,13 +1070,29 @@ struct LunaMausBoardTaskDetailView: View {
                                                             planChangeBadge(kind)
                                                         }
                                                     }
-                                                    if let prev = step.previousTitle, !prev.isEmpty, prev != step.title {
+                                                    ForEach(Array(step.fullPreviousTitles.enumerated()), id: \.offset) { _, prev in
                                                         Text("原：\(LunaBoardInlineTextRenderer.plainText(for: prev))")
                                                             .font(.caption2)
                                                             .foregroundStyle(LunaColors.tertiaryText)
                                                             .strikethrough(true, color: LunaColors.tertiaryText)
                                                     }
                                                 }
+                                            }
+                                        }
+                                    }
+                                }
+                                if !round.planRevisions.isEmpty {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text("计划变更过程（\(round.planRevisions.count) 处）")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(LunaColors.secondaryText)
+                                        ForEach(round.planRevisions) { rev in
+                                            HStack(alignment: .top, spacing: 6) {
+                                                planChangeBadge(rev.kind)
+                                                Text(rev.summary)
+                                                    .font(.caption2)
+                                                    .foregroundStyle(LunaColors.secondaryText)
+                                                    .fixedSize(horizontal: false, vertical: true)
                                             }
                                         }
                                     }

@@ -157,3 +157,87 @@ public enum PersonalAssistantRefreshTimeFormatter {
             : crossDayFormatter.string(from: date)
     }
 }
+
+// MARK: - 个人助理服务连接通道与手表状态统一判定
+
+public enum PersonalAssistantServiceChannel: Equatable, Sendable {
+    case directRelay(baseURL: String, apiKey: String)
+    case assistantServiceConnected
+    case authExpired
+    case disconnected
+}
+
+public enum PersonalAssistantConnectionPolicy {
+    public static func resolveChannel(
+        directBaseURL: String,
+        directAPIKey: String,
+        isMainConfigured: Bool,
+        isMainConnected: Bool,
+        isSSEConnected: Bool,
+        hasLoadedBots: Bool,
+        hasActiveEndpoint: Bool,
+        isAuthExpired: Bool
+    ) -> PersonalAssistantServiceChannel {
+        let base = directBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = directAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !base.isEmpty && !key.isEmpty {
+            return .directRelay(baseURL: base, apiKey: key)
+        }
+        if isAuthExpired {
+            return .authExpired
+        }
+        if isMainConnected || isSSEConnected || hasActiveEndpoint || (isMainConfigured && hasLoadedBots) || isMainConfigured {
+            return .assistantServiceConnected
+        }
+        return .disconnected
+    }
+
+    public static func isServiceConnected(_ channel: PersonalAssistantServiceChannel) -> Bool {
+        switch channel {
+        case .directRelay, .assistantServiceConnected: return true
+        case .authExpired, .disconnected: return false
+        }
+    }
+}
+
+public struct WatchConnectionStateSnapshot: Equatable, Sendable {
+    public let pendingTranscribeCount: Int
+    public let isWatchSupported: Bool
+    public let isSessionActivated: Bool
+    public let isWatchPaired: Bool
+    public let isWatchAppInstalled: Bool
+    public let isWatchReachable: Bool
+    public let hasConfirmedWatchTraffic: Bool
+
+    public init(
+        pendingTranscribeCount: Int,
+        isWatchSupported: Bool,
+        isSessionActivated: Bool,
+        isWatchPaired: Bool,
+        isWatchAppInstalled: Bool,
+        isWatchReachable: Bool,
+        hasConfirmedWatchTraffic: Bool
+    ) {
+        self.pendingTranscribeCount = pendingTranscribeCount
+        self.isWatchSupported = isWatchSupported
+        self.isSessionActivated = isSessionActivated
+        self.isWatchPaired = isWatchPaired
+        self.isWatchAppInstalled = isWatchAppInstalled
+        self.isWatchReachable = isWatchReachable
+        self.hasConfirmedWatchTraffic = hasConfirmedWatchTraffic
+    }
+}
+
+public enum WatchConnectionStatusResolver {
+    public static func badgeText(for state: WatchConnectionStateSnapshot) -> String {
+        if state.pendingTranscribeCount > 0 { return "待转写 \(state.pendingTranscribeCount) 段" }
+        if !state.isWatchSupported { return "仅手机模式" }
+        if !state.isSessionActivated {
+            return state.hasConfirmedWatchTraffic ? "手表已配对" : "手表检测中"
+        }
+        if !state.isWatchPaired { return "未配对手表" }
+        if state.isWatchReachable { return "手表已连线" }
+        if state.isWatchAppInstalled || state.hasConfirmedWatchTraffic { return "手表已配对" }
+        return "手表未装应用"
+    }
+}

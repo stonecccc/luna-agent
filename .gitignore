@@ -1,6 +1,8 @@
 # Xcode & Apple build artifacts
 /Build/out/
 build/
+.build/
+Packages/*/.build/
 DerivedData/
 *.xcarchive
 *.ipa
@@ -34,6 +36,7 @@ xcuserdata/
 .stitch/
 node_modules/
 __pycache__/
+.ruff_cache/
 *.pyc
 lifeos-workbench.json
 lifeos-records.json

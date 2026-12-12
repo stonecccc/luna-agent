@@ -25,7 +25,7 @@ struct MacVideoStudioWorkspaceView: View {
     @State private var searchText: String = ""
     @State private var filter: ProjectFilter = .all
     @State private var showProjectSidebar: Bool = true
-    @State private var toastMessage: String? = nil
+    @State private var toastItem: LunaToastItem? = nil
 
     private var filteredProjects: [LunaVideoProjectSnapshot] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -58,12 +58,12 @@ struct MacVideoStudioWorkspaceView: View {
                 LunaBoardVideoStudioHostView(displayMode: $displayMode, hideTopModeSwitch: true)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                if let toastMessage, !toastMessage.isEmpty {
+                if let toastItem, !toastItem.message.isEmpty {
                     HStack(spacing: 8) {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.system(size: 13))
                             .foregroundStyle(MacNativeColors.systemGreen)
-                        Text(toastMessage)
+                        Text(toastItem.message)
                             .font(MacTypography.metadataMedium)
                             .foregroundStyle(MacNativeColors.label)
                     }
@@ -76,6 +76,7 @@ struct MacVideoStudioWorkspaceView: View {
             }
         }
         .background(MacNativeColors.windowBackground)
+        .lunaToastAutoDismiss(item: $toastItem, dismissAnimation: .easeOut(duration: 0.2))
         .task {
             await videoProjectStore.refresh(force: true)
         }
@@ -313,13 +314,7 @@ struct MacVideoStudioWorkspaceView: View {
 
     private func showToast(_ text: String) {
         withAnimation(.easeOut(duration: 0.18)) {
-            toastMessage = text
-        }
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(3))
-            withAnimation(.easeOut(duration: 0.2)) {
-                if toastMessage == text { toastMessage = nil }
-            }
+            toastItem = LunaToastItem(message: text, duration: .seconds(3))
         }
     }
 }

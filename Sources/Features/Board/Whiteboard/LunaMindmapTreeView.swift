@@ -4,15 +4,17 @@ import SwiftUI
 
 struct LunaMindmapTreeView: View {
     let tree: LunaMindmapTree
-    @Binding var collapsedBranchIds: Set<String>
+    let collapsedBranchIds: Set<String>
+    let onToggleBranch: (String) -> Void
+    var expandedFeatureIds: Set<String> = []
+    var onToggleFeatureBranches: ((String) -> Void)?
     @Binding var groupingMode: LunaMindmapGroupingMode
     @Binding var onlyBlocked: Bool
-    @Binding var timeWindow: LunaMindmapTimeWindow
-    var fallbackReasonBanner: String? = nil
-    var onRetryCanvas: (() -> Void)? = nil
+    var fallbackReasonBanner: String?
+    var onRetryCanvas: (() -> Void)?
     let onSelectTask: (LunaMindmapTaskNode) -> Void
     let onPrimaryAction: (LunaMindmapTaskNode) -> Void
-    var onRefresh: (() async -> Void)? = nil
+    var onRefresh: (() async -> Void)?
     var topContentInset: CGFloat = 12
 
     var body: some View {
@@ -22,22 +24,7 @@ struct LunaMindmapTreeView: View {
                     fallbackNoticeBanner(text: fallbackReasonBanner)
                 }
 
-                if let notice = tree.autoFallbackNotice {
-                    HStack(spacing: 8) {
-                        Image(systemName: "clock.arrow.circlepath")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(LunaColors.accent)
-                        Text(notice)
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(LunaColors.secondaryText)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                }
-
-                // 1 句大白话总览 + 按状态/按项目一键切换（无装饰大卡片）
+                // 1 句大白话总览（无装饰大卡片）
                 overviewHeaderLine
 
                 if tree.branches.isEmpty {
@@ -64,44 +51,40 @@ struct LunaMindmapTreeView: View {
     private var overviewHeaderLine: some View {
         HStack(spacing: 8) {
             Circle()
-                .fill(tree.blockedCount > 0 ? LunaColors.danger : (tree.inProgressCount > 0 ? LunaColors.accent : LunaColors.success))
+                .fill(
+                    tree.blockedCount > 0 ? LunaColors
+                        .warning : (tree.inProgressCount > 0 ? LunaColors.accent : LunaColors.success)
+                )
                 .frame(width: 8, height: 8)
 
-            Text("\(tree.effectiveWindow.title)\(tree.rootSummary)")
+            Text(tree.rootSummary)
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(LunaColors.primaryText)
                 .lineLimit(1)
 
             Spacer(minLength: 6)
 
-            Button {
-                LunaHaptics.selection()
-                withAnimation(LunaMotion.snappy) {
-                    groupingMode = groupingMode.toggled
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: groupingMode == .byStatus ? "line.3.horizontal.decrease.circle" : "folder")
-                        .font(.system(size: 11.5, weight: .semibold))
-                    Text(groupingMode.shortToggleTitle)
+            if onlyBlocked {
+                Button {
+                    LunaHaptics.selection()
+                    withAnimation(LunaMotion.snappy) {
+                        onlyBlocked = false
+                    }
+                } label: {
+                    Text("显示全部")
                         .font(.system(size: 12, weight: .semibold))
-                    Image(systemName: "arrow.left.arrow.right")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .opacity(0.75)
+                        .foregroundStyle(LunaColors.accent)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(LunaColors.accent.opacity(0.12), in: Capsule())
                 }
-                .foregroundStyle(LunaColors.secondaryText)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(LunaColors.secondaryBackground, in: Capsule())
-                .overlay(Capsule().strokeBorder(LunaColors.separator.opacity(0.6), lineWidth: 0.5))
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("切换分组方式，当前为\(groupingMode.title)")
         }
         .padding(.vertical, 2)
     }
 
-    // MARK: - 4 大分支区块（可折叠缩进连线树）
+    // MARK: - 业务维度分支区块（按项目 / 按时间，可折叠缩进连线树）
 
     @ViewBuilder
     private func branchSection(_ branch: LunaMindmapBranch) -> some View {
@@ -109,238 +92,152 @@ struct LunaMindmapTreeView: View {
         let accent = branchColor(for: branch.kind)
 
         VStack(alignment: .leading, spacing: 0) {
-            // 分支标题行
-            Button {
-                LunaHaptics.selection()
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
-                    if isExpanded {
-                        collapsedBranchIds.insert(branch.id)
-                    } else {
-                        collapsedBranchIds.remove(branch.id)
-                    }
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(accent)
-                        .frame(width: 14)
+            branchSectionHeader(branch: branch, isExpanded: isExpanded, accent: accent)
 
-                    Circle()
-                        .fill(accent)
-                        .frame(width: 9, height: 9)
-
-                    Text(branch.title)
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(LunaColors.primaryText)
-                        .lineLimit(1)
-
-                    Text("\(branch.count)")
-                        .font(.system(size: 12, weight: .bold).monospacedDigit())
-                        .foregroundStyle(accent)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(accent.opacity(0.14), in: Capsule())
-
-                    if !isExpanded {
-                        Text("· \(branch.subtitle)")
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(LunaColors.secondaryText)
-                            .lineLimit(1)
-                    }
-
-                    Spacer(minLength: 4)
-
-                    Text(isExpanded ? "收起" : "展开")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(LunaColors.tertiaryText)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .background(
-                    isExpanded
-                        ? Color.clear
-                        : LunaColors.cardBackground,
-                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(isExpanded ? Color.clear : LunaColors.separator.opacity(0.65), lineWidth: 0.6)
-                )
-                .contentShape(Rectangle())
+            // 项目折叠时保留顶部紧凑 main 主线基座条；展开后在分支树首位以显式主线节点渲染
+            if !isExpanded, let mainline = branch.mainline {
+                projectMainlineStrip(mainline)
+                    .padding(.top, 6)
             }
-            .buttonStyle(.plain)
 
-            // 展开后的缩进折线任务树
-            if isExpanded {
-                VStack(alignment: .leading, spacing: 10) {
-                    ForEach(Array(branch.tasks.enumerated()), id: \.element.id) { idx, task in
-                        let isLast = idx == branch.tasks.count - 1
-                        HStack(alignment: .top, spacing: 0) {
-                            TreeBranchConnector(
-                                color: accent.opacity(0.45),
-                                isLast: isLast
-                            )
-                            .frame(width: 24)
-
-                            taskTreeCard(task: task, branchAccent: accent)
-                        }
-                    }
-                }
-                .padding(.leading, 8)
-                .padding(.top, 4)
-                .transition(.opacity.combined(with: .move(edge: .top)))
+            // 展开后的缩进折线分支树（研发项目走原生地铁轨道树，普通任务保持缩进树）
+            if isExpanded, branch.hasMainlineTreeNode || !branch.tasks.isEmpty {
+                branchSectionBody(branch: branch, accent: accent)
             }
         }
     }
 
-    // MARK: - 任务节点卡片（干净原生实底 + 左侧 3pt 语义强调边 + 叶子折线卡因）
+    private func branchSectionHeader(branch: LunaMindmapBranch, isExpanded: Bool, accent: Color) -> some View {
+        Button {
+            onToggleBranch(branch.id)
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(accent)
+                    .frame(width: 14)
+
+                branchLeadingIcon(branch: branch, accent: accent)
+
+                Text(branch.title)
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(LunaColors.primaryText)
+                    .lineLimit(1)
+
+                if let build = branch.latestReleaseBuild, !build.isEmpty {
+                    Text("Build \(build)")
+                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(LunaColors.secondaryText)
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2)
+                        .background(LunaColors.secondaryBackground, in: Capsule())
+                        .lineLimit(1)
+                }
+
+                branchHeaderBadges(branch: branch, accent: accent)
+
+                Spacer(minLength: 4)
+                Text(isExpanded ? "收起" : "展开")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(LunaColors.tertiaryText)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(
+                isExpanded ? Color.clear : LunaColors.cardBackground,
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(isExpanded ? Color.clear : LunaColors.separator.opacity(0.65), lineWidth: 0.6)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func branchHeaderBadges(branch: LunaMindmapBranch, accent: Color) -> some View {
+        Text(branch.progressText)
+            .font(.system(size: 11.5, weight: .bold).monospacedDigit())
+            .foregroundStyle(accent)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(accent.opacity(0.14), in: Capsule())
+
+        if branch.pendingDecisionCount > 0 {
+            HStack(spacing: 3) {
+                Circle().fill(LunaColors.warning).frame(width: 6, height: 6)
+                Text("\(branch.pendingDecisionCount) 待拍板")
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+            }
+            .foregroundStyle(LunaColors.warning)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(LunaColors.warning.opacity(0.14), in: Capsule())
+        }
+    }
+
+    @ViewBuilder
+    private func branchLeadingIcon(branch: LunaMindmapBranch, accent: Color) -> some View {
+        if let icon = branch.projectIcon, !icon.isEmpty {
+            Image(systemName: icon)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(branch.isAllCompleted ? LunaColors.success : accent)
+        } else if branch.isAllCompleted {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(LunaColors.success)
+        } else {
+            Circle().fill(accent).frame(width: 9, height: 9)
+        }
+    }
+
+    @ViewBuilder
+    private func branchSectionBody(branch: LunaMindmapBranch, accent: Color) -> some View {
+        if branch.isProjectOverviewBranch || branch.hasMainlineTreeNode {
+            LunaGitMetroTreeSectionView(
+                branch: branch,
+                expandedFeatureIds: expandedFeatureIds,
+                onToggleFeatureBranches: onToggleFeatureBranches,
+                onSelectTask: onSelectTask,
+                onPrimaryAction: onPrimaryAction
+            )
+            .transition(.opacity.combined(with: .move(edge: .top)))
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(Array(branch.tasks.enumerated()), id: \.element.id) { idx, task in
+                    let isLast = idx == branch.tasks.count - 1
+                    HStack(alignment: .top, spacing: 0) {
+                        TreeBranchConnector(color: accent.opacity(0.45), isLast: isLast)
+                            .frame(width: 24)
+                        taskTreeCard(task: task, branchAccent: accent)
+                    }
+                }
+            }
+            .padding(.leading, 8)
+            .padding(.top, 6)
+            .transition(.opacity.combined(with: .move(edge: .top)))
+        }
+    }
+
+    // MARK: - 项目顶部 main 主线基座条（已抽离至 LunaMindmapMainlineView.swift）
+
+    private func projectMainlineStrip(_ mainline: LunaProjectMainline) -> some View {
+        LunaMindmapMainlineStrip(mainline: mainline)
+    }
+
+    // MARK: - 任务节点卡片（已抽离至 LunaMindmapTaskCardView.swift）
 
     private func taskTreeCard(task: LunaMindmapTaskNode, branchAccent: Color) -> some View {
-        let statusAccent = statusColor(for: task.status)
-        let isUrgent = task.status.isBlockedGroup
-
-        return VStack(alignment: .leading, spacing: 8) {
-            // 主体区域：点按弹出原生详情抽屉
-            Button {
-                LunaHaptics.selection()
-                onSelectTask(task)
-            } label: {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(alignment: .center, spacing: 6) {
-                        Text(task.title)
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(LunaColors.primaryText)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-
-                        Spacer(minLength: 6)
-
-                        Text(task.statusLabel)
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(statusAccent)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(statusAccent.opacity(0.13), in: Capsule())
-                    }
-
-                    // 负责专员 + 滞留时长（卡点/遗留问题直出）
-                    HStack(spacing: 6) {
-                        Text(task.botInitial)
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 18, height: 18)
-                            .background(statusAccent, in: Circle())
-
-                        Text(task.isMultiBotCollab ? "\(task.specialistCount) 位专员协作" : task.botName)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(LunaColors.secondaryText)
-
-                        if let duration = task.durationText, !duration.isEmpty {
-                            Text("· \(duration)")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(isUrgent ? LunaColors.danger : LunaColors.warning)
-                        }
-
-                        if task.hasBlackboard {
-                            Spacer(minLength: 4)
-                            HStack(spacing: 4) {
-                                Image(systemName: "rectangle.and.text.magnifyingglass")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                Text(task.blackboardDocCount > 0 ? "协同黑板 · \(task.blackboardDocCount)份" : "协同黑板")
-                                    .font(.system(size: 11, weight: .semibold))
-                            }
-                            .foregroundStyle(LunaColors.accent)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2.5)
-                            .background(LunaColors.accent.opacity(0.12), in: Capsule())
-                        } else if task.artifactCount > 0 {
-                            Spacer(minLength: 4)
-                            Label("\(task.artifactCount)", systemImage: "doc.text")
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(LunaColors.secondaryText)
-                        }
-                    }
-
-                    // 叶子节点区：多专员列现况 / 单任务直接亮卡因
-                    if task.isMultiBotCollab && task.leaves.count >= 2 {
-                        VStack(alignment: .leading, spacing: 4) {
-                            ForEach(Array(task.leaves.prefix(3).enumerated()), id: \.element.id) { lIdx, leaf in
-                                let isLastLeaf = lIdx == min(task.leaves.count, 3) - 1
-                                HStack(alignment: .top, spacing: 6) {
-                                    Text(isLastLeaf ? "╰─" : "├─")
-                                        .font(.system(size: 12, weight: .medium, design: .monospaced))
-                                        .foregroundStyle(LunaColors.tertiaryText)
-                                    Text(leaf.text)
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(LunaColors.secondaryText)
-                                        .lineLimit(1)
-                                    Spacer(minLength: 0)
-                                }
-                            }
-                        }
-                        .padding(.top, 2)
-                    } else {
-                        HStack(alignment: .top, spacing: 6) {
-                            Text("╰─")
-                                .font(.system(size: 12, weight: .medium, design: .monospaced))
-                                .foregroundStyle(statusAccent.opacity(0.75))
-                            Text(task.plainSummary)
-                                .font(.system(size: 13.5, weight: isUrgent ? .medium : .regular))
-                                .foregroundStyle(isUrgent ? LunaColors.primaryText : LunaColors.secondaryText)
-                                .lineLimit(2)
-                                .multilineTextAlignment(.leading)
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.top, 1)
-                    }
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            // 唯一语境主按钮（卡点/遗留问题直出，一点直达会话或续跑）
-            if isUrgent || task.status == .issue {
-                HStack {
-                    Spacer()
-                    Button {
-                        LunaHaptics.selection()
-                        onPrimaryAction(task)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(task.actionLabel)
-                                .font(.system(size: 13, weight: .semibold))
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 10.5, weight: .bold))
-                        }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(statusAccent, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        }
-        .padding(.horizontal, 13)
-        .padding(.vertical, 11)
-        .background(LunaColors.cardBackground, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-        .overlay(alignment: .leading) {
-            UnevenRoundedRectangle(
-                topLeadingRadius: 13,
-                bottomLeadingRadius: 13,
-                bottomTrailingRadius: 0,
-                topTrailingRadius: 0
-            )
-            .fill(isUrgent ? statusAccent : branchAccent.opacity(0.6))
-            .frame(width: isUrgent ? 3.5 : 2.5)
-        }
-        .overlay(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .strokeBorder(
-                    isUrgent ? statusAccent.opacity(0.35) : LunaColors.separator.opacity(0.65),
-                    lineWidth: isUrgent ? 0.9 : 0.6
-                )
+        LunaMindmapTaskCardView(
+            task: task,
+            branchAccent: branchAccent,
+            statusAccent: statusColor(for: task.status),
+            isBranchesExpanded: expandedFeatureIds.contains(task.id),
+            onToggleFeatureBranches: onToggleFeatureBranches,
+            onSelectTask: onSelectTask,
+            onPrimaryAction: onPrimaryAction
         )
     }
 
@@ -369,37 +266,23 @@ struct LunaMindmapTreeView: View {
 
     private var emptyTreeStateCard: some View {
         VStack(spacing: 12) {
-            Image(systemName: onlyBlocked ? "checkmark.seal.fill" : "calendar.badge.clock")
+            Image(systemName: onlyBlocked ? "checkmark.seal.fill" : "point.3.connected.trianglepath.dotted")
                 .font(.system(size: 32, weight: .light))
                 .foregroundStyle(onlyBlocked ? LunaColors.success : LunaColors.tertiaryText)
 
-            Text(onlyBlocked ? "目前没有卡住或等你拍板的任务" : "\(timeWindow.title)暂时还没派任务")
+            Text(onlyBlocked ? "目前没有等你拍板或受阻的任务" : "暂时还没派任务")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(LunaColors.primaryText)
 
-            Text(onlyBlocked ? "所有任务都在顺利推进中，可以切回完整总览看进展。" : "可以切到「近 3 天」或「本周」回顾近期战果。")
+            Text(onlyBlocked ? "所有任务都在顺利推进中，可以切回完整总览看进展。" : "在对话中交代任务后，这里会自动按项目或时间整理成导图。")
                 .font(.system(size: 13.5))
                 .foregroundStyle(LunaColors.secondaryText)
                 .multilineTextAlignment(.center)
 
             if onlyBlocked {
-                Button("查看全部进展") {
+                Button("查看全部任务") {
                     withAnimation(LunaMotion.snappy) {
                         onlyBlocked = false
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-            } else if timeWindow == .today {
-                Button("看最近 3 天") {
-                    withAnimation(LunaMotion.snappy) {
-                        timeWindow = .last3Days
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-            } else if timeWindow == .last3Days {
-                Button("看本周任务") {
-                    withAnimation(LunaMotion.snappy) {
-                        timeWindow = .thisWeek
                     }
                 }
                 .buttonStyle(.borderedProminent)
@@ -414,24 +297,33 @@ struct LunaMindmapTreeView: View {
 
     private func branchColor(for kind: LunaMindmapBranchKind) -> Color {
         switch kind {
-        case .blocked: return LunaColors.danger
-        case .inProgress: return LunaColors.accent
-        case .blackboard: return Color.indigo
-        case .issues: return LunaColors.warning
-        case .completed: return LunaColors.success
-        case .project: return LunaColors.accent
+        case .blocked: LunaColors.warning
+        case .project: LunaColors.accent
+        case .timeBucket: Color.indigo
+        case .completed: LunaColors.success
         }
     }
 
     private func statusColor(for status: LunaMindmapNodeStatus) -> Color {
         switch status {
-        case .interrupted: return LunaColors.danger
-        case .decision: return LunaColors.warning
-        case .working: return LunaColors.accent
-        case .issue: return LunaColors.warning
-        case .todo: return LunaColors.secondaryText
-        case .done: return LunaColors.success
+        case .interrupted: LunaColors.danger
+        case .decision: LunaColors.warning
+        case .working: LunaColors.accent
+        case .issue: LunaColors.warning
+        case .todo: LunaColors.secondaryText
+        case .done: LunaColors.success
         }
+    }
+
+    private func hexColor(_ hex: String?) -> Color? {
+        guard let hex else { return nil }
+        let cleaned = hex.trimmingCharacters(in: CharacterSet(charactersIn: "# "))
+        guard cleaned.count == 6, let val = UInt32(cleaned, radix: 16) else { return nil }
+        return Color(
+            red: Double((val >> 16) & 0xFF) / 255.0,
+            green: Double((val >> 8) & 0xFF) / 255.0,
+            blue: Double(val & 0xFF) / 255.0
+        )
     }
 }
 
@@ -475,23 +367,23 @@ struct LunaMindmapSideDetailDrawer: View {
     let task: LunaMindmapTaskNode
     let artifacts: [LunaCollabArtifactItem]
     var isLoadingBlackboard: Bool = false
-    var openingArtifactId: String? = nil
-    var artifactErrorMessage: String? = nil
-    var onPreviewArtifact: ((LunaCollabArtifactItem) -> Void)? = nil
-    var onRetryPreviewArtifact: (() -> Void)? = nil
+    var openingArtifactId: String?
+    var artifactErrorMessage: String?
+    var onPreviewArtifact: ((LunaCollabArtifactItem) -> Void)?
+    var onRetryPreviewArtifact: (() -> Void)?
     let onClose: () -> Void
-    var onJumpToConversation: (() -> Void)? = nil
-    var onOpenFullDetail: (() -> Void)? = nil
+    var onJumpToConversation: (() -> Void)?
+    var onOpenFullDetail: (() -> Void)?
     let onResumeGroup: (() -> Void)?
 
     private var statusAccent: Color {
         switch task.status {
-        case .interrupted: return LunaColors.danger
-        case .decision: return LunaColors.warning
-        case .working: return LunaColors.accent
-        case .issue: return LunaColors.warning
-        case .todo: return LunaColors.secondaryText
-        case .done: return LunaColors.success
+        case .interrupted: LunaColors.danger
+        case .decision: LunaColors.warning
+        case .working: LunaColors.accent
+        case .issue: LunaColors.warning
+        case .todo: LunaColors.secondaryText
+        case .done: LunaColors.success
         }
     }
 
@@ -534,7 +426,7 @@ struct LunaMindmapSideDetailDrawer: View {
                                 .font(.system(size: 13.5, weight: .semibold))
                                 .foregroundStyle(LunaColors.primaryText)
                             Spacer()
-                            Text(task.statusLabel)
+                            Text(task.gitStatusLabel ?? task.statusLabel)
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(statusAccent)
                                 .padding(.horizontal, 9)
@@ -554,6 +446,11 @@ struct LunaMindmapSideDetailDrawer: View {
                         }
                     }
 
+                    // 冲突退路说明（红灯冲突时优先展示「怎么了 + 怎么解决」）
+                    if LunaGitMetroPresentation.lane(for: task) == .conflict {
+                        LunaGitMetroConflictGuidanceCard(task: task)
+                    }
+
                     // 卡在哪 / 当前进展
                     VStack(alignment: .leading, spacing: 6) {
                         Text(task.status.isBlockedGroup ? "卡在哪" : (task.status == .issue ? "待关注问题" : "当前进展"))
@@ -566,7 +463,105 @@ struct LunaMindmapSideDetailDrawer: View {
                     }
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .background(
+                        LunaColors.secondaryBackground,
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    )
+
+                    // Level 3：关联分支与交付状态（展示每条 Git 分支名、合入状态、工作副本与最近提交摘要）
+                    if !task.gitBranches.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "arrow.triangle.branch")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(LunaColors.accent)
+                                Text("分支与交付状态")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(LunaColors.primaryText)
+                                Spacer()
+                                let merged = task.gitBranches.filter(\.isMergedToMain).count
+                                Text("\(merged)/\(task.gitBranches.count) 已合主干")
+                                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(LunaColors.secondaryText)
+                            }
+
+                            VStack(alignment: .leading, spacing: 8) {
+                                ForEach(task.gitBranches) { branch in
+                                    let bColor = branchToneColor(branch.mergeStateToneHex)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        HStack(spacing: 6) {
+                                            Circle()
+                                                .fill(bColor)
+                                                .frame(width: 7, height: 7)
+                                            Text(branch.resolvedDisplayTitle)
+                                                .font(.system(size: 12.5, weight: .semibold))
+                                                .foregroundStyle(LunaColors.primaryText)
+                                                .lineLimit(1)
+                                                .truncationMode(.tail)
+                                            if branch.missingDescription {
+                                                Text("缺描述")
+                                                    .font(.system(size: 9.5, weight: .medium))
+                                                    .foregroundStyle(LunaColors.tertiaryText)
+                                                    .padding(.horizontal, 5)
+                                                    .padding(.vertical, 1.5)
+                                                    .background(LunaColors.tertiaryText.opacity(0.12), in: Capsule())
+                                            }
+                                            Spacer(minLength: 4)
+                                            Text(LunaGitMetroPresentation.bilingualStatusLabel(for: branch))
+                                                .font(.system(size: 10.5, weight: .semibold))
+                                                .foregroundStyle(bColor)
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 2)
+                                                .background(bColor.opacity(0.14), in: Capsule())
+                                        }
+
+                                        HStack(spacing: 6) {
+                                            if !branch.repoLabel.isEmpty {
+                                                Text(branch.repoLabel)
+                                                    .font(.system(size: 11, weight: .medium))
+                                                    .foregroundStyle(LunaColors.tertiaryText)
+                                            }
+                                            if let wt = branch.worktreePlainLabel {
+                                                Text("· \(wt)")
+                                                    .font(.system(size: 11, weight: .medium))
+                                                    .foregroundStyle(LunaColors.accent)
+                                            }
+                                            if let owner = branch.ownerBotName, !owner.isEmpty {
+                                                Text("· \(owner)")
+                                                    .font(.system(size: 11))
+                                                    .foregroundStyle(LunaColors.tertiaryText)
+                                            }
+                                        }
+
+                                        if !branch.lastCommitSummary.trimmingCharacters(in: .whitespacesAndNewlines)
+                                            .isEmpty
+                                        {
+                                            Text(LunaTaskMindmapBuilder.sanitizePlainLanguage(
+                                                branch.lastCommitSummary,
+                                                fallback: branch.lastCommitSummary,
+                                                maxLength: 72
+                                            ))
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(LunaColors.secondaryText)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        }
+                                    }
+                                    .padding(9)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(
+                                        LunaColors.cardBackground,
+                                        in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    )
+                                }
+                            }
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            LunaColors.secondaryBackground,
+                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        )
+                    }
 
                     // 团队协同黑板（有黑板数据时展示，无数据时静默隐藏）
                     if task.hasBlackboard || !artifacts.isEmpty || isLoadingBlackboard {
@@ -591,7 +586,8 @@ struct LunaMindmapSideDetailDrawer: View {
 
                             if let bbSummary = task.blackboardSummary,
                                !bbSummary.isEmpty,
-                               bbSummary != task.plainSummary {
+                               bbSummary != task.plainSummary
+                            {
                                 Text(bbSummary)
                                     .font(.system(size: 13))
                                     .foregroundStyle(LunaColors.secondaryText)
@@ -604,7 +600,7 @@ struct LunaMindmapSideDetailDrawer: View {
                                     Text("专员分工")
                                         .font(.system(size: 11.5, weight: .semibold))
                                         .foregroundStyle(LunaColors.tertiaryText)
-                                    ForEach(task.blackboardMembers.prefix(8)) { member in
+                                    ForEach(task.blackboardMembers.prefix(LunaUIConfigStore.shared.current.board.membersLimit)) { member in
                                         HStack(alignment: .top, spacing: 8) {
                                             Text(member.botInitial)
                                                 .font(.system(size: 10, weight: .bold))
@@ -622,7 +618,10 @@ struct LunaMindmapSideDetailDrawer: View {
                                                         .foregroundStyle(memberStatusColor(member.status))
                                                         .padding(.horizontal, 6)
                                                         .padding(.vertical, 1.5)
-                                                        .background(memberStatusColor(member.status).opacity(0.13), in: Capsule())
+                                                        .background(
+                                                            memberStatusColor(member.status).opacity(0.13),
+                                                            in: Capsule()
+                                                        )
                                                 }
                                                 Text(member.summary)
                                                     .font(.system(size: 12))
@@ -655,7 +654,10 @@ struct LunaMindmapSideDetailDrawer: View {
                                     }
                                 }
                                 .padding(8)
-                                .background(LunaColors.cardBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .background(
+                                    LunaColors.cardBackground,
+                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                )
                             }
 
                             // 黑板报告文档列表（一键原生 Markdown 预览）
@@ -664,7 +666,7 @@ struct LunaMindmapSideDetailDrawer: View {
                                     Text("黑板报告与交付物")
                                         .font(.system(size: 11.5, weight: .semibold))
                                         .foregroundStyle(LunaColors.tertiaryText)
-                                    ForEach(artifacts.prefix(8)) { art in
+                                    ForEach(artifacts.prefix(LunaUIConfigStore.shared.current.board.artifactsLimit)) { art in
                                         let isOpening = openingArtifactId == art.id
                                         Button {
                                             if let onPreviewArtifact {
@@ -707,7 +709,10 @@ struct LunaMindmapSideDetailDrawer: View {
                                                 }
                                             }
                                             .padding(9)
-                                            .background(LunaColors.cardBackground, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                            .background(
+                                                LunaColors.cardBackground,
+                                                in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                            )
                                         }
                                         .buttonStyle(.plain)
                                         .disabled(openingArtifactId != nil)
@@ -717,8 +722,11 @@ struct LunaMindmapSideDetailDrawer: View {
                         }
                         .padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    } else if task.isMultiBotCollab && task.leaves.count >= 2 {
+                        .background(
+                            LunaColors.secondaryBackground,
+                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        )
+                    } else if task.isMultiBotCollab, task.leaves.count >= 2 {
                         // 无黑板数据时的旧版多专员分支现状（100% 向后兼容）
                         VStack(alignment: .leading, spacing: 8) {
                             Text("协作专员进展")
@@ -739,7 +747,10 @@ struct LunaMindmapSideDetailDrawer: View {
                         }
                         .padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .background(
+                            LunaColors.secondaryBackground,
+                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        )
                     }
                 }
                 .padding(16)
@@ -795,12 +806,22 @@ struct LunaMindmapSideDetailDrawer: View {
 
     private func memberStatusColor(_ status: LunaMindmapNodeStatus) -> Color {
         switch status {
-        case .interrupted: return LunaColors.danger
-        case .decision: return LunaColors.warning
-        case .working: return LunaColors.accent
-        case .issue: return LunaColors.warning
-        case .todo: return LunaColors.secondaryText
-        case .done: return LunaColors.success
+        case .interrupted: LunaColors.danger
+        case .decision: LunaColors.warning
+        case .working: LunaColors.accent
+        case .issue: LunaColors.warning
+        case .todo: LunaColors.secondaryText
+        case .done: LunaColors.success
         }
+    }
+
+    private func branchToneColor(_ hex: String) -> Color {
+        let cleaned = hex.trimmingCharacters(in: CharacterSet(charactersIn: "# "))
+        guard cleaned.count == 6, let val = UInt32(cleaned, radix: 16) else { return LunaColors.accent }
+        return Color(
+            red: Double((val >> 16) & 0xFF) / 255.0,
+            green: Double((val >> 8) & 0xFF) / 255.0,
+            blue: Double(val & 0xFF) / 255.0
+        )
     }
 }

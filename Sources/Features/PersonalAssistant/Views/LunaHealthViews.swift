@@ -43,7 +43,7 @@ struct LunaHealthScoreSectionView: View {
         .sheet(isPresented: $showMedicalUploadSheet) { LunaMedicalUploadSheet() }
         .task {
             await health.refreshWithAuthorizationEnsure()
-            if context.hasAnyAuthorizedSource { await context.refreshAll() }
+            if context.hasAnyAuthorizedSource || context.usesPhoneAsSingleSource { await context.refreshAll() }
         }
     }
 
@@ -52,13 +52,14 @@ struct LunaHealthScoreSectionView: View {
         let period = ai?.periodLabel ?? LunaHealthManager.currentPeriodLabel()
         let recColor: Color = s.recoveryTone == "green" ? LunaColors.success : (s.recoveryTone == "yellow" ? LunaColors.warning : (s.recoveryTone == "red" ? LunaColors.danger : LunaColors.secondaryText))
         let recLabel = s.recoveryTone == "green" ? "恢复良好" : (s.recoveryTone == "yellow" ? "状态平稳" : (s.recoveryTone == "red" ? "建议减负" : "今日状态"))
-        let actions: [String] = (ai?.actions?.isEmpty == false ? Array(ai!.actions!.prefix(3))
-            : (ai?.signals.isEmpty == false ? Array(ai!.signals.prefix(3)) : Array(context.crossDomainInsights(health: s).prefix(3))))
+        let lim = LunaUIConfigStore.shared.current.assistant.healthActionsLimit; let actions: [String] = (ai?.actions?.isEmpty == false ? Array(ai!.actions!.prefix(lim))
+            : (ai?.signals.isEmpty == false ? Array(ai!.signals.prefix(lim)) : Array(context.crossDomainInsights(health: s).prefix(lim))))
         let exLoad: Int = s.exerciseMinutes.flatMap { $0 > 0 ? Int($0.rounded()) : nil }
             ?? s.activeEnergyKcal.flatMap { $0 > 0 ? Int(($0 / 8.0).rounded()) : nil }
             ?? s.steps.flatMap { $0 > 0 ? min(100, Int((Double($0) / 120.0).rounded())) : nil } ?? 0
         let todayBar = min(max(Double(exLoad) / 80.0, 0.22), 1.0)
-        let histBars = health.dailyHistory.suffix(6).map { min(max(($0.exerciseMinutes ?? (($0.activeEnergyKcal ?? 0) / 8.0)) / 80.0, 0.18), 0.96) }
+        let todayKey = LunaContextManager.dayKey(for: Date())
+        let histBars = health.dailyHistory.filter { $0.dayKey < todayKey }.suffix(6).map { min(max(($0.exerciseMinutes ?? (($0.activeEnergyKcal ?? 0) / 8.0)) / 80.0, 0.18), 0.96) }
         let bars = histBars.count == 6 ? histBars + [todayBar] : [0.451, 0.616, 0.396, 0.682, 0.517, 0.638, todayBar]
         let dayLabels = ["一", "二", "三", "四", "五", "六", "今"]
 
@@ -193,7 +194,10 @@ struct LunaHealthScoreSectionView: View {
 
                 HStack(spacing: 10) {
                     Button {
-                        Task { await health.refreshWithAuthorizationEnsure(); if context.hasAnyAuthorizedSource { await context.refreshAll() } }
+                        Task {
+                            await health.refreshWithAuthorizationEnsure()
+                            if context.hasAnyAuthorizedSource || context.usesPhoneAsSingleSource { await context.refreshAll() }
+                        }
                     } label: {
                         let btnTitle = health.isAvailable ? (health.hasRequestedAuthorization ? "刷新状态" : "授权健康") : "立即检查同步"
                         let btnIcon = health.isAvailable ? (health.hasRequestedAuthorization ? "arrow.clockwise" : "heart.text.square") : "arrow.triangle.2.circlepath"
@@ -311,7 +315,7 @@ struct LunaHealthScoreSectionView: View {
                 PACardHeader(title: "近期航班与出行", icon: "airplane.departure", updatedAt: context.snapshot.calendarUpdatedAt)
                 LunaStatusBadge(text: "识别 \(context.snapshot.travelItems.count) 项", tone: .accent)
             }
-            ForEach(context.snapshot.travelItems.prefix(4)) { item in
+            ForEach(context.snapshot.travelItems.prefix(LunaUIConfigStore.shared.current.assistant.travelLimit)) { item in
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: item.kind.icon).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
                         .frame(width: 30, height: 30).background(item.kind == .flight ? Color.blue : Color.teal, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -399,21 +403,28 @@ struct LunaHealthScoreSectionView: View {
 
     private var contextSummaryCard: some View {
         let ctx = context.snapshot
-        let needsAuth = !context.hasAnyAuthorizedSource || context.locationAuthStatus == .notDetermined
+        let phoneSource = context.usesPhoneAsSingleSource
+        let needsAuth = !phoneSource && (!context.hasAnyAuthorizedSource || context.locationAuthStatus == .notDetermined)
         let locVal = (ctx.currentLocation?.shortDisplay).flatMap { $0.isEmpty ? nil : $0 }
-            ?? (context.isLocationDenied ? "已关闭 · 点此开启" : (context.locationAuthStatus == .notDetermined ? "未授权 · 点此开启" : (context.isLocationRequesting ? "正在定位…" : "查看行动轨迹")))
+            ?? (phoneSource
+                ? (context.isCrossDeviceSyncing ? "正在同步手机位置…" : "等待手机同步")
+                : (context.isLocationDenied ? "已关闭 · 点此开启" : (context.locationAuthStatus == .notDetermined ? "未授权 · 点此开启" : (context.isLocationRequesting ? "正在定位…" : "查看行动轨迹"))))
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                PACardHeader(title: "位置、足迹与日程情境", icon: "location.viewfinder", updatedAt: ctx.contextUpdatedAt)
+                PACardHeader(title: phoneSource ? "位置、足迹与日程（来自 iPhone）" : "位置、足迹与日程情境", icon: "location.viewfinder", updatedAt: ctx.contextUpdatedAt)
                 Button {
-                    Task { if needsAuth { await context.requestAllPermissionsAndRefresh() } else { await context.refreshAll() } }
+                    Task {
+                        if phoneSource { await context.syncRemoteContextForCompanionDevice(force: true) }
+                        else if needsAuth { await context.requestAllPermissionsAndRefresh() }
+                        else { await context.refreshAll() }
+                    }
                 } label: {
                     HStack(spacing: 4) {
-                        if context.isRefreshing || context.isLocationRequesting { ProgressView().controlSize(.mini) }
-                        else { Image(systemName: needsAuth ? "checkmark.shield" : "arrow.clockwise").font(.caption2) }
-                        Text(needsAuth ? "授权位置与日历" : "刷新情境").font(.caption2.weight(.semibold))
+                        if context.isRefreshing || context.isLocationRequesting || context.isCrossDeviceSyncing { ProgressView().controlSize(.mini) }
+                        else { Image(systemName: phoneSource ? "arrow.triangle.2.circlepath" : (needsAuth ? "checkmark.shield" : "arrow.clockwise")).font(.caption2) }
+                        Text(phoneSource ? "同步手机情境" : (needsAuth ? "授权位置与日历" : "刷新情境")).font(.caption2.weight(.semibold))
                     }.padding(.horizontal, 9).padding(.vertical, 5).background(LunaColors.accent.opacity(0.14), in: Capsule()).foregroundStyle(LunaColors.accent)
-                }.buttonStyle(.plain).disabled(context.isRefreshing)
+                }.buttonStyle(.plain).disabled(context.isRefreshing || context.isCrossDeviceSyncing)
             }
             HStack(spacing: 8) {
                 NavigationLink { LunaLocationTrackDetailView() } label: {
@@ -504,7 +515,7 @@ struct LunaHealthScoreSectionView: View {
             if samples.isEmpty {
                 Text("暂无采样明细，请先在上方点击刷新健康状态。").font(.caption).foregroundStyle(LunaColors.secondaryText)
             } else {
-                ForEach(samples.prefix(20)) { s in
+                ForEach(samples.prefix(LunaUIConfigStore.shared.current.assistant.healthSamplesLimit)) { s in
                     HStack(alignment: .top, spacing: 8) {
                         Text(s.category).font(.caption2.weight(.bold)).padding(.horizontal, 6).padding(.vertical, 2)
                             .background(LunaColors.accent.opacity(0.14), in: Capsule()).foregroundStyle(LunaColors.accent)
@@ -525,8 +536,9 @@ struct LunaHealthScoreSectionView: View {
             HStack {
                 PACardHeader(title: "位置与今日足迹原始记录", icon: "map", updatedAt: ctx.locationOrMotionUpdatedAt)
                 NavigationLink { LunaLocationTrackDetailView() } label: { Text("轨迹地图").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.accent) }.buttonStyle(.plain)
-                Button(context.isLocationDenied ? "去设置" : "刷新") {
-                    if context.isLocationDenied { assistant.openSystemSettings() }
+                Button(context.usesPhoneAsSingleSource ? "同步手机" : (context.isLocationDenied ? "去设置" : "刷新")) {
+                    if context.usesPhoneAsSingleSource { Task { await context.syncRemoteContextForCompanionDevice(force: true) } }
+                    else if context.isLocationDenied { assistant.openSystemSettings() }
                     else if context.locationAuthStatus == .notDetermined { context.requestLocationOnly() }
                     else { Task { await context.refreshAll() } }
                 }.font(.caption2.weight(.semibold))
@@ -538,7 +550,7 @@ struct LunaHealthScoreSectionView: View {
                 metricRow("时区", cur.timeZoneId)
                 metricRow("出差/异地判定", ctx.isAwayFromHome ? "异地（常驻：\(ctx.homeCity)）" : "常驻地（\(ctx.homeCity)）")
                 metricRow("运动状态", ctx.motionActivityLabel)
-            } else { Text("暂无位置记录，点击上方位置栏或「刷新」即可授权或重新定位。").font(.caption).foregroundStyle(LunaColors.secondaryText) }
+            } else { Text(context.usesPhoneAsSingleSource ? "暂无手机同步位置，在你的 iPhone 上打开一次 Luna Agent 后会自动同步。" : "暂无位置记录，点击上方位置栏或「刷新」即可授权或重新定位。").font(.caption).foregroundStyle(LunaColors.secondaryText) }
             if !ctx.todayFootprints.isEmpty {
                 Divider()
                 Text("今日足迹时间点（共 \(ctx.todayFootprints.count) 个）").font(.caption.weight(.semibold)).foregroundStyle(LunaColors.secondaryText)
@@ -571,9 +583,9 @@ struct LunaHealthScoreSectionView: View {
                 }
             }
             if allEvents.isEmpty {
-                Text("暂无日历日程记录（如未授权，请点击上方「授权位置与日历」）。").font(.caption).foregroundStyle(LunaColors.secondaryText)
+                Text(context.usesPhoneAsSingleSource ? "暂无同步到的手机日历日程，在你的 iPhone 上打开一次 Luna Agent 后会自动同步。" : "暂无日历日程记录（如未授权，请点击上方「授权位置与日历」）。").font(.caption).foregroundStyle(LunaColors.secondaryText)
             } else {
-                ForEach(allEvents.prefix(15)) { ev in
+                ForEach(allEvents.prefix(LunaUIConfigStore.shared.current.assistant.eventsLimit)) { ev in
                     VStack(alignment: .leading, spacing: 2) {
                         HStack {
                             Text(ev.title.isEmpty ? "（无标题日程）" : ev.title).font(.caption.weight(.semibold)).foregroundStyle(LunaColors.primaryText)
@@ -588,7 +600,7 @@ struct LunaHealthScoreSectionView: View {
             if !ctx.pendingReminders.isEmpty {
                 Divider()
                 Text("未完成提醒事项（\(ctx.pendingReminders.count) 项）").font(.caption.weight(.semibold)).foregroundStyle(LunaColors.secondaryText)
-                ForEach(ctx.pendingReminders.prefix(10)) { r in
+                ForEach(ctx.pendingReminders.prefix(LunaUIConfigStore.shared.current.assistant.remindersLimit)) { r in
                     HStack {
                         Text("• \(r.title)").font(.caption).foregroundStyle(LunaColors.primaryText).lineLimit(1)
                         Spacer()
@@ -608,7 +620,7 @@ struct LunaHealthScoreSectionView: View {
             if medicalUploads.records.isEmpty {
                 Text("暂无上传记录，切换到「病历记忆」即可编辑健康要点或一键上传病历。").font(.caption).foregroundStyle(LunaColors.secondaryText)
             } else {
-                ForEach(medicalUploads.records.prefix(15)) { rec in
+                ForEach(medicalUploads.records.prefix(LunaUIConfigStore.shared.current.assistant.medicalRecordsLimit)) { rec in
                     VStack(alignment: .leading, spacing: 3) {
                         HStack {
                             LunaStatusBadge(text: rec.category, tone: .accent)
