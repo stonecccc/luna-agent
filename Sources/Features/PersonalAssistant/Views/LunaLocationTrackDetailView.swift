@@ -21,6 +21,10 @@ struct LunaLocationTrackDetailView: View {
     private var dailyTrack: LunaDailyLocationTrack { trackStore.effectiveTrack(for: selectedDayKey, fallbackFootprints: isToday ? context.snapshot.todayFootprints : []) }
     private var stayPoints: [LunaTrackStayPoint] { dailyTrack.computeStayPoints() }
     private var coordinates: [CLLocationCoordinate2D] { dailyTrack.points.map(\.coordinate) }
+    private var displayCoordinates: [CLLocationCoordinate2D] { LunaCoordinateTransform.mapDisplayCoordinates(coordinates) }
+    private func mapCoordinate(_ raw: CLLocationCoordinate2D) -> CLLocationCoordinate2D {
+        LunaCoordinateTransform.wgs84ToGcj02IfMainlandChina(raw)
+    }
     private var selectedStay: LunaTrackStayPoint? { selectedStayId.flatMap { id in stayPoints.first { $0.id == id } } }
     private static let dateTitleFmt: DateFormatter = { let f = DateFormatter(); f.locale = Locale(identifier: "zh_CN"); f.dateFormat = "M月d日 EEEE"; return f }()
 
@@ -121,13 +125,16 @@ struct LunaLocationTrackDetailView: View {
     private var mapCard: some View {
         ZStack(alignment: .topTrailing) {
             Map(position: $cameraPosition) {
-                if coordinates.count >= 2 {
-                    MapPolyline(coordinates: coordinates).stroke(.white.opacity(0.85), style: StrokeStyle(lineWidth: 7, lineCap: .round, lineJoin: .round))
-                    MapPolyline(coordinates: coordinates).stroke(LunaColors.accent, style: StrokeStyle(lineWidth: 4.5, lineCap: .round, lineJoin: .round))
+                if !context.usesPhoneAsSingleSource && isToday {
+                    UserAnnotation()
+                }
+                if displayCoordinates.count >= 2 {
+                    MapPolyline(coordinates: displayCoordinates).stroke(.white.opacity(0.85), style: StrokeStyle(lineWidth: 7, lineCap: .round, lineJoin: .round))
+                    MapPolyline(coordinates: displayCoordinates).stroke(LunaColors.accent, style: StrokeStyle(lineWidth: 4.5, lineCap: .round, lineJoin: .round))
                 }
                 ForEach(stayPoints) { stay in
                     let f = selectedStayId == stay.id
-                    Annotation(stay.placeName, coordinate: stay.coordinate, anchor: .center) {
+                    Annotation(stay.placeName, coordinate: mapCoordinate(stay.coordinate), anchor: .center) {
                         Button {
                             LunaHaptics.selection(); withAnimation(.easeInOut(duration: 0.2)) { selectedStayId = f ? nil : stay.id }; focusCoordinate(stay.coordinate, spanMeters: 500)
                         } label: {
@@ -139,12 +146,12 @@ struct LunaLocationTrackDetailView: View {
                     }
                 }
                 if let first = dailyTrack.points.first {
-                    Annotation("起点 \(LunaContextManager.timeOnly(first.timestamp))", coordinate: first.coordinate, anchor: .bottom) { routeEndpointPin("起", .green) }
+                    Annotation("起点 \(LunaContextManager.timeOnly(first.timestamp))", coordinate: mapCoordinate(first.coordinate), anchor: .bottom) { routeEndpointPin("起", .green) }
                 }
                 if let last = dailyTrack.points.last, dailyTrack.points.count >= 2 {
-                    Annotation("\(isToday ? "最新" : "终点") \(LunaContextManager.timeOnly(last.timestamp))", coordinate: last.coordinate, anchor: .bottom) { routeEndpointPin(isToday ? "今" : "终", LunaColors.accent) }
+                    Annotation("\(isToday ? "最新" : "终点") \(LunaContextManager.timeOnly(last.timestamp))", coordinate: mapCoordinate(last.coordinate), anchor: .bottom) { routeEndpointPin(isToday ? "今" : "终", LunaColors.accent) }
                 } else if dailyTrack.points.isEmpty, isToday, let cur = context.snapshot.currentLocation {
-                    Annotation("当前位置", coordinate: CLLocationCoordinate2D(latitude: cur.latitude, longitude: cur.longitude), anchor: .bottom) { routeEndpointPin("今", LunaColors.accent) }
+                    Annotation("当前位置", coordinate: mapCoordinate(CLLocationCoordinate2D(latitude: cur.latitude, longitude: cur.longitude)), anchor: .bottom) { routeEndpointPin("今", LunaColors.accent) }
                 }
             }
             .mapStyle(.standard(elevation: .realistic)).frame(height: 340)
@@ -227,12 +234,14 @@ struct LunaLocationTrackDetailView: View {
                 }.buttonStyle(.borderedProminent).controlSize(.small)
             }.paSectionCard()
         } else {
-            let dot: Color = context.isLocationDenied ? LunaColors.danger : (!context.isLocationAuthorized ? LunaColors.warning : (!context.isHighFrequencyTrackingEnabled ? LunaColors.secondaryText : (context.isAlwaysLocationAuthorized ? LunaColors.success : LunaColors.accent)))
-            let headline = context.isLocationDenied ? "定位权限已关闭" : (!context.isLocationAuthorized ? "尚未开启定位记录" : (!context.isHighFrequencyTrackingEnabled ? "高频轨迹记录已暂停" : (context.isAlwaysLocationAuthorized ? "全天高精度轨迹记录中" : "前台高精度轨迹记录中")))
+            let reduced = context.isLocationAuthorized && context.isReducedLocationAccuracy
+            let dot: Color = context.isLocationDenied ? LunaColors.danger : (!context.isLocationAuthorized || reduced ? LunaColors.warning : (!context.isHighFrequencyTrackingEnabled ? LunaColors.secondaryText : (context.isAlwaysLocationAuthorized ? LunaColors.success : LunaColors.accent)))
+            let headline = context.isLocationDenied ? "定位权限已关闭" : (!context.isLocationAuthorized ? "尚未开启定位记录" : (reduced ? "未开启精确位置" : (!context.isHighFrequencyTrackingEnabled ? "高频轨迹记录已暂停" : (context.isAlwaysLocationAuthorized ? "全天高精度轨迹记录中" : "前台高精度轨迹记录中"))))
             let subtitle = context.isLocationDenied ? "请在系统设置中将定位改为「始终」，即可自动画出清晰的每日行动路线。"
                 : (!context.isLocationAuthorized ? "开启后每移动 10 米自动记录一个高精度位置点，并过滤室内信号漂移，只保存在本机。"
-                    : (!context.isHighFrequencyTrackingEnabled ? "打开右侧开关即可恢复每 10 米自动记录行动路线。"
-                        : (context.isAlwaysLocationAuthorized ? "每移动约 10 米自动采点并过滤漂移，切到后台也能持续记录；所有轨迹仅保存在本机最近 60 天。" : "目前仅在打开应用时记录路线；升级为「始终允许」后，锁屏或切出应用也能画出完整全天轨迹。")))
+                    : (reduced ? "系统当前只提供模糊位置，路线与地址会偏移几公里；点下方按钮前往系统设置打开「精确位置」即可恢复。"
+                        : (!context.isHighFrequencyTrackingEnabled ? "打开右侧开关即可恢复每 10 米自动记录行动路线。"
+                            : (context.isAlwaysLocationAuthorized ? "每移动约 10 米自动采点并过滤漂移，切到后台也能持续记录；所有轨迹仅保存在本机最近 60 天。" : "目前仅在打开应用时记录路线；升级为「始终允许」后，锁屏或切出应用也能画出完整全天轨迹。"))))
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     Circle().fill(dot).frame(width: 8, height: 8)
@@ -246,6 +255,8 @@ struct LunaLocationTrackDetailView: View {
                     Button { assistant.openSystemSettings() } label: { Label("去系统设置开启定位", systemImage: "gearshape").font(.caption.weight(.semibold)).frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent).controlSize(.small)
                 } else if !context.isLocationAuthorized {
                     Button { context.requestAlwaysLocationAuthorization() } label: { Label("开启高精度行动轨迹", systemImage: "location.fill").font(.caption.weight(.semibold)).frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent).controlSize(.small)
+                } else if reduced {
+                    Button { assistant.openSystemSettings() } label: { Label("开启精确位置", systemImage: "scope").font(.caption.weight(.semibold)).frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent).tint(LunaColors.warning).controlSize(.small)
                 } else if !context.isAlwaysLocationAuthorized {
                     Button { context.requestAlwaysLocationAuthorization() } label: { Label("升级为「始终允许」以支持后台连续画线", systemImage: "location.north.line.fill").font(.caption.weight(.semibold)).frame(maxWidth: .infinity) }.buttonStyle(.bordered).controlSize(.small)
                 }
@@ -308,20 +319,27 @@ struct LunaLocationTrackDetailView: View {
     }
 
     private func fitCameraToTrack(animated: Bool) {
-        let coords: [CLLocationCoordinate2D] = !coordinates.isEmpty ? coordinates : (isToday ? context.snapshot.currentLocation.map { [CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude)] } ?? [] : [])
+        let coords: [CLLocationCoordinate2D] = !displayCoordinates.isEmpty
+            ? displayCoordinates
+            : (isToday ? context.snapshot.currentLocation.map { [mapCoordinate(CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude))] } ?? [] : [])
         guard !coords.isEmpty else { return }
-        let region: MKCoordinateRegion = coords.count == 1
-            ? MKCoordinateRegion(center: coords[0], latitudinalMeters: 900, longitudinalMeters: 900)
-            : {
-                let lats = coords.map(\.latitude), lons = coords.map(\.longitude)
-                return MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: (lats.min()! + lats.max()!) / 2, longitude: (lons.min()! + lons.max()!) / 2),
-                                          span: MKCoordinateSpan(latitudeDelta: max((lats.max()! - lats.min()!) * 1.38, 0.006), longitudeDelta: max((lons.max()! - lons.min()!) * 1.38, 0.006)))
-            }()
+        let region: MKCoordinateRegion
+        if coords.count == 1 {
+            region = MKCoordinateRegion(center: coords[0], latitudinalMeters: 900, longitudinalMeters: 900)
+        } else {
+            let lats = coords.map(\.latitude), lons = coords.map(\.longitude)
+            guard let minLat = lats.min(), let maxLat = lats.max(), let minLon = lons.min(), let maxLon = lons.max() else { return }
+            region = MKCoordinateRegion(
+                center: CLLocationCoordinate2D(latitude: (minLat + maxLat) / 2, longitude: (minLon + maxLon) / 2),
+                span: MKCoordinateSpan(latitudeDelta: max((maxLat - minLat) * 1.38, 0.006), longitudeDelta: max((maxLon - minLon) * 1.38, 0.006))
+            )
+        }
         if animated { withAnimation(.easeInOut(duration: 0.35)) { cameraPosition = .region(region) } } else { cameraPosition = .region(region) }
     }
 
-    private func focusCoordinate(_ coordinate: CLLocationCoordinate2D, spanMeters: CLLocationDistance) {
-        withAnimation(.easeInOut(duration: 0.3)) { cameraPosition = .region(MKCoordinateRegion(center: coordinate, latitudinalMeters: spanMeters, longitudinalMeters: spanMeters)) }
+    private func focusCoordinate(_ rawCoordinate: CLLocationCoordinate2D, spanMeters: CLLocationDistance) {
+        let displayCoord = mapCoordinate(rawCoordinate)
+        withAnimation(.easeInOut(duration: 0.3)) { cameraPosition = .region(MKCoordinateRegion(center: displayCoord, latitudinalMeters: spanMeters, longitudinalMeters: spanMeters)) }
     }
 }
 

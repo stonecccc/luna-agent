@@ -162,13 +162,14 @@ struct LunaContextCrossDeviceEnvelope: Codable, Equatable, Sendable {
 @Observable
 final class LunaContextManager: NSObject {
     static let shared = LunaContextManager()
-    private(set) var snapshot = LunaContextSnapshot()
-    private(set) var locationAuthStatus: CLAuthorizationStatus = .notDetermined
+    var snapshot = LunaContextSnapshot()
+    var locationAuthStatus: CLAuthorizationStatus = .notDetermined
+    var isReducedLocationAccuracy = false
     private(set) var calendarAuthorized = false
     private(set) var remindersAuthorized = false
     private(set) var isRefreshing = false
-    private(set) var isLocationRequesting = false
-    private(set) var lastStatusNote: String? = nil
+    var isLocationRequesting = false
+    var lastStatusNote: String? = nil
     private(set) var isHighFrequencyTrackingEnabled = true
     private(set) var isContinuousTrackingActive = false
     private(set) var syncedFromDeviceLabel: String? = nil
@@ -187,18 +188,18 @@ final class LunaContextManager: NSObject {
         #endif
     }
 
-    private let locationManager = CLLocationManager(), geocoder = CLGeocoder(), eventStore = EKEventStore()
+    let locationManager = CLLocationManager(), geocoder = CLGeocoder(), eventStore = EKEventStore()
     #if os(iOS)
     private let motionManager = CMMotionActivityManager()
     #endif
     private let defaults = UserDefaults.standard, cacheKey = "luna.context.snapshot.v1", highFreqTrackingKey = "luna.location.highFreqTracking.v1"
     @ObservationIgnored private var kvObserver: NSObjectProtocol? = nil
     @ObservationIgnored private var isUsingUpdatingFallback = false
-    @ObservationIgnored private var didTryUpdatingFallback = false
-    @ObservationIgnored private var isGeocodingInFlight = false
-    @ObservationIgnored private var locationTimeoutTask: Task<Void, Never>? = nil
-    @ObservationIgnored private var lastGeocodedLocation: CLLocation? = nil
-    @ObservationIgnored private var lastGeocodedAt: Date? = nil
+    @ObservationIgnored var didTryUpdatingFallback = false
+    @ObservationIgnored var isGeocodingInFlight = false
+    @ObservationIgnored var locationTimeoutTask: Task<Void, Never>? = nil
+    @ObservationIgnored var lastGeocodedLocation: CLLocation? = nil
+    @ObservationIgnored var lastGeocodedAt: Date? = nil
 
     private override init() {
         super.init()
@@ -301,8 +302,13 @@ final class LunaContextManager: NSObject {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    private func refreshPermissionFlags() {
+    func refreshPermissionFlags() {
         locationAuthStatus = locationManager.authorizationStatus
+        #if os(iOS)
+        isReducedLocationAccuracy = !usesPhoneAsSingleSource && isLocationAuthorized && locationManager.accuracyAuthorization == .reducedAccuracy
+        #else
+        isReducedLocationAccuracy = false
+        #endif
         calendarAuthorized = EKEventStore.authorizationStatus(for: .event) == .fullAccess
         remindersAuthorized = EKEventStore.authorizationStatus(for: .reminder) == .fullAccess
     }
@@ -457,7 +463,7 @@ final class LunaContextManager: NSObject {
         }
     }
 
-    private func startLocationFetch() {
+    func startLocationFetch() {
         guard isLocationAuthorized else { return }
         lastStatusNote = nil; isLocationRequesting = true; didTryUpdatingFallback = false
         let cached = locationManager.location.flatMap { ($0.horizontalAccuracy >= 0 && abs($0.timestamp.timeIntervalSinceNow) < 900) ? $0 : nil }
@@ -481,18 +487,18 @@ final class LunaContextManager: NSObject {
         }
     }
 
-    private func startShortUpdatingFallback() {
+    func startShortUpdatingFallback() {
         guard isLocationAuthorized, !didTryUpdatingFallback else { finishLocationFailure(); return }
         didTryUpdatingFallback = true; isUsingUpdatingFallback = true; locationManager.startUpdatingLocation()
         scheduleLocationTimeout(6) { if self.isUsingUpdatingFallback { self.stopLocationFallbackIfNeeded(); self.finishLocationFailure() } }
     }
 
-    private func stopLocationFallbackIfNeeded() {
+    func stopLocationFallbackIfNeeded() {
         locationTimeoutTask?.cancel(); locationTimeoutTask = nil
         if isUsingUpdatingFallback { locationManager.stopUpdatingLocation(); isUsingUpdatingFallback = false }
     }
 
-    private func finishLocationFailure() {
+    func finishLocationFailure() {
         stopLocationFallbackIfNeeded(); isLocationRequesting = false
         lastStatusNote = snapshot.currentLocation != nil ? "当前室内定位信号偏弱，已先保留上次位置；点击位置栏可重新定位。" : "室内或当前网络暂未获取到定位，点击位置栏可重试。"
     }
@@ -671,7 +677,7 @@ final class LunaContextManager: NSObject {
         if snapshot.dayKey != Self.dayKey(for: Date()) { snapshot.todayFootprints = [] }
     }
 
-    private func persistSnapshot(publishToICloud: Bool = true) {
+    func persistSnapshot(publishToICloud: Bool = true) {
         if let data = try? LunaJSON.encoder.encode(snapshot) { defaults.set(data, forKey: cacheKey) }
         if publishToICloud && !usesPhoneAsSingleSource {
             publishCrossDeviceContextSnapshot()
@@ -688,87 +694,4 @@ final class LunaContextManager: NSObject {
     static func shortDateTime(_ date: Date) -> String { shortDateTimeFormatter.string(from: date) }
     static func fullDateTime(_ date: Date) -> String { fullDateTimeFormatter.string(from: date) }
     static func timeOnly(_ date: Date) -> String { LunaFormatters.hm.string(from: date) }
-}
-
-extension LunaContextManager: CLLocationManagerDelegate {
-    nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        let status = manager.authorizationStatus
-        Task { @MainActor in
-            self.locationAuthStatus = status
-            if self.isLocationAuthorized { self.syncContinuousTrackingState(); self.startLocationFetch() }
-            else if status == .denied || status == .restricted {
-                self.syncContinuousTrackingState(); self.stopLocationFallbackIfNeeded(); self.isLocationRequesting = false
-                self.lastStatusNote = "系统定位权限已关闭，点击位置栏可一键前往系统设置开启。"
-            }
-        }
-    }
-
-    nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard !locations.isEmpty else { return }
-        let sorted = locations.sorted { $0.timestamp < $1.timestamp }
-        Task { @MainActor in await self.handleLocationBatch(sorted, finishRequesting: true) }
-    }
-
-    nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        let denied = (error as? CLError)?.code == .denied
-        Task { @MainActor in
-            if denied {
-                self.refreshPermissionFlags(); self.syncContinuousTrackingState(); self.stopLocationFallbackIfNeeded(); self.isLocationRequesting = false
-                self.lastStatusNote = "系统定位权限已关闭，点击位置栏可一键前往系统设置开启。"
-            } else if !self.isContinuousTrackingActive && !self.didTryUpdatingFallback && self.isLocationAuthorized { self.startShortUpdatingFallback() }
-            else { self.finishLocationFailure() }
-        }
-    }
-
-    private func handleLocationBatch(_ locations: [CLLocation], finishRequesting: Bool = true) async {
-        locations.forEach { LunaLocationTrackStore.shared.appendLocation($0) }
-        guard let latest = locations.last(where: { $0.horizontalAccuracy >= 0 }) ?? locations.last else { return }
-        await handleNewLocation(latest, finishRequesting: finishRequesting)
-    }
-
-    private func shouldReverseGeocode(_ location: CLLocation) -> Bool {
-        if isGeocodingInFlight { return false }
-        if snapshot.currentLocation == nil || (snapshot.currentLocation?.city.isEmpty ?? true) { return true }
-        guard let prevLoc = lastGeocodedLocation, let prevAt = lastGeocodedAt else { return true }
-        return location.distance(from: prevLoc) >= 200 || Date().timeIntervalSince(prevAt) >= 180
-    }
-
-    private func handleNewLocation(_ location: CLLocation, finishRequesting: Bool = true) async {
-        if finishRequesting {
-            if !isContinuousTrackingActive { stopLocationFallbackIfNeeded() } else { locationTimeoutTask?.cancel(); locationTimeoutTask = nil }
-            isLocationRequesting = false; lastStatusNote = nil
-        }
-        var city = snapshot.currentLocation?.city ?? "", sub = snapshot.currentLocation?.subLocality ?? ""
-        var place = snapshot.currentLocation?.placeName ?? "", addr = snapshot.currentLocation?.formattedAddress ?? ""
-        var tzId = snapshot.currentLocation?.timeZoneId ?? TimeZone.current.identifier
-        if shouldReverseGeocode(location) {
-            isGeocodingInFlight = true; defer { isGeocodingInFlight = false }
-            if let pm = (try? await geocoder.reverseGeocodeLocation(location))?.first {
-                city = pm.locality ?? pm.administrativeArea ?? ""; sub = pm.subLocality ?? ""; place = pm.name ?? pm.thoroughfare ?? ""
-                var dedup: [String] = []
-                for p in [pm.administrativeArea, pm.locality, pm.subLocality, pm.thoroughfare, pm.subThoroughfare].compactMap({ $0?.trimmingCharacters(in: .whitespacesAndNewlines) }) where !p.isEmpty && !dedup.contains(p) { dedup.append(p) }
-                addr = dedup.joined(separator: " ")
-                if let tz = pm.timeZone { tzId = tz.identifier }
-                lastGeocodedLocation = location; lastGeocodedAt = Date()
-            }
-        }
-        let point = LunaLocationPoint(
-            timestamp: location.timestamp, latitude: location.coordinate.latitude, longitude: location.coordinate.longitude,
-            city: city, subLocality: sub, placeName: place,
-            formattedAddress: addr.isEmpty ? String(format: "%.4f, %.4f", location.coordinate.latitude, location.coordinate.longitude) : addr, timeZoneId: tzId
-        )
-        if !point.shortDisplay.isEmpty { LunaLocationTrackStore.shared.attachPlaceName(point.shortDisplay, near: location) }
-        snapshot.currentLocation = point
-        if !city.isEmpty {
-            let h = snapshot.homeCity.replacingOccurrences(of: "市", with: ""), c = city.replacingOccurrences(of: "市", with: "")
-            snapshot.isAwayFromHome = !h.isEmpty && !c.isEmpty && h != c
-        }
-        let todayKey = Self.dayKey(for: Date())
-        if snapshot.dayKey != todayKey { snapshot.dayKey = todayKey; snapshot.todayFootprints = [] }
-        if snapshot.todayFootprints.last.map({ location.distance(from: CLLocation(latitude: $0.latitude, longitude: $0.longitude)) > 120 || $0.shortDisplay != point.shortDisplay }) ?? true {
-            snapshot.todayFootprints.append(point)
-            if snapshot.todayFootprints.count > 60 { snapshot.todayFootprints = Array(snapshot.todayFootprints.suffix(60)) }
-        }
-        let now = Date(); snapshot.locationUpdatedAt = now; snapshot.updatedAt = now; persistSnapshot()
-    }
 }
