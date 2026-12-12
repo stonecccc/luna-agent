@@ -17,7 +17,11 @@
 
         private var todayTokensText: String {
             guard let u = usageStore.usage else { return "—" }
-            return LunaUsageFormat.tokens(u.summary.today.totalTokens)
+            let net = LunaUsageFormat.tokens(u.summary.today.resolvedNetTotalTokens)
+            if let rate = u.summary.today.cacheHitRate {
+                return "\(net) · 缓存 \(LunaUsageFormat.percent(rate))"
+            }
+            return net
         }
 
         private var officialQuotaInfo: (text: String, fraction: Double?) {
@@ -25,6 +29,9 @@
                   usageStore.usage?.primaryModel?.isOfficial == true,
                   scheme.supported
             else {
+                if usageStore.usage?.shouldHideEstimatedCost == true {
+                    return ("订阅制", nil)
+                }
                 if let cost = usageStore.usage?.summary.today.costUsd {
                     return (LunaUsageFormat.usd(cost), nil)
                 }

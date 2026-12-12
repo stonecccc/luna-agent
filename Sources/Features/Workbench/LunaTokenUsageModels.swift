@@ -6,26 +6,36 @@ import SwiftUI
 
 struct LunaUsageResponse: Codable, Sendable, Equatable {
     let ok: Bool
+    let nodeId: String?
+    let nodeName: String?
     let generatedAt: String
+    let scopeNote: String?
+    let isCompanionSource: Bool
     let primaryModel: LunaUsagePrimaryModel?
     let summary: LunaUsageSummary
     let byBot: [LunaUsageBotItem]
     let byModel: [LunaUsageModelItem]
 
-    enum CodingKeys: String, CodingKey { case ok, generatedAt, primaryModel, summary, byBot, byModel }
+    enum CodingKeys: String, CodingKey { case ok, nodeId, nodeName, generatedAt, scopeNote, isCompanionSource, primaryModel, summary, byBot, byModel }
 
     init(
-        ok: Bool = true, generatedAt: String = "", primaryModel: LunaUsagePrimaryModel? = nil,
+        ok: Bool = true, nodeId: String? = nil, nodeName: String? = nil, generatedAt: String = "",
+        scopeNote: String? = nil, isCompanionSource: Bool = true, primaryModel: LunaUsagePrimaryModel? = nil,
         summary: LunaUsageSummary = .empty, byBot: [LunaUsageBotItem] = [], byModel: [LunaUsageModelItem] = []
     ) {
-        self.ok = ok; self.generatedAt = generatedAt; self.primaryModel = primaryModel
+        self.ok = ok; self.nodeId = nodeId; self.nodeName = nodeName; self.generatedAt = generatedAt
+        self.scopeNote = scopeNote; self.isCompanionSource = isCompanionSource; self.primaryModel = primaryModel
         self.summary = summary; self.byBot = byBot; self.byModel = byModel
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         ok = (try? c.decode(Bool.self, forKey: .ok)) ?? true
+        nodeId = try? c.decodeIfPresent(String.self, forKey: .nodeId)
+        nodeName = try? c.decodeIfPresent(String.self, forKey: .nodeName)
         generatedAt = (try? c.decode(String.self, forKey: .generatedAt)) ?? ""
+        scopeNote = try? c.decodeIfPresent(String.self, forKey: .scopeNote)
+        isCompanionSource = (try? c.decodeIfPresent(Bool.self, forKey: .isCompanionSource)) ?? true
         primaryModel = try? c.decode(LunaUsagePrimaryModel.self, forKey: .primaryModel)
         summary = (try? c.decode(LunaUsageSummary.self, forKey: .summary)) ?? .empty
         byBot = (try? c.decode([LunaUsageBotItem].self, forKey: .byBot)) ?? []
@@ -178,18 +188,24 @@ struct LunaUsagePeriodStats: Codable, Sendable, Equatable {
     let turns: Int
     let inputTokens, outputTokens, cachedInputTokens, totalTokens: Int64
     let costUsd: Double
+    let netInputTokens: Int64?
+    let netTotalTokens: Int64?
 
     static let empty = LunaUsagePeriodStats(turns: 0, inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, totalTokens: 0, costUsd: 0)
-    enum CodingKeys: String, CodingKey { case turns, inputTokens, outputTokens, cachedInputTokens, totalTokens, costUsd }
+    enum CodingKeys: String, CodingKey { case turns, inputTokens, outputTokens, cachedInputTokens, totalTokens, costUsd, netInputTokens, netTotalTokens }
 
     var cacheHitRate: Double? {
         guard inputTokens > 0, cachedInputTokens > 0 else { return nil }
         return min(100, (Double(cachedInputTokens) / Double(inputTokens)) * 100)
     }
 
-    init(turns: Int, inputTokens: Int64, outputTokens: Int64, cachedInputTokens: Int64, totalTokens: Int64, costUsd: Double) {
+    init(
+        turns: Int, inputTokens: Int64, outputTokens: Int64, cachedInputTokens: Int64, totalTokens: Int64, costUsd: Double,
+        netInputTokens: Int64? = nil, netTotalTokens: Int64? = nil
+    ) {
         self.turns = turns; self.inputTokens = inputTokens; self.outputTokens = outputTokens
         self.cachedInputTokens = cachedInputTokens; self.totalTokens = totalTokens; self.costUsd = costUsd
+        self.netInputTokens = netInputTokens; self.netTotalTokens = netTotalTokens
     }
 
     init(from decoder: Decoder) throws {
@@ -200,6 +216,8 @@ struct LunaUsagePeriodStats: Codable, Sendable, Equatable {
         cachedInputTokens = (try? c.decode(Int64.self, forKey: .cachedInputTokens)) ?? 0
         totalTokens = (try? c.decode(Int64.self, forKey: .totalTokens)) ?? (inputTokens + outputTokens)
         costUsd = (try? c.decode(Double.self, forKey: .costUsd)) ?? 0
+        netInputTokens = try? c.decodeIfPresent(Int64.self, forKey: .netInputTokens)
+        netTotalTokens = try? c.decodeIfPresent(Int64.self, forKey: .netTotalTokens)
     }
 }
 
@@ -223,11 +241,14 @@ struct LunaUsageSummary: Codable, Sendable, Equatable {
 struct LunaUsageBotItem: Codable, Sendable, Equatable, Identifiable {
     let botId, botName: String
     let todayTokens, weekTokens: Int64
+    let todayNetTokens, weekNetTokens: Int64?
     let todayTurns: Int
     let costUsdToday: Double
     let nodeId: String?
     let nodeName: String?
 
+    var resolvedTodayTokens: Int64 { todayNetTokens ?? todayTokens }
+    var resolvedWeekTokens: Int64 { weekNetTokens ?? weekTokens }
     var id: String {
         let base = botId.isEmpty ? botName : botId
         if let nid = nodeId, !nid.isEmpty { return "\(nid)::\(base)" }
@@ -241,15 +262,16 @@ struct LunaUsageBotItem: Codable, Sendable, Equatable, Identifiable {
         }
         return core
     }
-    enum CodingKeys: String, CodingKey { case botId, botName, todayTokens, todayTurns, weekTokens, costUsdToday, nodeId, nodeName }
+    enum CodingKeys: String, CodingKey { case botId, botName, todayTokens, todayNetTokens, todayTurns, weekTokens, weekNetTokens, costUsdToday, nodeId, nodeName }
 
     init(
         botId: String, botName: String, todayTokens: Int64, weekTokens: Int64,
-        todayTurns: Int, costUsdToday: Double, nodeId: String? = nil, nodeName: String? = nil
+        todayTurns: Int, costUsdToday: Double, nodeId: String? = nil, nodeName: String? = nil,
+        todayNetTokens: Int64? = nil, weekNetTokens: Int64? = nil
     ) {
         self.botId = botId; self.botName = botName; self.todayTokens = todayTokens
         self.weekTokens = weekTokens; self.todayTurns = todayTurns; self.costUsdToday = costUsdToday
-        self.nodeId = nodeId; self.nodeName = nodeName
+        self.nodeId = nodeId; self.nodeName = nodeName; self.todayNetTokens = todayNetTokens; self.weekNetTokens = weekNetTokens
     }
 
     init(from decoder: Decoder) throws {
@@ -257,8 +279,10 @@ struct LunaUsageBotItem: Codable, Sendable, Equatable, Identifiable {
         botId = (try? c.decode(String.self, forKey: .botId)) ?? ""
         botName = (try? c.decode(String.self, forKey: .botName)) ?? ""
         todayTokens = (try? c.decode(Int64.self, forKey: .todayTokens)) ?? 0
+        todayNetTokens = try? c.decodeIfPresent(Int64.self, forKey: .todayNetTokens)
         todayTurns = (try? c.decode(Int.self, forKey: .todayTurns)) ?? 0
         weekTokens = (try? c.decode(Int64.self, forKey: .weekTokens)) ?? 0
+        weekNetTokens = try? c.decodeIfPresent(Int64.self, forKey: .weekNetTokens)
         costUsdToday = (try? c.decode(Double.self, forKey: .costUsdToday)) ?? 0
         nodeId = try? c.decodeIfPresent(String.self, forKey: .nodeId)
         nodeName = try? c.decodeIfPresent(String.self, forKey: .nodeName)
@@ -268,13 +292,17 @@ struct LunaUsageBotItem: Codable, Sendable, Equatable, Identifiable {
 struct LunaUsageModelItem: Codable, Sendable, Equatable, Identifiable {
     let model: String
     let todayTokens, weekTokens: Int64
+    let todayNetTokens, weekNetTokens: Int64?
     let todayTurns: Int
 
+    var resolvedTodayTokens: Int64 { todayNetTokens ?? todayTokens }
+    var resolvedWeekTokens: Int64 { weekNetTokens ?? weekTokens }
     var id: String { model.isEmpty ? "unknown-model" : model }
-    enum CodingKeys: String, CodingKey { case model, todayTokens, weekTokens, todayTurns }
+    enum CodingKeys: String, CodingKey { case model, todayTokens, weekTokens, todayNetTokens, weekNetTokens, todayTurns }
 
-    init(model: String, todayTokens: Int64, weekTokens: Int64, todayTurns: Int) {
+    init(model: String, todayTokens: Int64, weekTokens: Int64, todayTurns: Int, todayNetTokens: Int64? = nil, weekNetTokens: Int64? = nil) {
         self.model = model; self.todayTokens = todayTokens; self.weekTokens = weekTokens; self.todayTurns = todayTurns
+        self.todayNetTokens = todayNetTokens; self.weekNetTokens = weekNetTokens
     }
 
     init(from decoder: Decoder) throws {
@@ -282,6 +310,8 @@ struct LunaUsageModelItem: Codable, Sendable, Equatable, Identifiable {
         model = (try? c.decode(String.self, forKey: .model)) ?? ""
         todayTokens = (try? c.decode(Int64.self, forKey: .todayTokens)) ?? 0
         weekTokens = (try? c.decode(Int64.self, forKey: .weekTokens)) ?? 0
+        todayNetTokens = try? c.decodeIfPresent(Int64.self, forKey: .todayNetTokens)
+        weekNetTokens = try? c.decodeIfPresent(Int64.self, forKey: .weekNetTokens)
         todayTurns = (try? c.decode(Int.self, forKey: .todayTurns)) ?? 0
     }
 }
@@ -312,7 +342,9 @@ enum LunaMeshUsageAggregator {
             outputTokens: lhs.outputTokens + rhs.outputTokens,
             cachedInputTokens: lhs.cachedInputTokens + rhs.cachedInputTokens,
             totalTokens: lhs.totalTokens + rhs.totalTokens,
-            costUsd: lhs.costUsd + rhs.costUsd
+            costUsd: lhs.costUsd + rhs.costUsd,
+            netInputTokens: lhs.resolvedNetInputTokens + rhs.resolvedNetInputTokens,
+            netTotalTokens: lhs.resolvedNetTotalTokens + rhs.resolvedNetTotalTokens
         )
     }
 
@@ -330,10 +362,11 @@ enum LunaMeshUsageAggregator {
         var last7 = LunaUsagePeriodStats.empty
         var month = LunaUsagePeriodStats.empty
         var mergedBots: [LunaUsageBotItem] = []
-        var modelBuckets: [String: (today: Int64, week: Int64, turns: Int)] = [:]
+        var modelBuckets: [String: (today: Int64, week: Int64, todayNet: Int64, weekNet: Int64, turns: Int)] = [:]
         var officialByKey: [String: (fetchedAt: Date, model: LunaUsagePrimaryModel)] = [:]
         var fallbackPrimary: LunaUsagePrimaryModel? = nil
         var newestGeneratedAt = ""
+        var newestScopeNote: String? = nil
         var newestFetchedAt = Date.distantPast
 
         for snap in nodeSnapshots {
@@ -345,26 +378,26 @@ enum LunaMeshUsageAggregator {
             if snap.fetchedAt >= newestFetchedAt {
                 newestFetchedAt = snap.fetchedAt
                 if !r.generatedAt.isEmpty { newestGeneratedAt = r.generatedAt }
+                if let note = r.scopeNote, !note.isEmpty { newestScopeNote = note }
             }
 
             for b in r.byBot {
                 mergedBots.append(LunaUsageBotItem(
-                    botId: b.botId,
-                    botName: b.botName,
-                    todayTokens: b.todayTokens,
-                    weekTokens: b.weekTokens,
-                    todayTurns: b.todayTurns,
-                    costUsdToday: b.costUsdToday,
-                    nodeId: snap.nodeId,
-                    nodeName: showNodeSuffix ? snap.nodeName : nil
+                    botId: b.botId, botName: b.botName, todayTokens: b.todayTokens, weekTokens: b.weekTokens,
+                    todayTurns: b.todayTurns, costUsdToday: b.costUsdToday, nodeId: snap.nodeId,
+                    nodeName: showNodeSuffix ? snap.nodeName : nil, todayNetTokens: b.todayNetTokens, weekNetTokens: b.weekNetTokens
                 ))
             }
 
             for m in r.byModel {
                 let key = m.model.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !key.isEmpty else { continue }
-                let prev = modelBuckets[key] ?? (0, 0, 0)
-                modelBuckets[key] = (prev.today + m.todayTokens, prev.week + m.weekTokens, prev.turns + m.todayTurns)
+                let prev = modelBuckets[key] ?? (0, 0, 0, 0, 0)
+                modelBuckets[key] = (
+                    prev.today + m.todayTokens, prev.week + m.weekTokens,
+                    prev.todayNet + m.resolvedTodayTokens, prev.weekNet + m.resolvedWeekTokens,
+                    prev.turns + m.todayTurns
+                )
             }
 
             if let primary = r.primaryModel {
@@ -384,7 +417,7 @@ enum LunaMeshUsageAggregator {
         }
 
         let mergedModels = modelBuckets.map { key, val in
-            LunaUsageModelItem(model: key, todayTokens: val.today, weekTokens: val.week, todayTurns: val.turns)
+            LunaUsageModelItem(model: key, todayTokens: val.today, weekTokens: val.week, todayTurns: val.turns, todayNetTokens: val.todayNet, weekNetTokens: val.weekNet)
         }
         let dedupOfficial = officialByKey.values
             .sorted { $0.fetchedAt > $1.fetchedAt }
@@ -394,6 +427,7 @@ enum LunaMeshUsageAggregator {
         let combined = LunaUsageResponse(
             ok: true,
             generatedAt: newestGeneratedAt,
+            scopeNote: newestScopeNote,
             primaryModel: primarySelected,
             summary: LunaUsageSummary(today: today, last7Days: last7, month: month),
             byBot: mergedBots,
@@ -497,47 +531,52 @@ final class LunaTokenUsageStore {
             self.isLoading = true
             defer { self.isLoading = false; self.inFlightTask = nil }
 
-            let todayKey = LunaFormatters.ymd.string(from: Date())
-            var freshSnapshots: [LunaNodeUsageSnapshot] = []
+            let todayKey = LunaTokenUsageStabilityGuard.beijingDayKey()
+            self.dailyCacheByNodeId = Self.sanitizeDailyCache(self.dailyCacheByNodeId, todayKey: todayKey)
+            var snapshotsByNodeId: [String: LunaNodeUsageSnapshot] = [:]
+            var canonicalOrder: [String] = []
             var anySuccess = false
+            let cacheSnapshot = self.dailyCacheByNodeId
 
             await withTaskGroup(of: (NodeFetchTarget, LunaUsageResponse?).self) { group in
                 for target in targets {
+                    let hasCompanion = cacheSnapshot[target.nodeId].map { $0.dayKey == todayKey && $0.response.isCompanionSource } ?? false
                     group.addTask {
-                        let res = await Self.fetchSingleNodeUsage(target: target, force: force)
+                        let res = await Self.fetchSingleNodeUsage(target: target, force: force, hasTodayCompanionSnapshot: hasCompanion)
                         return (target, res)
                     }
                 }
                 for await (target, resp) in group {
                     if let resp {
                         anySuccess = true
-                        let snap = LunaNodeUsageSnapshot(
-                            nodeId: target.nodeId,
-                            nodeName: target.nodeName,
-                            dayKey: todayKey,
-                            fetchedAt: Date(),
-                            isOfflineSnapshot: false,
-                            response: resp
-                        )
-                        freshSnapshots.append(snap)
-                        self.dailyCacheByNodeId[target.nodeId] = snap
-                    } else if let cached = self.dailyCacheByNodeId[target.nodeId], cached.dayKey == todayKey {
-                        // 休眠主机保底：并入今日最近快照并标灰点
-                        freshSnapshots.append(LunaNodeUsageSnapshot(
-                            nodeId: cached.nodeId,
-                            nodeName: target.nodeName,
-                            dayKey: cached.dayKey,
-                            fetchedAt: cached.fetchedAt,
-                            isOfflineSnapshot: true,
-                            response: cached.response
-                        ))
+                        let canonicalId = LunaTokenUsageStabilityGuard.resolveCanonicalNodeId(responseNodeId: resp.nodeId, targetNodeId: target.nodeId, baseURL: target.baseURL)
+                        let resolvedName = (resp.nodeName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? (resp.nodeName ?? target.nodeName) : target.nodeName
+                        let prev = snapshotsByNodeId[canonicalId] ?? self.dailyCacheByNodeId[canonicalId] ?? (target.nodeId != canonicalId ? self.dailyCacheByNodeId[target.nodeId] : nil)
+                        let guardedResp: LunaUsageResponse
+                        if let prev, prev.dayKey == todayKey {
+                            guardedResp = resp.sameDayGuarded(with: prev.response)
+                        } else {
+                            guardedResp = resp
+                        }
+                        let snap = LunaNodeUsageSnapshot(nodeId: canonicalId, nodeName: resolvedName, dayKey: todayKey, fetchedAt: Date(), isOfflineSnapshot: false, response: guardedResp)
+                        snapshotsByNodeId[canonicalId] = snap
+                        if !canonicalOrder.contains(canonicalId) { canonicalOrder.append(canonicalId) }
+                        if target.nodeId != canonicalId { self.dailyCacheByNodeId.removeValue(forKey: target.nodeId) }
+                        self.dailyCacheByNodeId[canonicalId] = snap
+                    } else if let cached = self.dailyCacheByNodeId[target.nodeId], cached.dayKey == todayKey, snapshotsByNodeId[cached.nodeId] == nil {
+                        snapshotsByNodeId[cached.nodeId] = LunaNodeUsageSnapshot(nodeId: cached.nodeId, nodeName: cached.nodeName.isEmpty ? target.nodeName : cached.nodeName, dayKey: cached.dayKey, fetchedAt: cached.fetchedAt, isOfflineSnapshot: true, response: cached.response)
+                        if !canonicalOrder.contains(cached.nodeId) { canonicalOrder.append(cached.nodeId) }
                     }
                 }
             }
+            for (cid, cached) in self.dailyCacheByNodeId where cached.dayKey == todayKey && snapshotsByNodeId[cid] == nil {
+                snapshotsByNodeId[cid] = LunaNodeUsageSnapshot(nodeId: cid, nodeName: cached.nodeName, dayKey: cached.dayKey, fetchedAt: cached.fetchedAt, isOfflineSnapshot: true, response: cached.response)
+                canonicalOrder.append(cid)
+            }
 
-            if !freshSnapshots.isEmpty {
-                let orderIndex = Dictionary(uniqueKeysWithValues: targets.enumerated().map { ($0.element.nodeId, $0.offset) })
-                let sorted = freshSnapshots.sorted { (orderIndex[$0.nodeId] ?? 999) < (orderIndex[$1.nodeId] ?? 999) }
+            if !snapshotsByNodeId.isEmpty {
+                let orderIndex = Dictionary(uniqueKeysWithValues: canonicalOrder.enumerated().map { ($0.element, $0.offset) })
+                let sorted = snapshotsByNodeId.values.sorted { (orderIndex[$0.nodeId] ?? 999) < (orderIndex[$1.nodeId] ?? 999) }
                 let agg = LunaMeshUsageAggregator.aggregate(nodeSnapshots: sorted)
                 self.nodeSnapshots = sorted
                 self.usage = agg.combined
@@ -566,7 +605,11 @@ final class LunaTokenUsageStore {
         let mesh = LunaICloudMeshCoordinator.shared
         let activeURL = maus.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let activeToken = maus.resolvedToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        let activeId = mesh.activeNodeId ?? "active-host"
+        let activeId = LunaTokenUsageStabilityGuard.resolveCanonicalNodeId(
+            responseNodeId: nil,
+            targetNodeId: mesh.activeNodeId ?? "",
+            baseURL: activeURL
+        )
 
         var targets: [NodeFetchTarget] = []
         var seenIds: Set<String> = []
@@ -601,110 +644,42 @@ final class LunaTokenUsageStore {
         return targets
     }
 
-    /// 先查伴侣网关 /api/system/luna-usage；若 404/失败则自动降级 OpenMausBot 原生 /api/usage + /api/plan-usage
-    private static func fetchSingleNodeUsage(target: NodeFetchTarget, force: Bool) async -> LunaUsageResponse? {
-        let timeout: TimeInterval = target.isActiveNode ? 8 : 4
+    private static func fetchSingleNodeUsage(target: NodeFetchTarget, force: Bool, hasTodayCompanionSnapshot: Bool) async -> LunaUsageResponse? {
+        let timeout = LunaTokenUsageStabilityGuard.nodeFetchTimeout
         if let companion: LunaUsageResponse = try? await APIClient.shared.getDecoded(
-            LunaUsageResponse.self,
-            baseURL: target.baseURL,
-            token: target.token,
+            LunaUsageResponse.self, baseURL: target.baseURL, token: target.token,
             path: force ? "/api/system/luna-usage?refresh=1" : "/api/system/luna-usage",
-            timeout: timeout,
-            coalesce: !force
+            timeout: timeout, coalesce: !force
         ) {
             return companion
         }
-        // 自动降级：OpenMausBot 原生 /api/usage（支持纯原版核心节点与开源用户）
+        guard LunaTokenUsageStabilityGuard.shouldFallbackToNativeUsage(hasTodayCompanionSnapshot: hasTodayCompanionSnapshot) else { return nil }
         return await fetchNativeOpenMausBotUsage(baseURL: target.baseURL, token: target.token, timeout: timeout)
     }
 
-    private struct NativeUsageBucket: Decodable {
-        let key: String?
-        let name: String?
+    struct NativeUsageBucket: Decodable {
+        let key, name: String?
         let turns: Int?
-        let inputTokens: Int64?
-        let outputTokens: Int64?
-        let cachedInputTokens: Int64?
-        let totalTokens: Int64?
+        let inputTokens, outputTokens, cachedInputTokens, totalTokens: Int64?
         let costUsd: Double?
     }
 
-    private struct NativeUsagePayload: Decodable {
+    struct NativeUsagePayload: Decodable {
         let totals: NativeUsageBucket?
-        let items: [NativeUsageBucket]?
-        let buckets: [NativeUsageBucket]?
+        let items, buckets: [NativeUsageBucket]?
     }
 
     private static func fetchNativeOpenMausBotUsage(baseURL: String, token: String, timeout: TimeInterval) async -> LunaUsageResponse? {
-        let cal = Calendar.current
-        let now = Date()
-        let todayKey = LunaFormatters.ymd.string(from: now)
-        let last7Key = LunaFormatters.ymd.string(from: cal.date(byAdding: .day, value: -6, to: now) ?? now)
-        let monthStart = cal.date(from: cal.dateComponents([.year, .month], from: now)) ?? now
-        let monthKey = LunaFormatters.ymd.string(from: monthStart)
-
-        async let todayResp: NativeUsagePayload? = try? APIClient.shared.getDecoded(
-            NativeUsagePayload.self, baseURL: baseURL, token: token,
-            path: "/api/usage?from=\(todayKey)&to=\(todayKey)&groupBy=bot", timeout: timeout, coalesce: true
-        )
-        async let weekResp: NativeUsagePayload? = try? APIClient.shared.getDecoded(
-            NativeUsagePayload.self, baseURL: baseURL, token: token,
-            path: "/api/usage?from=\(last7Key)&to=\(todayKey)&groupBy=bot", timeout: timeout, coalesce: true
-        )
-        async let monthResp: NativeUsagePayload? = try? APIClient.shared.getDecoded(
-            NativeUsagePayload.self, baseURL: baseURL, token: token,
-            path: "/api/usage?from=\(monthKey)&to=\(todayKey)&groupBy=model", timeout: timeout, coalesce: true
-        )
-
-        let (t, w, m) = await (todayResp, weekResp, monthResp)
-        guard t != nil || w != nil || m != nil else { return nil }
-
-        func toStats(_ b: NativeUsageBucket?) -> LunaUsagePeriodStats {
-            guard let b else { return .empty }
-            let inp = b.inputTokens ?? 0
-            let out = b.outputTokens ?? 0
-            return LunaUsagePeriodStats(
-                turns: b.turns ?? 0,
-                inputTokens: inp,
-                outputTokens: out,
-                cachedInputTokens: b.cachedInputTokens ?? 0,
-                totalTokens: b.totalTokens ?? (inp + out),
-                costUsd: b.costUsd ?? 0
-            )
-        }
-
-        let todayBots = (t?.items ?? t?.buckets ?? [])
-        let weekBotsMap = Dictionary(uniqueKeysWithValues: (w?.items ?? w?.buckets ?? []).compactMap { b -> (String, Int64)? in
-            let k = b.key ?? b.name ?? ""
-            guard !k.isEmpty else { return nil }
-            return (k, b.totalTokens ?? ((b.inputTokens ?? 0) + (b.outputTokens ?? 0)))
-        })
-        let byBot: [LunaUsageBotItem] = todayBots.map { b in
-            let bid = b.key ?? b.name ?? ""
-            let tTok = b.totalTokens ?? ((b.inputTokens ?? 0) + (b.outputTokens ?? 0))
-            return LunaUsageBotItem(
-                botId: bid,
-                botName: b.name ?? bid,
-                todayTokens: tTok,
-                weekTokens: max(tTok, weekBotsMap[bid] ?? 0),
-                todayTurns: b.turns ?? 0,
-                costUsdToday: b.costUsd ?? 0
-            )
-        }
-        let byModel: [LunaUsageModelItem] = (m?.items ?? m?.buckets ?? []).map { b in
-            let mName = b.name ?? b.key ?? ""
-            let tok = b.totalTokens ?? ((b.inputTokens ?? 0) + (b.outputTokens ?? 0))
-            return LunaUsageModelItem(model: mName, todayTokens: tok, weekTokens: tok, todayTurns: b.turns ?? 0)
-        }
-        let iso = ISO8601DateFormatter().string(from: now)
-        return LunaUsageResponse(
-            ok: true,
-            generatedAt: iso,
-            primaryModel: nil,
-            summary: LunaUsageSummary(today: toStats(t?.totals), last7Days: toStats(w?.totals), month: toStats(m?.totals)),
-            byBot: byBot,
-            byModel: byModel
-        )
+        let cal = Calendar.current, now = Date()
+        let todayKey = LunaTokenUsageStabilityGuard.beijingDayKey(for: now)
+        let last7Key = LunaTokenUsageStabilityGuard.beijingDayKey(for: cal.date(byAdding: .day, value: -6, to: now) ?? now)
+        let monthKey = LunaTokenUsageStabilityGuard.beijingDayKey(for: cal.date(from: cal.dateComponents([.year, .month], from: now)) ?? now)
+        async let t: NativeUsagePayload? = try? APIClient.shared.getDecoded(NativeUsagePayload.self, baseURL: baseURL, token: token, path: "/api/usage?from=\(todayKey)&to=\(todayKey)&groupBy=bot", timeout: timeout, coalesce: true)
+        async let w: NativeUsagePayload? = try? APIClient.shared.getDecoded(NativeUsagePayload.self, baseURL: baseURL, token: token, path: "/api/usage?from=\(last7Key)&to=\(todayKey)&groupBy=bot", timeout: timeout, coalesce: true)
+        async let tm: NativeUsagePayload? = try? APIClient.shared.getDecoded(NativeUsagePayload.self, baseURL: baseURL, token: token, path: "/api/usage?from=\(todayKey)&to=\(todayKey)&groupBy=model", timeout: timeout, coalesce: true)
+        async let wm: NativeUsagePayload? = try? APIClient.shared.getDecoded(NativeUsagePayload.self, baseURL: baseURL, token: token, path: "/api/usage?from=\(last7Key)&to=\(todayKey)&groupBy=model", timeout: timeout, coalesce: true)
+        async let m: NativeUsagePayload? = try? APIClient.shared.getDecoded(NativeUsagePayload.self, baseURL: baseURL, token: token, path: "/api/usage?from=\(monthKey)&to=\(todayKey)&groupBy=model", timeout: timeout, coalesce: true)
+        return await buildNativeUsageResponse(today: t, week: w, todayModel: tm, weekModel: wm, month: m, now: now)
     }
 
     private func loadDailyCache() {
@@ -712,13 +687,13 @@ final class LunaTokenUsageStore {
               let saved = try? LunaJSON.decoder.decode([String: LunaNodeUsageSnapshot].self, from: data) else {
             return
         }
-        let todayKey = LunaFormatters.ymd.string(from: Date())
-        dailyCacheByNodeId = saved.filter { $0.value.dayKey == todayKey }
+        dailyCacheByNodeId = Self.sanitizeDailyCache(saved, todayKey: LunaTokenUsageStabilityGuard.beijingDayKey())
     }
 
     private func saveDailyCache() {
-        let todayKey = LunaFormatters.ymd.string(from: Date())
-        let filtered = dailyCacheByNodeId.filter { $0.value.dayKey == todayKey }
+        let todayKey = LunaTokenUsageStabilityGuard.beijingDayKey()
+        let filtered = Self.sanitizeDailyCache(dailyCacheByNodeId, todayKey: todayKey)
+        dailyCacheByNodeId = filtered
         if let data = try? LunaJSON.encoder.encode(filtered) {
             try? data.write(to: cacheFileURL, options: .atomic)
         }
