@@ -1499,12 +1499,10 @@
 				F51000000000000000000001 /* Sources */,
 				F30000000000000000000001 /* Frameworks */,
 				F52000000000000000000001 /* Resources */,
-				C97000000000000000000001 /* Embed Watch Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
-				C98000000000000000000001 /* PBXTargetDependency */,
 			);
 			name = PiLinkWatch;
 			packageProductDependencies = (
