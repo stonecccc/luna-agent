@@ -23,7 +23,9 @@
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>NSHealthShareUsageDescription</key>
-	<string>用于读取手表记录的心率变异性（HRV），并转换成温和直觉的「此刻心情」展示在手表与表盘上。</string>
+	<string>用于读取手表记录的心率变异性（HRV），并转换成温和直觉的「此刻心情」展示在手表上。</string>
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>用于同步与记录你的情绪健康状态，开启后可随时在系统设置中关闭。</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>用于在手表上稳定分段录音，并自动传回手机整理成语音日记。</string>
 	<key>UIBackgroundModes</key>
