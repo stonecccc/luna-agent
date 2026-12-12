@@ -24,7 +24,7 @@ final class WatchAudioStreamEngine: @unchecked Sendable {
     private let storageDirectory: URL
 
     private var engine: AVAudioEngine?
-    private var currentFile: AVAudioFile?
+    private var currentWriter: WatchAudioResamplingWriter?
     private var currentSegmentId: String?
     private var currentFileURL: URL?
     private var currentStartedAt: Date?
@@ -186,36 +186,33 @@ final class WatchAudioStreamEngine: @unchecked Sendable {
         let now = Date()
         let segId = "wd-\(Int(now.timeIntervalSince1970))-\(UUID().uuidString.prefix(6).lowercased())"
         let fileURL = storageDirectory.appendingPathComponent("\(segId).m4a")
-        let settings: [String: Any] = [
-            AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
-            AVSampleRateKey: 16000,
-            AVNumberOfChannelsKey: 1,
-            AVEncoderBitRateKey: 24000,
-            AVEncoderAudioQualityKey: AVAudioQuality.medium.rawValue,
-        ]
-        let file = try AVAudioFile(
-            forWriting: fileURL,
-            settings: settings,
-            commonFormat: inputFormat.commonFormat,
-            interleaved: inputFormat.isInterleaved
+        let writer = try WatchAudioResamplingWriter(
+            outputURL: fileURL,
+            inputFormat: inputFormat,
+            targetSampleRate: 16000,
+            bitRate: 24000
         )
-        currentFile = file
+        currentWriter = writer
         currentSegmentId = segId
         currentFileURL = fileURL
         currentStartedAt = now
     }
 
     private func writeBufferLocked(_ buffer: AVAudioPCMBuffer) {
-        guard let currentFile else { return }
+        guard let writer = currentWriter else { return }
         do {
-            try currentFile.write(from: buffer)
+            try writer.write(buffer: buffer)
         } catch {
-            // 单帧写入异常时尝试立即封存已有内容，防止整个录音丢弃
             let sealed = sealCurrentFileLocked(hasVoiceContent: bufferState.hasDetectedSpeechInSegment)
             if let sealed {
                 onSegmentSealed?(sealed)
             }
-            _ = try? openNextFileLocked(inputFormat: buffer.format)
+            do {
+                try openNextFileLocked(inputFormat: buffer.format)
+            } catch {
+                _ = stopStreamingLocked(sealCurrentChunk: false)
+                onUnexpectedStop?("录音写入通道异常")
+            }
         }
     }
 
@@ -223,7 +220,8 @@ final class WatchAudioStreamEngine: @unchecked Sendable {
         let segId = currentSegmentId
         let fileURL = currentFileURL
         let startedAt = currentStartedAt ?? Date()
-        currentFile = nil
+        currentWriter?.finish()
+        currentWriter = nil
         currentSegmentId = nil
         currentFileURL = nil
         currentStartedAt = nil
@@ -249,7 +247,8 @@ final class WatchAudioStreamEngine: @unchecked Sendable {
 
     private func discardCurrentFileLocked() {
         let url = currentFileURL
-        currentFile = nil
+        currentWriter?.finish()
+        currentWriter = nil
         currentSegmentId = nil
         currentFileURL = nil
         currentStartedAt = nil
@@ -269,15 +268,11 @@ final class WatchAudioStreamEngine: @unchecked Sendable {
         ) { [weak self] _ in
             self?.ioQueue.async { [weak self] in
                 guard let self, isRunning else { return }
-                let hasVoice = bufferState.hasDetectedSpeechInSegment || totalSessionElapsed >= 1.5
-                let sealed = sealCurrentFileLocked(hasVoiceContent: hasVoice)
+                let sealed = stopStreamingLocked(sealCurrentChunk: true)
                 if let sealed {
                     onSegmentSealed?(sealed)
                 }
-                if let eng = engine, !eng.isRunning {
-                    isRunning = false
-                    onUnexpectedStop?("音频通道已切换")
-                }
+                onUnexpectedStop?("音频通道已切换")
             }
         }
     }

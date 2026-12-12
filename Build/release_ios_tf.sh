@@ -95,6 +95,15 @@ if ! echo "$WATCH_ENTITLEMENTS_OUT" | grep -q "com.apple.developer.healthkit"; t
   echo "ERROR: Exported Watch app is missing com.apple.developer.healthkit entitlement! Aborting upload." >&2
   exit 1
 fi
+if ! echo "$WATCH_ENTITLEMENTS_OUT" | grep -q "group.ai.llmrelay.pilink.watch"; then
+  echo "ERROR: Exported Watch app is missing group.ai.llmrelay.pilink.watch App Group entitlement! Aborting upload." >&2
+  exit 1
+fi
+WATCH_WIDGET_ENTITLEMENTS_OUT="$(codesign -d --entitlements - --xml "$TMP_VERIFY/Payload/Luna Agent.app/Watch/LunaWatch.app/PlugIns/LunaWatchWidget.appex" 2>&1)"
+if ! echo "$WATCH_WIDGET_ENTITLEMENTS_OUT" | grep -q "group.ai.llmrelay.pilink.watch"; then
+  echo "ERROR: Exported Watch Widget is missing group.ai.llmrelay.pilink.watch App Group entitlement! Aborting upload." >&2
+  exit 1
+fi
 if unzip -l "$IPA_PATH" | grep -q "lifeos-workbench.json"; then
   echo "ERROR: Exported IPA contains private lifeos-workbench.json! Aborting upload." >&2
   exit 1

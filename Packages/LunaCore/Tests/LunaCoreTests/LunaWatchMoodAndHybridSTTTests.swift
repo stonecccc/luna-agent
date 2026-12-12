@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Testing
 @testable import LunaCore
@@ -69,6 +70,52 @@ struct LunaWatchMoodAndHybridSTTTests {
         let res = WatchRecordingStorageGuard.evaluate(files: files, maxBytes: 150_000_000)
         #expect(res.evictableDeliveredIds.contains("delivered-old"))
         #expect(!res.evictableDeliveredIds.contains("pending-new"))
+    }
+
+    @Test("48kHz 硬件 PCM 经重采样写入 16kHz AAC .m4a 后实际时长与输入一致（防 3 倍慢放）")
+    func resampling48kHzPCMTo16kHzM4APreservesRealDuration() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+        let outputURL = tempDir.appendingPathComponent("luna-resample-\(UUID().uuidString).m4a")
+        defer { try? FileManager.default.removeItem(at: outputURL) }
+
+        let sampleRate = 48000.0
+        guard let inputFormat = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: sampleRate,
+            channels: 1,
+            interleaved: false
+        ) else {
+            Issue.record("无法构建 48kHz 输入格式")
+            return
+        }
+
+        let writer = try WatchAudioResamplingWriter(
+            outputURL: outputURL,
+            inputFormat: inputFormat,
+            targetSampleRate: 16000
+        )
+        let chunkFrames: AVAudioFrameCount = 2400
+        let totalChunks = 60
+        for chunkIdx in 0 ..< totalChunks {
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: chunkFrames),
+                  let channel = buffer.floatChannelData?[0]
+            else {
+                Issue.record("无法分配 48kHz PCM 缓冲")
+                return
+            }
+            buffer.frameLength = chunkFrames
+            for i in 0 ..< Int(chunkFrames) {
+                let t = Double(chunkIdx * Int(chunkFrames) + i) / sampleRate
+                channel[i] = Float(0.25 * sin(2.0 * .pi * 440.0 * t))
+            }
+            try writer.write(buffer: buffer)
+        }
+        writer.finish()
+
+        let readFile = try AVAudioFile(forReading: outputURL)
+        let actualDuration = Double(readFile.length) / readFile.processingFormat.sampleRate
+        #expect(abs(readFile.fileFormat.sampleRate - 16000.0) < 1.0)
+        #expect(actualDuration >= 2.7 && actualDuration <= 3.3)
     }
 
     // MARK: - 2. HRV → 苹果风五档心情与表盘刷新预算

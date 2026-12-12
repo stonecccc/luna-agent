@@ -83,6 +83,11 @@ final class WatchMoodManager {
         isRefreshing = true
         defer { isRefreshing = false }
 
+        if !userInitiated {
+            let status = await authorizationRequestStatus(hrvType: hrvType)
+            guard status == .unnecessary else { return }
+        }
+
         let authorized = await requestReadAuthorization(hrvType: hrvType)
         guard authorized else {
             healthPermissionDenied = true
@@ -155,6 +160,14 @@ final class WatchMoodManager {
     }
 
     // MARK: - HealthKit Queries
+
+    private func authorizationRequestStatus(hrvType: HKQuantityType) async -> HKAuthorizationRequestStatus {
+        await withCheckedContinuation { continuation in
+            healthStore.getRequestStatusForAuthorization(toShare: [], read: [hrvType]) { status, _ in
+                continuation.resume(returning: status)
+            }
+        }
+    }
 
     private func requestReadAuthorization(hrvType: HKQuantityType) async -> Bool {
         await withCheckedContinuation { continuation in

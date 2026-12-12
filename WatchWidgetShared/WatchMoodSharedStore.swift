@@ -30,13 +30,14 @@ enum WatchMoodSharedStore {
     static func saveSnapshot(
         _ snapshot: WatchMoodSharedSnapshot,
         requestWidgetReload: Bool = true,
-        forceReload: Bool = false
+        forceReload: Bool = false,
+        kinds: [String] = [moodWidgetKind]
     ) {
         if let data = try? JSONEncoder().encode(snapshot) {
             defaults.set(data, forKey: snapshotKey)
         }
         guard requestWidgetReload else { return }
-        reloadWidgetsIfAllowed(force: forceReload)
+        reloadWidgetsIfAllowed(kinds: kinds, force: forceReload)
     }
 
     static func updateRecordingState(isRecording: Bool, pendingCount: Int) {
@@ -47,20 +48,25 @@ enum WatchMoodSharedStore {
         current.isRecordingActive = isRecording
         current.pendingUploadCount = pendingCount
         current.updatedAt = Date()
-        saveSnapshot(current, requestWidgetReload: true, forceReload: false)
+        saveSnapshot(current, requestWidgetReload: true, forceReload: false, kinds: [quickRecordWidgetKind])
     }
 
-    static func reloadWidgetsIfAllowed(force: Bool = false) {
+    static func reloadWidgetsIfAllowed(kinds: [String] = [moodWidgetKind], force: Bool = false) {
         #if canImport(WidgetKit)
+            let uniqueKinds = Array(Set(kinds.filter { !$0.isEmpty }))
+            guard !uniqueKinds.isEmpty else { return }
             let todayKey = currentDayKey()
             var budget = loadBudget(defaultDayKey: todayKey)
-            guard force || budget.consumeIfAllowed(forDayKey: todayKey) else { return }
-            if force {
-                _ = budget.consumeIfAllowed(forDayKey: todayKey)
+            var reloadedAny = false
+            for kind in uniqueKinds {
+                let allowed = budget.consumeIfAllowed(forDayKey: todayKey)
+                guard force || allowed else { break }
+                WidgetCenter.shared.reloadTimelines(ofKind: kind)
+                reloadedAny = true
             }
-            saveBudget(budget)
-            WidgetCenter.shared.reloadTimelines(ofKind: moodWidgetKind)
-            WidgetCenter.shared.reloadTimelines(ofKind: quickRecordWidgetKind)
+            if reloadedAny {
+                saveBudget(budget)
+            }
         #endif
     }
 
