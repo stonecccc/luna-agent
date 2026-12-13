@@ -4,6 +4,7 @@ import LunaConnectKit
 extension LunaEndpointRouter {
     private static let sharedRelayTunnelClient = LunaMeshRelayTunnelClient()
     private static var inFlightRelayTunnelTask: Task<LunaPairEndpointSpec?, Never>? = nil
+    private static var inFlightRelayTunnelGeneration: UInt64 = 0
 
     /// 将 `localhost` / `[::1]` 归一化为 `127.0.0.1`，避免同机不同回环写法导致隧道反复断连重建。
     private static func normalizedLoopbackTarget(_ rawURL: String) -> String {
@@ -82,11 +83,14 @@ extension LunaEndpointRouter {
             return await running.value
         }
 
+        Self.inFlightRelayTunnelGeneration &+= 1
+        let myGen = Self.inFlightRelayTunnelGeneration
         let task = Task<LunaPairEndpointSpec?, Never> { @MainActor in
             let identity = LunaKeychain.loadOrCreateMeshRelayIdentity()
             let perAttemptTimeout = relayCandidates.count > 1 ? min(timeoutSeconds, 3.0) : timeoutSeconds
             var connectedPublicURL: String? = nil
             for relayBase in relayCandidates {
+                guard !Task.isCancelled else { return nil }
                 if let publicURL = await Self.sharedRelayTunnelClient.ensureConnected(
                     targetBaseURL: cleanLocal,
                     relayBaseURL: relayBase,
@@ -98,6 +102,7 @@ extension LunaEndpointRouter {
                     break
                 }
             }
+            guard !Task.isCancelled else { return nil }
             guard let publicURL = connectedPublicURL else {
                 await Self.sharedRelayTunnelClient.stop()
                 return nil
@@ -118,7 +123,9 @@ extension LunaEndpointRouter {
         }
         Self.inFlightRelayTunnelTask = task
         let result = await task.value
-        Self.inFlightRelayTunnelTask = nil
+        if Self.inFlightRelayTunnelGeneration == myGen {
+            Self.inFlightRelayTunnelTask = nil
+        }
         return result
         #else
         return nil
