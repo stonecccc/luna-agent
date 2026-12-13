@@ -306,6 +306,26 @@ struct LunaHealthScoreSectionView: View {
                     }.buttonStyle(LunaTactileButtonStyle(scale: 0.98))
                 }
             }
+            let envPills: [(String, String, Color)] = [
+                s.timeInDaylightMinutes.flatMap { $0 > 0 ? ("sun.max.fill", "日照 \(Int($0.rounded()))分", .orange) : nil },
+                s.environmentalAudioDb.flatMap { $0 > 10 ? ("ear.and.waveform", "环境 \(Int($0.rounded()))dB", $0 >= 75 ? .red : .teal) : nil },
+                s.flightsClimbed.flatMap { $0 > 0 ? ("figure.stairs", "爬楼 \($0)层", .green) : nil },
+                (s.todayWorkouts ?? []).first.map { ("figure.run", $0.shortDisplay, LunaColors.accent) }
+            ].compactMap { $0 }
+            if !envPills.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 7) {
+                        ForEach(Array(envPills.enumerated()), id: \.offset) { _, pill in
+                            HStack(spacing: 4) {
+                                Image(systemName: pill.0).font(.caption2).foregroundStyle(pill.2)
+                                Text(pill.1).font(.caption2.weight(.medium)).foregroundStyle(LunaColors.primaryText)
+                            }
+                            .padding(.horizontal, 9).padding(.vertical, 5)
+                            .background(LunaColors.background, in: Capsule())
+                        }
+                    }
+                }
+            }
         }.paSectionCard()
     }
 
@@ -365,7 +385,7 @@ struct LunaHealthScoreSectionView: View {
                     }.buttonStyle(.plain)
                 }
             }
-            Text("点一下即记录；手表语音日记总结时也会自动抽取并合并这些标签。").font(.caption2).foregroundStyle(LunaColors.secondaryText)
+            Text("点一下即记录；手表语音刚转写完或生成总结时，也会自动识别关键词并打上对应标签。").font(.caption2).foregroundStyle(LunaColors.secondaryText)
         }.paSectionCard()
     }
 
@@ -398,7 +418,69 @@ struct LunaHealthScoreSectionView: View {
                 }
                 Text(ledger.statusHint).font(.caption2).foregroundStyle(LunaColors.secondaryText)
             }
+            Divider().opacity(0.45).padding(.vertical, 2)
+            weeklyCausalReportSection
         }.paSectionCard()
+    }
+
+    private var weeklyCausalReportSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("每周精力与压力因果周报", systemImage: "sparkles.rectangle.stack").font(.caption.weight(.semibold)).foregroundStyle(LunaColors.primaryText)
+                Spacer()
+                Button {
+                    Task { await health.generateWeeklyCausalReport(force: true) }
+                } label: {
+                    HStack(spacing: 4) {
+                        if health.isGeneratingWeeklyReport { ProgressView().controlSize(.mini) }
+                        else { Image(systemName: "sparkles").font(.caption2) }
+                        Text(health.weeklyCausalReport == nil ? "生成周报" : "刷新周报").font(.caption2.weight(.semibold))
+                    }
+                    .padding(.horizontal, 9).padding(.vertical, 4)
+                    .background(LunaColors.accent.opacity(0.14), in: Capsule())
+                    .foregroundStyle(LunaColors.accent)
+                }.buttonStyle(.plain).disabled(health.isGeneratingWeeklyReport)
+            }
+            if let notice = health.weeklyReportNotice, !notice.isEmpty {
+                Text(notice).font(.caption2).foregroundStyle(LunaColors.secondaryText).fixedSize(horizontal: false, vertical: true)
+            }
+            if let report = health.weeklyCausalReport {
+                VStack(alignment: .leading, spacing: 7) {
+                    Text(report.headline).font(.caption.weight(.semibold)).foregroundStyle(LunaColors.primaryText).fixedSize(horizontal: false, vertical: true)
+                    if !report.energyDrains.isEmpty {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("最耗电规律").font(.caption2.weight(.semibold)).foregroundStyle(.orange)
+                            ForEach(report.energyDrains, id: \.self) { line in
+                                Text("• \(line)").font(.caption2).foregroundStyle(LunaColors.secondaryText).fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                    if !report.energyBoosters.isEmpty {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("最回血规律").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.success)
+                            ForEach(report.energyBoosters, id: \.self) { line in
+                                Text("• \(line)").font(.caption2).foregroundStyle(LunaColors.secondaryText).fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                    if !report.voiceAndMoodPattern.isEmpty {
+                        Text("语音与情绪观察：\(report.voiceAndMoodPattern)").font(.caption2).foregroundStyle(LunaColors.secondaryText).fixedSize(horizontal: false, vertical: true)
+                    }
+                    if !report.nextWeekActions.isEmpty {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("下周微调建议").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.accent)
+                            ForEach(report.nextWeekActions, id: \.self) { line in
+                                Text("• \(line)").font(.caption2).foregroundStyle(LunaColors.primaryText).fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                    Text("基于最近 \(report.sampleDaysCount) 天真实记录 · 更新于 \(PersonalAssistantRefreshTimeFormatter.label(for: report.updatedAt, prefix: ""))")
+                        .font(.caption2).foregroundStyle(LunaColors.tertiaryText)
+                }.paInnerBox(padding: 9, radius: 10)
+            } else {
+                Text("综合近 7–14 天 HRV、睡眠、日照、噪音、行为标签与语音日记，找出最耗电与最回血的个人规律。").font(.caption2).foregroundStyle(LunaColors.secondaryText).fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 
     private var contextSummaryCard: some View {
@@ -440,6 +522,14 @@ struct LunaHealthScoreSectionView: View {
                     PAStatTile(icon: "point.topleft.down.curvedto.point.bottomright.up", tint: .purple, title: "行动轨迹 / 提醒",
                                value: "\(pts) 个轨迹点 · \(ctx.pendingReminders.count) 项提醒", updatedAt: [ctx.locationUpdatedAt, ctx.remindersUpdatedAt].compactMap { $0 }.max(), showChevron: true, background: LunaColors.background)
                 }.buttonStyle(.plain)
+            }
+            if let w = ctx.localWeather {
+                HStack(spacing: 6) {
+                    Image(systemName: "cloud.sun.fill").font(.caption).foregroundStyle(.cyan)
+                    Text("\(w.city.isEmpty ? "当地天气" : w.city)：\(w.shortDisplay)\(w.pressureHint.map { " · \($0)" } ?? "")")
+                        .font(.caption2).foregroundStyle(LunaColors.secondaryText).lineLimit(1)
+                    Spacer(minLength: 0)
+                }.paInnerBox(padding: 8, radius: 9)
             }
             if let note = context.lastStatusNote, !note.isEmpty { Text(note).font(.caption2).foregroundStyle(LunaColors.warning) }
         }.paSectionCard()

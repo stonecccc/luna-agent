@@ -131,6 +131,13 @@ extension LunaHealthManager {
         if let v = s.walkingHeartRateBpm { add("步行心率", "- 【运动】步行平均心率：\(Int(v.rounded())) 次/分") }
         if let v = s.vo2Max, v > 0 { add("VO₂Max", String(format: "- 【运动】最大摄氧量（VO₂Max）：%.1f ml/kg·min", v)) }
         if let v = s.standMinutes, v > 0 { add("站立", "- 站立时长：\(Int(v.rounded())) 分钟") }
+        if let v = s.flightsClimbed, v > 0 { add("爬楼", "- 爬楼层数：\(v) 层") }
+        if let v = s.timeInDaylightMinutes, v > 0 { add("日照", "- 【环境】白天日照时长：\(Int(v.rounded())) 分钟\(v < 15 ? "（偏少，建议白天适度见光）" : "")") }
+        if let v = s.environmentalAudioDb, v > 10 { add("环境噪音", "- 【环境】环境平均噪音：\(Int(v.rounded())) dB\(v >= 75 ? "（偏吵，易增加隐性交感神经压力）" : "")") }
+        if let v = s.headphoneAudioDb, v > 10 { add("耳机音量", "- 【环境】耳机平均音量：\(Int(v.rounded())) dB") }
+        if let workouts = s.todayWorkouts, !workouts.isEmpty {
+            add("体能训练", "- 【运动】今日体能训练：\(workouts.prefix(4).map(\.shortDisplay).joined(separator: "、"))")
+        }
         if let load = s.activityLoadSummary, !load.isEmpty { lines.append("- 【运动负荷综合评估】：\(load)") }
         if let v = s.mindfulMinutes, v > 0 { add("正念", "- 正念时长：\(Int(v.rounded())) 分钟") }
         if let v = s.moodLabel, !v.isEmpty { add("情绪", "- 今日情绪：\(v)") }
@@ -144,7 +151,9 @@ extension LunaHealthManager {
         let payload = presentMetricsPayload(for: snapshot)
         guard !payload.lines.isEmpty else { aiAnalysisNotice = "暂未采集到可用健康指标，请先刷新苹果健康数据"; return }
         let now = Date(), periodLabel = Self.currentPeriodLabel(now: now), ctxLines = LunaContextManager.shared.promptContextLines(now: now), memText = LunaHealthMemoryStore.shared.memory.promptContextText
-        let fullFP = "\(payload.fingerprint)|\(periodLabel)|\(ctxLines.joined(separator: "|"))|\(LunaHealthMemoryStore.shared.memory.updatedAt)"
+        let todayKey = snapshot.dayKey.isEmpty ? dayFormatter.string(from: now) : snapshot.dayKey
+        let voiceDigest = LunaWatchDiaryManager.shared.healthPromptDigest(forDayKey: todayKey)
+        let fullFP = "\(payload.fingerprint)|\(periodLabel)|\(ctxLines.joined(separator: "|"))|\(voiceDigest.prefix(160))|\(LunaHealthMemoryStore.shared.memory.updatedAt)"
         if !force, snapshot.aiAnalysis?.dataFingerprint == fullFP { return }
 
         await LunaSystemModelTiersStore.shared.refreshIfNeeded()
@@ -187,8 +196,9 @@ extension LunaHealthManager {
             let promptCfg = LunaUIConfigStore.shared.current.prompts
             let sys = promptCfg.healthSystemPrompt
             var parts = ["日期：\(snapshot.dayKey.isEmpty ? dayFormatter.string(from: now) : snapshot.dayKey) · 当前时段：\(periodLabel)", "一、个人健康与运动负荷（含 21 天个人基线对比，共 \(payload.names.count) 项）：\n\(payload.lines.joined(separator: "\n"))"]
-            if !ctxLines.isEmpty { parts.append("二、地理位置、今日足迹、日程与出行（重点融合）：\n\(ctxLines.joined(separator: "\n"))") }
-            if !memText.isEmpty { parts.append("三、长期健康要点记忆（仅供日常参考）：\n\(memText)") }
+            if !ctxLines.isEmpty { parts.append("二、地理位置、天气气压、今日足迹、日程与出行（重点融合）：\n\(ctxLines.joined(separator: "\n"))") }
+            if !voiceDigest.isEmpty { parts.append("三、今日语音日记与随口记录要点（用于交叉判断压力、耗电场景与行为）：\n\(voiceDigest)") }
+            if !memText.isEmpty { parts.append("四、长期健康要点记忆（仅供日常参考）：\n\(memText)") }
             let raw = try await LunaDirectLLMClient.complete(baseURL: baseURL, apiKey: apiKey, format: api.relayAPIFormat, model: chosenModel, systemPrompt: sys, userPrompt: parts.joined(separator: "\n\n"), temperature: promptCfg.healthTemperature, maxTokens: promptCfg.healthMaxTokens, timeout: TimeInterval(promptCfg.healthTimeoutSeconds))
             let parsed = parseFastModelAnalysis(rawContent: raw, analyzedMetrics: payload.names, modelUsed: chosenModel, fingerprint: fullFP, fallbackPeriod: periodLabel)
             var u = snapshot; u.aiAnalysis = parsed
@@ -211,5 +221,172 @@ extension LunaHealthManager {
         let scoreVal = (obj["score"] as? Int) ?? (obj["score"] as? Double).map { Int($0.rounded()) }
         let pLabel = str("periodLabel", fallbackPeriod)
         return LunaHealthAIAnalysis(score: scoreVal.map { max(0, min(100, $0)) }, grade: str("grade", "良好"), recoveryLevel: (obj["recoveryLevel"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), periodLabel: pLabel.isEmpty ? fallbackPeriod : pLabel, headline: str("headline", ""), actions: arr("actions"), signals: arr("signals"), advice: str("advice", ""), alerts: arr("alerts"), analyzedMetrics: analyzedMetrics, modelUsed: modelUsed, updatedAt: Date(), dataFingerprint: fingerprint)
+    }
+
+    // MARK: - 每周精力与压力因果周报（融合 7-14 天生理、环境、足迹、行为标签与语音日记）
+
+    func buildWeeklyCausalPromptPayload() -> (text: String, sampleDays: Int, fingerprint: String) {
+        let sorted = dailyHistory
+            .filter { $0.hrvMs != nil || $0.restingHeartRateBpm != nil || $0.sleepTotalMinutes != nil || ($0.steps ?? 0) > 0 || !$0.behaviorTags.isEmpty }
+            .sorted { $0.dayKey < $1.dayKey }
+        let recent = Array(sorted.suffix(14))
+        var lines: [String] = []
+        for e in recent {
+            var segs: [String] = []
+            if let hrv = e.hrvMs { segs.append("HRV \(Int(hrv.rounded()))ms") }
+            if let rhr = e.restingHeartRateBpm { segs.append("静息心率 \(Int(rhr.rounded()))") }
+            if let sl = e.sleepTotalMinutes, sl > 0 {
+                let deep = e.sleepDeepMinutes.map { "/深睡\(Int($0.rounded()))分" } ?? ""
+                segs.append("睡\(Int(sl)/60)h\(Int(sl)%60)m\(deep)")
+            }
+            if let st = e.steps, st > 0 { segs.append("\(st)步") }
+            if let dl = e.timeInDaylightMinutes, dl > 0 { segs.append("日照\(Int(dl.rounded()))分") }
+            if let db = e.environmentalAudioDb, db > 10 { segs.append("噪音\(Int(db.rounded()))dB") }
+            if let wk = e.workoutSummaryText, !wk.isEmpty { segs.append("训练:\(wk)") }
+            if let mood = e.moodLabel, !mood.isEmpty { segs.append("心情:\(mood)") }
+            if !e.behaviorTags.isEmpty { segs.append("标签:[\(e.behaviorTags.joined(separator: ","))]") }
+            if let city = e.city, !city.isEmpty { segs.append(e.isAwayFromHome ? "出差@\(city)" : city) }
+            if !segs.isEmpty { lines.append("- \(e.dayKey)：\(segs.joined(separator: "｜"))") }
+        }
+        let ledger = causalLedgerSummary()
+        let voiceDigest = LunaWatchDiaryManager.shared.recentDaysDiaryDigest(days: 7)
+        var sections: [String] = []
+        if !lines.isEmpty {
+            sections.append("一、最近 \(lines.count) 天生理、环境与行为记录：\n\(lines.joined(separator: "\n"))")
+        }
+        if !ledger.items.isEmpty {
+            let ledgerLines = ledger.items.map { "- \($0.tag.rawValue)：\($0.summaryText)" }.joined(separator: "\n")
+            sections.append("二、客观次日恢复统计（因果小账单）：\n\(ledgerLines)")
+        }
+        if !voiceDigest.isEmpty {
+            sections.append("三、最近 7 天语音日记要点：\n\(voiceDigest)")
+        }
+        let fullText = sections.joined(separator: "\n\n")
+        let fp = "\(recent.count)|\(recent.last?.dayKey ?? "")|\(ledger.items.count)|\(voiceDigest.count)"
+        return (fullText, recent.count, fp)
+    }
+
+    func generateWeeklyCausalReport(force: Bool = false) async {
+        guard !isGeneratingWeeklyReport else { return }
+        let payload = buildWeeklyCausalPromptPayload()
+        guard payload.sampleDays >= 2 else {
+            weeklyReportNotice = "至少需要 2 天真实健康或行为记录，才能生成因果周报（绝不编造规律）。"
+            return
+        }
+        if !force, let cached = weeklyCausalReport, cached.dataFingerprint == payload.fingerprint {
+            weeklyReportNotice = nil
+            return
+        }
+
+        await LunaSystemModelTiersStore.shared.refreshIfNeeded()
+        let diarySettings = LunaWatchDiaryManager.shared.settings, api = AppConfigStore.shared.config.api
+        let rawBase = diarySettings.summaryBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawEffectiveBase = rawBase.isEmpty ? api.effectiveRelayBaseURL : rawBase
+        let rawEffectiveKey = [WatchDiaryKeychain.loadSummaryAPIKey(), WatchDiaryKeychain.loadSTTAPIKey(), LunaKeychain.loadRelayAPIKey() ?? api.relayAPIKey].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""
+        let maus = LunaMausBotStore.shared
+        let channel = PersonalAssistantConnectionPolicy.resolveChannel(
+            directBaseURL: rawEffectiveBase,
+            directAPIKey: rawEffectiveKey,
+            isMainConfigured: maus.isConfigured || AppConfigStore.shared.isMausBotConfigured,
+            isMainConnected: maus.isConnected,
+            isSSEConnected: maus.isSSEConnected,
+            hasLoadedBots: !maus.bots.isEmpty,
+            hasActiveEndpoint: LunaEndpointRouter.shared.activeEndpointKind != nil,
+            isAuthExpired: maus.isAuthExpiredError
+        )
+        switch channel {
+        case .directRelay(let baseURL, let apiKey):
+            let chosenModel = LunaPersonalAssistantModelResolver.resolveModelId(localFallback: diarySettings.summaryModel)
+            guard !chosenModel.isEmpty else {
+                weeklyReportNotice = "尚未选定助理模型，请先在「设置 → 系统模型设置」中选定主力模型。"
+                return
+            }
+            isGeneratingWeeklyReport = true
+            weeklyReportNotice = nil
+            defer { isGeneratingWeeklyReport = false }
+            let sysPrompt = """
+            你是用户的私人精力与健康因果复盘教练。请仅根据提供的真实历史记录与语音要点，用简体中文大白话输出严格 JSON（不要 markdown 代码块），严禁编造未出现的数据或因果。
+            JSON 字段要求：
+            {
+              "headline": "一句话总结本周身体恢复与精力趋势（≤28字）",
+              "energyDrains": ["最耗电的规律或场景（最多3条，每条结合具体数据或标签）"],
+              "energyBoosters": ["最帮你回血的习惯或场景（最多3条，没有明显证据可写1条温和观察）"],
+              "voiceAndMoodPattern": "从语音记录和情绪标签中看出的压力点或关注焦点（若无语音记录明确说明暂缺语音样本）",
+              "nextWeekActions": ["下周最值得做的1-3条具体可执行微调"]
+            }
+            """
+            do {
+                let raw = try await LunaDirectLLMClient.complete(
+                    baseURL: baseURL, apiKey: apiKey, format: api.relayAPIFormat, model: chosenModel,
+                    systemPrompt: sysPrompt, userPrompt: payload.text,
+                    temperature: 0.3, maxTokens: 900, timeout: 45
+                )
+                weeklyCausalReport = parseWeeklyCausalReport(rawContent: raw, sampleDays: payload.sampleDays, modelUsed: chosenModel, fingerprint: payload.fingerprint)
+                saveWeeklyCausalReport()
+                weeklyReportNotice = nil
+            } catch {
+                weeklyReportNotice = APIClient.friendlyErrorMessage(error, fallback: "本周因果周报暂时生成失败，请稍后重试。")
+            }
+        case .assistantServiceConnected:
+            isGeneratingWeeklyReport = true
+            weeklyReportNotice = nil
+            defer { isGeneratingWeeklyReport = false }
+            var targetBot = PersonalAssistantStore.shared.resolvedHealthBot ?? maus.primaryBot
+            if targetBot == nil {
+                await maus.refreshBots()
+                targetBot = PersonalAssistantStore.shared.resolvedHealthBot ?? maus.primaryBot
+            }
+            guard let bot = targetBot else {
+                weeklyReportNotice = "正在同步助手列表，请稍后重试。"
+                return
+            }
+            let msg = "【每周精力与压力因果周报请求】请基于以下最近 \(payload.sampleDays) 天真实数据，用大白话为我整理：1) 一句话状态定调；2) 最耗电 TOP 规律；3) 最回血 TOP 规律；4) 语音/情绪里的隐性压力点；5) 下周 1-3 条可执行微调（绝不编造数据）。\n\n\(payload.text)"
+            let sent = await maus.sendMessage(to: bot, threadId: nil, text: msg)
+            weeklyReportNotice = sent ? "已把最近 \(payload.sampleDays) 天跨维度数据交给「\(bot.name)」深度复盘，可在「Luna 助理」查看。" : (maus.lastError ?? "暂时没发给助手，请检查网络后再试。")
+        case .authExpired:
+            weeklyReportNotice = "连接口令已失效，请先在设置中重新扫码连接。"
+        case .disconnected:
+            weeklyReportNotice = "尚未连接助理服务，请先在设置中扫码连接。"
+        }
+    }
+
+    func parseWeeklyCausalReport(rawContent: String, sampleDays: Int, modelUsed: String, fingerprint: String) -> LunaWeeklyCausalReport {
+        var cleaned = rawContent.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.hasPrefix("```") {
+            cleaned = cleaned.replacingOccurrences(of: #"^```[a-zA-Z]*\n?"#, with: "", options: .regularExpression)
+                .replacingOccurrences(of: #"\n?```$"#, with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let start = cleaned.firstIndex(of: "{"), let end = cleaned.lastIndex(of: "}") {
+            cleaned = String(cleaned[start...end])
+        }
+        guard let data = cleaned.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else {
+            return LunaWeeklyCausalReport(
+                headline: String(cleaned.prefix(40)),
+                sampleDaysCount: sampleDays,
+                energyDrains: [],
+                energyBoosters: [],
+                voiceAndMoodPattern: cleaned,
+                nextWeekActions: [],
+                modelUsed: modelUsed,
+                updatedAt: Date(),
+                dataFingerprint: fingerprint
+            )
+        }
+        let str: (String, String) -> String = { k, d in (obj[k] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? d }
+        let arr: (String) -> [String] = { k in (obj[k] as? [String] ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty } }
+        return LunaWeeklyCausalReport(
+            headline: str("headline", "已完成最近 \(sampleDays) 天精力复盘"),
+            sampleDaysCount: sampleDays,
+            energyDrains: Array(arr("energyDrains").prefix(3)),
+            energyBoosters: Array(arr("energyBoosters").prefix(3)),
+            voiceAndMoodPattern: str("voiceAndMoodPattern", ""),
+            nextWeekActions: Array(arr("nextWeekActions").prefix(3)),
+            modelUsed: modelUsed,
+            updatedAt: Date(),
+            dataFingerprint: fingerprint
+        )
     }
 }

@@ -17,6 +17,9 @@ final class LunaHealthManager {
     var isRefreshing = false
     var isAnalyzingWithAI = false
     var aiAnalysisNotice: String? = nil
+    var weeklyCausalReport: LunaWeeklyCausalReport? = nil
+    var isGeneratingWeeklyReport = false
+    var weeklyReportNotice: String? = nil
     var lastError: String? = nil
     var syncedFromDeviceLabel: String? = nil
     var lastCrossDeviceSyncAt: Date? = nil
@@ -43,10 +46,11 @@ final class LunaHealthManager {
     }
     var snapshotFileURL: URL { healthDirectoryURL.appendingPathComponent("latest-health-snapshot.json") }
     var historyFileURL: URL { healthDirectoryURL.appendingPathComponent("daily-history-60d.json") }
+    var weeklyReportFileURL: URL { healthDirectoryURL.appendingPathComponent("latest-weekly-report.json") }
 
     private init() {
         hasRequestedAuthorization = defaults.bool(forKey: authRequestedKey)
-        loadDailyHistory(); loadCachedSnapshot()
+        loadDailyHistory(); loadCachedSnapshot(); loadWeeklyCausalReport()
         if let src = snapshot.syncedSourceDeviceName, !src.isEmpty {
             syncedFromDeviceLabel = src
         }
@@ -78,7 +82,13 @@ final class LunaHealthManager {
     }
 
     var extendedReadTypes: Set<HKObjectType> {
-        var types = Set<HKObjectType>([HKQuantityTypeIdentifier.appleSleepingWristTemperature, .vo2Max].compactMap { HKObjectType.quantityType(forIdentifier: $0) })
+        var qIds: [HKQuantityTypeIdentifier] = [
+            .appleSleepingWristTemperature, .vo2Max,
+            .environmentalAudioExposure, .headphoneAudioExposure, .flightsClimbed
+        ]
+        if #available(iOS 17.0, macOS 14.0, *) { qIds.append(.timeInDaylight) }
+        var types = Set<HKObjectType>(qIds.compactMap { HKObjectType.quantityType(forIdentifier: $0) })
+        types.insert(HKObjectType.workoutType())
         if #available(iOS 18.0, macOS 15.0, *) { types.insert(HKObjectType.stateOfMindType()) }
         return types
     }
@@ -222,6 +232,7 @@ final class LunaHealthManager {
 
         let bpm = HKUnit.count().unitDivided(by: .minute()), ms = HKUnit.secondUnit(with: .milli)
         let pct = HKUnit.percent(), kcal = HKUnit.kilocalorie(), minU = HKUnit.minute(), vo2U = HKUnit(from: "ml/kg*min")
+        let dbU = HKUnit.decibelAWeightedSoundPressureLevel()
 
         async let latestHR = fetchLatestQuantityWithFallback(.heartRate, unit: bpm, primarySince: last24h, fallbackSince: last7d)
         async let restingHR = fetchLatestQuantity(.restingHeartRate, unit: bpm, since: last7d)
@@ -236,6 +247,11 @@ final class LunaHealthManager {
         async let exerciseSum = fetchCumulativeSum(.appleExerciseTime, unit: minU, from: startOfToday, to: now)
         async let standSum = fetchCumulativeSum(.appleStandTime, unit: minU, from: startOfToday, to: now)
         async let distanceSum = fetchCumulativeSum(.distanceWalkingRunning, unit: .meterUnit(with: .kilo), from: startOfToday, to: now)
+        async let flightsSum = fetchCumulativeSum(.flightsClimbed, unit: .count(), from: startOfToday, to: now)
+        async let envAudioAvg = fetchAverageQuantity(.environmentalAudioExposure, unit: dbU, since: startOfToday, until: now)
+        async let headphoneAudioAvg = fetchAverageQuantity(.headphoneAudioExposure, unit: dbU, since: startOfToday, until: now)
+        async let daylightSum = fetchTodayDaylightMinutes(from: startOfToday, to: now)
+        async let workoutsToday = fetchTodayWorkouts(from: startOfToday, to: now)
         async let vo2Val = fetchLatestQuantity(.vo2Max, unit: vo2U, since: now.addingTimeInterval(-30 * 86400))
         async let sleepStats = fetchSleepSummaryWithFallback(primarySince: last36h, fallbackSince: last7d)
         async let mindfulMins = fetchMindfulMinutes(from: startOfToday, to: now)
@@ -252,6 +268,7 @@ final class LunaHealthManager {
 
         let (hrRes, rhrRes, hrvRes, avgHrvRes, walkRes, spo2Res, respRes, tempRes) = await (latestHR, restingHR, latestHRV, avg7dHRV, walkingHR, spo2Raw, respRate, wristTemp)
         let (stepsRes, energyRes, exRes, standRes, distRes, vo2Res, sleep) = await (stepsSum, energySum, exerciseSum, standSum, distanceSum, vo2Val, sleepStats)
+        let (flightsRes, envAudioRes, headphoneAudioRes, daylightMins, workoutsList) = await (flightsSum, envAudioAvg, headphoneAudioAvg, daylightSum, workoutsToday)
         let (mindfulRes, moodRes, rawSamplesRes) = await (mindfulMins, moodState, recentRawSamples)
         let (bRHR, bHRV, bResp, bTemp, bSteps, bEnergy, bEx, bSleep) = await (baseRHR.value, baseHRV.value, baseResp.value, baseTemp.value, baseSteps, baseEnergy, baseExercise, baseSleep)
 
@@ -262,6 +279,11 @@ final class LunaHealthManager {
         if let st = stepsRes.value { snap.steps = Int(st.rounded()) }
         snap.activeEnergyKcal = energyRes.value; snap.exerciseMinutes = exRes.value; snap.standMinutes = standRes.value
         snap.walkingRunningDistanceKm = distRes.value; snap.vo2Max = vo2Res.value
+        if let fl = flightsRes.value, fl > 0 { snap.flightsClimbed = Int(fl.rounded()) }
+        if let db = envAudioRes.value, db > 10 { snap.environmentalAudioDb = db }
+        if let hdb = headphoneAudioRes.value, hdb > 10 { snap.headphoneAudioDb = hdb }
+        if let dl = daylightMins, dl > 0 { snap.timeInDaylightMinutes = dl }
+        if !workoutsList.isEmpty { snap.todayWorkouts = workoutsList }
         snap.sleepTotalMinutes = sleep.total; snap.sleepDeepMinutes = sleep.deep; snap.sleepRemMinutes = sleep.rem
         snap.sleepCoreMinutes = sleep.core; snap.sleepAwakeMinutes = sleep.awake
         snap.mindfulMinutes = mindfulRes; snap.rawSamples = rawSamplesRes

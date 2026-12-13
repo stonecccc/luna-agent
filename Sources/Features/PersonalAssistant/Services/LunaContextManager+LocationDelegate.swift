@@ -166,5 +166,50 @@ extension LunaContextManager: CLLocationManagerDelegate {
         snapshot.locationUpdatedAt = now
         snapshot.updatedAt = now
         persistSnapshot()
+        await refreshLocalWeatherIfNeeded(for: location, city: resolved.city, force: false)
+    }
+
+    func refreshLocalWeatherIfNeeded(for location: CLLocation, city: String, force: Bool = false) async {
+        let now = Date()
+        if !force, let cached = snapshot.localWeather {
+            let age = now.timeIntervalSince(cached.updatedAt)
+            let movedMeters = location.distance(from: CLLocation(latitude: cached.latitude, longitude: cached.longitude))
+            if age < 1800 && movedMeters < 5000 { return }
+        }
+        let lat = String(format: "%.4f", location.coordinate.latitude)
+        let lon = String(format: "%.4f", location.coordinate.longitude)
+        let urlStr = "https://api.open-meteo.com/v1/forecast?latitude=\(lat)&longitude=\(lon)&current=temperature_2m,apparent_temperature,relative_humidity_2m,surface_pressure,weather_code&timezone=auto"
+        guard let url = URL(string: urlStr) else { return }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
+        req.httpMethod = "GET"
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                  let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let cur = obj["current"] as? [String: Any],
+                  let temp = cur["temperature_2m"] as? Double
+            else { return }
+            let feels = cur["apparent_temperature"] as? Double
+            let humidity = (cur["relative_humidity_2m"] as? Double).map { Int($0.rounded()) } ?? (cur["relative_humidity_2m"] as? Int)
+            let pressure = cur["surface_pressure"] as? Double
+            let code = (cur["weather_code"] as? Int) ?? (cur["weather_code"] as? Double).map { Int($0.rounded()) } ?? 0
+            let weather = LunaLocalWeather(
+                temperatureC: temp,
+                apparentTemperatureC: feels,
+                humidityPct: humidity,
+                surfacePressureHpa: pressure,
+                weatherCode: code,
+                conditionLabel: LunaLocalWeather.conditionName(for: code),
+                city: city.isEmpty ? (snapshot.currentLocation?.city ?? "") : city,
+                latitude: location.coordinate.latitude,
+                longitude: location.coordinate.longitude,
+                updatedAt: now
+            )
+            snapshot.localWeather = weather
+            snapshot.updatedAt = now
+            persistSnapshot()
+        } catch {
+            // 天气为增强情境，离线或超时静默降级，不打扰主定位流程
+        }
     }
 }

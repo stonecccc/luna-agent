@@ -55,6 +55,34 @@ struct LunaDualMetricAlert: Codable, Equatable {
     var title: String; var detail: String; var triggeredMetrics: [String]
 }
 
+struct LunaWorkoutSummary: Codable, Identifiable, Equatable, Sendable {
+    var id: String = UUID().uuidString
+    var activityName: String
+    var durationMinutes: Double
+    var energyKcal: Double?
+    var startDate: Date
+
+    var shortDisplay: String {
+        let mins = max(1, Int(durationMinutes.rounded()))
+        if let kcal = energyKcal, kcal >= 10 {
+            return "\(activityName) \(mins)分（\(Int(kcal.rounded()))千卡）"
+        }
+        return "\(activityName) \(mins)分"
+    }
+}
+
+struct LunaWeeklyCausalReport: Codable, Equatable, Sendable {
+    var headline: String
+    var sampleDaysCount: Int
+    var energyDrains: [String]
+    var energyBoosters: [String]
+    var voiceAndMoodPattern: String
+    var nextWeekActions: [String]
+    var modelUsed: String
+    var updatedAt: Date
+    var dataFingerprint: String
+}
+
 struct LunaHealthDailyHistoryEntry: Codable, Identifiable, Equatable {
     var id: String { dayKey }
     var dayKey: String; var updatedAt: Date
@@ -63,6 +91,9 @@ struct LunaHealthDailyHistoryEntry: Codable, Identifiable, Equatable {
     var respiratoryRate: Double?; var wristTempDeltaC: Double?
     var steps: Int?; var activeEnergyKcal: Double?; var exerciseMinutes: Double?
     var walkingHeartRateBpm: Double?; var vo2Max: Double?
+    var timeInDaylightMinutes: Double? = nil
+    var environmentalAudioDb: Double? = nil
+    var workoutSummaryText: String? = nil
     var moodLabel: String?; var behaviorTags: [String]
     var city: String?; var isAwayFromHome: Bool
 
@@ -106,6 +137,9 @@ struct LunaHealthDailyHistoryEntry: Codable, Identifiable, Equatable {
             exerciseMinutes: primary.exerciseMinutes ?? secondary.exerciseMinutes,
             walkingHeartRateBpm: primary.walkingHeartRateBpm ?? secondary.walkingHeartRateBpm,
             vo2Max: primary.vo2Max ?? secondary.vo2Max,
+            timeInDaylightMinutes: primary.timeInDaylightMinutes ?? secondary.timeInDaylightMinutes,
+            environmentalAudioDb: primary.environmentalAudioDb ?? secondary.environmentalAudioDb,
+            workoutSummaryText: primary.workoutSummaryText ?? secondary.workoutSummaryText,
             moodLabel: mergedMood,
             behaviorTags: tags,
             city: mergedCity,
@@ -153,6 +187,11 @@ struct LunaHealthSnapshot: Codable, Equatable {
     var bloodOxygenPct: Double?; var respiratoryRate: Double?; var wristTempDeltaC: Double?
     var steps: Int?; var activeEnergyKcal: Double?; var exerciseMinutes: Double?
     var standMinutes: Double?; var walkingRunningDistanceKm: Double? = nil; var vo2Max: Double?
+    var timeInDaylightMinutes: Double? = nil
+    var environmentalAudioDb: Double? = nil
+    var headphoneAudioDb: Double? = nil
+    var flightsClimbed: Int? = nil
+    var todayWorkouts: [LunaWorkoutSummary]? = nil
     var moodValence: Double?; var moodLabel: String?; var mindfulMinutes: Double?
     var behaviorTags: [String]? = nil
     var baseline: LunaHealthBaseline? = nil
@@ -183,7 +222,8 @@ struct LunaHealthSnapshot: Codable, Equatable {
         walkingHeartRateBpm != nil || sleepTotalMinutes != nil || bloodOxygenPct != nil ||
         respiratoryRate != nil || wristTempDeltaC != nil || (steps ?? 0) > 0 ||
         (activeEnergyKcal ?? 0) > 0 || (exerciseMinutes ?? 0) > 0 || (standMinutes ?? 0) > 0 ||
-        (walkingRunningDistanceKm ?? 0) > 0 || vo2Max != nil || moodLabel != nil || (mindfulMinutes ?? 0) > 0
+        (walkingRunningDistanceKm ?? 0) > 0 || vo2Max != nil || moodLabel != nil || (mindfulMinutes ?? 0) > 0 ||
+        (timeInDaylightMinutes ?? 0) > 0 || environmentalAudioDb != nil || !(todayWorkouts ?? []).isEmpty
     }
 }
 

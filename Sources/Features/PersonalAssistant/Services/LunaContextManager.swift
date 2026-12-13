@@ -51,9 +51,51 @@ struct LunaTravelItem: Codable, Identifiable, Equatable {
     }
 }
 
+struct LunaLocalWeather: Codable, Equatable, Sendable {
+    var temperatureC: Double
+    var apparentTemperatureC: Double?
+    var humidityPct: Int?
+    var surfacePressureHpa: Double?
+    var weatherCode: Int
+    var conditionLabel: String
+    var city: String
+    var latitude: Double
+    var longitude: Double
+    var updatedAt: Date
+
+    var pressureHint: String? {
+        guard let p = surfacePressureHpa, p > 800 else { return nil }
+        if p < 1005 { return "气压偏低（易感困倦或头沉）" }
+        if p > 1025 { return "气压偏高（天气较稳）" }
+        return "气压平稳"
+    }
+
+    var shortDisplay: String {
+        var parts = ["\(conditionLabel) \(Int(temperatureC.rounded()))℃"]
+        if let h = humidityPct { parts.append("湿度 \(h)%") }
+        if let p = surfacePressureHpa, p > 800 { parts.append("\(Int(p.rounded())) hPa") }
+        return parts.joined(separator: " · ")
+    }
+
+    static func conditionName(for wmoCode: Int) -> String {
+        switch wmoCode {
+        case 0: return "晴"
+        case 1, 2: return "多云"
+        case 3: return "阴"
+        case 45, 48: return "雾"
+        case 51, 53, 55, 56, 57: return "毛毛雨"
+        case 61, 63, 65, 66, 67, 80, 81, 82: return "雨"
+        case 71, 73, 75, 77, 85, 86: return "雪"
+        case 95, 96, 99: return "雷雨"
+        default: return "多云"
+        }
+    }
+}
+
 struct LunaContextSnapshot: Codable, Equatable {
     var updatedAt: Date = Date(); var dayKey: String = ""
     var currentLocation: LunaLocationPoint?; var locationUpdatedAt: Date? = nil
+    var localWeather: LunaLocalWeather? = nil
     var homeCity: String = "北京市"; var isAwayFromHome: Bool = false; var todayFootprints: [LunaLocationPoint] = []
     var motionActivityLabel: String = "暂无"; var motionUpdatedAt: Date?
     var todayEvents: [LunaCalendarEventItem] = []; var upcomingEvents: [LunaCalendarEventItem] = []; var recentPastEvents: [LunaCalendarEventItem] = []
@@ -641,6 +683,13 @@ final class LunaContextManager: NSObject {
     func promptContextLines(now: Date = Date()) -> [String] {
         let s = snapshot; var lines: [String] = []
         if let loc = s.currentLocation { lines.append("- 当前位置：\(loc.shortDisplay)｜\(s.isAwayFromHome ? "异地出差（常驻：\(s.homeCity)）" : "常驻城市（\(s.homeCity)）")｜时区 \(loc.timeZoneId)") }
+        if let w = s.localWeather {
+            let feels = w.apparentTemperatureC.map { "（体感 \(Int($0.rounded()))℃）" } ?? ""
+            let pHint = w.pressureHint.map { "（\($0)）" } ?? ""
+            let pText = w.surfacePressureHpa.map { "，气压 \(Int($0.rounded())) hPa\(pHint)" } ?? ""
+            let hText = w.humidityPct.map { "，湿度 \($0)%" } ?? ""
+            lines.append("- 当地天气与气压：\(w.city.isEmpty ? "" : "\(w.city) ")\(w.conditionLabel) \(Int(w.temperatureC.rounded()))℃\(feels)\(hText)\(pText)")
+        }
         if !s.todayFootprints.isEmpty {
             let km = todayFootprintDistanceKm(), route = s.todayFootprints.suffix(5).map { "\(Self.timeOnly($0.timestamp)) \($0.shortDisplay)" }.joined(separator: " → ")
             lines.append("- 今日足迹（共 \(s.todayFootprints.count) 个点\(km >= 0.3 ? String(format: "，累计移动约 %.1f km", km) : "")）：\(route)")
@@ -658,6 +707,7 @@ final class LunaContextManager: NSObject {
         let s = snapshot, cfg = LunaUIConfigStore.shared.current.assistant
         var lines = ["## 个人情境快照（位置 · 运动 · 日历 · 航班）", "- 更新时间：\(s.contextUpdatedAt.map(Self.fullDateTime) ?? "未刷新")"]
         lines.append(s.currentLocation.map { "- 当前位置：\($0.shortDisplay) \(s.isAwayFromHome ? "【异地/出差】" : "【常驻城市】")（坐标 \(String(format: "%.4f, %.4f", $0.latitude, $0.longitude))，时区 \($0.timeZoneId)）" } ?? "- 当前位置：暂无（未授权或尚未定位）")
+        if let w = s.localWeather { lines.append("- 当地天气与气压：\(w.shortDisplay)\(w.pressureHint.map { "（\($0)）" } ?? "")") }
         if !s.todayFootprints.isEmpty { lines.append("- 今日足迹：\(s.todayFootprints.prefix(cfg.summaryFootprintsLimit).map { "\(Self.timeOnly($0.timestamp)) \($0.shortDisplay)" }.joined(separator: " → "))") }
         if s.motionActivityLabel != "暂无" { lines.append("- 当前运动状态：\(s.motionActivityLabel)") }
         if let bat = s.batteryPct { lines.append("- 手机电量：\(bat)% \(s.batteryStateLabel)") }

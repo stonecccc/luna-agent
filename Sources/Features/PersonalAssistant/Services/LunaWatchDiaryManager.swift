@@ -441,6 +441,70 @@ final class LunaWatchDiaryManager: NSObject {
         if segments[idx].status != .completed,
            !newText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { segments[idx].status = .completed }
         let now = Date(); segments[idx].updatedAt = now; lastUpdatedAt = now; savePersistedState()
+        autoExtractBehaviorTagsFromTranscript(newText, dayKey: segments[idx].dayKey)
+    }
+
+    func autoExtractBehaviorTagsFromTranscript(_ text: String, dayKey: String) {
+        let tags = PersonalAssistantBehaviorTag.extract(from: text)
+        guard !tags.isEmpty else { return }
+        LunaHealthManager.shared.mergeBehaviorTags(tags, forDayKey: dayKey)
+    }
+
+    /// 供健康每日评估使用的当天语音要点摘要（严格限长，避免挤占模型上下文）
+    func healthPromptDigest(forDayKey dayKey: String, maxChars: Int = 600) -> String {
+        let dayNotes = notes.filter { $0.dayKey == dayKey }
+        if let latestNote = dayNotes.first {
+            let trimmed = latestNote.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return String(trimmed.prefix(maxChars))
+            }
+        }
+        let daySegs = segments(for: dayKey)
+            .filter { seg in
+                let raw = (seg.editedTranscript?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                    ? (seg.editedTranscript ?? "")
+                    : seg.transcript
+                return !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            .sorted { $0.startedAt < $1.startedAt }
+        guard !daySegs.isEmpty else { return "" }
+        var lines: [String] = []
+        var total = 0
+        for seg in daySegs.suffix(12) {
+            let timeStr = LunaFormatters.hm.string(from: seg.startedAt)
+            let raw = (seg.editedTranscript?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                ? (seg.editedTranscript ?? "")
+                : seg.transcript
+            let clean = raw
+                .replacingOccurrences(of: "\n", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else { continue }
+            let snippet = String(clean.prefix(90))
+            let line = "- \(timeStr)：\(snippet)"
+            if total + line.count > maxChars { break }
+            lines.append(line)
+            total += line.count
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// 供每周因果周报使用的近 N 天语音日记浓缩摘要
+    func recentDaysDiaryDigest(days: Int = 7, maxChars: Int = 1400) -> String {
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        var sections: [String] = []
+        var total = 0
+        for offset in 0..<days {
+            guard let dt = cal.date(byAdding: .day, value: -offset, to: today) else { continue }
+            let key = LunaFormatters.ymd.string(from: dt)
+            let digest = healthPromptDigest(forDayKey: key, maxChars: 220)
+            guard !digest.isEmpty else { continue }
+            let block = "[\(key)]\n\(digest)"
+            if total + block.count > maxChars { break }
+            sections.append(block)
+            total += block.count
+        }
+        return sections.joined(separator: "\n")
     }
 
     func deleteSegment(id: String) {
@@ -593,6 +657,8 @@ final class LunaWatchDiaryManager: NSObject {
             lastError = "正在同步助手列表，请稍后重试或检查网络连接。"
             return
         }
+        let tags = PersonalAssistantBehaviorTag.extract(from: combined)
+        if !tags.isEmpty { LunaHealthManager.shared.mergeBehaviorTags(tags, forDayKey: dayKey) }
         let message = "【语音日记 · \(prompt.name)】\(dayKey)\n请按以下提示词要求帮我整理\(scopeLabel)的录音文字，并给出清晰结论和待办：\n提示词要求（\(prompt.name)）：\n\(prompt.instruction)\n录音文字：\n\(combined)"
         let sent = await maus.sendMessage(to: bot, threadId: nil, text: message)
         statusBanner = sent ? "已按「\(prompt.name)」交给「\(bot.name)」整理，可在「Luna 助理」查看结果。" : nil

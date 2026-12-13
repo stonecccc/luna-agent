@@ -288,6 +288,7 @@ extension LunaWatchDiaryManager {
         segments[i].updatedAt = now
         lastUpdatedAt = now
         savePersistedState()
+        autoExtractBehaviorTagsFromTranscript(text, dayKey: segments[i].dayKey)
 
         // 关键护栏：仅当无需后续 API 精修时，才允许按「转完不保留」清理原音频
         if settings.audioRetentionPolicy == .deleteAfterTranscription, !shouldRefine {
@@ -305,9 +306,10 @@ extension LunaWatchDiaryManager {
         let now = Date()
         let aliases = segments[i].speakerAliases ?? [:]
         segments[i].speakerTurns = result.turns.isEmpty ? nil : result.turns
-        segments[i].transcript = result.turns.isEmpty
+        let finalTranscript = result.turns.isEmpty
             ? result.formattedText
             : WatchDiaryDiarizationParser.formatTranscript(turns: result.turns, aliases: aliases)
+        segments[i].transcript = finalTranscript
         segments[i].status = .completed
         segments[i].errorMessage = nil
         segments[i].engineUsed = engineName
@@ -316,6 +318,7 @@ extension LunaWatchDiaryManager {
         segments[i].updatedAt = now
         lastUpdatedAt = now
         savePersistedState()
+        autoExtractBehaviorTagsFromTranscript(finalTranscript, dayKey: segments[i].dayKey)
 
         if result.speakerCount > 1 {
             statusBanner = "已完成精细整理，识别出 \(result.speakerCount) 位说话人"
