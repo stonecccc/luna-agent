@@ -58,7 +58,7 @@ PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH" xcodebuild -exportArchive \
   -exportPath "$IPA_DIR" \
   -exportOptionsPlist "$EXPORT_PLIST" \
   -allowProvisioningUpdates \
-  "${AUTH_KEY_ARGS[@]}" > "$OUT_DIR/export-${BUILD_NUM}.log" 2>&1
+  ${AUTH_KEY_ARGS[@]+"${AUTH_KEY_ARGS[@]}"} > "$OUT_DIR/export-${BUILD_NUM}.log" 2>&1
 
 echo "[4/6] Verify exported IPA codesign entitlements (com.apple.developer.healthkit), Info.plist & zero-privacy..."
 TMP_VERIFY="$(mktemp -d)"
