@@ -1155,6 +1155,7 @@ struct LunaOnboardingView: View {
         configStore.updateAPI({ api in
             _ = api.applyDeploymentModeSwitch(to: mode)
         }, message: mode == .officialRelay ? "已切换为官方中转服务" : "已切换为私有化部署")
+        LunaEndpointRouter.shared.reconcileMacRelayTunnelForConfigChange()
         if mode == .privateDeployment && LunaDeploymentMode.isOfficialRelayURL(privateRelayURL) {
             privateRelayURL = ""
         }

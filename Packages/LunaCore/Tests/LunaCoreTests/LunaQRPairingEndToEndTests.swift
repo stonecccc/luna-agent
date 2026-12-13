@@ -413,4 +413,21 @@ struct LunaQRPairingEndToEndTests {
         #expect(redirHttp.statusCode == 302)
         #expect(redirHttp.value(forHTTPHeaderField: "Location") == "http://127.0.0.1:1/internal-secret")
     }
+
+    @Test("P0 回归：私有化部署枚举值 private-deployment（连字符）在未填自建中转时绝不回落官方中转")
+    func privateDeploymentHyphenNeverFallsBackToOfficialRelay() {
+        for rawMode in ["private-deployment", "private_deployment", "private", "PRIVATE-DEPLOYMENT"] {
+            let emptyCandidates = LunaMeshRelayConfig.resolveRelayBaseURLCandidates(
+                deploymentModeRaw: rawMode,
+                customRelayBaseURL: ""
+            )
+            #expect(emptyCandidates.isEmpty, "模式 \(rawMode) 空地址时不得回落官方中转")
+
+            let customCandidates = LunaMeshRelayConfig.resolveRelayBaseURLCandidates(
+                deploymentModeRaw: rawMode,
+                customRelayBaseURL: "https://relay.corp.internal/v1"
+            )
+            #expect(customCandidates == ["https://relay.corp.internal"])
+        }
+    }
 }

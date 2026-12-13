@@ -360,15 +360,14 @@ struct TestStandaloneEnginePhase2 {
             launchSpec.arguments == [
                 specReq.entrypointScript.path,
                 "serve",
-                "--lan",
                 "--port", "18799",
                 "--data-dir", layout.managedDataDirectory.path,
                 "--no-open",
                 "--no-pair",
             ],
-            "P0-1: defaultLaunchManagedProcess must pass cli.js serve --lan --port --data-dir --no-open --no-pair, got \(launchSpec.arguments)"
+            "P0-1: defaultLaunchManagedProcess must pass cli.js serve --port --data-dir --no-open --no-pair, got \(launchSpec.arguments)"
         )
-        assertTrue(launchSpec.environment["HOST"] == "0.0.0.0", "P0-1: HOST must be 0.0.0.0 for LAN pairing")
+        assertTrue(launchSpec.environment["HOST"] == "127.0.0.1", "P0-1: HOST must default to 127.0.0.1 to avoid plaintext LAN exposure")
         assertTrue(launchSpec.environment["OMB_PORT"] == "18799", "P0-1: OMB_PORT must match request port")
         assertTrue(launchSpec.environment["OMB_DATA_DIR"] == layout.managedDataDirectory.path, "P0-1: OMB_DATA_DIR must match dataDirectory")
         let specPath = launchSpec.environment["PATH"] ?? ""

@@ -152,6 +152,8 @@ install_isolated_node24() {
 
 install_cli_files() {
   local script_dir=""
+  local rel=""
+  local staging_dir=""
   local cli_files=(
     "luna-setup.mjs"
     "luna-setup-html.mjs"
@@ -177,25 +179,36 @@ install_cli_files() {
     done
   fi
 
+  staging_dir="$(mktemp -d "${TMPDIR:-/tmp}/luna-cli.XXXXXX")"
+  mkdir -p "${staging_dir}/lib"
   if [[ "$all_local_present" -eq 1 ]]; then
     for rel in "${cli_files[@]}"; do
-      cp -f "${script_dir}/${rel}" "${LUNA_HOME}/cli/${rel}"
+      cp -f "${script_dir}/${rel}" "${staging_dir}/${rel}"
     done
   else
     for rel in "${cli_files[@]}"; do
-      curl -fsSL --max-time 30 "${LUNA_REPO_RAW_BASE}/${rel}" -o "${LUNA_HOME}/cli/${rel}" 2>>"$LUNA_LOG_FILE" \
-        || fail_human "拉取安装组件失败（${rel}）" "请检查网络能否访问 GitHub，稍后重试。"
+      if ! curl -fsSL --max-time 30 "${LUNA_REPO_RAW_BASE}/${rel}" -o "${staging_dir}/${rel}" 2>>"$LUNA_LOG_FILE"; then
+        rm -rf "$staging_dir"
+        fail_human "拉取安装组件失败（${rel}）" "请检查网络能否访问 GitHub，稍后重试。"
+      fi
     done
   fi
+  for rel in "${cli_files[@]}"; do
+    mv -f "${staging_dir}/${rel}" "${LUNA_HOME}/cli/${rel}"
+  done
+  rm -rf "$staging_dir"
   chmod 755 "${LUNA_HOME}/cli/luna-setup.mjs" "${LUNA_HOME}/cli/luna-qr-terminal.mjs"
 
+  local escaped_node escaped_setup
+  escaped_node="$(printf '%q' "${NODE_BIN}")"
+  escaped_setup="$(printf '%q' "${LUNA_HOME}/cli/luna-setup.mjs")"
   cat > "${LUNA_BIN_DIR}/luna" <<EOF
 #!/usr/bin/env bash
-exec "${NODE_BIN}" "${LUNA_HOME}/cli/luna-setup.mjs" "\$@"
+exec ${escaped_node} ${escaped_setup} "\$@"
 EOF
   cat > "${LUNA_BIN_DIR}/luna-pair" <<EOF
 #!/usr/bin/env bash
-exec "${NODE_BIN}" "${LUNA_HOME}/cli/luna-setup.mjs" pair "\$@"
+exec ${escaped_node} ${escaped_setup} pair "\$@"
 EOF
   chmod 755 "${LUNA_BIN_DIR}/luna" "${LUNA_BIN_DIR}/luna-pair"
 }

@@ -24,7 +24,10 @@ public enum LunaMeshRelayConfig: Sendable {
         deploymentModeRaw: String,
         customRelayBaseURL: String
     ) -> [String] {
-        let mode = deploymentModeRaw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let mode = deploymentModeRaw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "-", with: "_")
         let cleaned = normalizedRelayOrigin(customRelayBaseURL)
         if mode == "private_deployment" || mode == "private" {
             return cleaned.isEmpty ? [] : [cleaned]

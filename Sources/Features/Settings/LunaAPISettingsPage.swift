@@ -232,6 +232,7 @@ struct LunaAPISettingsPage: View {
         AppConfigStore.shared.updateAPI({ api in
             _ = api.applyDeploymentModeSwitch(to: nextMode)
         }, message: nextMode == .officialRelay ? "已切换为官方中转服务" : "已切换为私有化部署")
+        LunaEndpointRouter.shared.reconcileMacRelayTunnelForConfigChange()
         relayKeyInput = ""
         if nextMode == .officialRelay {
             noticeMessage = "已切换为官方中转服务（llmrelay.ai），原有电脑连接保持不变，原中转口令已清空隔离。"
