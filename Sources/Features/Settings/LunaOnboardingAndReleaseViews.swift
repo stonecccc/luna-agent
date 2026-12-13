@@ -88,7 +88,7 @@ struct LunaReleaseHistoryView: View {
 // MARK: - 2. 公共组件：人话退路卡、1 步发安装口令卡、全站统一未连接空态卡
 
 enum LunaInstallCommandConstants {
-    static let macOneLiner = "curl -fsSL https://raw.githubusercontent.com/stonecccc/luna-agent/main/Scripts/install-mac.sh | sh"
+    static let macOneLiner = "curl -fsSL https://raw.githubusercontent.com/stonecccc/luna-agent/main/Scripts/install-mac.sh | bash"
 }
 
 struct LunaFriendlyErrorCard: View {

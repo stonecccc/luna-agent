@@ -907,7 +907,7 @@ public final class LunaEngineSupervisor {
 
         var env = baseEnvironment
         env["PATH"] = pathParts.joined(separator: ":")
-        env["HOST"] = "127.0.0.1"
+        env["HOST"] = "0.0.0.0"
         env["OMB_PORT"] = "\(request.port)"
         env["PORT"] = "\(request.port)"
         env["OMB_DATA_DIR"] = request.dataDirectory.path
@@ -916,6 +916,7 @@ public final class LunaEngineSupervisor {
         let arguments = [
             request.entrypointScript.path,
             "serve",
+            "--lan",
             "--port", "\(request.port)",
             "--data-dir", request.dataDirectory.path,
             "--no-open",

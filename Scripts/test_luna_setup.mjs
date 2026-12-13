@@ -537,3 +537,20 @@ test('--port 正整数范围校验（1-65535）与 install-mac.sh mktemp 模板�
   assert.ok(installSh.includes('mktemp "${TMPDIR:-/tmp}/luna-node.tar.gz.XXXXXX"'));
   assert.equal(installSh.includes('XXXXXX.tar.gz'), false);
 });
+
+test('install-mac.sh 必须完整安装 luna-setup.mjs 的全部相对模块依赖（防新用户 ERR_MODULE_NOT_FOUND）', () => {
+  const installSh = fs.readFileSync(path.join(REPO_ROOT, 'Scripts/install-mac.sh'), 'utf8');
+  const requiredFiles = [
+    'luna-setup.mjs',
+    'luna-setup-html.mjs',
+    'luna-qr-terminal.mjs',
+    'lib/setup-diagnostics.mjs',
+    'lib/setup-network.mjs',
+    'lib/setup-pairing.mjs',
+  ];
+  for (const rel of requiredFiles) {
+    assert.ok(installSh.includes(`"${rel}"`), `install-mac.sh 缺少依赖文件声明：${rel}`);
+    assert.ok(fs.existsSync(path.join(REPO_ROOT, 'Scripts', rel)), `仓库 Scripts/ 缺少文件：${rel}`);
+  }
+  assert.ok(installSh.includes('cli/lib'), 'install-mac.sh 必须创建 cli/lib 目录');
+});

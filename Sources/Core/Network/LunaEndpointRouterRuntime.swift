@@ -1684,23 +1684,41 @@ public final class LunaEndpointRouter {
     }
 
     /// 轮询检查某个一次性 pairingId 是否已被手机端兑换成功
+    /// 优先查 `/api/auth/pairing/:id`，若原版 OpenMausBot 返回 404 则回退查 `GET /api/auth/pairing` 列表确认该 pairingId 已被核销。
     public func checkLocalPairingRedeemed(localBaseURL: String = "http://127.0.0.1:8799", pairingId: String) async -> Bool {
         let base = APIClient.trimBaseURL(localBaseURL)
-        guard let url = URL(string: base + "/api/auth/pairing/\(pairingId)") else { return false }
-        let req = APIClient.makeBearerRequest(url: url, method: "GET", token: LunaMausBotStore.shared.resolvedToken, timeout: 1.5)
-        guard let (data, resp) = try? await probeSession.data(for: req),
-              let http = resp as? HTTPURLResponse else { return false }
-        if (200...299).contains(http.statusCode),
-           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            if let status = (obj["status"] as? String)?.lowercased(),
-               ["redeemed", "paired", "used", "completed", "consumed"].contains(status) {
-                return true
-            }
-            if (obj["redeemed"] as? Bool) == true || (obj["used"] as? Bool) == true || obj["redeemedAt"] != nil {
-                return true
+        let token = LunaMausBotStore.shared.resolvedToken
+        if let url = URL(string: base + "/api/auth/pairing/\(pairingId)") {
+            let req = APIClient.makeBearerRequest(url: url, method: "GET", token: token, timeout: 1.5)
+            if let (data, resp) = try? await probeSession.data(for: req),
+               let http = resp as? HTTPURLResponse {
+                if (200...299).contains(http.statusCode),
+                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    if let status = (obj["status"] as? String)?.lowercased(),
+                       ["redeemed", "paired", "used", "completed", "consumed"].contains(status) {
+                        return true
+                    }
+                    if (obj["redeemed"] as? Bool) == true || (obj["used"] as? Bool) == true || obj["redeemedAt"] != nil {
+                        return true
+                    }
+                    return false
+                }
+                // 非 404（如网络故障/401/5xx）不误判为已配对
+                if http.statusCode != 404 {
+                    return false
+                }
             }
         }
-        return false
+        guard let listURL = URL(string: base + "/api/auth/pairing") else { return false }
+        let listReq = APIClient.makeBearerRequest(url: listURL, method: "GET", token: token, timeout: 1.5)
+        guard let (listData, listResp) = try? await probeSession.data(for: listReq),
+              let listHttp = listResp as? HTTPURLResponse,
+              (200...299).contains(listHttp.statusCode),
+              let listObj = try? JSONSerialization.jsonObject(with: listData) as? [String: Any],
+              let pairings = listObj["pairings"] as? [[String: Any]] else {
+            return false
+        }
+        return !pairings.contains { ($0["id"] as? String) == pairingId }
     }
 }
 

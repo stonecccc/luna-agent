@@ -152,20 +152,40 @@ install_isolated_node24() {
 
 install_cli_files() {
   local script_dir=""
-  mkdir -p "${LUNA_HOME}/cli" "${LUNA_BIN_DIR}"
+  local cli_files=(
+    "luna-setup.mjs"
+    "luna-setup-html.mjs"
+    "luna-qr-terminal.mjs"
+    "lib/setup-diagnostics.mjs"
+    "lib/setup-network.mjs"
+    "lib/setup-pairing.mjs"
+  )
+  mkdir -p "${LUNA_HOME}/cli/lib" "${LUNA_BIN_DIR}"
 
   if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
     script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   fi
 
-  if [[ -n "$script_dir" && -f "${script_dir}/luna-setup.mjs" && -f "${script_dir}/luna-qr-terminal.mjs" ]]; then
-    cp -f "${script_dir}/luna-setup.mjs" "${LUNA_HOME}/cli/luna-setup.mjs"
-    cp -f "${script_dir}/luna-qr-terminal.mjs" "${LUNA_HOME}/cli/luna-qr-terminal.mjs"
+  local all_local_present=0
+  if [[ -n "$script_dir" ]]; then
+    all_local_present=1
+    for rel in "${cli_files[@]}"; do
+      if [[ ! -f "${script_dir}/${rel}" ]]; then
+        all_local_present=0
+        break
+      fi
+    done
+  fi
+
+  if [[ "$all_local_present" -eq 1 ]]; then
+    for rel in "${cli_files[@]}"; do
+      cp -f "${script_dir}/${rel}" "${LUNA_HOME}/cli/${rel}"
+    done
   else
-    curl -fsSL --max-time 30 "${LUNA_REPO_RAW_BASE}/luna-setup.mjs" -o "${LUNA_HOME}/cli/luna-setup.mjs" 2>>"$LUNA_LOG_FILE" \
-      || fail_human "拉取安装组件失败" "请检查网络能否访问 GitHub，稍后重试。"
-    curl -fsSL --max-time 30 "${LUNA_REPO_RAW_BASE}/luna-qr-terminal.mjs" -o "${LUNA_HOME}/cli/luna-qr-terminal.mjs" 2>>"$LUNA_LOG_FILE" \
-      || fail_human "拉取二维码组件失败" "请检查网络能否访问 GitHub，稍后重试。"
+    for rel in "${cli_files[@]}"; do
+      curl -fsSL --max-time 30 "${LUNA_REPO_RAW_BASE}/${rel}" -o "${LUNA_HOME}/cli/${rel}" 2>>"$LUNA_LOG_FILE" \
+        || fail_human "拉取安装组件失败（${rel}）" "请检查网络能否访问 GitHub，稍后重试。"
+    done
   fi
   chmod 755 "${LUNA_HOME}/cli/luna-setup.mjs" "${LUNA_HOME}/cli/luna-qr-terminal.mjs"
 

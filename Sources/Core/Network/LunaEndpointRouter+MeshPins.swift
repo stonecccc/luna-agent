@@ -109,4 +109,22 @@ extension LunaEndpointRouter {
         }
         #endif
     }
+
+    /// Mac 端内置或接管的本机引擎启动就绪后调用：
+    /// 解决冷启动时 `startMonitoringIfNeeded` 早于 `bootMacStandaloneEngineIfNeeded` 的竞态，
+    /// 并为新用户提前预热公网中转隧道，避免手机跨网扫码失败或重启后断连。
+    func ensureMacRelayTunnelAfterLocalEngineReady(localBaseURL: String) {
+        #if os(macOS)
+        let cleanLocal = APIClient.trimBaseURL(localBaseURL)
+        guard !cleanLocal.isEmpty, LunaAPIConfig.isLoopbackURL(cleanLocal) else { return }
+        let existing = AppConfigStore.shared.config.api.mausBotEndpoints
+        Task { @MainActor [weak self] in
+            _ = await self?.ensurePublicRelayTunnelEndpointIfNeeded(
+                localBaseURL: cleanLocal,
+                existingAuthoritative: existing,
+                timeoutSeconds: 6.0
+            )
+        }
+        #endif
+    }
 }

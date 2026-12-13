@@ -276,19 +276,22 @@ struct LunaAgentApp: App {
             guard engineState.isHealthyRunning, let localURL = engineState.activeLocalBaseURL else { return }
             let maus = LunaMausBotStore.shared
             maus.reloadConfigFromPersistence()
-            guard !maus.isConfigured, !AppConfigStore.shared.isMausBotConfigured else { return }
-            let bannerText = if case .observingExternal(_, _, true) = engineState {
-                "已原位接管本机原有助手与聊天记录"
-            } else if case .runningManaged(_, _, .inPlaceLegacy, _, _) = engineState {
-                "已原位接管本机原有助手与聊天记录"
-            } else {
-                "本机助手已就绪"
+            if !maus.isConfigured, !AppConfigStore.shared.isMausBotConfigured {
+                let bannerText = if case .observingExternal(_, _, true) = engineState {
+                    "已原位接管本机原有助手与聊天记录"
+                } else if case .runningManaged(_, _, .inPlaceLegacy, _, _) = engineState {
+                    "已原位接管本机原有助手与聊天记录"
+                } else {
+                    "本机助手已就绪"
+                }
+                AppConfigStore.shared.updateAPI({ api in
+                    api.mausBotURL = localURL
+                }, message: bannerText)
+                maus.applyConfig(baseURL: localURL, token: nil)
+                LunaOnboardingState.shared.hasCompleted = true
             }
-            AppConfigStore.shared.updateAPI({ api in
-                api.mausBotURL = localURL
-            }, message: bannerText)
-            maus.applyConfig(baseURL: localURL, token: nil)
-            LunaOnboardingState.shared.hasCompleted = true
+            // 本机引擎启动就绪后主动拉起/恢复公网中转出站隧道，解决冷启动时序竞态并提前为新用户备好跨网通道
+            LunaEndpointRouter.shared.ensureMacRelayTunnelAfterLocalEngineReady(localBaseURL: localURL)
         }
     #endif
 
