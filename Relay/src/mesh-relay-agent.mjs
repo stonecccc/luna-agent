@@ -135,7 +135,6 @@ export function createMeshTunnelAgent({
           method: typeof msg.method === 'string' ? msg.method : 'GET',
           path: typeof msg.path === 'string' && msg.path.startsWith('/') ? msg.path : '/',
           headers,
-          rejectUnauthorized: false,
         },
         (upstreamRes) => {
           const item = activeReqs.get(rid);
