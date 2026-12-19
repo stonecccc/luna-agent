@@ -1,4 +1,5 @@
 """Refresh explicit Swift references in project.pbxproj for PiLinkPhone, PiLinkMac, PiLinkWatch, and PiLinkLiveActivity."""
+
 import hashlib
 import re
 import tempfile
@@ -17,7 +18,9 @@ def _iter_swift_files(folder: Path, recursive: bool):
             continue
         if p.is_symlink() or not p.is_file():
             continue
-        if re.search(r"(Tests?|Checks?|Harness|Fixture)(?:Main)?$|^(test_|Test[A-Z])|\.test$", p.stem):
+        if re.search(
+            r"(Tests?|Checks?|Harness|Fixture)(?:Main)?$|^(test_|Test[A-Z])|\.test$", p.stem
+        ):
             continue
         if re.search(r"^\s*(?:@testable\s+)?import\s+(?:XCTest|Testing)\b", p.read_text(), re.M):
             continue
@@ -30,16 +33,33 @@ def _iter_swift_files(folder: Path, recursive: bool):
 def refresh():
     project = ROOT / "PiLink.xcodeproj/project.pbxproj"
     previous = project.read_text()
-    blocks = {k: [] for k in (
-        "refs", "buildrefs", "Shared", "Phone", "Sources", "Watch",
-        "LiveActivityShared", "LiveActivity",
-        "PhoneSources", "MacSources", "WatchSources", "LiveActivitySources",
-    )}
+    blocks = {
+        k: []
+        for k in (
+            "refs",
+            "buildrefs",
+            "Shared",
+            "Phone",
+            "Sources",
+            "Watch",
+            "WatchWidgetShared",
+            "WatchWidget",
+            "LiveActivityShared",
+            "LiveActivity",
+            "PhoneSources",
+            "MacSources",
+            "WatchSources",
+            "WatchWidgetSources",
+            "LiveActivitySources",
+        )
+    }
     configs = (
         ("Shared", False, ("PhoneSources", "MacSources")),
         ("Phone", False, ("PhoneSources",)),
         ("Sources", True, ("PhoneSources", "MacSources")),
         ("Watch", False, ("WatchSources",)),
+        ("WatchWidgetShared", False, ("WatchSources", "WatchWidgetSources")),
+        ("WatchWidget", False, ("WatchWidgetSources",)),
         ("LiveActivityShared", False, ("PhoneSources", "MacSources", "LiveActivitySources")),
         ("LiveActivity", False, ("LiveActivitySources",)),
     )
@@ -47,14 +67,20 @@ def refresh():
         base = ROOT / folder
         for p in _iter_swift_files(base, recursive):
             rel = p.relative_to(base).as_posix()
-            def uid(slot):
+
+            def uid(slot, folder=folder, rel=rel):
                 return hashlib.sha256(f"{folder}/{rel}:{slot}".encode()).hexdigest()[:24].upper()
+
             ref = f"{uid('file')} /* {rel} */"
-            blocks["refs"].append(f'\t\t{ref} = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "{rel}"; sourceTree = "<group>"; }};')
+            blocks["refs"].append(
+                f'\t\t{ref} = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "{rel}"; sourceTree = "<group>"; }};'
+            )
             blocks[folder].append(f"\t\t\t\t{ref},")
             for t in targets:
                 build = f"{uid(t)} /* {rel} in Sources */"
-                blocks["buildrefs"].append(f"\t\t{build} = {{isa = PBXBuildFile; fileRef = {ref}; }};")
+                blocks["buildrefs"].append(
+                    f"\t\t{build} = {{isa = PBXBuildFile; fileRef = {ref}; }};"
+                )
                 blocks[t].append(f"\t\t\t\t{build},")
 
     contents = previous

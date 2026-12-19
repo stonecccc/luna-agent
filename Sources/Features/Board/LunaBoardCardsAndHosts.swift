@@ -619,16 +619,9 @@ struct LunaBoardVideoStudioHostView: View {
                 }
             }
         }
-        for bot in maus.bots {
-            let meta = "\(bot.name) \(bot.title ?? "") \(bot.description ?? "")".lowercased()
-            if meta.contains("视频") || meta.contains("video") {
-                let tid = !projectThreadId.isEmpty ? projectThreadId : bot.activeThreadId
-                return (bot, tid)
-            }
-        }
-        let fallbackBot = maus.primaryBot ?? maus.bots.first
-        let fallbackThreadId = !projectThreadId.isEmpty ? projectThreadId : (fallbackBot?.activeThreadId ?? "")
-        return (fallbackBot, fallbackThreadId)
+        let matchedBot = LunaStudioBotMatcher.bestBot(for: .video, from: maus.bots, primaryBot: maus.primaryBot)
+        let resolvedThreadId = !projectThreadId.isEmpty ? projectThreadId : (matchedBot?.activeThreadId ?? "")
+        return (matchedBot, resolvedThreadId)
     }
 
     private var executionModeBinding: Binding<LunaVideoExecutionMode> {

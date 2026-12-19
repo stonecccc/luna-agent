@@ -1,0 +1,181 @@
+rules:
+  - id: luna-swift-direct-bearer-without-same-origin
+    languages: [swift]
+    severity: ERROR
+    message: >-
+      Direct Authorization Bearer header without same-origin validation (isSameOrigin).
+      Validate origin before attaching Bearer tokens to dynamic URLs.
+    metadata:
+      category: security
+      cwe: "CWE-200"
+      confidence: HIGH
+    paths:
+      exclude:
+        - "**/APIClient.swift"
+        - "**/Scripts/test_*.swift"
+        - "**/Tests/**"
+    patterns:
+      - pattern-either:
+          - pattern: |
+              $REQ.setValue("Bearer \($TOKEN)", forHTTPHeaderField: "Authorization")
+          - pattern: |
+              $HEADERS["Authorization"] = "Bearer \($TOKEN)"
+      - pattern-not-inside: |
+          if ..., $GUARD.isSameOrigin(...) {
+            ...
+          }
+      - pattern-not-inside: |
+          if $GUARD.isSameOrigin(...) {
+            ...
+          }
+      - pattern-not-inside: |
+          guard ..., $GUARD.isSameOrigin(...) else { ... }
+          ...
+      - pattern-not-inside: |
+          guard $GUARD.isSameOrigin(...) else { ... }
+          ...
+
+  - id: luna-swift-avurlasset-bearer-without-same-origin
+    languages: [swift]
+    severity: ERROR
+    message: >-
+      AVURLAsset with AVURLAssetHTTPHeaderFieldsKey must validate same-origin (isSameOrigin)
+      before forwarding Authorization headers.
+    metadata:
+      category: security
+      cwe: "CWE-200"
+      confidence: HIGH
+    paths:
+      exclude:
+        - "**/Scripts/test_*.swift"
+        - "**/Tests/**"
+    patterns:
+      - pattern: |
+          AVURLAsset(url: $URL, options: $OPTS)
+      - metavariable-regex:
+          metavariable: $OPTS
+          regex: ".*AVURLAssetHTTPHeaderFieldsKey.*"
+      - pattern-not-inside: |
+          ...
+          $GUARD.isSameOrigin(...)
+          ...
+
+  - id: luna-js-cross-origin-bearer-fetch
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      fetch() with Authorization Bearer header to a dynamic URL requires explicit origin/allowlist check.
+    metadata:
+      category: security
+      cwe: "CWE-200"
+      confidence: MEDIUM
+    paths:
+      exclude:
+        - "**/test/**"
+        - "**/*.test.*"
+    patterns:
+      - pattern-either:
+          - pattern: |
+              fetch($URL, { ..., headers: { ..., Authorization: `Bearer ${$TOKEN}`, ... }, ... })
+          - pattern: |
+              fetch($URL, { ..., headers: { ..., authorization: `Bearer ${$TOKEN}`, ... }, ... })
+      - pattern-not: |
+          fetch("...", ...)
+
+  - id: luna-js-path-traversal-fs
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      Potential path traversal: resolve and verify path stays within the allowed base directory.
+    metadata:
+      category: security
+      cwe: "CWE-22"
+      confidence: HIGH
+    paths:
+      exclude:
+        - "**/test/**"
+        - "**/*.test.*"
+    patterns:
+      - pattern-either:
+          - pattern: fs.readFile($PATH, ...)
+          - pattern: fs.readFileSync($PATH, ...)
+          - pattern: fs.writeFile($PATH, ...)
+          - pattern: fs.writeFileSync($PATH, ...)
+          - pattern: fs.createReadStream($PATH, ...)
+          - pattern: fs.unlink($PATH, ...)
+          - pattern: fs.unlinkSync($PATH, ...)
+          - pattern: fs.promises.readFile($PATH, ...)
+          - pattern: fs.promises.writeFile($PATH, ...)
+      - metavariable-pattern:
+          metavariable: $PATH
+          pattern-either:
+            - pattern: |
+                path.join($BASE, $REQ.$FIELD)
+            - pattern: |
+                path.join($BASE, $REQ.$OBJ.$FIELD)
+            - pattern: |
+                `${$BASE}/${$REQ.$FIELD}`
+            - pattern: |
+                `${$BASE}/${$REQ.$OBJ.$FIELD}`
+
+  - id: luna-python-path-traversal-open
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Potential path traversal: verify Path.resolve().is_relative_to(allowed_root) before file I/O.
+    metadata:
+      category: security
+      cwe: "CWE-22"
+      confidence: MEDIUM
+    patterns:
+      - pattern-either:
+          - pattern: open(os.path.join($BASE, $INPUT), ...)
+          - pattern: Path($BASE) / $INPUT
+      - pattern-not-inside: |
+          ...
+          $P.resolve().is_relative_to(...)
+          ...
+      - metavariable-regex:
+          metavariable: $INPUT
+          regex: ".*(req|request|param|query|user|input|filename|rel_path).*"
+
+  - id: luna-python-bare-except-pass
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Avoid swallowing errors silently with bare `except: pass` or `except Exception: pass`.
+      Log, handle, or re-raise explicitly.
+    metadata:
+      category: correctness
+      confidence: HIGH
+    patterns:
+      - pattern-either:
+          - pattern: |
+              try:
+                ...
+              except:
+                pass
+          - pattern: |
+              try:
+                ...
+              except Exception:
+                pass
+
+  - id: luna-js-empty-catch
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      Avoid empty catch blocks that silently swallow errors. Log, recover, or rethrow explicitly.
+    metadata:
+      category: correctness
+      confidence: HIGH
+    paths:
+      exclude:
+        - "**/test/**"
+        - "**/*.test.*"
+    patterns:
+      - pattern-either:
+          - pattern: |
+              try { ... } catch ($E) {}
+          - pattern: |
+              try { ... } catch {}

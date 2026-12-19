@@ -14,6 +14,7 @@ struct MacSettingsWindowView: View {
         case general = "通用与连接"
         case mesh = "我的主机节点"
         case models = "AI 模型与账号"
+        case liveVoice = "实时语音对话"
         case notifications = "通知与提醒"
         case about = "关于"
 
@@ -24,6 +25,7 @@ struct MacSettingsWindowView: View {
             case .general: return "link.circle"
             case .mesh: return "desktopcomputer.and.macbook"
             case .models: return "cpu"
+            case .liveVoice: return "waveform.circle"
             case .notifications: return "bell.badge"
             case .about: return "info.circle"
             }
@@ -55,6 +57,9 @@ struct MacSettingsWindowView: View {
                 case .models:
                     MacSettingsModelsPane()
                         .padding(.top, 4)
+                case .liveVoice:
+                    LunaLiveVoiceSettingsView()
+                        .padding(.top, 4)
                 case .notifications:
                     LunaNotificationPreferencesView()
                         .padding(.top, 4)
@@ -79,6 +84,7 @@ struct MacSettingsWindowView: View {
         switch target {
         case "models": selectedCategory = .models
         case "mesh": selectedCategory = .mesh
+        case "liveVoice": selectedCategory = .liveVoice
         case "notifications": selectedCategory = .notifications
         case "about": selectedCategory = .about
         default: selectedCategory = .general
@@ -94,11 +100,14 @@ private struct MacSettingsGeneralPane: View {
     private var configStore = AppConfigStore.shared
     private var endpointRouter = LunaEndpointRouter.shared
     private var iCloudSync = LunaICloudSyncService.shared
+    private var engineSupervisor = LunaEngineSupervisor.shared
     @Bindable private var router = AppRouter.shared
 
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var launchAtLoginError: String? = nil
     @State private var isRefreshing = false
+    @State private var isCheckingEngine = false
+    @State private var showEngineDetails = false
     @State private var showPairQRCode = false
     @State private var showPastePairKey = false
     @State private var feedbackText: String? = nil
@@ -172,6 +181,116 @@ private struct MacSettingsGeneralPane: View {
                     Text(feedbackText)
                         .font(MacTypography.metadata)
                         .foregroundStyle(MacNativeColors.secondaryLabel)
+                }
+            }
+
+            if !LunaStandaloneZoneLayout.isRunningInAppSandbox() {
+                Section("本机助手服务") {
+                    HStack(spacing: 14) {
+                        Image(systemName: engineSupervisor.state.needsAttentionBanner ? "exclamationmark.triangle.fill" : (engineSupervisor.state.isHealthyRunning ? "checkmark.shield.fill" : "clock.badge.checkmark"))
+                            .font(.system(size: 22))
+                            .foregroundStyle(
+                                engineSupervisor.state.needsAttentionBanner
+                                    ? MacNativeColors.systemOrange
+                                    : (engineSupervisor.state.isHealthyRunning ? MacNativeColors.systemGreen : MacNativeColors.secondaryLabel)
+                            )
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(engineSupervisor.state.isHealthyRunning ? "本机助手运行中" : "本机助手状态")
+                                .font(MacTypography.sectionTitle)
+                            Text(engineSupervisor.state.humanSummary)
+                                .font(MacTypography.cardSubtitle)
+                                .foregroundStyle(MacNativeColors.secondaryLabel)
+                        }
+                        Spacer()
+                    }
+                    .padding(.vertical, 4)
+
+                    HStack(spacing: 10) {
+                        if engineSupervisor.state.needsAttentionBanner {
+                            Button {
+                                guard !engineSupervisor.isRecovering, !engineSupervisor.isSwitchingSlot else { return }
+                                Task {
+                                    let res = await engineSupervisor.recoverEngine()
+                                    if res.isHealthyRunning {
+                                        await AppSyncCoordinator.shared.syncAll(trigger: .manualReconnect, store: store)
+                                    }
+                                }
+                            } label: {
+                                Text(engineSupervisor.isRecovering ? "正在恢复…" : "一键恢复")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.regular)
+                            .disabled(engineSupervisor.isRecovering || engineSupervisor.isSwitchingSlot)
+                        }
+
+                        Button {
+                            guard !isCheckingEngine, !engineSupervisor.isSwitchingSlot else { return }
+                            isCheckingEngine = true
+                            Task {
+                                _ = await engineSupervisor.bootOrTakeOver()
+                                isCheckingEngine = false
+                            }
+                        } label: {
+                            Text(isCheckingEngine ? "体检中…" : "重新体检")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.regular)
+                        .disabled(isCheckingEngine || engineSupervisor.isRecovering || engineSupervisor.isSwitchingSlot)
+                    }
+
+                    DisclosureGroup("查看体检与版本详情", isExpanded: $showEngineDetails) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            LabeledContent("数据保护方式", value: engineSupervisor.activeDataMode.humanLabel)
+
+                            let slotState = engineSupervisor.slotManager.loadState()
+                            if let activeVer = slotState.activeVersion {
+                                LabeledContent("当前运行版本", value: activeVer)
+                            }
+                            if let prevVer = slotState.previousStableVersion, prevVer != slotState.activeVersion {
+                                HStack {
+                                    Text("上一稳定版本：\(prevVer)")
+                                        .font(MacTypography.metadata)
+                                        .foregroundStyle(MacNativeColors.secondaryLabel)
+                                    Spacer()
+                                    if engineSupervisor.state.isObservingExternal {
+                                        Text("外部服务运行中，暂不可切换")
+                                            .font(MacTypography.metadata)
+                                            .foregroundStyle(MacNativeColors.secondaryLabel)
+                                    } else {
+                                        Button(engineSupervisor.isSwitchingSlot ? "切换中…" : "切回稳定版") {
+                                            guard !engineSupervisor.isSwitchingSlot else { return }
+                                            Task {
+                                                _ = await engineSupervisor.switchToSlotWithAutoRollback(targetVersion: prevVer)
+                                            }
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                        .disabled(engineSupervisor.isSwitchingSlot || engineSupervisor.isRecovering || isCheckingEngine)
+                                    }
+                                }
+                            }
+
+                            if let report = engineSupervisor.lastHealthReport {
+                                Divider()
+                                ForEach(report.items) { item in
+                                    HStack(spacing: 8) {
+                                        Image(systemName: item.passed ? "checkmark.circle.fill" : "xmark.circle.fill")
+                                            .foregroundStyle(item.passed ? MacNativeColors.systemGreen : MacNativeColors.systemOrange)
+                                            .font(.system(size: 13))
+                                        Text(item.kind.humanTitle)
+                                            .font(MacTypography.metadata)
+                                        Spacer()
+                                        Text(item.detail)
+                                            .font(MacTypography.metadata)
+                                            .foregroundStyle(MacNativeColors.secondaryLabel)
+                                    }
+                                }
+                            }
+                        }
+                        .padding(.top, 6)
+                    }
+                    .font(MacTypography.controlLabel)
                 }
             }
 

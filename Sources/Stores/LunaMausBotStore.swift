@@ -1,4 +1,4 @@
-import Foundation
+import Foundation; import LunaConnectKit
 import Observation
 import OSLog
 import SwiftUI
@@ -511,11 +511,11 @@ public final class LunaMausBotStore {
             )
         }
     }
-    func setThreadJob(_ job: LunaMausJobSnapshot, for threadId: String) {
-        let prev = _jobByThread[threadId]
-        let prevLive = threadStates[threadId]?.liveActivity
+    func setThreadJob(_ job: LunaMausJobSnapshot, for threadId: String, fetchedAt: Date = Date()) {
+        let prev = _jobByThread[threadId], prevLive = threadStates[threadId]?.liveActivity
         let changed = (prev?.isActive == true) != job.isActive || (prev?.isAwaitingUserConfirmation == true) != job.isAwaitingUserConfirmation
-        _jobByThread[threadId] = job; threadStates[threadId]?.setJob(job)
+        if LunaThreadBusyPolicy.shouldSealStreamBubbleOnIdleJob(jobIsActive: job.isActive, isSending: _sendingThreadIds.contains(threadId), hasActiveStreamBubble: threadStates[threadId]?.activeStreamBubble.isActive == true, streamLastUpdatedAtMs: threadStates[threadId]?.activeStreamBubble.lastUpdatedAtMs ?? 0, jobFetchedAtMs: fetchedAt.timeIntervalSince1970 * 1000.0) { sealActiveStreamBubbles(for: threadId) }
+        _jobByThread[threadId] = job; threadStates[threadId]?.setJob(job, fetchedAt: fetchedAt)
         if changed { invalidateBoardCache() }
         reconcileTrackedTasksAndNotify()
         if prevLive != nil, threadStates[threadId]?.liveActivity == nil {
@@ -1024,14 +1024,7 @@ public final class LunaMausBotStore {
     }
 
     public func reloadConfigFromPersistence() {
-        let envAPI = AppConfigStore.shared.config.api
-        let stored = defaults.string(forKey: baseURLKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let norm = LunaAPIConfig.migrateLegacyCloudServerURL(!envAPI.mausBotURL.isEmpty ? envAPI.mausBotURL : stored)
-        if !norm.isEmpty && baseURL != norm { baseURL = norm }
-        if !envAPI.mausBotToken.isEmpty {
-            if cachedMausBotToken != envAPI.mausBotToken { cachedMausBotToken = envAPI.mausBotToken }
-            if LunaKeychain.loadMausBotToken()?.isEmpty ?? true { LunaKeychain.saveMausBotToken(envAPI.mausBotToken) }
-        } else if let kc = LunaKeychain.loadMausBotToken()?.trimmingCharacters(in: .whitespacesAndNewlines), !kc.isEmpty, cachedMausBotToken != kc { cachedMausBotToken = kc }
+        reloadConfigFromPersistenceWithMeshAwareness()
     }
 
     public func clearConfig() {
@@ -1039,7 +1032,7 @@ public final class LunaMausBotStore {
         lastSSEEventId = nil
         clearDisconnectGraceTimer()
         cancelAllCoalescedMessageRefreshes()
-        stopEventStream(); baseURL = ""; cachedMausBotToken = ""; hydratedDiskThreadIds.removeAll(); inflightDiskHydrationIds.removeAll()
+        stopEventStream(); baseURL = ""; cachedMausBotToken = ""; connection.activeMeshNodeId = nil; connection.activeMeshBaseURL = nil; hydratedDiskThreadIds.removeAll(); inflightDiskHydrationIds.removeAll()
         defaults.removeObject(forKey: baseURLKey); LunaKeychain.saveMausBotToken("")
         AppConfigStore.shared.config.api.mausBotURL = ""; AppConfigStore.shared.config.api.mausBotToken = ""
         _ = AppConfigStore.shared.save(message: "已清空 Luna Agent 连接配置")
@@ -1081,6 +1074,7 @@ public final class LunaMausBotStore {
     }
 
     public func applyConfig(baseURL rawURL: String, token rawToken: String?, triggerInitialSync: Bool = true, clearToken: Bool = false) {
+        connection.activeMeshNodeId = nil; connection.activeMeshBaseURL = nil
         let oldBaseURL = APIClient.trimBaseURL(self.baseURL)
         let cleanURL = APIClient.trimBaseURL(LunaAPIConfig.migrateLegacyCloudServerURL(rawURL))
         let baseURLChanged = !cleanURL.isEmpty && cleanURL != oldBaseURL

@@ -6,7 +6,7 @@ let package = Package(
     platforms: [
         .iOS(.v17),
         .macOS(.v14),
-        .watchOS(.v10)
+        .watchOS(.v10),
     ],
     products: [
         .library(
@@ -14,30 +14,40 @@ let package = Package(
             targets: ["LunaConnectKit"]
         ),
         .library(
+            name: "LunaWatchCore",
+            targets: ["LunaWatchCore"]
+        ),
+        .library(
             name: "LunaCore",
             targets: ["LunaCore"]
-        )
+        ),
     ],
     targets: [
         .target(
             name: "LunaConnectKit",
             swiftSettings: [
-                .swiftLanguageMode(.v6)
+                .swiftLanguageMode(.v6),
+            ]
+        ),
+        .target(
+            name: "LunaWatchCore",
+            swiftSettings: [
+                .swiftLanguageMode(.v6),
             ]
         ),
         .target(
             name: "LunaCore",
-            dependencies: ["LunaConnectKit"],
+            dependencies: ["LunaConnectKit", "LunaWatchCore"],
             swiftSettings: [
-                .swiftLanguageMode(.v6)
+                .swiftLanguageMode(.v6),
             ]
         ),
         .testTarget(
             name: "LunaCoreTests",
             dependencies: ["LunaCore", "LunaConnectKit"],
             swiftSettings: [
-                .swiftLanguageMode(.v6)
+                .swiftLanguageMode(.v6),
             ]
-        )
+        ),
     ]
 )

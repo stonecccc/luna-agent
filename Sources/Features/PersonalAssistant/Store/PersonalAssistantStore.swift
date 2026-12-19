@@ -38,6 +38,11 @@ final class PersonalAssistantStore {
             _ = LunaWatchDiaryManager.shared.segments.count
             _ = LunaWatchDiaryManager.shared.notes.count
             _ = LunaWatchDiaryManager.shared.lastUpdatedAt
+            _ = LunaWatchDiaryManager.shared.isWatchSessionActivated
+            _ = LunaWatchDiaryManager.shared.isWatchPaired
+            _ = LunaWatchDiaryManager.shared.isWatchAppInstalled
+            _ = LunaWatchDiaryManager.shared.isWatchReachable
+            _ = LunaWatchDiaryManager.shared.lastReceivedAt
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -89,6 +94,7 @@ final class PersonalAssistantStore {
     }
 
     func refreshOnAppear() async {
+        LunaWatchDiaryManager.shared.clearStaleConnectionErrorIfNeeded()
         async let h: Void = LunaHealthManager.shared.refreshWithAuthorizationEnsure()
         async let c: Void = refreshContextIfAuthorized()
         async let m: Void = LunaHealthMemoryStore.shared.refreshFromServer()
@@ -98,7 +104,7 @@ final class PersonalAssistantStore {
     }
 
     private func refreshContextIfAuthorized() async {
-        if LunaContextManager.shared.hasAnyAuthorizedSource {
+        if LunaContextManager.shared.hasAnyAuthorizedSource || LunaContextManager.shared.usesPhoneAsSingleSource {
             await LunaContextManager.shared.refreshAll()
         }
     }
@@ -155,8 +161,8 @@ final class PersonalAssistantStore {
         let ok = await maus.sendMessage(to: targetBot, threadId: nil, text: sections.joined(separator: "\n\n"))
         unifiedBriefNotice = ok
             ? (cleanQ.isEmpty
-                ? "已把今日健康数据与情境发给「\(targetBot.name)」深度重评，可在「智能助理」查看回复。"
-                : "已把「\(cleanQ)」连同今日完整数据发给「\(targetBot.name)」，可在「智能助理」查看回复。")
+                ? "已把今日健康数据与情境发给「\(targetBot.name)」深度重评，可在「Luna 助理」查看回复。"
+                : "已把「\(cleanQ)」连同今日完整数据发给「\(targetBot.name)」，可在「Luna 助理」查看回复。")
             : (maus.lastError ?? "发送失败，请检查网络连接。")
     }
 
@@ -185,6 +191,7 @@ final class PersonalAssistantStore {
         let locText: String = {
             if let city = context.snapshot.currentLocation?.city, !city.isEmpty { return context.snapshot.isAwayFromHome ? "\(city)·出差" : city }
             if let short = context.snapshot.currentLocation?.shortDisplay, !short.isEmpty { return short }
+            if context.usesPhoneAsSingleSource { return context.isCrossDeviceSyncing ? "同步中" : "待手机同步" }
             if context.isLocationDenied { return "定位关闭" }
             return context.isLocationAuthorized ? (context.isLocationRequesting ? "定位中" : "点此定位") : "开启定位"
         }()

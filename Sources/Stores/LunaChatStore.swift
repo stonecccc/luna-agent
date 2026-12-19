@@ -1,4 +1,4 @@
-import Foundation
+import Foundation; import LunaConnectKit
 import Observation
 import OSLog
 import SwiftUI
@@ -733,10 +733,10 @@ public final class LunaMausThreadState {
         revision &+= 1
     }
 
-    func setJob(_ next: LunaMausJobSnapshot?) {
-        guard job != next else { return }
+    func setJob(_ next: LunaMausJobSnapshot?, fetchedAt: Date = Date()) {
+        if job == next { if let next, !next.isActive, liveActivity != nil { reconcileLiveActivityWithJob(next, fetchedAt: fetchedAt) }; return }
         job = next
-        if let next { reconcileLiveActivityWithJob(next) }
+        if let next { reconcileLiveActivityWithJob(next, fetchedAt: fetchedAt) }
         revision &+= 1
     }
 
@@ -822,13 +822,12 @@ public final class LunaMausThreadState {
         }
     }
 
-    private func reconcileLiveActivityWithJob(_ job: LunaMausJobSnapshot) {
+    private func reconcileLiveActivityWithJob(_ job: LunaMausJobSnapshot, fetchedAt: Date = Date()) {
         guard let cur = liveActivity, !cur.isFailed else { return }
-        if job.isActive {
-            if let act = job.conversation?.activity, !act.isEmpty, act.lowercased() != "idle" { updateLiveStatusText(act) }
-        } else if cur.phase == .processing, let last = chatDisplayMessages.last, !last.isUser, !last.id.hasPrefix("stream-"), last.createdDate.timeIntervalSince(cur.startedAt) >= -3.0 {
-            finalizeLiveActivity(for: last)
-        }
+        if job.isActive { if let act = job.conversation?.activity, !act.isEmpty, act.lowercased() != "idle" { updateLiveStatusText(act) }; return }
+        let persistedLast = chatDisplayMessages.last.flatMap { (!$0.isUser && !$0.id.hasPrefix("stream-")) ? $0 : nil }
+        let action = LunaThreadBusyPolicy.reconcileLiveActivityOnIdleJob(liveActivityStartedAt: cur.startedAt, liveActivityIsProcessing: cur.phase == .processing, liveActivityIsFailed: cur.isFailed, isSending: isSending, hasActiveStreamBubble: activeStreamBubble.isActive, jobIsActive: job.isActive, jobFetchedAt: fetchedAt, latestPersistedAssistantMessageDate: persistedLast?.createdDate)
+        if action == .finalizeWithLatestMessage, let persistedLast { finalizeLiveActivity(for: persistedLast) } else if action != .keep { clearLiveActivity() }
     }
 
     private func reconcileLiveActivityWithDisplayMessages(_ visible: [LunaMausMessage]) {

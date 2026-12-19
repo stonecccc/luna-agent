@@ -126,6 +126,9 @@ public final class AppConfigStore {
         config.api = next
         config.syncPrimaryMeshNodeFromSingleNodeAPI()
         save(message: message)
+        if previous.deploymentMode != next.deploymentMode || previous.effectiveRelayBaseURL != next.effectiveRelayBaseURL {
+            LunaEndpointRouter.shared.reconcileMacRelayTunnelForConfigChange()
+        }
     }
 
     public func applyImportedFile(_ file: LunaAgentConfigFile) {

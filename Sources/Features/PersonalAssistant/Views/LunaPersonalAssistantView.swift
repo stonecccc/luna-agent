@@ -39,6 +39,11 @@ struct LunaPersonalAssistantView: View {
             .lunaReadableWidth(1040)
             .padding(16)
         }
+        #if os(iOS)
+        .safeAreaPadding(.bottom, 96)
+        #else
+        .safeAreaPadding(.bottom, 24)
+        #endif
         .background(LunaColors.background)
         .navigationTitle("Luna 个人助理")
         .navigationBarTitleDisplayMode(.inline)

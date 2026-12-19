@@ -106,7 +106,7 @@ enum LunaPairQRCodeGenerator {
         if !pDirs.isEmpty { dict["projectDirs"] = pDirs }
 
         #if os(macOS)
-        if let host = Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines), !host.isEmpty { dict["host"] = host }
+        if LunaAPIConfig.isLoopbackURL(gatewayURL), let host = Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines), !host.isEmpty { dict["host"] = host }
         #endif
 
         guard let data = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]),
@@ -521,26 +521,19 @@ struct LunaPairQRCodeSheet: View {
     }
 
     private func startPairingLifecycle() async {
-        await refreshPairingTicket()
-        while !Task.isCancelled && !isPairedSuccess {
-            try? await Task.sleep(for: .seconds(1))
-            guard !Task.isCancelled, !isPairedSuccess else { break }
-            if let ticket = v3Ticket {
-                let left = Int(ticket.expiresAt.timeIntervalSinceNow)
-                remainingSeconds = max(0, left)
-                let base = effectiveLocalBaseURL
-                if await LunaEndpointRouter.shared.checkLocalPairingRedeemed(localBaseURL: base, pairingId: ticket.pairingId) {
-                    LunaHaptics.success()
-                    withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) { isPairedSuccess = true }
-                    try? await Task.sleep(for: .milliseconds(900))
-                    dismiss()
-                    return
-                }
-                if left <= 5 {
-                    await refreshPairingTicket()
-                }
+        await LunaPairingPollingHelper.runLoop(
+            isPairedSuccess: { isPairedSuccess },
+            currentTicket: { v3Ticket },
+            localBaseURL: { effectiveLocalBaseURL },
+            refreshTicket: { await refreshPairingTicket() },
+            onRemainingSeconds: { remainingSeconds = $0 },
+            onRedeemed: {
+                LunaHaptics.success()
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) { isPairedSuccess = true }
+                try? await Task.sleep(for: .milliseconds(900))
+                dismiss()
             }
-        }
+        )
     }
 
     private func refreshPairingTicket() async {

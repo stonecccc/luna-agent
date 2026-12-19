@@ -783,9 +783,10 @@ struct LunaMacQuickSwitcherSheet: View {
     @FocusState private var isSearchFocused: Bool
 
     private var filteredBots: [LunaMausBot] {
+        let visible = maus.visibleBots
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return Array(maus.bots.prefix(8)) }
-        return maus.bots.filter { bot in
+        guard !q.isEmpty else { return Array(visible.prefix(8)) }
+        return visible.filter { bot in
             bot.name.lowercased().contains(q) || (bot.title?.lowercased().contains(q) ?? false)
         }
     }
@@ -842,7 +843,7 @@ struct LunaMacQuickSwitcherSheet: View {
                             .foregroundStyle(LunaColors.tertiaryText)
                             .padding(.horizontal, 6)
 
-                        quickActionRow(title: "智能助理", subtitle: "回到主会话", icon: "bubble.left.and.bubble.right.fill", shortcut: "⌘1") {
+                        quickActionRow(title: "Luna 助理", subtitle: "回到主会话", icon: "bubble.left.and.bubble.right.fill", shortcut: "⌘1") {
                             store.selectedTab = .inbox
                             dismiss()
                         }

@@ -271,8 +271,8 @@ public struct JSONCanvasEdge: Identifiable, Codable, Hashable, Sendable {
 }
 
 public struct JSONCanvasDocument: Codable, Hashable, Sendable {
-    public static let maxNodes = 150
-    public static let maxEdges = 240
+    public static var maxNodes: Int { LunaUIConfigStore.shared.current.board.maxNodes }
+    public static var maxEdges: Int { LunaUIConfigStore.shared.current.board.maxEdges }
 
     public var nodes: [JSONCanvasNode]
     public var edges: [JSONCanvasEdge]

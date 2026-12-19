@@ -175,8 +175,8 @@ final class LunaAssistantArchiveSyncService {
         return decoded.items
     }
 
-    func fetchRemoteLocationTrack(dayKey: String) async -> LunaDailyLocationTrack? {
-        if let c = remoteLocationCache[dayKey] { return c }
+    func fetchRemoteLocationTrack(dayKey: String, forceRefresh: Bool = false) async -> LunaDailyLocationTrack? {
+        if !forceRefresh, let c = remoteLocationCache[dayKey] { return c }
         guard let items: [QueryResponse<LunaDailyLocationTrack>.Item] = await queryArchive(kind: .location, from: dayKey, to: dayKey), let t = items.first?.data, !t.points.isEmpty else { return nil }
         remoteLocationCache[dayKey] = t; return t
     }
@@ -205,6 +205,10 @@ final class LunaAssistantArchiveSyncService {
     }
 
     private func syncLocationTracks(baseURL: String, token: String) async -> KindSyncOutcome {
+        #if os(macOS)
+        // 位置与行动轨迹统一以手机端（iPhone）作为单一主源，Mac 端只读不上传覆盖
+        return KindSyncOutcome(succeeded: true, unsupported: false)
+        #else
         let store = LunaLocationTrackStore.shared, conf = ledger.confirmedDates(for: .location), fps = ledger.fingerprints(for: .location)
         let pending = store.allLocalDayKeys().compactMap { k -> (String, String, LunaDailyLocationTrack)? in
             let t = store.track(for: k); guard !t.points.isEmpty else { return nil }
@@ -212,6 +216,7 @@ final class LunaAssistantArchiveSyncService {
             return (!conf.contains(k) || fps[k] != fp) ? (k, fp, t) : nil
         }
         return pending.isEmpty ? KindSyncOutcome(succeeded: true, unsupported: false) : await uploadInChunks(kind: .location, pending: pending, chunkSize: 8, baseURL: baseURL, token: token)
+        #endif
     }
 
     private func syncHealthHistory(baseURL: String, token: String) async -> KindSyncOutcome {

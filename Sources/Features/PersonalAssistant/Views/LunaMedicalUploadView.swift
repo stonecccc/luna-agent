@@ -64,7 +64,8 @@ final class LunaMedicalUploadStore {
 
     func add(_ record: LunaMedicalUploadRecord) {
         records.insert(record, at: 0)
-        if records.count > 100 { records = Array(records.prefix(100)) }
+        let maxRetained = LunaUIConfigStore.shared.current.assistant.medicalRecordsMaxRetained
+        if records.count > maxRetained { records = Array(records.prefix(maxRetained)) }
         if let d = try? LunaJSON.encoder.encode(records) { UserDefaults.standard.set(d, forKey: storageKey) }
         PersonalAssistantStore.shared.syncOverviewFromManagers()
     }
@@ -235,7 +236,7 @@ struct LunaMedicalUploadContentView: View {
                         Spacer()
                         Text(PersonalAssistantRefreshTimeFormatter.label(for: uploadStore.lastUpdatedAt)).font(.caption2.monospacedDigit()).foregroundStyle(LunaColors.secondaryText)
                     }
-                    ForEach(uploadStore.records.prefix(8)) { rec in
+                    ForEach(uploadStore.records.prefix(LunaUIConfigStore.shared.current.assistant.medicalUploadPreviewLimit)) { rec in
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
                                 LunaStatusBadge(text: rec.category, tone: .accent)

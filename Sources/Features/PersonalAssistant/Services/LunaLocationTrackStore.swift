@@ -64,13 +64,18 @@ final class LunaLocationTrackStore {
         track(for: dayKey).points.isEmpty && (remoteCache[dayKey]?.points.isEmpty == false)
     }
 
-    func loadRemoteTrackIfNeeded(for dayKey: String) async {
-        guard track(for: dayKey).points.isEmpty, remoteCache[dayKey] == nil else { return }
+    func loadRemoteTrackIfNeeded(for dayKey: String, force: Bool = false) async {
+        guard force || (track(for: dayKey).points.isEmpty && remoteCache[dayKey] == nil) else { return }
         isLoadingRemoteDay = true
         defer { isLoadingRemoteDay = false }
-        if let remote = await LunaAssistantArchiveSyncService.shared.fetchRemoteLocationTrack(dayKey: dayKey), !remote.points.isEmpty {
+        if let remote = await LunaAssistantArchiveSyncService.shared.fetchRemoteLocationTrack(dayKey: dayKey, forceRefresh: force), !remote.points.isEmpty {
             remoteCache[dayKey] = remote
             remoteLoadedDayKeys.insert(dayKey)
+            if dayKey == LunaContextManager.dayKey(for: Date()) {
+                let local = track(for: dayKey)
+                todayPointCount = max(local.points.count, remote.points.count)
+                todayDistanceKm = max(local.totalDistanceKm, remote.totalDistanceKm)
+            }
         }
     }
 

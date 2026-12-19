@@ -25,11 +25,10 @@ struct LunaTaskNetworkCanvasView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
 
-    // 核心状态（方案 B：时间切片 + 只看卡点 + 分组维度 + 默认折叠已完成）
-    @State private var timeWindow: LunaMindmapTimeWindow = .today
-    @State private var groupingMode: LunaMindmapGroupingMode = .byStatus
+    // 核心状态（老板视角：默认按项目 / 一键切按时间 + 只看等我拍板 + 活跃展开/已完成折叠）
+    @State private var groupingMode: LunaMindmapGroupingMode = .byProject
     @State private var onlyBlocked: Bool = false
-    @State private var collapsedBranchIds: Set<String> = ["branch-completed"]
+    @State private var branchExpandOverrides: [String: Bool] = [:]
 
     // iPhone 竖屏默认原生树，可主动切全景导图；Mac/iPad 默认横向导图，异常 1 秒自动降级原生树
     @State private var preferPanoramicCanvasOnCompact: Bool = false
@@ -50,10 +49,13 @@ struct LunaTaskNetworkCanvasView: View {
     @State private var canvasWatchdogTask: Task<Void, Never>? = nil
     @State private var isManualRefreshing: Bool = false
 
-    // 团队协同黑板实时缓存（401/403 鉴权失败即清空禁走缓存；旧接口无数据时静默隐藏）
+    // 团队协同黑板与三级项目总览实时缓存（401/403 鉴权失败即清空禁走缓存；旧接口 404 时静默降级）
     @State private var liveCollabContexts: [String: LunaTaskNetworkCollabContext] = [:]
     @State private var liveBlackboards: [LunaCollabBlackboardDTO] = []
     @State private var liveBlackboardDetails: [String: LunaCollabBlackboardDTO] = [:]
+    @State private var liveProjectsOverview: LunaProjectsOverviewResponse? = nil
+    @State private var projectsOverviewLastFetchedAt: Date? = nil
+    @State private var expandedFeatureNodeIds: Set<String> = []
     @State private var blackboardsLastFetchedAt: Date? = nil
     @State private var blackboardFetchedAt: [String: Date] = [:]
     @State private var loadingBlackboardGroupIds: Set<String> = []
@@ -94,7 +96,7 @@ struct LunaTaskNetworkCanvasView: View {
     }
 
     private var collabGroupsSignature: String {
-        collabGroups.prefix(8).map(\.id).joined(separator: ",")
+        collabGroups.prefix(LunaUIConfigStore.shared.current.board.collabGroupsLimit).map(\.id).joined(separator: ",")
     }
 
     private var collabContexts: [String: LunaTaskNetworkCollabContext] {
@@ -121,23 +123,37 @@ struct LunaTaskNetworkCanvasView: View {
             collabGroups: collabGroups,
             collabContexts: collabContexts,
             blackboards: blackboardAuthRejected ? [] : liveBlackboards,
-            requestedWindow: timeWindow,
+            projectsOverview: blackboardAuthRejected ? nil : liveProjectsOverview,
             groupingMode: groupingMode,
             onlyBlocked: onlyBlocked
         )
     }
 
-    private var mindmapGraphPayload: LunaMindmapGraphPayload {
+    private func effectiveCollapsedBranchIds(for tree: LunaMindmapTree) -> Set<String> {
+        var collapsed = Set<String>()
+        for branch in tree.branches {
+            let expanded = onlyBlocked
+                ? true
+                : (branchExpandOverrides[branch.id] ?? branch.defaultExpanded)
+            if !expanded {
+                collapsed.insert(branch.id)
+            }
+        }
+        return collapsed
+    }
+
+    private func mindmapGraphPayload(for tree: LunaMindmapTree) -> LunaMindmapGraphPayload {
         LunaTaskMindmapBuilder.buildXYFlowPayload(
-            tree: mindmapTree,
-            collapsedBranchIds: collapsedBranchIds,
+            tree: tree,
+            collapsedBranchIds: effectiveCollapsedBranchIds(for: tree),
+            expandedFeatureIds: expandedFeatureNodeIds,
             isDark: colorScheme == .dark,
             showMiniMap: showMiniMap
         )
     }
 
-    private var payloadJSON: String {
-        guard let data = try? JSONSerialization.data(withJSONObject: mindmapGraphPayload.payload),
+    private func payloadJSON(for tree: LunaMindmapTree) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: mindmapGraphPayload(for: tree).payload),
               let str = String(data: data, encoding: .utf8) else {
             return "{\"nodes\":[],\"edges\":[]}"
         }
@@ -155,7 +171,7 @@ struct LunaTaskNetworkCanvasView: View {
                 } else {
                     ZStack(alignment: .topLeading) {
                         LunaTaskNetworkWebViewRepresentable(
-                            payloadJSON: payloadJSON,
+                            payloadJSON: payloadJSON(for: tree),
                             fitRequestToken: fitRequestToken,
                             reloadToken: reloadToken,
                             onReady: {
@@ -164,7 +180,10 @@ struct LunaTaskNetworkCanvasView: View {
                                 canvasWatchdogTask = nil
                             },
                             onToggleBranch: { branchId in
-                                toggleBranch(branchId)
+                                toggleBranch(branchId, in: tree)
+                            },
+                            onToggleFeatureBranches: { nodeId in
+                                toggleFeatureBranches(nodeId)
                             },
                             onSelectTaskNode: { itemId, groupId in
                                 handleSelectTaskNode(itemId: itemId, groupId: groupId, tree: tree)
@@ -180,21 +199,6 @@ struct LunaTaskNetworkCanvasView: View {
                             }
                         )
                         .ignoresSafeArea(edges: .bottom)
-
-                        // 画布左下/左上极简提示条（如自动回退时间窗或分组维度快切）
-                        VStack(alignment: .leading, spacing: 6) {
-                            if let notice = tree.autoFallbackNotice {
-                                Text(notice)
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(LunaColors.secondaryText)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(.regularMaterial, in: Capsule())
-                                    .overlay(Capsule().strokeBorder(LunaColors.separator.opacity(0.55), lineWidth: 0.5))
-                            }
-                        }
-                        .padding(.leading, 14)
-                        .padding(.top, 60)
                     }
                     .onAppear {
                         startCanvasWatchdogIfNeeded()
@@ -347,23 +351,25 @@ struct LunaTaskNetworkCanvasView: View {
         }
     }
 
-    /// 顶部时间范围分段胶囊（今天 | 近 3 天 | 本周）
+    /// 顶部双视角极简分段器（按项目 | 按时间）
     private func threeStateFilterCapsule(tree: LunaMindmapTree) -> some View {
         HStack(spacing: 2) {
-            ForEach(LunaMindmapTimeWindow.allCases) { window in
-                let isSelected = timeWindow == window
+            ForEach(LunaMindmapGroupingMode.allCases) { mode in
+                let isSelected = groupingMode == mode
                 Button {
+                    guard groupingMode != mode else { return }
                     LunaHaptics.selection()
                     withAnimation(LunaMotion.snappy) {
-                        timeWindow = window
+                        groupingMode = mode
+                        branchExpandOverrides.removeAll()
                     }
                     fitRequestToken &+= 1
                 } label: {
-                    Text(window.title)
+                    Text(mode.title)
                         .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
                         .lineLimit(1)
                         .foregroundStyle(isSelected ? Color.white : LunaColors.primaryText)
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, 14)
                         .padding(.vertical, 6)
                         .background(
                             isSelected ? LunaColors.accent : Color.clear,
@@ -377,11 +383,12 @@ struct LunaTaskNetworkCanvasView: View {
         .padding(3)
         .background(.regularMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(LunaColors.separator.opacity(0.6), lineWidth: 0.6))
+        .accessibilityLabel("切换分组视角，当前为\(groupingMode.title)")
     }
 
     private func rightUtilityControls(tree: LunaMindmapTree) -> some View {
         HStack(spacing: 6) {
-            // 主控 2：只看卡点（一键聚焦红/黄问题）
+            // 主控 2：只看等我拍板（开启后跨项目/时间只显示等你拍板或受阻节点）
             Button {
                 LunaHaptics.selection()
                 withAnimation(LunaMotion.snappy) {
@@ -391,15 +398,15 @@ struct LunaTaskNetworkCanvasView: View {
             } label: {
                 HStack(spacing: 4) {
                     Circle()
-                        .fill(onlyBlocked ? Color.white : (tree.blockedCount > 0 ? LunaColors.danger : LunaColors.secondaryText))
+                        .fill(onlyBlocked ? Color.white : (tree.blockedCount > 0 ? LunaColors.warning : LunaColors.secondaryText))
                         .frame(width: 6, height: 6)
-                    Text("只看卡点")
+                    Text("只看等我拍板")
                         .font(.system(size: 12.5, weight: .semibold))
                         .lineLimit(1)
                     if tree.blockedCount > 0 {
                         Text("\(tree.blockedCount)")
                             .font(.system(size: 11, weight: .bold).monospacedDigit())
-                            .opacity(onlyBlocked ? 0.92 : 0.78)
+                            .opacity(onlyBlocked ? 0.92 : 0.85)
                     }
                 }
                 .foregroundStyle(onlyBlocked ? Color.white : LunaColors.primaryText)
@@ -407,7 +414,7 @@ struct LunaTaskNetworkCanvasView: View {
                 .padding(.vertical, 7)
                 .background(
                     onlyBlocked
-                        ? AnyShapeStyle(LunaColors.danger)
+                        ? AnyShapeStyle(LunaColors.warning)
                         : AnyShapeStyle(.regularMaterial),
                     in: Capsule()
                 )
@@ -419,7 +426,7 @@ struct LunaTaskNetworkCanvasView: View {
                 )
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(onlyBlocked ? "关闭只看卡点" : "开启只看卡点")
+            .accessibilityLabel(onlyBlocked ? "关闭只看等我拍板" : "开启只看等我拍板")
 
             // 主控 3：Mac/画布态为一键居中（Cmd+0），否则收进 ··· 菜单保持首屏主控 ≤ 3
             if shouldRenderPanoramicCanvas {
@@ -441,19 +448,6 @@ struct LunaTaskNetworkCanvasView: View {
 
             // 低频操作折叠进 ··· 菜单
             Menu {
-                Button {
-                    LunaHaptics.selection()
-                    withAnimation(LunaMotion.snappy) {
-                        groupingMode = groupingMode.toggled
-                    }
-                    fitRequestToken &+= 1
-                } label: {
-                    Label(
-                        groupingMode == .byStatus ? "切换为「按项目看脉络」" : "切换为「按状态看卡点」",
-                        systemImage: groupingMode == .byStatus ? "folder" : "line.3.horizontal.decrease.circle"
-                    )
-                }
-
                 Button {
                     LunaHaptics.selection()
                     withAnimation(LunaMotion.snappy) {
@@ -560,24 +554,44 @@ struct LunaTaskNetworkCanvasView: View {
 
     // MARK: - 分支折叠与节点点击处理
 
-    private func toggleBranch(_ branchId: String) {
+    private func toggleBranch(_ branchId: String, in tree: LunaMindmapTree) {
         guard !branchId.isEmpty else { return }
         LunaHaptics.selection()
+        let defaultExp = tree.branches.first(where: { $0.id == branchId })?.defaultExpanded ?? true
+        let currentlyExpanded = branchExpandOverrides[branchId] ?? defaultExp
         withAnimation(LunaMotion.snappy) {
-            if collapsedBranchIds.contains(branchId) {
-                collapsedBranchIds.remove(branchId)
-            } else {
-                collapsedBranchIds.insert(branchId)
-            }
+            branchExpandOverrides[branchId] = !currentlyExpanded
         }
         fitRequestToken &+= 1
     }
 
+    private func toggleFeatureBranches(_ nodeId: String) {
+        guard !nodeId.isEmpty else { return }
+        LunaHaptics.selection()
+        withAnimation(LunaMotion.snappy) {
+            if expandedFeatureNodeIds.contains(nodeId) {
+                expandedFeatureNodeIds.remove(nodeId)
+            } else {
+                expandedFeatureNodeIds.insert(nodeId)
+            }
+        }
+    }
+
     private func handleSelectTaskNode(itemId: String, groupId: String, tree: LunaMindmapTree) {
         LunaHaptics.selection()
+        if itemId.hasPrefix("mainline:") { toggleFeatureBranches(String(itemId.dropFirst(9))); return }
+        if itemId.hasPrefix("feature:") {
+            let matchedTaskNode = tree.branches.flatMap(\.tasks).first(where: { $0.itemId == itemId })
+            if let matchedTaskNode, !matchedTaskNode.gitBranches.isEmpty { toggleFeatureBranches(matchedTaskNode.id) }
+            openDrawer(taskNode: matchedTaskNode, item: nil, group: nil, blackboardTaskId: matchedTaskNode?.blackboardTaskId)
+            return
+        }
         if itemId.hasPrefix("bb:") {
             let bbId = String(itemId.dropFirst(3))
             let matchedTaskNode = tree.branches.flatMap(\.tasks).first(where: { $0.blackboardTaskId == bbId || $0.itemId == itemId })
+            if let matchedTaskNode, matchedTaskNode.isProjectFeatureNode, !matchedTaskNode.gitBranches.isEmpty {
+                toggleFeatureBranches(matchedTaskNode.id)
+            }
             openDrawer(taskNode: matchedTaskNode, item: nil, group: nil, blackboardTaskId: bbId)
             return
         }
@@ -600,6 +614,10 @@ struct LunaTaskNetworkCanvasView: View {
     }
 
     private func handleSelectMindmapTask(_ task: LunaMindmapTaskNode) {
+        if task.isProjectFeatureNode {
+            openDrawer(taskNode: task, item: nil, group: nil, blackboardTaskId: task.blackboardTaskId)
+            return
+        }
         if let bbId = task.blackboardTaskId, !bbId.isEmpty {
             openDrawer(taskNode: task, item: nil, group: nil, blackboardTaskId: bbId)
             return
@@ -673,6 +691,10 @@ struct LunaTaskNetworkCanvasView: View {
     }
 
     private func resolvedDrawerTaskNode(for target: SelectedNodeDrawerTarget, tree: LunaMindmapTree) -> LunaMindmapTaskNode? {
+        if let nodeId = target.taskNode?.id, !nodeId.isEmpty,
+           let liveNode = tree.branches.flatMap(\.tasks).first(where: { $0.id == nodeId }) {
+            return liveNode
+        }
         if let bbId = target.blackboardTaskId, !bbId.isEmpty,
            let liveNode = tree.branches.flatMap(\.tasks).first(where: { $0.blackboardTaskId == bbId }) {
             return liveNode
@@ -701,10 +723,10 @@ struct LunaTaskNetworkCanvasView: View {
         guard !blackboardAuthRejected else { return [] }
         if let bbId = blackboardTaskId, !bbId.isEmpty {
             if let detail = liveBlackboardDetails[bbId] {
-                return Array(detail.toArtifactItems().prefix(16))
+                return Array(detail.toArtifactItems().prefix(LunaUIConfigStore.shared.current.board.canvasArtifactsLimit))
             }
             if let bb = liveBlackboards.first(where: { $0.resolvedTaskId == bbId }) {
-                return Array(bb.toArtifactItems().prefix(16))
+                return Array(bb.toArtifactItems().prefix(LunaUIConfigStore.shared.current.board.canvasArtifactsLimit))
             }
             return []
         }
@@ -726,18 +748,23 @@ struct LunaTaskNetworkCanvasView: View {
             if !botName.isEmpty, art.botName?.lowercased() == botName { return true }
             return false
         }
-        if scoped.isEmpty { return Array(sourceArtifacts.prefix(12)) }
+        if scoped.isEmpty { return Array(sourceArtifacts.prefix(LunaUIConfigStore.shared.current.board.scopedArtifactsLimit)) }
         let scopedIds = Set(scoped.map(\.id))
         let rest = sourceArtifacts.filter { !scopedIds.contains($0.id) }
-        return Array((scoped + rest).prefix(12))
+        return Array((scoped + rest).prefix(LunaUIConfigStore.shared.current.board.scopedArtifactsLimit))
     }
 
     // MARK: - 协同黑板实时拉取与原生 Markdown 一键预览
 
     private func startBlackboardPrefetch(force: Bool) {
         blackboardPrefetchTask?.cancel()
-        let groupsToLoad = Array(collabGroups.prefix(8))
+        let groupsToLoad = Array(collabGroups.prefix(LunaUIConfigStore.shared.current.board.collabGroupsLimit))
         blackboardPrefetchTask = Task {
+            // 0. 拉取三级项目总览（GET /api/projects/overview，旧后端 404 或未配置时静默降级）
+            await fetchProjectsOverview(force: force)
+            if Task.isCancelled { return }
+            let rejectedAfterOverview = await MainActor.run { blackboardAuthRejected }
+            if rejectedAfterOverview { return }
             // 1. 拉取全局团队协同黑板列表（GET /api/collab/blackboards，旧后端 404 时静默隐藏）
             await fetchGlobalBlackboards(force: force)
             if Task.isCancelled { return }
@@ -750,6 +777,56 @@ struct LunaTaskNetworkCanvasView: View {
                 if stillRejected { return }
                 await fetchBlackboard(for: group, force: force)
             }
+        }
+    }
+
+    @MainActor
+    private func fetchProjectsOverview(force: Bool) async {
+        guard !blackboardAuthRejected else { return }
+        if !force, let last = projectsOverviewLastFetchedAt, Date().timeIntervalSince(last) < 15 {
+            return
+        }
+        let maus = LunaMausBotStore.shared
+        let baseURL = maus.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !baseURL.isEmpty else { return }
+
+        let path = force ? "/api/projects/overview?refresh=1" : "/api/projects/overview"
+        do {
+            let (data, http) = try await APIClient.shared.send(
+                baseURL: baseURL,
+                token: maus.resolvedToken,
+                path: path,
+                method: "GET",
+                timeout: 12
+            )
+            guard !Task.isCancelled else { return }
+            if http.statusCode == 401 || http.statusCode == 403 {
+                blackboardAuthRejected = true
+                liveProjectsOverview = nil
+                liveCollabContexts.removeAll()
+                liveBlackboards.removeAll()
+                liveBlackboardDetails.removeAll()
+                blackboardFetchedAt.removeAll()
+                return
+            }
+            guard (200...299).contains(http.statusCode) else {
+                // 纯原版 OpenMausBot 返回 404 或无此接口时无感降级回现有按任务分组视图
+                liveProjectsOverview = nil
+                projectsOverviewLastFetchedAt = Date()
+                return
+            }
+            let decoded = await Task.detached(priority: .userInitiated) {
+                try? APIClient.decoder.decode(LunaProjectsOverviewResponse.self, from: data)
+            }.value
+            guard !Task.isCancelled else { return }
+            if let decoded, decoded.hasConfiguredProjects {
+                liveProjectsOverview = decoded
+            } else {
+                liveProjectsOverview = nil
+            }
+            projectsOverviewLastFetchedAt = Date()
+        } catch {
+            LunaLog.ui.debug("whiteboard projectsOverview fetch ignored error: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -774,6 +851,7 @@ struct LunaTaskNetworkCanvasView: View {
             guard !Task.isCancelled else { return }
             if http.statusCode == 401 || http.statusCode == 403 {
                 blackboardAuthRejected = true
+                liveProjectsOverview = nil
                 liveCollabContexts.removeAll()
                 liveBlackboards.removeAll()
                 liveBlackboardDetails.removeAll()
@@ -792,7 +870,7 @@ struct LunaTaskNetworkCanvasView: View {
             liveBlackboards = decoded.blackboards ?? []
             blackboardsLastFetchedAt = Date()
         } catch {
-            // 网络波动静默跳过
+            LunaLog.ui.debug("whiteboard blackboards fetch ignored error: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -834,7 +912,7 @@ struct LunaTaskNetworkCanvasView: View {
                 liveBlackboards[idx] = bb
             }
         } catch {
-            // 静默兜底
+            LunaLog.ui.debug("whiteboard blackboard detail fetch ignored error: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -854,7 +932,7 @@ struct LunaTaskNetworkCanvasView: View {
 
         let encodedGroup = group.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? group.id
         var queryItems: [String] = ["mode=digest", "limit=12", "perThreadLimit=6"]
-        let tids = Array(Set(group.items.compactMap(\.threadId).filter { !$0.isEmpty })).prefix(24)
+        let tids = Array(Set(group.items.compactMap(\.threadId).filter { !$0.isEmpty })).prefix(LunaUIConfigStore.shared.current.board.groupThreadsLimit)
         if !tids.isEmpty {
             queryItems.append("threadIds=\(tids.joined(separator: ","))")
         }
@@ -908,7 +986,7 @@ struct LunaTaskNetworkCanvasView: View {
             liveCollabContexts[group.id] = ctx
             blackboardFetchedAt[group.id] = Date()
         } catch {
-            // 网络波动时静默跳过，不打扰主白板浏览
+            LunaLog.ui.debug("whiteboard collabContext fetch ignored error: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -1094,13 +1172,13 @@ struct LunaTaskNetworkCanvasView: View {
     private func emptyFilterStateView(tree: LunaMindmapTree) -> some View {
         VStack(spacing: 14) {
             Spacer()
-            Image(systemName: onlyBlocked ? "checkmark.seal.fill" : "calendar.badge.clock")
+            Image(systemName: onlyBlocked ? "checkmark.seal.fill" : "point.3.connected.trianglepath.dotted")
                 .font(.system(size: 36, weight: .light))
                 .foregroundStyle(onlyBlocked ? LunaColors.success : LunaColors.tertiaryText)
-            Text(onlyBlocked ? "暂时没有卡住或等你拍板的任务" : "\(timeWindow.title)暂时还没派任务")
+            Text(onlyBlocked ? "暂时没有等你拍板或受阻的任务" : "暂时还没派任务")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(LunaColors.primaryText)
-            Text(onlyBlocked ? "所有任务都在顺利推进中，点下方可查看全部工作进展。" : "可以切到「近 3 天」或「本周」回顾近期进展。")
+            Text(onlyBlocked ? "所有任务都在顺利推进中，点下方可查看全部工作进展。" : "在对话中交代任务后，这里会自动按项目或时间整理成导图。")
                 .font(.system(size: 13.5))
                 .foregroundStyle(LunaColors.secondaryText)
                 .multilineTextAlignment(.center)
@@ -1109,20 +1187,6 @@ struct LunaTaskNetworkCanvasView: View {
                 Button("查看全部任务") {
                     withAnimation(LunaMotion.snappy) {
                         onlyBlocked = false
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-            } else if timeWindow == .today {
-                Button("看最近 3 天") {
-                    withAnimation(LunaMotion.snappy) {
-                        timeWindow = .last3Days
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-            } else if timeWindow == .last3Days {
-                Button("看本周任务") {
-                    withAnimation(LunaMotion.snappy) {
-                        timeWindow = .thisWeek
                     }
                 }
                 .buttonStyle(.borderedProminent)
@@ -1135,10 +1199,16 @@ struct LunaTaskNetworkCanvasView: View {
     private func nativeFallbackListView(tree: LunaMindmapTree) -> some View {
         LunaMindmapTreeView(
             tree: tree,
-            collapsedBranchIds: $collapsedBranchIds,
+            collapsedBranchIds: effectiveCollapsedBranchIds(for: tree),
+            onToggleBranch: { branchId in
+                toggleBranch(branchId, in: tree)
+            },
+            expandedFeatureIds: expandedFeatureNodeIds,
+            onToggleFeatureBranches: { nodeId in
+                toggleFeatureBranches(nodeId)
+            },
             groupingMode: $groupingMode,
             onlyBlocked: $onlyBlocked,
-            timeWindow: $timeWindow,
             fallbackReasonBanner: webViewFailed ? (fallbackNoticeText ?? "全景图加载慢了，已切到简洁树视图") : nil,
             onRetryCanvas: webViewFailed ? { retryPanoramicCanvas() } : nil,
             onSelectTask: { task in
@@ -1147,7 +1217,15 @@ struct LunaTaskNetworkCanvasView: View {
             onPrimaryAction: { task in
                 handlePrimaryActionForTask(task)
             },
-            onRefresh: onRefresh,
+            onRefresh: {
+                if let onRefresh {
+                    await onRefresh()
+                }
+                await MainActor.run {
+                    blackboardAuthRejected = false
+                    startBlackboardPrefetch(force: true)
+                }
+            },
             topContentInset: isCompactPhoneLayout ? 104 : 68
         )
     }
@@ -1209,7 +1287,7 @@ private struct LunaTaskNetworkNodeDrawerSheet: View {
                                 Circle()
                                     .fill(statusColor)
                                     .frame(width: 7, height: 7)
-                                Text(taskNode?.statusLabel ?? status.label)
+                                Text(taskNode?.gitStatusLabel ?? taskNode?.statusLabel ?? status.label)
                                     .font(.system(size: 12.5, weight: .semibold))
                                     .foregroundStyle(statusColor)
                             }
@@ -1242,6 +1320,88 @@ private struct LunaTaskNetworkNodeDrawerSheet: View {
                             Text("\(group.completedCount)/\(group.totalCount) 完成")
                                 .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
                                 .foregroundStyle(LunaColors.accent)
+                        }
+                        .padding(12)
+                        .background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+
+                    // Level 3：分支与交付状态（iPhone 底部 Sheet 下钻展开每条 Git 分支合入与发版进展）
+                    if let gitBranches = taskNode?.gitBranches, !gitBranches.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "arrow.triangle.branch")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(LunaColors.accent)
+                                Text("分支与交付状态")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(LunaColors.primaryText)
+                                Spacer()
+                                let mergedCount = gitBranches.filter(\.isMergedToMain).count
+                                Text("\(mergedCount)/\(gitBranches.count) 已合主干")
+                                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(LunaColors.secondaryText)
+                            }
+
+                            VStack(alignment: .leading, spacing: 8) {
+                                ForEach(gitBranches) { branch in
+                                    let bColor = sheetHexColor(branch.mergeStateToneHex)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        HStack(spacing: 6) {
+                                            Circle()
+                                                .fill(bColor)
+                                                .frame(width: 7, height: 7)
+                                            Text(branch.resolvedDisplayTitle)
+                                                .font(.system(size: 13, weight: .semibold))
+                                                .foregroundStyle(LunaColors.primaryText)
+                                                .lineLimit(1)
+                                                .truncationMode(.tail)
+                                            if branch.missingDescription {
+                                                Text("缺描述")
+                                                    .font(.system(size: 9.5, weight: .medium))
+                                                    .foregroundStyle(LunaColors.tertiaryText)
+                                                    .padding(.horizontal, 5)
+                                                    .padding(.vertical, 1.5)
+                                                    .background(LunaColors.tertiaryText.opacity(0.12), in: Capsule())
+                                            }
+                                            Spacer(minLength: 4)
+                                            Text(branch.plainStatusLabel)
+                                                .font(.system(size: 11, weight: .semibold))
+                                                .foregroundStyle(bColor)
+                                                .padding(.horizontal, 7.5)
+                                                .padding(.vertical, 2.5)
+                                                .background(bColor.opacity(0.14), in: Capsule())
+                                        }
+
+                                        HStack(spacing: 6) {
+                                            if !branch.repoLabel.isEmpty {
+                                                Text(branch.repoLabel)
+                                                    .font(.system(size: 11.5, weight: .medium))
+                                                    .foregroundStyle(LunaColors.tertiaryText)
+                                            }
+                                            if let wt = branch.worktreePlainLabel {
+                                                Text("· \(wt)")
+                                                    .font(.system(size: 11.5, weight: .medium))
+                                                    .foregroundStyle(LunaColors.accent)
+                                            }
+                                            if let owner = branch.ownerBotName, !owner.isEmpty {
+                                                Text("· \(owner)")
+                                                    .font(.system(size: 11.5))
+                                                    .foregroundStyle(LunaColors.tertiaryText)
+                                            }
+                                        }
+
+                                        if !branch.lastCommitSummary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                            Text(LunaTaskMindmapBuilder.sanitizePlainLanguage(branch.lastCommitSummary, fallback: branch.lastCommitSummary, maxLength: 80))
+                                                .font(.system(size: 12.5))
+                                                .foregroundStyle(LunaColors.secondaryText)
+                                                .fixedSize(horizontal: false, vertical: true)
+                                        }
+                                    }
+                                    .padding(10)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(LunaColors.cardBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                }
+                            }
                         }
                         .padding(12)
                         .background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -1281,7 +1441,7 @@ private struct LunaTaskNetworkNodeDrawerSheet: View {
                                     Text("专员分工")
                                         .font(.system(size: 12, weight: .semibold))
                                         .foregroundStyle(LunaColors.tertiaryText)
-                                    ForEach(members.prefix(8)) { member in
+                                    ForEach(members.prefix(LunaUIConfigStore.shared.current.board.membersLimit)) { member in
                                         HStack(alignment: .top, spacing: 8) {
                                             Text(member.botInitial)
                                                 .font(.system(size: 10.5, weight: .bold))
@@ -1340,7 +1500,7 @@ private struct LunaTaskNetworkNodeDrawerSheet: View {
                                     Text("黑板报告与交付物")
                                         .font(.system(size: 12, weight: .semibold))
                                         .foregroundStyle(LunaColors.tertiaryText)
-                                    ForEach(artifacts.prefix(8)) { art in
+                                    ForEach(artifacts.prefix(LunaUIConfigStore.shared.current.board.artifactsLimit)) { art in
                                         let isOpening = openingArtifactId == art.id
                                         Button {
                                             if let onPreviewArtifact {
@@ -1460,6 +1620,16 @@ private struct LunaTaskNetworkNodeDrawerSheet: View {
         case .done: return LunaColors.success
         }
     }
+
+    private func sheetHexColor(_ hex: String) -> Color {
+        let cleaned = hex.trimmingCharacters(in: CharacterSet(charactersIn: "# "))
+        guard cleaned.count == 6, let val = UInt32(cleaned, radix: 16) else { return LunaColors.accent }
+        return Color(
+            red: Double((val >> 16) & 0xFF) / 255.0,
+            green: Double((val >> 8) & 0xFF) / 255.0,
+            blue: Double(val & 0xFF) / 255.0
+        )
+    }
 }
 
 // MARK: - 离线 WKWebView 桥接（复用 luna-xyflow-canvas.html，零外网依赖）
@@ -1467,6 +1637,7 @@ private struct LunaTaskNetworkNodeDrawerSheet: View {
 private final class LunaTaskNetworkWebCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     var onReady: () -> Void
     var onToggleBranch: (String) -> Void
+    var onToggleFeatureBranches: (String) -> Void
     var onSelectTaskNode: (String, String) -> Void
     var onOpenTaskConversation: (String, String) -> Void
     var onSelectTaskGroup: (String) -> Void
@@ -1480,6 +1651,7 @@ private final class LunaTaskNetworkWebCoordinator: NSObject, WKScriptMessageHand
     init(
         onReady: @escaping () -> Void,
         onToggleBranch: @escaping (String) -> Void,
+        onToggleFeatureBranches: @escaping (String) -> Void,
         onSelectTaskNode: @escaping (String, String) -> Void,
         onOpenTaskConversation: @escaping (String, String) -> Void,
         onSelectTaskGroup: @escaping (String) -> Void,
@@ -1487,6 +1659,7 @@ private final class LunaTaskNetworkWebCoordinator: NSObject, WKScriptMessageHand
     ) {
         self.onReady = onReady
         self.onToggleBranch = onToggleBranch
+        self.onToggleFeatureBranches = onToggleFeatureBranches
         self.onSelectTaskNode = onSelectTaskNode
         self.onOpenTaskConversation = onOpenTaskConversation
         self.onSelectTaskGroup = onSelectTaskGroup
@@ -1515,6 +1688,9 @@ private final class LunaTaskNetworkWebCoordinator: NSObject, WKScriptMessageHand
         case "toggleMindmapBranch":
             let branchId = (dict["branchId"] as? String) ?? ""
             Task { @MainActor in self.onToggleBranch(branchId) }
+        case "toggleFeatureBranches":
+            let nodeId = (dict["nodeId"] as? String) ?? ""
+            Task { @MainActor in self.onToggleFeatureBranches(nodeId) }
         case "selectTaskNode":
             let itemId = (dict["itemId"] as? String) ?? ""
             let groupId = (dict["groupId"] as? String) ?? ""
@@ -1567,6 +1743,7 @@ private struct LunaTaskNetworkWebViewRepresentable: UIViewRepresentable {
     let reloadToken: Int
     let onReady: () -> Void
     let onToggleBranch: (String) -> Void
+    let onToggleFeatureBranches: (String) -> Void
     let onSelectTaskNode: (String, String) -> Void
     let onOpenTaskConversation: (String, String) -> Void
     let onSelectTaskGroup: (String) -> Void
@@ -1576,6 +1753,7 @@ private struct LunaTaskNetworkWebViewRepresentable: UIViewRepresentable {
         LunaTaskNetworkWebCoordinator(
             onReady: onReady,
             onToggleBranch: onToggleBranch,
+            onToggleFeatureBranches: onToggleFeatureBranches,
             onSelectTaskNode: onSelectTaskNode,
             onOpenTaskConversation: onOpenTaskConversation,
             onSelectTaskGroup: onSelectTaskGroup,
@@ -1606,6 +1784,7 @@ private struct LunaTaskNetworkWebViewRepresentable: UIViewRepresentable {
     func updateUIView(_ webView: WKWebView, context: Context) {
         context.coordinator.onReady = onReady
         context.coordinator.onToggleBranch = onToggleBranch
+        context.coordinator.onToggleFeatureBranches = onToggleFeatureBranches
         context.coordinator.onSelectTaskNode = onSelectTaskNode
         context.coordinator.onOpenTaskConversation = onOpenTaskConversation
         context.coordinator.onSelectTaskGroup = onSelectTaskGroup
@@ -1636,6 +1815,7 @@ private struct LunaTaskNetworkWebViewRepresentable: NSViewRepresentable {
     let reloadToken: Int
     let onReady: () -> Void
     let onToggleBranch: (String) -> Void
+    let onToggleFeatureBranches: (String) -> Void
     let onSelectTaskNode: (String, String) -> Void
     let onOpenTaskConversation: (String, String) -> Void
     let onSelectTaskGroup: (String) -> Void
@@ -1645,6 +1825,7 @@ private struct LunaTaskNetworkWebViewRepresentable: NSViewRepresentable {
         LunaTaskNetworkWebCoordinator(
             onReady: onReady,
             onToggleBranch: onToggleBranch,
+            onToggleFeatureBranches: onToggleFeatureBranches,
             onSelectTaskNode: onSelectTaskNode,
             onOpenTaskConversation: onOpenTaskConversation,
             onSelectTaskGroup: onSelectTaskGroup,
@@ -1671,6 +1852,7 @@ private struct LunaTaskNetworkWebViewRepresentable: NSViewRepresentable {
     func updateNSView(_ webView: WKWebView, context: Context) {
         context.coordinator.onReady = onReady
         context.coordinator.onToggleBranch = onToggleBranch
+        context.coordinator.onToggleFeatureBranches = onToggleFeatureBranches
         context.coordinator.onSelectTaskNode = onSelectTaskNode
         context.coordinator.onOpenTaskConversation = onOpenTaskConversation
         context.coordinator.onSelectTaskGroup = onSelectTaskGroup

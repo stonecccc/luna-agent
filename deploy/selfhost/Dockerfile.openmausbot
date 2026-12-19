@@ -1,0 +1,28 @@
+# OpenMausBot 官方 npm 包（Apache-2.0）容器封装，不复制上游源码
+# 使用 node:24-slim（glibc）以兼容 @duckdb/node-api / @resvg/resvg-js 预编译二进制
+FROM node:24-slim
+
+ARG OPENMAUSBOT_VERSION=latest
+
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates git \
+  && rm -rf /var/lib/apt/lists/* \
+  && npm install -g "openmausbot@${OPENMAUSBOT_VERSION}" \
+  && npm cache clean --force \
+  && mkdir -p /data/openmausbot \
+  && chown -R node:node /data/openmausbot
+
+USER node
+WORKDIR /data/openmausbot
+
+ENV NODE_ENV=production \
+    OMB_DATA_DIR=/data/openmausbot \
+    OMB_PORT=8799 \
+    OMB_LAN=1
+
+EXPOSE 8799
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
+  CMD node -e "fetch('http://127.0.0.1:' + (process.env.OMB_PORT || 8799) + '/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+
+CMD ["sh", "-c", "exec openmausbot serve --port \"${OMB_PORT:-8799}\" --data-dir \"${OMB_DATA_DIR:-/data/openmausbot}\" --lan --no-open --no-pair"]

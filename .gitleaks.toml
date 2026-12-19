@@ -13,6 +13,15 @@ paths = [
 ]
 
 [[allowlists]]
+description = "Ignore local build artifacts and third-party dependencies"
+paths = [
+  '''Build/out/.*''',
+  '''DerivedData/.*''',
+  '''\.build/.*''',
+  '''Relay/node_modules/.*''',
+]
+
+[[allowlists]]
 description = "Allow Swift UserDefaults dot-separated preference keys (e.g. luna.pa.healthBotId.v1)"
 regexTarget = "secret"
 regexes = [

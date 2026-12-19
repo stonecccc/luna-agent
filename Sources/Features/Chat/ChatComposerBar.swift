@@ -645,6 +645,7 @@ struct LunaOutboundStatusBadgeView: View {
     let botId: String
     let threadId: String
     let messageId: String
+    var showSteerButton: Bool = true
 
     private var maus = LunaMausBotStore.shared
     private var deliveryState: LunaOutboundDeliveryState? {
@@ -671,19 +672,21 @@ struct LunaOutboundStatusBadgeView: View {
                         Label("已接住 · 排队中", systemImage: "clock.badge.checkmark")
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(LunaColors.secondaryText)
-                        Button("立刻插队") {
-                            Task {
-                                await maus.steerQueuedMessage(
-                                    botId: botId,
-                                    threadId: threadId,
-                                    localMessageId: messageId,
-                                    queueId: queueId
-                                )
+                        if showSteerButton {
+                            Button("立刻插队") {
+                                Task {
+                                    await maus.steerQueuedMessage(
+                                        botId: botId,
+                                        threadId: threadId,
+                                        localMessageId: messageId,
+                                        queueId: queueId
+                                    )
+                                }
                             }
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(LunaColors.accent)
+                            .buttonStyle(.plain)
                         }
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(LunaColors.accent)
-                        .buttonStyle(.plain)
                         Button("撤回") {
                             Task {
                                 await maus.cancelQueuedMessage(

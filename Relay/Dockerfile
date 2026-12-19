@@ -15,6 +15,7 @@ RUN mkdir -p /app/data/config && chown -R node:node /app
 USER node
 
 ENV NODE_ENV=production \
+    PI_LINK_HOST=0.0.0.0 \
     PI_LINK_PORT=18106 \
     PI_LINK_PROXY_MODE=1 \
     PI_LINK_CONFIG_DIR=/app/data/config

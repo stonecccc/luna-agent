@@ -79,7 +79,7 @@ public struct LunaMausCreateBoardCardSheet: View {
                 }
             }
             .onAppear {
-                if selectedBotId.isEmpty { selectedBotId = maus.bots.first?.id ?? "" }
+                if selectedBotId.isEmpty { selectedBotId = maus.primaryBot?.id ?? maus.bots.first?.id ?? "" }
             }
         }
         .lunaAdaptiveSheetFrame(minWidth: 440, minHeight: 400)

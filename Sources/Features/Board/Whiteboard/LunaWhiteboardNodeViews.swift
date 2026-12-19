@@ -232,7 +232,7 @@ struct LunaWhiteboardNodeCardView: View {
                 LunaSessionProgressBar(progress: group.progressRatio, state: group.progressState)
 
                 HStack(spacing: 6) {
-                    ForEach(group.members.prefix(4)) { m in
+                    ForEach(group.members.prefix(LunaUIConfigStore.shared.current.board.cardMembersLimit)) { m in
                         HStack(spacing: 3) {
                             Circle()
                                 .fill(m.isInterrupted ? LunaColors.danger : m.state.color)

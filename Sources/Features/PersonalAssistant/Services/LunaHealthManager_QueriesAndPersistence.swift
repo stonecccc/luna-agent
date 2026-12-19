@@ -206,6 +206,68 @@ extension LunaHealthManager {
         return (v, label)
     }
 
+    func fetchTodayDaylightMinutes(from start: Date, to end: Date) async -> Double? {
+        guard #available(iOS 17.0, macOS 14.0, *) else { return nil }
+        let res = await fetchCumulativeSum(.timeInDaylight, unit: .minute(), from: start, to: end)
+        guard let val = res.value, val > 0 else { return nil }
+        return val
+    }
+
+    func fetchTodayWorkouts(from start: Date, to end: Date) async -> [LunaWorkoutSummary] {
+        let res: (samples: [HKWorkout], error: Error?) = await executeSampleQuery(
+            type: HKObjectType.workoutType(),
+            from: start,
+            to: end,
+            limit: 12,
+            ascending: false
+        )
+        return res.samples.compactMap { w in
+            let mins = w.duration / 60.0
+            guard mins >= 3 else { return nil }
+            let kcal: Double? = {
+                if #available(iOS 16.0, macOS 13.0, *),
+                   let activeType = HKQuantityType.quantityType(forIdentifier: .activeEnergyBurned),
+                   let stats = w.statistics(for: activeType),
+                   let sum = stats.sumQuantity()
+                {
+                    return sum.doubleValue(for: .kilocalorie())
+                }
+                return nil
+            }()
+            return LunaWorkoutSummary(
+                id: w.uuid.uuidString,
+                activityName: Self.workoutActivityDisplayName(w.workoutActivityType),
+                durationMinutes: mins,
+                energyKcal: kcal,
+                startDate: w.startDate
+            )
+        }
+    }
+
+    nonisolated static func workoutActivityDisplayName(_ type: HKWorkoutActivityType) -> String {
+        switch type {
+        case .running: return "跑步"
+        case .walking: return "健走"
+        case .cycling: return "骑行"
+        case .swimming: return "游泳"
+        case .traditionalStrengthTraining, .functionalStrengthTraining: return "力量训练"
+        case .highIntensityIntervalTraining: return "HIIT"
+        case .yoga: return "瑜伽"
+        case .pilates: return "普拉提"
+        case .badminton: return "羽毛球"
+        case .tennis: return "网球"
+        case .tableTennis: return "乒乓球"
+        case .basketball: return "篮球"
+        case .golf: return "高尔夫"
+        case .hiking: return "徒步"
+        case .elliptical: return "椭圆机"
+        case .rowing: return "划船机"
+        case .coreTraining: return "核心训练"
+        case .mindAndBody, .flexibility: return "拉伸放松"
+        default: return "体能训练"
+        }
+    }
+
     // MARK: - Persistence（最新快照 + 最近 60 天按日历史 JSON）
 
     func loadCachedSnapshot() {
@@ -232,6 +294,20 @@ extension LunaHealthManager {
         if let data = try? LunaJSON.encoder.encode(snapshot) { try? data.write(to: snapshotFileURL, options: .atomic) }
     }
 
+    func loadWeeklyCausalReport() {
+        guard let data = try? Data(contentsOf: weeklyReportFileURL),
+              let decoded = try? LunaJSON.decoder.decode(LunaWeeklyCausalReport.self, from: data) else {
+            weeklyCausalReport = nil; return
+        }
+        weeklyCausalReport = decoded
+    }
+
+    func saveWeeklyCausalReport() {
+        guard let report = weeklyCausalReport,
+              let data = try? LunaJSON.encoder.encode(report) else { return }
+        try? data.write(to: weeklyReportFileURL, options: .atomic)
+    }
+
     func loadDailyHistory() {
         guard let data = try? Data(contentsOf: historyFileURL),
               let decoded = try? LunaJSON.decoder.decode([LunaHealthDailyHistoryEntry].self, from: data) else {
@@ -246,16 +322,29 @@ extension LunaHealthManager {
         let ctx = LunaContextManager.shared.snapshot
         var mergedTags = dailyHistory.first(where: { $0.dayKey == key })?.behaviorTags ?? []
         (snap.behaviorTags ?? []).filter { !mergedTags.contains($0) }.forEach { mergedTags.append($0) }
+        let workoutSummary: String? = (snap.todayWorkouts ?? []).isEmpty
+            ? nil
+            : (snap.todayWorkouts ?? []).prefix(3).map(\.shortDisplay).joined(separator: "、")
         let entry = LunaHealthDailyHistoryEntry(
             dayKey: key, updatedAt: Date(), restingHeartRateBpm: snap.restingHeartRateBpm, hrvMs: snap.latestHRVMs,
             sleepTotalMinutes: snap.sleepTotalMinutes, sleepDeepMinutes: snap.sleepDeepMinutes,
             respiratoryRate: snap.respiratoryRate, wristTempDeltaC: snap.wristTempDeltaC,
             steps: snap.steps, activeEnergyKcal: snap.activeEnergyKcal, exerciseMinutes: snap.exerciseMinutes,
-            walkingHeartRateBpm: snap.walkingHeartRateBpm, vo2Max: snap.vo2Max, moodLabel: snap.moodLabel,
+            walkingHeartRateBpm: snap.walkingHeartRateBpm, vo2Max: snap.vo2Max,
+            timeInDaylightMinutes: snap.timeInDaylightMinutes,
+            environmentalAudioDb: snap.environmentalAudioDb,
+            workoutSummaryText: workoutSummary,
+            moodLabel: snap.moodLabel,
             behaviorTags: key == todayKey ? (snap.behaviorTags ?? []) : mergedTags,
             city: ctx.currentLocation?.city, isAwayFromHome: ctx.isAwayFromHome
         )
-        if let idx = dailyHistory.firstIndex(where: { $0.dayKey == key }) { dailyHistory[idx] = entry } else { dailyHistory.append(entry) }
+        if let idx = dailyHistory.firstIndex(where: { $0.dayKey == key }) {
+            var updated = dailyHistory[idx].merged(with: entry)
+            if key == todayKey { updated.behaviorTags = snap.behaviorTags ?? [] }
+            dailyHistory[idx] = updated
+        } else {
+            dailyHistory.append(entry)
+        }
         trimAndSaveDailyHistory()
     }
 

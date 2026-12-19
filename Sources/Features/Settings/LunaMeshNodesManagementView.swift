@@ -101,14 +101,14 @@ struct LunaMeshNodesManagementView: View {
                 .buttonStyle(.bordered)
             }
 
-            Section("当前主机的全部机器人（\(maus.bots.count) 位）") {
-                if maus.bots.isEmpty {
+            Section("当前主机的全部机器人（\(maus.visibleBots.count) 位）") {
+                if maus.visibleBots.isEmpty {
                     Text("当前主机尚未加载到助手，切换主机或连接后即可在这里统一查看。")
                         .font(.system(size: 13))
                         .foregroundStyle(LunaColors.secondaryText)
                 } else {
                     let currentHostName = mesh.syncedNodes.first(where: { $0.nodeId == mesh.activeNodeId })?.displayName ?? "当前机器人主机"
-                    ForEach(maus.bots) { bot in
+                    ForEach(maus.visibleBots) { bot in
                         HStack(spacing: 10) {
                             Image(systemName: bot.avatarSymbol)
                                 .font(.system(size: 15, weight: .medium))

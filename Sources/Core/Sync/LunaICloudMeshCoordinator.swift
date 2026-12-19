@@ -1,5 +1,4 @@
-import Darwin
-import Foundation
+import Darwin; import Foundation; import LunaConnectKit
 import Network
 import Observation
 
@@ -315,24 +314,15 @@ public final class LunaICloudMeshCoordinator {
             return Self.stableNodeId(serverEnvironmentId: "", directConnectServerId: "", primaryURL: rawBase)
         }()
 
-        let defaultDisplayName: String = {
-            #if os(macOS)
-            if let name = Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
-                return name
-            }
-            return "我的 Mac 主机"
-            #else
-            return configStore.config.profileName.isEmpty ? "我的主控主机" : configStore.config.profileName
-            #endif
-        }()
-
-        let platform: String = {
-            #if os(macOS)
-            return LunaAPIConfig.isLoopbackURL(rawBase) ? "macos" : "server"
-            #else
-            return "server"
-            #endif
-        }()
+        let isLoopback = LunaAPIConfig.isLoopbackURL(rawBase)
+        let existingName = (syncedNodes.first(where: { $0.nodeId == nodeId })?.displayName) ?? configStore.config.mesh.nodes.first(where: { $0.nodeId == nodeId })?.displayName
+        #if os(macOS)
+        let localClientHost = Host.current().localizedName
+        #else
+        let localClientHost: String? = nil
+        #endif
+        let defaultDisplayName = LunaMeshNodeIdentityPolicy.resolveNodeDisplayNameForRegistration(isLoopback: isLoopback, serverReportedName: nil, existingDisplayName: existingName, localClientHostName: localClientHost, remoteHostFromURL: parsedURL?.host)
+        let platform = isLoopback ? "macos" : ((syncedNodes.first(where: { $0.nodeId == nodeId })?.platform) ?? "server")
 
         var endpoints: [LunaMeshNodeEndpoint] = api.mausBotEndpoints.compactMap { ep in
             let clean = APIClient.trimBaseURL(ep.url)
@@ -352,7 +342,7 @@ public final class LunaICloudMeshCoordinator {
         // Mac 端自动采集最新局域网 IPv4 + 全局单播动态 IPv6，写回用户自己的 iCloud 私有库
         let collected = LunaLocalNetworkAddressCollector.collectCurrentAddresses()
         detectedGlobalIPv6 = collected.globalIPv6.first
-        let isLocalHost = LunaAPIConfig.isLoopbackURL(rawBase) || platform == "macos"
+        let isLocalHost = isLoopback
         if isLocalHost && (!collected.lanIPv4.isEmpty || !collected.globalIPv6.isEmpty) {
             endpoints = LunaLocalNetworkAddressCollector.mergeDynamicEndpoints(
                 existing: endpoints,
@@ -565,15 +555,24 @@ public final class LunaICloudMeshCoordinator {
                 mergedById[remote.nodeId] = remote
             }
         }
-        let sorted = mergedById.values.sorted { lhs, rhs in
+        let rawMerged = Array(mergedById.values)
+        let dedupProfiles = LunaMeshNodeDeduplicator.deduplicateAndMerge(
+            rawMerged.map { LunaMeshNodeProfile(nodeId: $0.nodeId, displayName: $0.displayName, platform: $0.platform, isLocalHost: false, isPrimary: $0.isPrimary, serverEnvironmentId: $0.serverEnvironmentId, certFingerprint: $0.certFingerprint, endpoints: $0.endpoints, relayNodePath: $0.relayNodePath, lastSeenAt: Date(timeIntervalSince1970: $0.updatedAt), isEnabled: true) },
+            activeNodeId: activeNodeId
+        )
+        let sorted = dedupProfiles.nodes.map { p in
+            LunaICloudMeshNodeRecord(nodeId: p.nodeId, displayName: p.displayName, platform: p.platform, serverEnvironmentId: p.serverEnvironmentId, certFingerprint: p.certFingerprint, endpoints: p.endpoints, relayNodePath: p.relayNodePath, updatedAt: p.lastSeenAt?.timeIntervalSince1970 ?? Date().timeIntervalSince1970, isPrimary: p.isPrimary, isController: p.platform == "macos", isControlled: true, onlineBotCount: mergedById[p.nodeId]?.onlineBotCount)
+        }.sorted { lhs, rhs in
             if lhs.nodeId == activeNodeId { return true }
             if rhs.nodeId == activeNodeId { return false }
             return lhs.updatedAt > rhs.updatedAt
         }
+        if let remapped = dedupProfiles.remappedActiveNodeId, !remapped.isEmpty { activeNodeId = remapped }
         syncedNodes = sorted
         lastMeshSyncedAt = Date()
         selfHealNodeCredentialsFromActiveSession()
         syncNodesIntoAppConfig(sorted)
+        if !dedupProfiles.mergedNodeIdMap.isEmpty { pushToICloud() }
         statusNote = sorted.isEmpty ? "当前还没有发现其他主机" : "已通过 Apple 账号自动同步 \(sorted.count) 台主机"
     }
 
@@ -720,7 +719,11 @@ public final class LunaICloudMeshCoordinator {
     }
 
     private func upsertNodeLocally(_ record: LunaICloudMeshNodeRecord) {
-        if let idx = syncedNodes.firstIndex(where: { $0.nodeId == record.nodeId }) {
+        let incomingProfile = LunaMeshNodeProfile(nodeId: record.nodeId, displayName: record.displayName, platform: record.platform, isLocalHost: false, isPrimary: record.isPrimary, serverEnvironmentId: record.serverEnvironmentId, certFingerprint: record.certFingerprint, endpoints: record.endpoints, relayNodePath: record.relayNodePath, lastSeenAt: Date(timeIntervalSince1970: record.updatedAt), isEnabled: true)
+        if let idx = syncedNodes.firstIndex(where: { r in
+            let existing = LunaMeshNodeProfile(nodeId: r.nodeId, displayName: r.displayName, platform: r.platform, isLocalHost: false, isPrimary: r.isPrimary, serverEnvironmentId: r.serverEnvironmentId, certFingerprint: r.certFingerprint, endpoints: r.endpoints, relayNodePath: r.relayNodePath, lastSeenAt: Date(timeIntervalSince1970: r.updatedAt), isEnabled: true)
+            return LunaMeshNodeDeduplicator.representsSamePhysicalHost(existing, incomingProfile)
+        }) {
             syncedNodes[idx] = record
         } else {
             syncedNodes.insert(record, at: 0)
@@ -728,27 +731,14 @@ public final class LunaICloudMeshCoordinator {
         syncNodesIntoAppConfig(syncedNodes)
     }
 
-    /// 将最新多节点与动态 IPv6 地址同步回 AppConfigStore，使当前活跃节点即时参与三级竞速直连
+    /// 将最新多节点与动态 IPv6 地址安全合并回 AppConfigStore（严禁覆写删除其他途径接入的远程节点，并按真实主机身份去重）
     private func syncNodesIntoAppConfig(_ records: [LunaICloudMeshNodeRecord]) {
         var cfg = AppConfigStore.shared.config
-        cfg.mesh.nodes = records.map { rec in
-            LunaMeshNodeProfile(
-                nodeId: rec.nodeId,
-                displayName: rec.displayName,
-                platform: rec.platform,
-                isLocalHost: false,
-                isPrimary: rec.isPrimary,
-                serverEnvironmentId: rec.serverEnvironmentId,
-                certFingerprint: rec.certFingerprint,
-                endpoints: rec.endpoints,
-                relayNodePath: rec.relayNodePath,
-                lastSeenAt: Date(timeIntervalSince1970: rec.updatedAt),
-                isEnabled: true
-            )
+        for rec in records {
+            cfg.mesh.upsertNode(LunaMeshNodeProfile(nodeId: rec.nodeId, displayName: rec.displayName, platform: rec.platform, isLocalHost: false, isPrimary: rec.isPrimary, serverEnvironmentId: rec.serverEnvironmentId, certFingerprint: rec.certFingerprint, endpoints: rec.endpoints, relayNodePath: rec.relayNodePath, lastSeenAt: Date(timeIntervalSince1970: rec.updatedAt), isEnabled: true))
         }
-        if cfg.mesh.activeNodeId == nil {
-            cfg.mesh.activeNodeId = records.first?.nodeId
-        }
+        cfg.mesh.normalize()
+        if cfg.mesh.activeNodeId == nil { cfg.mesh.activeNodeId = cfg.mesh.primaryNode?.nodeId ?? records.first?.nodeId }
         // 若当前活跃节点在 iCloud 收到最新动态 IPv6 / LAN 端点，静默合并进三级竞速端点池
         if let activeId = cfg.mesh.activeNodeId,
            let activeRec = records.first(where: { $0.nodeId == activeId }),

@@ -24,6 +24,14 @@ public enum LunaTaskCompletionOutcome: String, Sendable {
         }
     }
 
+    public var localNotificationKind: LunaLocalNotificationKind {
+        switch self {
+        case .completed: return .completed
+        case .failed: return .failed
+        case .needsInput: return .needsInput
+        }
+    }
+
     public var badgeTitle: String {
         notificationStage.label
     }
@@ -221,7 +229,8 @@ final class LunaNotificationManager: NSObject, @unchecked Sendable {
         )
         content.title = formatted.title
         content.body = formatted.body
-        content.sound = .default
+        let testPolicy = LunaLocalNotificationPolicy.resolve(kind: .localTest, botId: "test", isCritical: false)
+        LunaLocalNotificationPolicy.apply(testPolicy, to: content)
         do {
             try await center.add(UNNotificationRequest(
                 identifier: "luna-local-test-\(Int(Date().timeIntervalSince1970))",
@@ -236,7 +245,8 @@ final class LunaNotificationManager: NSObject, @unchecked Sendable {
 
     func notifyTaskTransition(
         dedupKey: String, botId: String, botName: String, threadId: String, taskTitle: String,
-        outcome: LunaTaskCompletionOutcome, isPrimary: Bool, summary: String? = nil
+        outcome: LunaTaskCompletionOutcome, isPrimary: Bool, summary: String? = nil,
+        isCritical: Bool = false
     ) {
         let centerStore = LunaNotificationCenterStore.shared
         guard !deliveredDedupKeys.contains(dedupKey), !centerStore.hasDeliveredDedupKey(dedupKey) else { return }
@@ -269,7 +279,11 @@ final class LunaNotificationManager: NSObject, @unchecked Sendable {
             summary: cleanSummary
         )
 
-        guard LunaUnifiedNotificationsStore.shared.shouldDeliverLocalNotification(isCritical: outcome == .failed) else { return }
+        let bypassQuietHours = LunaLocalNotificationPolicy.shouldBypassQuietHours(
+            kind: outcome.localNotificationKind,
+            isCritical: isCritical
+        )
+        guard LunaUnifiedNotificationsStore.shared.shouldDeliverLocalNotification(isCritical: bypassQuietHours) else { return }
 
         #if canImport(UIKit)
         let isForeground = UIApplication.shared.applicationState == .active
@@ -331,14 +345,15 @@ final class LunaNotificationManager: NSObject, @unchecked Sendable {
         } else {
             scheduleLocalTaskNotification(
                 identifier: "luna-task-\(dedupKey)", botId: botId, botName: cleanBot,
-                threadId: threadId, taskTitle: displayTitle, outcome: outcome, isPrimary: isPrimary, summary: cleanSummary
+                threadId: threadId, taskTitle: displayTitle, outcome: outcome, isPrimary: isPrimary,
+                summary: cleanSummary, isCritical: isCritical
             )
         }
     }
 
     private func scheduleLocalTaskNotification(
         identifier: String, botId: String, botName: String, threadId: String, taskTitle: String,
-        outcome: LunaTaskCompletionOutcome, isPrimary: Bool, summary: String?
+        outcome: LunaTaskCompletionOutcome, isPrimary: Bool, summary: String?, isCritical: Bool
     ) {
         Task {
             let center = UNUserNotificationCenter.current()
@@ -362,7 +377,12 @@ final class LunaNotificationManager: NSObject, @unchecked Sendable {
                 content.subtitle = formatted.subtitle
             }
             content.body = formatted.body
-            content.sound = .default
+            let policy = LunaLocalNotificationPolicy.resolve(
+                kind: outcome.localNotificationKind,
+                botId: botId,
+                isCritical: isCritical
+            )
+            LunaLocalNotificationPolicy.apply(policy, to: content)
             if outcome == .needsInput {
                 content.categoryIdentifier = Self.decisionCategoryIdentifier
             }
@@ -377,7 +397,10 @@ final class LunaNotificationManager: NSObject, @unchecked Sendable {
 
 extension LunaNotificationManager: UNUserNotificationCenterDelegate {
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        [.banner, .sound, .list]
+        if notification.request.content.interruptionLevel == .passive {
+            return [.list]
+        }
+        return [.banner, .sound, .list]
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {

@@ -127,12 +127,12 @@ struct LunaResultsView: View {
                         }
                         .buttonStyle(LunaTactileButtonStyle(scale: 0.96))
                         .contextMenu { Button { showAvatarSkinPicker = true } label: { Label("切换主助手形象", systemImage: "sparkles") } }
-                        .accessibilityLabel("前往智能助理，长按可切换主助手形象")
+                        .accessibilityLabel("前往 Luna 助理，长按可切换主助手形象")
                     }
                     #endif
 
                     if let notice = store.actionNotice, !notice.isEmpty {
-                        LunaStatusBanner(icon: "checkmark.circle.fill", text: notice, tint: LunaColors.success, actionTitle: "去智能助理", onAction: { store.actionNotice = nil; store.selectedTab = .inbox }, onDismiss: { store.actionNotice = nil })
+                        LunaStatusBanner(icon: "checkmark.circle.fill", text: notice, tint: LunaColors.success, actionTitle: "去 Luna 助理", onAction: { store.actionNotice = nil; store.selectedTab = .inbox }, onDismiss: { store.actionNotice = nil })
                     }
 
                     if caps.supportsTokenUsage {
@@ -199,7 +199,7 @@ struct LunaResultsView: View {
                         .overlay(Capsule().strokeBorder(LunaColors.separator, lineWidth: 0.5))
                     }
                     .buttonStyle(.plain)
-                    .help("回到智能助理")
+                    .help("回到 Luna 助理")
                 }
             }
             #endif
@@ -279,7 +279,7 @@ struct LunaResultsView: View {
                     Image(systemName: "arrow.triangle.2.circlepath.circle.fill").font(.title2).foregroundStyle(LunaColors.accent)
                     VStack(alignment: .leading, spacing: 3) {
                         Text("正在同步电脑工作区").font(.subheadline.weight(.semibold)).foregroundStyle(LunaColors.primaryText)
-                        Text("如果刚刚连上电脑，点下方按钮立即刷新一次，或直接去「智能助理」开始聊天。")
+                        Text("如果刚刚连上电脑，点下方按钮立即刷新一次，或直接去「Luna 助理」开始聊天。")
                             .font(.caption).foregroundStyle(LunaColors.secondaryText).fixedSize(horizontal: false, vertical: true)
                     }
                 }

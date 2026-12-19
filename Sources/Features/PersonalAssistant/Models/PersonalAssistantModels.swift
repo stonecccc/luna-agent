@@ -24,6 +24,9 @@ public enum PersonalAssistantBehaviorTag: String, CaseIterable, Identifiable, Co
     case businessTrip = "出差"
     case medicine = "吃药/补剂"
     case intenseWorkout = "高强度运动"
+    case discomfort = "身体不适"
+    case nap = "午睡"
+    case lateNight = "熬夜/晚睡"
 
     public var id: String { rawValue }
 
@@ -35,17 +38,23 @@ public enum PersonalAssistantBehaviorTag: String, CaseIterable, Identifiable, Co
         case .businessTrip: return "airplane"
         case .medicine: return "pills.fill"
         case .intenseWorkout: return "flame.fill"
+        case .discomfort: return "bandage.fill"
+        case .nap: return "powersleep"
+        case .lateNight: return "moon.stars.fill"
         }
     }
 
     public var matchKeywords: [String] {
         switch self {
-        case .alcohol: return ["喝酒", "应酬", "茅台", "白酒", "红酒", "啤酒", "威士忌", "微醺", "喝多了", "酒局"]
-        case .lateMeal: return ["晚吃", "夜宵", "宵夜", "吃得晚", "很晚才吃", "加班餐"]
-        case .coffee: return ["咖啡", "美式", "拿铁", "瑞幸", "星巴克", "浓缩", "冷萃"]
+        case .alcohol: return ["喝酒", "应酬", "茅台", "白酒", "红酒", "啤酒", "威士忌", "微醺", "喝多了", "酒局", "二两", "干杯"]
+        case .lateMeal: return ["晚吃", "夜宵", "宵夜", "吃得晚", "很晚才吃", "加班餐", "吃太饱"]
+        case .coffee: return ["咖啡", "美式", "拿铁", "瑞幸", "星巴克", "浓缩", "冷萃", "生椰", "喝茶提神"]
         case .businessTrip: return ["出差", "飞往", "航班", "高铁", "机场", "酒店", "异地"]
-        case .medicine: return ["吃药", "补剂", "维生素", "褪黑素", "鱼油", "镁", "服药", "感冒药", "降压药"]
+        case .medicine: return ["吃药", "补剂", "维生素", "褪黑素", "鱼油", "镁", "服药", "感冒药", "降压药", "布洛芬"]
         case .intenseWorkout: return ["高强度", "撸铁", "力量训练", "长跑", "马拉松", "羽毛球", "网球", "游泳", "HIIT", "剧烈运动", "跑步"]
+        case .discomfort: return ["头疼", "头痛", "感冒", "发烧", "嗓子疼", "喉咙痛", "咳嗽", "胃疼", "拉肚子", "头晕", "不舒服", "上火", "鼻塞"]
+        case .nap: return ["午睡", "午休", "打了个盹", "小睡", "眯了一会儿"]
+        case .lateNight: return ["熬夜", "睡太晚", "失眠", "睡不着", "半夜醒", "凌晨才睡", "通宵", "太晚睡"]
         }
     }
 
@@ -155,5 +164,89 @@ public enum PersonalAssistantRefreshTimeFormatter {
         return Calendar.current.isDateInToday(date)
             ? "\(prefix)\(LunaFormatters.hm.string(from: date))"
             : crossDayFormatter.string(from: date)
+    }
+}
+
+// MARK: - 个人助理服务连接通道与手表状态统一判定
+
+public enum PersonalAssistantServiceChannel: Equatable, Sendable {
+    case directRelay(baseURL: String, apiKey: String)
+    case assistantServiceConnected
+    case authExpired
+    case disconnected
+}
+
+public enum PersonalAssistantConnectionPolicy {
+    public static func resolveChannel(
+        directBaseURL: String,
+        directAPIKey: String,
+        isMainConfigured: Bool,
+        isMainConnected: Bool,
+        isSSEConnected: Bool,
+        hasLoadedBots: Bool,
+        hasActiveEndpoint: Bool,
+        isAuthExpired: Bool
+    ) -> PersonalAssistantServiceChannel {
+        let base = directBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = directAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !base.isEmpty && !key.isEmpty {
+            return .directRelay(baseURL: base, apiKey: key)
+        }
+        if isAuthExpired {
+            return .authExpired
+        }
+        if isMainConnected || isSSEConnected || hasActiveEndpoint || (isMainConfigured && hasLoadedBots) || isMainConfigured {
+            return .assistantServiceConnected
+        }
+        return .disconnected
+    }
+
+    public static func isServiceConnected(_ channel: PersonalAssistantServiceChannel) -> Bool {
+        switch channel {
+        case .directRelay, .assistantServiceConnected: return true
+        case .authExpired, .disconnected: return false
+        }
+    }
+}
+
+public struct WatchConnectionStateSnapshot: Equatable, Sendable {
+    public let pendingTranscribeCount: Int
+    public let isWatchSupported: Bool
+    public let isSessionActivated: Bool
+    public let isWatchPaired: Bool
+    public let isWatchAppInstalled: Bool
+    public let isWatchReachable: Bool
+    public let hasConfirmedWatchTraffic: Bool
+
+    public init(
+        pendingTranscribeCount: Int,
+        isWatchSupported: Bool,
+        isSessionActivated: Bool,
+        isWatchPaired: Bool,
+        isWatchAppInstalled: Bool,
+        isWatchReachable: Bool,
+        hasConfirmedWatchTraffic: Bool
+    ) {
+        self.pendingTranscribeCount = pendingTranscribeCount
+        self.isWatchSupported = isWatchSupported
+        self.isSessionActivated = isSessionActivated
+        self.isWatchPaired = isWatchPaired
+        self.isWatchAppInstalled = isWatchAppInstalled
+        self.isWatchReachable = isWatchReachable
+        self.hasConfirmedWatchTraffic = hasConfirmedWatchTraffic
+    }
+}
+
+public enum WatchConnectionStatusResolver {
+    public static func badgeText(for state: WatchConnectionStateSnapshot) -> String {
+        if state.pendingTranscribeCount > 0 { return "待转写 \(state.pendingTranscribeCount) 段" }
+        if !state.isWatchSupported { return "仅手机模式" }
+        if !state.isSessionActivated {
+            return state.hasConfirmedWatchTraffic ? "手表已配对" : "手表检测中"
+        }
+        if !state.isWatchPaired { return "未配对手表" }
+        if state.isWatchReachable { return "手表已连线" }
+        if state.isWatchAppInstalled || state.hasConfirmedWatchTraffic { return "手表已配对" }
+        return "手表未装应用"
     }
 }

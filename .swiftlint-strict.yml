@@ -1,0 +1,46 @@
+# Strict incremental SwiftLint config (used by Scripts/verify.sh --staged on changed Swift files)
+# Note: file length ratchet is enforced across all languages by Scripts/check_diff_ratchet.py
+# so legacy monolith files can be shrunk incrementally without blocking small bug fixes.
+
+excluded:
+  - Build
+  - DerivedData
+  - .build
+  - Relay
+  - deploy
+  - .github
+  - Packages/LunaCore/Tests
+  - Scripts
+
+only_rules:
+  - function_body_length
+  - cyclomatic_complexity
+  - nesting
+  - force_cast
+  - force_try
+  - unused_closure_parameter
+  - redundant_string_enum_value
+  - empty_count
+  - duplicate_imports
+  - fatal_error_message
+  - unneeded_break_in_switch
+
+function_body_length:
+  warning: 50
+  error: 60
+
+cyclomatic_complexity:
+  warning: 10
+  error: 15
+
+nesting:
+  type_level:
+    warning: 2
+    error: 3
+  function_level:
+    warning: 3
+    error: 4
+
+force_cast: error
+force_try: error
+duplicate_imports: error

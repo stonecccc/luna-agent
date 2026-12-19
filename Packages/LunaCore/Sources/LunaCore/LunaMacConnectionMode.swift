@@ -69,7 +69,7 @@ public enum LunaMacConnectionModeResolver {
             return .unpaired
         }
         let parsedHost = URL(string: trimmed)?.host ?? URL(string: "http://\(trimmed)")?.host
-        if let host = parsedHost, !host.isEmpty, LunaPairPayloadParser.isLoopbackHost(host) {
+        if let host = parsedHost, !host.isEmpty, LunaSecureURLPolicy.isLoopbackHost(host) {
             return .localHost
         }
         let currentEnv = serverEnvironmentId.trimmingCharacters(in: .whitespacesAndNewlines)

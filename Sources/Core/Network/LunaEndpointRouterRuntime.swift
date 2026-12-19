@@ -187,17 +187,17 @@ public final class LunaEndpointRouter {
         syncTLSPinsFromConfig()
     }
 
-    /// 同步本地已持久化的直连自签证书指纹到 TLS 强校验绑定表（relay 域名绝不入表）
+    /// 同步本地已持久化的直连自签证书指纹到 TLS 强校验绑定表（含单机主节点与全部 Mesh 多节点，relay 域名绝不入表）
     public func syncTLSPinsFromConfig() {
-        let api = AppConfigStore.shared.config.api
-        let specs = seededBaselineSpecs(api: api)
+        let cfg = AppConfigStore.shared.config
+        let specs = seededBaselineSpecs(api: cfg.api) + Self.meshDirectPinSpecs(from: cfg)
         LunaDirectTLSPinningStore.shared.replacePins(from: specs)
     }
 
     public func startMonitoringIfNeeded() {
         guard !monitorStarted else { return }
         monitorStarted = true
-        syncTLSPinsFromConfig()
+        syncTLSPinsFromConfig(); restoreMacRelayTunnelOnLaunchIfNeeded()
         monitor.pathUpdateHandler = { [weak self] path in
             let classified = LunaNetworkPathClassifier.classifyPath(from: path)
             Task { @MainActor [weak self] in
@@ -790,12 +790,8 @@ public final class LunaEndpointRouter {
                         }
                         return pingOutcome
                     }
-                    // 403 / 429 等明确拦截状态直接判定不可达，绝不回退
-                    if http.statusCode == 403 || http.statusCode == 429 {
-                        return LunaEndpointProbeOutcome(endpoint: endpoint, reachable: false, latencyMs: ms, errorCode: "HTTP_\(http.statusCode)", errorDetail: "HTTP status \(http.statusCode)")
-                    }
-                    // 仅当旧服务端返回 404 未实现 /api/luna/ping 时回退 .well-known
-                    if http.statusCode != 404 {
+                    // 原版 OpenMausBot 经代理/中转访问 /api/luna/ping 会返回 403/401/404，统一按策略回退 .well-known
+                    if !LunaMeshRelayConfig.shouldFallbackToEnvironmentAfterPingStatus(http.statusCode) {
                         return LunaEndpointProbeOutcome(endpoint: endpoint, reachable: false, latencyMs: ms, errorCode: "HTTP_\(http.statusCode)", errorDetail: "HTTP status \(http.statusCode)")
                     }
                 }
@@ -952,7 +948,7 @@ public final class LunaEndpointRouter {
             }
 
             let envDict = obj["environment"] as? [String: Any]
-            let redeemedEnvId = (envDict?["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let redeemedEnvId = ((envDict?["id"] as? String) ?? (envDict?["environmentId"] as? String) ?? (envDict?["envId"] as? String))?.trimmingCharacters(in: .whitespacesAndNewlines)
             if !expectedEnv.isEmpty, let redeemedEnvId, !redeemedEnvId.isEmpty, redeemedEnvId != expectedEnv {
                 return .failure(LunaErrorCatalog.error(for: .expiredQR))
             }
@@ -1570,12 +1566,15 @@ public final class LunaEndpointRouter {
         let apiCfg = AppConfigStore.shared.config.api
         let directCertFP = LunaSPKIFingerprintVerifier.normalizedValidFingerprint(apiCfg.directConnectCertFingerprint)
 
-        let authSpecs: [LunaPairEndpointSpec] = split.authoritative.compactMap { ep in
+        var authSpecs: [LunaPairEndpointSpec] = split.authoritative.compactMap { ep in
             guard let k = LunaPairEndpointKind(rawValue: ep.kind.rawValue) else { return nil }
             let fp = LunaPairPayloadParser.requiresDirectTLSPinning(urlString: ep.url, kind: k)
                 ? (ep.certFingerprint ?? directCertFP)
                 : nil
             return LunaPairEndpointSpec(kind: k, url: ep.url, priority: ep.priority, certFingerprint: fp)
+        }
+        if let relaySpec = await ensurePublicRelayTunnelEndpointIfNeeded(localBaseURL: base, existingAuthoritative: split.authoritative) {
+            authSpecs.append(relaySpec)
         }
         let guessedSpecs: [LunaPairEndpointSpec] = split.guessedLocalHTTP.compactMap { ep in
             guard let k = LunaPairEndpointKind(rawValue: ep.kind.rawValue) else { return nil }
@@ -1623,9 +1622,9 @@ public final class LunaEndpointRouter {
 
             var envId: String? = apiCfg.serverEnvironmentId.isEmpty ? nil : apiCfg.serverEnvironmentId
             let serverId: String? = apiCfg.directConnectServerId.isEmpty ? nil : apiCfg.directConnectServerId
-            var hostName = "My Mac"
+            var hostName = URL(string: base)?.host ?? "远程主机"
             #if os(macOS)
-            if let localized = Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines), !localized.isEmpty {
+            if LunaAPIConfig.isLoopbackURL(base), let localized = Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines), !localized.isEmpty {
                 hostName = localized
             }
             #endif
@@ -1684,22 +1683,35 @@ public final class LunaEndpointRouter {
         return merged
     }
 
-    /// 轮询检查某个一次性 pairingId 是否已被手机端兑换成功
+    /// 轮询检查某个一次性 pairingId 是否已被手机端兑换成功（严格校验服务端核销态，防 NSNull/过期/404 误判）
     public func checkLocalPairingRedeemed(localBaseURL: String = "http://127.0.0.1:8799", pairingId: String) async -> Bool {
         let base = APIClient.trimBaseURL(localBaseURL)
-        guard let url = URL(string: base + "/api/auth/pairing/\(pairingId)") else { return false }
+        let cleanId = pairingId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !base.isEmpty, !cleanId.isEmpty,
+              let encodedId = cleanId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+              let url = URL(string: base + "/api/auth/pairing/\(encodedId)") else { return false }
         let req = APIClient.makeBearerRequest(url: url, method: "GET", token: LunaMausBotStore.shared.resolvedToken, timeout: 1.5)
         guard let (data, resp) = try? await probeSession.data(for: req),
-              let http = resp as? HTTPURLResponse else { return false }
-        if (200...299).contains(http.statusCode),
-           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            if let status = (obj["status"] as? String)?.lowercased(),
-               ["redeemed", "paired", "used", "completed", "consumed"].contains(status) {
-                return true
+              let http = resp as? HTTPURLResponse,
+              (200...299).contains(http.statusCode),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return false
+        }
+        if let status = (obj["status"] as? String)?.lowercased(),
+           ["redeemed", "paired", "used", "completed", "consumed"].contains(status) {
+            return true
+        }
+        if (obj["redeemed"] as? Bool) == true || (obj["used"] as? Bool) == true {
+            return true
+        }
+        if let redeemedAt = obj["redeemedAt"], !(redeemedAt is NSNull) {
+            if let str = redeemedAt as? String {
+                return !str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             }
-            if (obj["redeemed"] as? Bool) == true || (obj["used"] as? Bool) == true || obj["redeemedAt"] != nil {
-                return true
+            if let num = redeemedAt as? Double {
+                return num > 0
             }
+            return true
         }
         return false
     }
@@ -1933,7 +1945,7 @@ public final class LunaClientDiagnosticsBridge {
                         await self?.handleRemoteCommand(tailCmd)
                     }
                 } catch {
-                    // 静默退避重连，绝不打扰用户正常使用
+                    LunaLog.network.debug("remoteCommand reconnect ignored error: \(error.localizedDescription, privacy: .public)")
                 }
 
                 await MainActor.run { [weak self] in

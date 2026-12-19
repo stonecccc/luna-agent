@@ -125,7 +125,7 @@ extension LunaMausBotStore {
                 bypassCoalesce: false,
                 bypassETagCache: shouldBypassETag
             )
-            async let j: Void = self.loadJob(threadId: threadId)
+            async let j: Void = self.loadJob(threadId: threadId, bypassETagCache: shouldBypassETag)
             _ = await (m, j)
 
             if expectMediaOrWidget, activeEpoch == routeEpoch {
@@ -222,9 +222,8 @@ extension LunaMausBotStore {
                         let activeStreamThreads = self.threadStates.compactMap { $0.value.activeStreamBubble.isActive ? $0.key : nil }
                         if isReconnectHandshake || !activeStreamThreads.isEmpty {
                             let targetThreads = Set(activeStreamThreads + (self.activeThreadIdForSSE.map { [$0] } ?? []))
-                            for tid in targetThreads where !tid.isEmpty {
-                                self.scheduleCoalescedMessageRefresh(threadId: tid, bypassETag: true)
-                            }
+                            for tid in targetThreads where !tid.isEmpty { self.scheduleCoalescedMessageRefresh(threadId: tid, bypassETag: true) }
+                            if isReconnectHandshake { Task { @MainActor [weak self] in await self?.refreshBots() } }
                         }
                         return true
                     }
@@ -501,7 +500,7 @@ extension LunaMausBotStore {
                     )
                 }
             }
-            if Date().timeIntervalSince(lastBotsRefreshAt) >= 2.5 {
+            if LunaStreamBubbleCoordinator.isTurnTerminalSSEEvent(rawType: ev.rawType) || Date().timeIntervalSince(lastBotsRefreshAt) >= 2.5 {
                 Task { @MainActor [weak self] in await self?.refreshBots() }
             }
             return
@@ -612,7 +611,7 @@ extension LunaMausBotStore {
     }
 
     /// 当一轮回复完成、落库或触发卡片/附件工具时，立即封口当前未结束的流式气泡，防止下一轮自动唤醒粘连进来
-    private func sealActiveStreamBubbles(for threadId: String) {
+    func sealActiveStreamBubbles(for threadId: String) {
         cancelStreamIdleSealTimer(for: threadId)
         streamNeedsSeparatorThreads.remove(threadId)
         var list = _messagesByThread[threadId] ?? []

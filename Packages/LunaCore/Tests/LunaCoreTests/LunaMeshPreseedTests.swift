@@ -235,6 +235,37 @@ struct LunaMeshPreseedTests {
         #expect(!urls.contains("http://insecure-relay.example.invalid"))
     }
 
+    @Test("Tailscale/Tailnet 直连端点支持 CGNAT 网段与 .ts.net 映射到 .lan 且拦截公网伪造")
+    func tailscaleDirectEndpointSupport() {
+        let lowEdge = [100, 64, 0, 1].map(String.init).joined(separator: ".")
+        let highEdge = [100, 127, 255, 254].map(String.init).joined(separator: ".")
+        let sampleHost = [100, 100, 10, 2].map(String.init).joined(separator: ".")
+        let sampleURL = "http://\(sampleHost):8799"
+        #expect(LunaMeshNodeProfile.isTailscaleHost(lowEdge))
+        #expect(LunaMeshNodeProfile.isTailscaleHost(highEdge))
+        #expect(LunaMeshNodeProfile.isTailscaleHost("node.tailnet-abc.ts.net"))
+        #expect(!LunaMeshNodeProfile.isTailscaleHost("100.63.0.1"))
+        #expect(!LunaMeshNodeProfile.isTailscaleHost("100.128.0.1"))
+        #expect(!LunaMeshNodeProfile.isTailscaleHost("203.0.113.10"))
+
+        let sampleFP = "sha256:" + String(repeating: "d", count: 64)
+        let profile = LunaMeshNodeProfile(
+            nodeId: "luna-ts-test",
+            certFingerprint: sampleFP,
+            endpoints: [
+                LunaMeshNodeEndpoint(kindRaw: "tailscale", url: sampleURL, priority: 12),
+                LunaMeshNodeEndpoint(kindRaw: "tailnet", url: "https://box.tailnet.ts.net:34567", priority: 14, certFingerprint: sampleFP),
+                LunaMeshNodeEndpoint(kindRaw: "tailscale", url: "http://203.0.113.10:8799", priority: 15)
+            ]
+        )
+        let defaults = profile.toDirectEndpointDefaults()
+        let urls = Set(defaults.endpoints.map { $0.baseURL.absoluteString })
+        #expect(urls.contains(sampleURL))
+        #expect(urls.contains("https://box.tailnet.ts.net:34567"))
+        #expect(!urls.contains("http://203.0.113.10:8799"))
+        #expect(defaults.endpoints.allSatisfy { $0.tier == .lan })
+    }
+
     @Test("双端实时联调通道：SSE command 解析、报告 JSON 字段契约与字面量 IP 解析")
     func clientDiagnosticsSSEAndReportContract() throws {
         var parser = LunaClientDiagnosticsSSEParser()
@@ -328,5 +359,70 @@ struct LunaMeshPreseedTests {
         #expect(second.commandId == "cmd-no-blank-2")
         #expect(second.action == "probe_all")
         #expect(parser.flushEvent() == nil)
+    }
+
+    @Test("reloadConfigFromPersistence 跨节点保护：活跃远程节点不被单机持久化覆写，节点移除后才回退单机")
+    func persistenceReloadPreservesActiveMeshNodeAndIsolatedToken() {
+        let primary = LunaMeshNodeProfile(
+            nodeId: "node-home",
+            displayName: "Home Server",
+            isPrimary: true,
+            endpoints: [LunaMeshNodeEndpoint(kindRaw: "lan", url: "https://home.local:8799", priority: 10)],
+            isEnabled: true
+        )
+        let remote = LunaMeshNodeProfile(
+            nodeId: "node-test",
+            displayName: "Test Server",
+            isPrimary: false,
+            endpoints: [LunaMeshNodeEndpoint(kindRaw: "public", url: "https://test.example.invalid/nodes/test", priority: 50)],
+            isEnabled: true
+        )
+        let tokens: [String: String] = [
+            "node-home": "tok-home",
+            "node-test": "tok-test-only"
+        ]
+
+        // 1. 已切到远程节点 node-test：reload 必须继续保留 node-test 的地址与专属 Token，严禁回滚到单机默认配置
+        let stayRemote = LunaMeshPersistenceReloadResolver.resolve(
+            activeMeshNodeId: "node-test",
+            activeMeshBaseURL: "https://test.example.invalid/nodes/test",
+            enabledNodes: [primary, remote],
+            loadNodeToken: { nid, _ in tokens[nid] },
+            legacyBaseURL: "https://home.local:8799",
+            legacyToken: "tok-legacy-home"
+        )
+        #expect(stayRemote.isMeshOverride == true)
+        #expect(stayRemote.baseURL == "https://test.example.invalid/nodes/test")
+        #expect(stayRemote.token == "tok-test-only")
+
+        // 2. 远程节点缺失专属 Token 时，绝不回退读取单机 legacyToken（fallbackToLegacy 必须为 false）
+        var receivedFallbackFlag: Bool? = nil
+        let missingRemoteTok = LunaMeshPersistenceReloadResolver.resolve(
+            activeMeshNodeId: "node-test",
+            activeMeshBaseURL: "https://test.example.invalid/nodes/test",
+            enabledNodes: [primary, remote],
+            loadNodeToken: { _, fallback in
+                receivedFallbackFlag = fallback
+                return nil
+            },
+            legacyBaseURL: "https://home.local:8799",
+            legacyToken: "tok-legacy-home"
+        )
+        #expect(receivedFallbackFlag == false)
+        #expect(missingRemoteTok.isMeshOverride == true)
+        #expect(missingRemoteTok.token.isEmpty)
+
+        // 3. 当活跃节点已被移除或处于单机模式时，正常回退单机持久化配置
+        let fallbackLegacy = LunaMeshPersistenceReloadResolver.resolve(
+            activeMeshNodeId: "node-deleted",
+            activeMeshBaseURL: "https://deleted.example.invalid",
+            enabledNodes: [primary],
+            loadNodeToken: { nid, _ in tokens[nid] },
+            legacyBaseURL: "https://home.local:8799",
+            legacyToken: "tok-legacy-home"
+        )
+        #expect(fallbackLegacy.isMeshOverride == false)
+        #expect(fallbackLegacy.baseURL == "https://home.local:8799")
+        #expect(fallbackLegacy.token == "tok-legacy-home")
     }
 }

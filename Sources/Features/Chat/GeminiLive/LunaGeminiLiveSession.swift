@@ -74,7 +74,9 @@ public final class LunaGeminiLiveSession {
 
         let maus = LunaMausBotStore.shared
         let baseURL = APIClient.trimBaseURL(maus.baseURL)
-        let route = LunaGeminiLiveRouteResolver.resolve(
+        let prefs = LunaGeminiLiveSettingsStore.shared.preferences
+        let route = LunaGeminiLivePreferences.resolveRoute(
+            preference: prefs.routePreference,
             serverSupportsGateway: ServerCapabilitiesStore.shared.supportsGeminiLive,
             gatewayBaseURL: baseURL,
             hasDirectGoogleKey: LunaKeychain.hasGoogleLiveAPIKey
@@ -105,16 +107,20 @@ public final class LunaGeminiLiveSession {
 
     private func startGatewayProxyCall(baseURL: String, token: String) async {
         snapshot.activeMode = .gatewayProxy
+        let prefs = LunaGeminiLiveSettingsStore.shared.preferences
         let cap = ServerCapabilitiesStore.shared.geminiLiveCapability
         let wsPath = cap?.resolvedWSPath ?? "/api/ext/gemini-live/ws"
-        let model = cap?.resolvedDefaultModel ?? "gemini-4-live"
+        let customModel = LunaGeminiLivePreferences.sanitizedCustomModel(prefs.customModel)
+        let model = customModel.isEmpty ? (cap?.resolvedDefaultModel ?? "gemini-4-live") : customModel
+        let selectedVoice = prefs.voice.rawValue
+        let writeSummary = prefs.writeSummaryEnabled
         let heartbeatSec = cap?.resolvedHeartbeatIntervalSeconds ?? 20
 
         guard let wsURL = LunaGeminiLiveURLBuilder.makeWebSocketURL(
             baseURL: baseURL,
             wsPath: wsPath,
             model: model,
-            voice: "Aoede",
+            voice: selectedVoice,
             threadId: threadId,
             botId: botId,
             binaryAudio: true,
@@ -144,12 +150,12 @@ public final class LunaGeminiLiveSession {
         // 建连后立即发送 session.start 首帧
         if let startText = LunaGeminiLiveOutbound.sessionStartJSON(
             model: model,
-            voice: "Aoede",
+            voice: selectedVoice,
             threadId: threadId,
             botId: botId,
             binaryAudio: true,
             enableTools: cap?.toolsEnabled ?? true,
-            writeSummary: true,
+            writeSummary: writeSummary,
             resumptionHandle: snapshot.resumptionHandle
         ) {
             do {
@@ -177,9 +183,13 @@ public final class LunaGeminiLiveSession {
     }
 
     private func startDirectGoogleLiveCall() async {
+        let prefs = LunaGeminiLiveSettingsStore.shared.preferences
+        let customModel = LunaGeminiLivePreferences.sanitizedCustomModel(prefs.customModel)
+        let directModel = customModel.isEmpty ? LunaGoogleLiveDirectProtocol.defaultDirectModel : customModel
+        let selectedVoice = prefs.voice.rawValue
         snapshot.activeMode = .directGoogleAPI
         snapshot.binaryAudio = false
-        snapshot.model = LunaGoogleLiveDirectProtocol.defaultDirectModel
+        snapshot.model = directModel
 
         guard let apiKey = LunaKeychain.loadGoogleLiveAPIKey()?.trimmingCharacters(in: .whitespacesAndNewlines),
               !apiKey.isEmpty,
@@ -194,9 +204,10 @@ public final class LunaGeminiLiveSession {
         task.resume()
 
         if let setupText = LunaGoogleLiveDirectProtocol.setupJSON(
-            model: LunaGoogleLiveDirectProtocol.defaultDirectModel,
-            voice: "Aoede",
-            botDisplayName: botDisplayName
+            model: directModel,
+            voice: selectedVoice,
+            botDisplayName: botDisplayName,
+            customInstruction: prefs.customInstruction
         ) {
             do {
                 try await task.send(.string(setupText))
@@ -256,7 +267,7 @@ public final class LunaGeminiLiveSession {
 
         if snapshot.activeMode == .gatewayProxy,
            let task = wsTask, task.state == .running,
-           let endJSON = LunaGeminiLiveOutbound.sessionEndJSON(writeSummary: true) {
+           let endJSON = LunaGeminiLiveOutbound.sessionEndJSON(writeSummary: LunaGeminiLiveSettingsStore.shared.preferences.writeSummaryEnabled) {
             try? await task.send(.string(endJSON))
             // 最多等待 1.8 秒让网关完成 summary_saved 回写，不卡住用户返回
             await waitForSummaryOrTimeout(seconds: 1.8)

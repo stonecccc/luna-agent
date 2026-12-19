@@ -217,8 +217,12 @@ public final class AppSyncCoordinator {
 
     private func syncPersonalAssistantQuietly(force: Bool, syncArchive: Bool) async {
         _ = LunaWatchDiaryManager.shared.cleanupExpiredAudioFilesIfNeeded()
-        if force || LunaHealthManager.shared.hasRequestedAuthorization { await LunaHealthManager.shared.refreshAll() }
-        if LunaContextManager.shared.hasAnyAuthorizedSource { await LunaContextManager.shared.refreshAll() }
+        if force || LunaHealthManager.shared.hasRequestedAuthorization || !LunaHealthManager.shared.isAvailable {
+            await LunaHealthManager.shared.refreshAll()
+        }
+        if LunaContextManager.shared.hasAnyAuthorizedSource || LunaContextManager.shared.usesPhoneAsSingleSource {
+            await LunaContextManager.shared.refreshAll()
+        }
         PersonalAssistantStore.shared.syncOverviewFromManagers()
         if syncArchive {
             await LunaAssistantArchiveSyncService.shared.syncAndPruneIfNeeded(force: force)

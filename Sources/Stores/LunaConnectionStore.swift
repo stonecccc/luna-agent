@@ -20,6 +20,8 @@ public final class LunaConnectionStore {
     public var lastSyncAt: Date? = nil
 
     public internal(set) var routeEpoch: UInt64 = 0
+    public internal(set) var activeMeshNodeId: String? = nil
+    public internal(set) var activeMeshBaseURL: String? = nil
     public internal(set) var isAuthExpiredError = false
     public internal(set) var isServerBusy = false
     public internal(set) var hasEverConnectedInSession = false

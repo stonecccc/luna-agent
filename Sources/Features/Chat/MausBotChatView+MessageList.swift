@@ -31,7 +31,7 @@ extension LunaMausBotChatView {
                     showThreadSwitcherSheet.toggle()
                 } label: {
                     HStack(spacing: 4) {
-                        Text(currentThreadTitle)
+                        Text(botDisplayName)
                             .font(LunaTypography.pageTitle)
                             .foregroundStyle(LunaColors.primaryText)
                             .lineLimit(1)
@@ -183,7 +183,7 @@ extension LunaMausBotChatView {
                 Button { LunaHaptics.selection(); showThreadSwitcherSheet = true } label: {
                     VStack(alignment: .leading, spacing: 1) {
                         HStack(spacing: 4) {
-                            Text(currentThreadTitle).font(.body.weight(.semibold)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
+                            Text(botDisplayName).font(.body.weight(.semibold)).foregroundStyle(LunaColors.primaryText).lineLimit(1)
                             Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(LunaColors.secondaryText)
                         }
                         if isPrimaryBotChat {

@@ -118,7 +118,8 @@ struct LunaWorkbenchDevicesSection: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 14) {
+            LunaMeshNodesSection()
             HStack(alignment: .center, spacing: 8) {
                 Text("我的设备")
                     .font(.headline)

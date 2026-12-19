@@ -244,6 +244,7 @@ public struct LunaServerCapabilitiesPayload: Codable, Sendable, Equatable {
     public let chatWorkspaces: LunaServerChatWorkspacesConfig?
     public let directConnect: LunaDirectConnectCapability?
     public let endpoints: [LunaEndpointCandidate]?
+    public let uiConfig: LunaRemoteUIConfigPatch?
 }
 
 // MARK: - 能力发现门控 Store
@@ -431,9 +432,8 @@ public final class ServerCapabilitiesStore {
 
     // MARK: - 参数化中性文案（支持服务端 branding 覆盖，默认零私有黑话）
 
-    public var workspaceName: String {
-        nonEmpty(payload?.branding?.workspaceName) ?? "我的工作台"
-    }
+    public var uiConfig: LunaRemoteUIConfig { LunaUIConfigStore.shared.current }
+    public var workspaceName: String { nonEmpty(payload?.branding?.workspaceName) ?? "我的工作台" }
 
     public var frameworkTitle: String {
         nonEmpty(payload?.branding?.frameworkTitle)
@@ -507,12 +507,9 @@ public final class ServerCapabilitiesStore {
     }
 
     public func resetToUnconfigured() {
-        profile = .unconfigured
-        payload = nil
-        cachedBaseURL = ""
-        cachedServerId = ""
-        lastFetchedAt = nil
+        profile = .unconfigured; payload = nil; cachedBaseURL = ""; cachedServerId = ""; lastFetchedAt = nil
         UserDefaults.standard.removeObject(forKey: cacheKey)
+        LunaUIConfigStore.shared.applyCapabilitiesPatch(nil)
     }
 
     private func fetchCapabilities(baseURL: String, token: String) async {
@@ -539,7 +536,7 @@ public final class ServerCapabilitiesStore {
                 applyResult(baseURL: baseURL, profile: .coreOnly, payload: nil)
             }
         } catch {
-            // 弱网或离线：静默保留上次同服务器缓存，不弹错误
+            LunaLog.network.debug("serverCapabilities probe ignored error: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -549,11 +546,9 @@ public final class ServerCapabilitiesStore {
             directConnectServerId: payload?.directConnect?.serverId ?? AppConfigStore.shared.config.api.directConnectServerId,
             serverEnvironmentId: AppConfigStore.shared.config.api.serverEnvironmentId
         )
-        self.cachedBaseURL = baseURL
-        self.cachedServerId = resolvedIdentity
-        self.profile = profile
-        self.payload = payload
-        self.lastFetchedAt = Date()
+        self.cachedBaseURL = baseURL; self.cachedServerId = resolvedIdentity
+        self.profile = profile; self.payload = payload; self.lastFetchedAt = Date()
+        LunaUIConfigStore.shared.applyCapabilitiesPatch(payload?.uiConfig)
         saveCache(PersistedCache(baseURL: baseURL, serverId: resolvedIdentity, profile: profile, payload: payload, fetchedAt: Date()))
         if payload?.directConnect != nil || (payload?.endpoints?.isEmpty == false) {
             LunaEndpointRouter.shared.applyServerDirectConnectCapabilities(
@@ -588,11 +583,9 @@ public final class ServerCapabilitiesStore {
             payload = nil
             return
         }
-        cachedBaseURL = currentURL
-        cachedServerId = saved.serverId ?? currentId
-        profile = saved.profile
-        payload = saved.payload
-        lastFetchedAt = saved.fetchedAt
+        cachedBaseURL = currentURL; cachedServerId = saved.serverId ?? currentId
+        profile = saved.profile; payload = saved.payload; lastFetchedAt = saved.fetchedAt
+        LunaUIConfigStore.shared.applyCapabilitiesPatch(saved.payload?.uiConfig)
     }
 
     private func saveCache(_ entry: PersistedCache) {

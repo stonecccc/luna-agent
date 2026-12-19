@@ -38,21 +38,41 @@ struct LunaTokenUsageEntryCard: View {
             switch q {
             case .window(let rem): return ("官方剩余", LunaUsageFormat.percent(rem), LunaUsageFormat.remainingColor(for: rem))
             case .balance(let bal): return ("官方余额", bal, LunaColors.success)
-            case .empty: return ("官方额度", "无数据", LunaColors.secondaryText); case .unsupported: return ("官方额度", "见说明", LunaColors.secondaryText)
+            case .empty: return ("官方额度", "暂未同步", LunaColors.secondaryText)
+            case .unsupported: return ("官方额度", "见详情", LunaColors.secondaryText)
             }
         }
-        return usage.map { ("今日估算", LunaUsageFormat.usd($0.summary.today.costUsd), LunaColors.accent) } ?? ("官方剩余", "—", LunaColors.secondaryText)
+        if usage?.shouldHideEstimatedCost == true {
+            return ("官方额度", "订阅制", LunaColors.secondaryText)
+        }
+        if let usage {
+            return ("今日估算", LunaUsageFormat.usd(usage.summary.today.costUsd), LunaColors.accent)
+        }
+        return ("官方额度", "—", LunaColors.secondaryText)
     }
 
+    private var cacheMetric: (label: String, value: String, tint: Color) {
+        if let rate = usage?.summary.today.cacheHitRate {
+            return ("缓存省流", LunaUsageFormat.percent(rate), LunaColors.success)
+        }
+        if let turns = usage?.summary.today.turns, turns > 0 {
+            return ("今日对话", "\(turns) 轮", LunaColors.primaryText)
+        }
+        return ("缓存省流", "—", LunaColors.secondaryText)
+    }
+
+    /// 首页大数字版式固定为「今日净消耗」，绝不在官方剩余 % 与今日用量之间来回横跳
     private var heroMetric: (value: String, caption: String) {
-        if case .balance(let bal) = resolvedQuota { return (bal, "官方剩余余额") }
-        if case .window(let rem) = resolvedQuota { return (LunaUsageFormat.percent(rem), "官方剩余配额") }
-        return (usage.map { LunaUsageFormat.tokens($0.summary.today.totalTokens) } ?? "—", "今日消耗 Token")
+        let value = usage.map { LunaUsageFormat.tokens($0.summary.today.resolvedNetTotalTokens) } ?? "—"
+        if let rate = usage?.summary.today.cacheHitRate {
+            return (value, "今日净消耗 · 缓存省流 \(LunaUsageFormat.percent(rate))")
+        }
+        return (value, "今日净消耗")
     }
 
     private var progressRatio: Double {
         if case .window(let rem) = resolvedQuota { return min(max(rem / 100.0, 0.02), 1.0) }
-        if let t = usage?.summary.today.totalTokens, t > 0 { return min(max(Double(t) / 2_000_000.0, 0.08), 1.0) }
+        if let t = usage?.summary.today.resolvedNetTotalTokens, t > 0 { return min(max(Double(t) / 2_000_000.0, 0.08), 1.0) }
         return 0
     }
 
@@ -84,7 +104,7 @@ struct LunaTokenUsageEntryCard: View {
                 }
                 Rectangle().fill(LunaColors.separator).frame(height: 0.5)
                 HStack(spacing: 0) {
-                    footerStat("今日消耗", usage.map { LunaUsageFormat.tokens($0.summary.today.totalTokens) } ?? "—", LunaColors.primaryText)
+                    footerStat(cacheMetric.label, cacheMetric.value, cacheMetric.tint)
                     Rectangle().fill(LunaColors.separator).frame(width: 0.5, height: 32).padding(.horizontal, 12)
                     footerStat(thirdMetric.label, thirdMetric.value, thirdMetric.tint)
                     Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(LunaColors.tertiaryText)
@@ -171,6 +191,9 @@ struct LunaTokenUsageDetailView: View {
                     rankingSection
                     VStack(alignment: .center, spacing: 3) {
                         if !usage.generatedAt.isEmpty { Text("统计时间：\(LunaTokenFormatter.localDateTimeDisplay(from: usage.generatedAt))").font(.caption2).foregroundStyle(LunaColors.secondaryText) }
+                        if let scope = usage.scopeNote?.trimmingCharacters(in: .whitespacesAndNewlines), !scope.isEmpty {
+                            Text(scope).font(.caption2).foregroundStyle(LunaColors.secondaryText.opacity(0.85))
+                        }
                         Text("下拉页面可向服务端强制刷新最新官方额度").font(.caption2).foregroundStyle(LunaColors.secondaryText.opacity(0.8))
                     }.frame(maxWidth: .infinity).padding(.vertical, 6)
                 } else {
@@ -243,10 +266,11 @@ struct LunaTokenUsageDetailView: View {
                     }
                     Spacer(minLength: 6)
                     VStack(alignment: .trailing, spacing: 2) {
-                        Text(LunaUsageFormat.tokens(snap.response.summary.today.totalTokens))
+                        Text(LunaUsageFormat.tokens(snap.response.summary.today.resolvedNetTotalTokens))
                             .font(.system(.subheadline, design: .monospaced).weight(.semibold))
                             .foregroundStyle(LunaColors.primaryText)
-                        Text("今日 \(snap.response.summary.today.turns) 轮")
+                        let cacheText = snap.response.summary.today.cacheHitRate.map { " · 缓存 \(LunaUsageFormat.percent($0))" } ?? ""
+                        Text("今日 \(snap.response.summary.today.turns) 轮\(cacheText)")
                             .font(.caption2).foregroundStyle(LunaColors.secondaryText)
                     }
                 }
@@ -345,18 +369,35 @@ struct LunaTokenUsageDetailView: View {
 
     private var summarySection: some View {
         let stats = currentPeriodStats
+        let hideCost = usage?.shouldHideEstimatedCost ?? false
         return VStack(alignment: .leading, spacing: 12) {
-            HStack { Text("Luna Agent 用量总览").font(.headline).foregroundStyle(LunaColors.primaryText); Spacer(); Text(LunaUsageFormat.usd(stats.costUsd)).font(.subheadline.weight(.bold).monospacedDigit()).foregroundStyle(LunaColors.accent) }
+            HStack {
+                Text("用量总览").font(.headline).foregroundStyle(LunaColors.primaryText)
+                Spacer()
+                if hideCost {
+                    if let rate = stats.cacheHitRate {
+                        Text("缓存省流 \(LunaUsageFormat.percent(rate))").font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(LunaColors.success)
+                    }
+                } else {
+                    Text(LunaUsageFormat.usd(stats.costUsd)).font(.subheadline.weight(.bold).monospacedDigit()).foregroundStyle(LunaColors.accent)
+                }
+            }
             Picker("统计周期", selection: $selectedPeriod) { ForEach(PeriodTab.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
             HStack(alignment: .lastTextBaseline, spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) { Text("总消耗 Token").font(.caption).foregroundStyle(LunaColors.secondaryText); Text(LunaUsageFormat.tokens(stats.totalTokens)).font(.system(.title, design: .rounded).weight(.bold).monospacedDigit()).foregroundStyle(LunaColors.primaryText) }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("有效净消耗").font(.caption).foregroundStyle(LunaColors.secondaryText)
+                    Text(LunaUsageFormat.tokens(stats.resolvedNetTotalTokens)).font(.system(.title, design: .rounded).weight(.bold).monospacedDigit()).foregroundStyle(LunaColors.primaryText)
+                    if stats.cachedInputTokens > 0 {
+                        Text("含缓存总计 \(LunaUsageFormat.tokens(stats.totalTokens))").font(.caption2.monospacedDigit()).foregroundStyle(LunaColors.secondaryText)
+                    }
+                }
                 Spacer(minLength: 8)
                 VStack(alignment: .trailing, spacing: 2) { Text("对话轮次").font(.caption).foregroundStyle(LunaColors.secondaryText); Text("\(stats.turns) 轮").font(.title3.weight(.bold).monospacedDigit()).foregroundStyle(LunaColors.accent) }
             }.padding(12).background(LunaColors.background, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             HStack(spacing: 8) {
-                detailMetricTile("输入 Token", LunaUsageFormat.tokens(stats.inputTokens), sub: nil)
-                detailMetricTile("输出 Token", LunaUsageFormat.tokens(stats.outputTokens), sub: nil)
-                detailMetricTile("缓存命中", LunaUsageFormat.tokens(stats.cachedInputTokens), sub: stats.cacheHitRate.map { "命中 \(LunaUsageFormat.percent($0))" })
+                detailMetricTile("净输入", LunaUsageFormat.tokens(stats.resolvedNetInputTokens), sub: nil)
+                detailMetricTile("输出", LunaUsageFormat.tokens(stats.outputTokens), sub: nil)
+                detailMetricTile("缓存省流", LunaUsageFormat.tokens(stats.cachedInputTokens), sub: stats.cacheHitRate.map { "命中 \(LunaUsageFormat.percent($0))" })
             }
         }.padding(14).background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
@@ -370,11 +411,16 @@ struct LunaTokenUsageDetailView: View {
     }
 
     private var rankingSection: some View {
-        let botRows = buildRankRows(usage?.byBot ?? [], id: \.id, title: \.displayName, today: \.todayTokens, week: \.weekTokens, turns: \.todayTurns) { "今日 \($0.todayTurns) 轮 · \(LunaUsageFormat.usd($0.costUsdToday))" }
-        let modelRows = buildRankRows(usage?.byModel ?? [], id: \.id, title: { $0.model.isEmpty ? "未知模型" : $0.model }, today: \.todayTokens, week: \.weekTokens, turns: \.todayTurns) { "今日 \($0.todayTurns) 轮 · 近 7 天 \(LunaUsageFormat.tokens($0.weekTokens))" }
+        let hideCost = usage?.shouldHideEstimatedCost ?? false
+        let botRows = buildRankRows(usage?.byBot ?? [], id: \.id, title: \.displayName, today: \.resolvedTodayTokens, week: \.resolvedWeekTokens, turns: \.todayTurns) {
+            hideCost
+                ? "今日 \($0.todayTurns) 轮 · 近 7 天 \(LunaUsageFormat.tokens($0.resolvedWeekTokens))"
+                : "今日 \($0.todayTurns) 轮 · \(LunaUsageFormat.usd($0.costUsdToday))"
+        }
+        let modelRows = buildRankRows(usage?.byModel ?? [], id: \.id, title: { $0.model.isEmpty ? "未知模型" : $0.model }, today: \.resolvedTodayTokens, week: \.resolvedWeekTokens, turns: \.todayTurns) { "今日 \($0.todayTurns) 轮 · 近 7 天 \(LunaUsageFormat.tokens($0.resolvedWeekTokens))" }
         return VStack(alignment: .leading, spacing: 14) {
             HStack { Text("消耗排行").font(.headline).foregroundStyle(LunaColors.primaryText); Spacer(); Picker("排行周期", selection: $rankingScope) { ForEach(RankingScope.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).frame(width: 148) }
-            rankingGroupCard("按 Bot", "person.2.fill", "暂无各 Bot 消耗记录", LunaColors.accent, botRows)
+            rankingGroupCard("按助手", "person.2.fill", "暂无各助手消耗记录", LunaColors.accent, botRows)
             rankingGroupCard("按模型", "cpu", "暂无各模型消耗记录", .teal, modelRows)
         }.padding(14).background(LunaColors.secondaryBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
